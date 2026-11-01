@@ -9,12 +9,14 @@ import 'package:video_player/video_player.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/models/caption.dart';
 import '../../../core/models/clip.dart';
+import '../../../core/models/transcript_word.dart';
 import '../../../core/providers/clipforge_providers.dart';
 import '../../../core/responsive/adaptive_layout.dart';
 import '../../../core/theme/cf_colors.dart';
 import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
 import '../../../core/widgets/cf_button.dart';
+import '../../../core/widgets/capcut_caption_overlay.dart';
 
 class EditorScreen extends ConsumerStatefulWidget {
   const EditorScreen({
@@ -48,6 +50,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   // --- State Tab 1: Text & Typography ---
   late TextEditingController _headlineController;
+  bool _showHeadline = false; // Default false agar tidak menutupi video saat dibuka
   String _selectedFont = 'Geist';
   String _selectedWeight = 'Regular';
   int _selectedAlignIndex = 1; // Center
@@ -68,112 +71,32 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   String _selectedFilter = 'Vibrant';
   double _filterIntensity = 0.8;
 
-  // --- State Tab 5: Captions (Auto Caption CapCut, PRD §16.1) ---
+  // --- State Tab 5: Captions Animasi CapCut (PRD §16.1) ---
   bool _showCaptions = true;
   String _captionPreset = 'futuristic';
-  String _activeWordColorHex = '#FFE600';
-  int _wordsPerPage = 3;
-  double _captionPosY = 0.72;
+  String _captionActiveColor = '#FFE600';
+  double _captionPositionY = 0.72;
   bool _captionUppercase = true;
   String _captionAnimation = 'pop';
-  bool _isAccuratePreview = false;
-  bool _isRenderingPreview = false;
-  List<CaptionOverride> _captionOverrides = [];
+  double _captionFontSize = 18.0;
+  bool _isGeneratingText = false;
+  bool _captionInitialized = false;
+
+  void _initCaptionsFromClip(Clip clip, {bool force = false}) {
+    if (_captionInitialized && !force) return;
+    final editSpec = clip.editSpec ?? {};
+    _showHeadline = editSpec['show_headline'] as bool? ?? false;
+    final cap = editSpec['captions'] as Map<String, dynamic>? ?? {};
+    _captionPreset = cap['preset'] as String? ?? 'futuristic';
+    _captionActiveColor = cap['active_word_color'] as String? ?? '#FFE600';
+    _captionPositionY = (cap['position_y'] as num?)?.toDouble() ?? 0.72;
+    _captionUppercase = cap['uppercase'] as bool? ?? true;
+    _captionAnimation = cap['animation'] as String? ?? 'pop';
+    _captionFontSize = (cap['font_size'] as num?)?.toDouble() ?? 18.0;
+    _captionInitialized = true;
+  }
 
   Clip? _currentClip;
-
-  Color _parseHexColor(String hex, {Color fallback = Colors.yellow}) {
-    try {
-      final clean = hex.replaceAll('#', '');
-      if (clean.length == 6) {
-        return Color(int.parse('0xFF$clean'));
-      } else if (clean.length == 8) {
-        return Color(int.parse('0x$clean'));
-      }
-      return fallback;
-    } catch (_) {
-      return fallback;
-    }
-  }
-
-  Future<void> _saveCaptionEditSpec({List<CaptionOverride>? overrides}) async {
-    final clip = _currentClip;
-    if (clip == null) return;
-
-    if (overrides != null) {
-      _captionOverrides = overrides;
-    }
-
-    final api = ref.read(apiClientProvider);
-    final editSpec = {
-      'preset': _showCaptions ? _captionPreset : 'none',
-      'active_word_color': _activeWordColorHex,
-      'words_per_page': _wordsPerPage,
-      'position_y': _captionPosY,
-      'uppercase': _captionUppercase,
-      'animation': _captionAnimation,
-      'overrides': _captionOverrides.map((o) => o.toJson()).toList(),
-    };
-
-    try {
-      await api.put('/clips/${clip.id}/edit', data: {
-        'captions': editSpec,
-      });
-      ref.invalidate(clipCaptionsProvider(clip.id));
-    } catch (e) {
-      debugPrint('Error saving caption edit spec: $e');
-    }
-  }
-
-  Future<void> _triggerAccuratePreview(Clip clip) async {
-    setState(() {
-      _isRenderingPreview = true;
-    });
-
-    final api = ref.read(apiClientProvider);
-    try {
-      final res = await api.post<Map<String, dynamic>>(
-        '/clips/${clip.id}/preview-render',
-        data: {
-          'range_s': [0.0, 5.0],
-          'with_captions': true,
-        },
-      );
-
-      if (res.data != null && res.data!['preview_url'] != null) {
-        final previewRelativeUrl = res.data!['preview_url'] as String;
-        final baseUrl = api.baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
-        final fullUrl = '$baseUrl$previewRelativeUrl';
-        setState(() {
-          _isAccuratePreview = true;
-        });
-        _setupVideoForClip(clip, customUrl: fullUrl);
-      }
-    } catch (e) {
-      debugPrint('Error rendering preview: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Gagal membuat preview akurat: $e'),
-            backgroundColor: CfColors.error,
-          ),
-        );
-      }
-    } finally {
-      if (mounted) {
-        setState(() {
-          _isRenderingPreview = false;
-        });
-      }
-    }
-  }
-
-  void _switchToFastPreview(Clip clip) {
-    setState(() {
-      _isAccuratePreview = false;
-    });
-    _setupVideoForClip(clip);
-  }
 
   @override
   void initState() {
@@ -182,6 +105,42 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _headlineController = TextEditingController(
       text: widget.initialClip?.hookHeadline ?? widget.initialClip?.title ?? 'Klip Keren',
     );
+    if (widget.initialClip != null) {
+      _initCaptionsFromClip(widget.initialClip!);
+    }
+  }
+
+  Future<void> _generateTextFromSpokenWords(Clip? clip) async {
+    if (clip == null) return;
+    setState(() => _isGeneratingText = true);
+    try {
+      final res = await generateClipText(ref, clip.id);
+      if (res != null) {
+        final newHook = res['hook_headline'] as String? ?? res['title'] as String? ?? '';
+        setState(() {
+          _headlineController.text = newHook;
+        });
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Row(
+                children: [
+                  const Icon(LucideIcons.sparkles, color: CfColors.selection, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text('Teks AI dibuat dari ucapan: "$newHook"'),
+                  ),
+                ],
+              ),
+              backgroundColor: CfColors.surfaceHigh,
+              duration: const Duration(seconds: 4),
+            ),
+          );
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _isGeneratingText = false);
+    }
   }
 
   @override
@@ -192,10 +151,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     super.dispose();
   }
 
-  void _setupVideoForClip(Clip clip, {String? customUrl}) {
+  void _setupVideoForClip(Clip clip) {
     final baseUrl = ref.read(dioProvider).options.baseUrl;
     final mediaHost = baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
-    final previewUrl = customUrl ?? '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4';
+    final previewUrl = '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4';
     if (_loadedVideoUrl == previewUrl && _videoController != null) return;
 
     _loadedVideoUrl = previewUrl;
@@ -211,16 +170,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final controller = VideoPlayerController.networkUrl(Uri.parse(previewUrl));
     _videoController = controller;
 
-    final initialSeekMs = customUrl != null ? 0 : clip.startMs;
-
     controller.initialize().then((_) {
       if (!mounted) return;
       controller.addListener(_onVideoTick);
-      controller.seekTo(Duration(milliseconds: initialSeekMs));
+      controller.seekTo(Duration(milliseconds: clip.startMs));
       setState(() {
         _isPlayerLoading = false;
         _hasPlayerError = false;
-        _currentPlaybackMs = initialSeekMs;
+        _currentPlaybackMs = clip.startMs;
       });
     }).catchError((err) {
       if (!mounted) return;
@@ -243,17 +200,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       });
     }
 
-    if (controller.value.isPlaying) {
-      if (_isAccuratePreview) {
-        final durMs = controller.value.duration.inMilliseconds;
-        if (durMs > 0 && posMs >= durMs) {
-          controller.seekTo(Duration.zero);
-        }
-      } else {
-        if (posMs >= clip.endMs) {
-          controller.seekTo(Duration(milliseconds: clip.startMs));
-        }
-      }
+    if (controller.value.isPlaying && posMs >= clip.endMs) {
+      controller.seekTo(Duration(milliseconds: clip.startMs));
     }
   }
 
@@ -287,14 +235,70 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     setState(() => _isPlaying = true);
   }
 
-  void _handleApplySettings() {
+  Future<void> _handleApplySettings() async {
+    final clip = _currentClip;
+    if (clip != null) {
+      final currentCaptions = (clip.editSpec?['captions'] as Map<String, dynamic>?) ?? {};
+      final mergedCaptions = Map<String, dynamic>.from(currentCaptions);
+      mergedCaptions['preset'] = _captionPreset;
+      mergedCaptions['active_word_color'] = _captionActiveColor;
+      mergedCaptions['position_y'] = _captionPositionY;
+      mergedCaptions['uppercase'] = _captionUppercase;
+      mergedCaptions['animation'] = _captionAnimation;
+      mergedCaptions['font_size'] = _captionFontSize;
+      mergedCaptions['words_per_page'] = 3;
+
+      final newEditSpec = {
+        'aspect_ratio': _selectedAspectRatio,
+        'crop_mode': _selectedCropMode,
+        'font': _selectedFont,
+        'weight': _selectedWeight,
+        'align': _selectedAlignIndex,
+        'case': _selectedCaseIndex,
+        'show_headline': _showHeadline,
+        'noise_reduction': _noiseReduction,
+        'loudness_norm': _loudnessNormalization,
+        'volume': _volumeLevel,
+        'watermark': _showWatermark,
+        'watermark_text': _watermarkText,
+        'timer_bar': _showTimerBar,
+        'filter': _selectedFilter,
+        'filter_intensity': _filterIntensity,
+        'show_captions': _showCaptions,
+        'caption_style': _captionPreset,
+        'captions': mergedCaptions,
+      };
+
+      await updateClipData(ref, clip.id, {
+        'hook_headline': _headlineController.text,
+        'edit_spec': newEditSpec,
+      });
+
+      _currentClip = clip.copyWith(
+        hookHeadline: _headlineController.text,
+        editSpec: newEditSpec,
+      );
+
+      // Update langsung spesifikasi captions agar ASS di-generate ulang
+      final spec = CaptionEditSpec(
+        preset: _captionPreset,
+        activeWordColor: _captionActiveColor,
+        positionY: _captionPositionY,
+        uppercase: _captionUppercase,
+        animation: _captionAnimation,
+        wordsPerPage: 3,
+      );
+      await updateClipCaptionSettings(ref, clip.id, spec);
+    }
+
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Row(
           children: [
             const Icon(LucideIcons.checkCircle2, color: CfColors.brand, size: 18),
             const SizedBox(width: 8),
-            Text('Pengaturan tab ${_getTabName(_activeTabIndex)} berhasil diterapkan!'),
+            Text('Pengaturan ${_getTabName(_activeTabIndex)} tersimpan ke database!'),
           ],
         ),
         backgroundColor: CfColors.surfaceHigh,
@@ -396,6 +400,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (activeClip != null && _currentClip == null) {
         _currentClip = activeClip;
         _headlineController.text = activeClip.hookHeadline ?? activeClip.title ?? 'Klip Keren';
+        _initCaptionsFromClip(activeClip);
+      }
+    } else if (clips.isNotEmpty) {
+      // Sync dengan data terbaru dari database
+      final currentId = activeClip.id;
+      final latest = clips.where((c) => c.id == currentId).firstOrNull;
+      if (latest != null && latest.editSpec != _currentClip?.editSpec) {
+        _currentClip = latest;
       }
     }
 
@@ -482,7 +494,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         Expanded(
           flex: 5,
           child: _showToolPanel
-              ? _buildActiveToolPanel(isDesktop: false, clip: clip)
+              ? _buildActiveToolPanel(isDesktop: false)
               : _buildMultiTrackTimeline(clip),
         ),
 
@@ -545,7 +557,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         Container(
           width: 340,
           color: CfColors.surface,
-          child: _buildActiveToolPanel(isDesktop: true, clip: clip),
+          child: _buildActiveToolPanel(isDesktop: true),
         ),
       ],
     );
@@ -617,69 +629,103 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     ),
                   ),
 
-                // 4. Overlay Hook Headline (Tab 1)
-                Positioned(
-                  bottom: 28,
-                  left: 14,
-                  right: 14,
-                  child: Align(
-                    alignment: _getTextAlignment(),
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.75),
-                        borderRadius: CfRadius.bSm,
-                        border: Border.all(color: CfColors.selection.withValues(alpha: 0.3)),
+                // 4. Overlay Live Dynamic Karaoke Subtitle Animasi CapCut (Tab 5)
+                if (_showCaptions && clip != null) () {
+                  final transcriptAsync = ref.watch(clipTranscriptProvider(clip.id));
+                  final rawWords = transcriptAsync.value ?? [];
+
+                  final captionsAsync = ref.watch(clipCaptionsProvider(clip.id));
+                  final overrides = captionsAsync.value?.editSpec.overrides ??
+                      ((clip.editSpec?['captions']?['overrides'] as List<dynamic>?) ?? [])
+                          .map((o) => CaptionOverride.fromJson(o as Map<String, dynamic>))
+                          .toList();
+
+                  final overrideMap = {
+                    for (final o in overrides)
+                      if (o.idx != null) o.idx!: o
+                  };
+
+                  final filteredWords = <TranscriptWord>[];
+                  for (final w in rawWords) {
+                    final o = overrideMap[w.idx];
+                    if (o?.delete != true) {
+                      filteredWords.add(TranscriptWord(
+                        idx: w.idx,
+                        startMs: w.startMs,
+                        endMs: w.endMs,
+                        word: o?.text ?? w.word,
+                        interpolated: w.interpolated,
+                      ));
+                    }
+                    for (final ins in overrides.where((ov) => ov.afterIdx == w.idx && ov.text != null && ov.text!.isNotEmpty)) {
+                      final midMs = (w.startMs + w.endMs) ~/ 2;
+                      filteredWords.add(TranscriptWord(
+                        idx: -1,
+                        startMs: midMs,
+                        endMs: w.endMs,
+                        word: ins.text!,
+                        interpolated: true,
+                      ));
+                    }
+                  }
+
+                  final displayWords = filteredWords.isNotEmpty
+                      ? filteredWords
+                      : [
+                          TranscriptWord(idx: 0, startMs: clip.startMs, endMs: clip.startMs + 600, word: 'EDIT'),
+                          TranscriptWord(idx: 1, startMs: clip.startMs + 600, endMs: clip.startMs + 1200, word: 'SUBTITLE'),
+                          TranscriptWord(idx: 2, startMs: clip.startMs + 1200, endMs: clip.startMs + 1800, word: 'CAPCUT'),
+                        ];
+
+                  return Positioned(
+                    top: (460 * _captionPositionY - 20).clamp(60.0, 410.0),
+                    left: 12,
+                    right: 12,
+                    child: Center(
+                      child: CapCutCaptionOverlay(
+                        words: displayWords,
+                        currentPlaybackMs: _currentPlaybackMs,
+                        style: _captionPreset,
+                        activeColorHex: _captionActiveColor,
+                        fontFamily: _selectedFont,
+                        isUppercase: _captionUppercase,
+                        fontSize: _captionFontSize,
+                        animationType: _captionAnimation,
                       ),
-                      child: Text(
-                        _formatTextCase(_headlineController.text),
-                        textAlign: _getTextAlign(),
-                        style: TextStyle(
-                          color: _selectedTextColor,
-                          fontSize: 13,
-                          fontWeight: _getFontWeight(),
-                          fontFamily: _selectedFont,
+                    ),
+                  );
+                }(),
+
+                // 5. Overlay Hook Headline (Tab 1) - Hanya tampil jika diaktifkan pengguna
+                if (_showHeadline && _headlineController.text.trim().isNotEmpty)
+                  Positioned(
+                    bottom: 24,
+                    left: 14,
+                    right: 14,
+                    child: Align(
+                      alignment: _getTextAlignment(),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.75),
+                          borderRadius: CfRadius.bSm,
+                          border: Border.all(color: CfColors.selection.withValues(alpha: 0.3)),
+                        ),
+                        child: Text(
+                          _formatTextCase(_headlineController.text),
+                          textAlign: _getTextAlign(),
+                          style: TextStyle(
+                            color: _selectedTextColor,
+                            fontSize: 13,
+                            fontWeight: _getFontWeight(),
+                            fontFamily: _selectedFont,
+                          ),
                         ),
                       ),
                     ),
                   ),
-                ),
 
-                // 4.5. Live Auto-Caption Overlay (Mode Cepat, FR-62, FR-67)
-                if (_showCaptions && !_isAccuratePreview && clip != null)
-                  _buildLiveCaptionOverlay(clip),
-
-                // 4.6. Badge Mode Akurat (Burned in FFmpeg libass)
-                if (_isAccuratePreview)
-                  Positioned(
-                    top: 14,
-                    left: 14,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.75),
-                        borderRadius: BorderRadius.circular(4),
-                        border: Border.all(color: CfColors.brand, width: 1),
-                      ),
-                      child: const Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(LucideIcons.flame, color: CfColors.brand, size: 12),
-                          SizedBox(width: 4),
-                          Text(
-                            'Pratinjau Akurat (FFmpeg libass)',
-                            style: TextStyle(
-                              color: CfColors.brand,
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                // 5. Timer Bar Overlay
+                // 6. Timer Bar Overlay
                 if (_showTimerBar && clip != null)
                   Positioned(
                     bottom: 0,
@@ -717,87 +763,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       case 'Noir': return Colors.black;
       default: return Colors.transparent;
     }
-  }
-
-  Widget _buildLiveCaptionOverlay(Clip clip) {
-    final captionsAsync = ref.watch(clipCaptionsProvider(clip.id));
-    final captionsData = captionsAsync.value;
-    if (captionsData == null || captionsData.pages.isEmpty) {
-      return const SizedBox.shrink();
-    }
-
-    final relSeconds = (_currentPlaybackMs - clip.startMs) / 1000.0;
-    CaptionPage? activePage;
-    for (final p in captionsData.pages) {
-      if (relSeconds >= p.startS && relSeconds <= p.endS) {
-        activePage = p;
-        break;
-      }
-    }
-
-    if (activePage == null) return const SizedBox.shrink();
-
-    final activeColor = _parseHexColor(_activeWordColorHex, fallback: const Color(0xFFFFE600));
-    final textColor = _parseHexColor(captionsData.preset.colors.text, fallback: Colors.white);
-    final outlineColor = _parseHexColor(captionsData.preset.colors.outline, fallback: Colors.black);
-
-    final alignY = ((_captionPosY - 0.5) * 2.0).clamp(-1.0, 1.0);
-
-    return Align(
-      alignment: Alignment(0, alignY),
-      child: Container(
-        margin: const EdgeInsets.symmetric(horizontal: 20),
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-        decoration: BoxDecoration(
-          color: _captionPreset == 'highlight_box'
-              ? Colors.black.withValues(alpha: 0.6)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: Wrap(
-          alignment: WrapAlignment.center,
-          crossAxisAlignment: WrapCrossAlignment.center,
-          spacing: 6,
-          runSpacing: 4,
-          children: activePage.words.map((word) {
-            final isActive = relSeconds >= word.startS && relSeconds <= word.endS;
-            final wordText = _captionUppercase ? word.text.toUpperCase() : word.text;
-
-            return AnimatedScale(
-              scale: isActive && _captionAnimation == 'pop' ? 1.15 : 1.0,
-              duration: const Duration(milliseconds: 100),
-              curve: Curves.easeOutBack,
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                decoration: BoxDecoration(
-                  color: isActive && _captionPreset == 'highlight_box'
-                      ? activeColor
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Text(
-                  wordText,
-                  style: TextStyle(
-                    color: isActive && _captionPreset == 'highlight_box'
-                        ? Colors.black
-                        : (isActive ? activeColor : textColor),
-                    fontWeight: FontWeight.w900,
-                    fontSize: (captionsData.preset.font.sizePx * 0.20).clamp(14.0, 24.0),
-                    fontFamily: captionsData.preset.font.family,
-                    shadows: [
-                      Shadow(color: outlineColor, offset: const Offset(1, 1), blurRadius: 2),
-                      Shadow(color: outlineColor, offset: const Offset(-1, -1), blurRadius: 2),
-                      Shadow(color: outlineColor, offset: const Offset(1, -1), blurRadius: 2),
-                      Shadow(color: outlineColor, offset: const Offset(-1, 1), blurRadius: 2),
-                    ],
-                  ),
-                ),
-              ),
-            );
-          }).toList(),
-        ),
-      ),
-    );
   }
 
   Alignment _getTextAlignment() {
@@ -891,7 +856,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
   }
 
-  Widget _buildActiveToolPanel({required bool isDesktop, Clip? clip}) {
+  Widget _buildActiveToolPanel({required bool isDesktop}) {
     switch (_activeTabIndex) {
       case 0:
         return _buildFormatPanel(isDesktop);
@@ -904,7 +869,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       case 4:
         return _buildFilterPanel(isDesktop);
       case 5:
-        return _buildCaptionsPanel(isDesktop, clip);
+        return _buildCaptionsPanel(isDesktop);
       default:
         return _buildTypographyPanel(isDesktop);
     }
@@ -1028,6 +993,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           child: ListView(
             padding: const EdgeInsets.all(CfSpace.s4),
             children: [
+              SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                activeTrackColor: CfColors.brand,
+                title: const Text(
+                  'Tampilkan Headline di Video',
+                  style: TextStyle(color: CfColors.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
+                ),
+                subtitle: const Text(
+                  'Aktifkan banner teks hook di atas video (bisa disembunyikan)',
+                  style: TextStyle(color: CfColors.textTertiary, fontSize: 11),
+                ),
+                value: _showHeadline,
+                onChanged: (v) => setState(() => _showHeadline = v),
+              ),
+              const SizedBox(height: 12),
               const Text('Hook Headline Text', style: TextStyle(color: CfColors.textSecondary, fontSize: 13)),
               const SizedBox(height: 6),
               TextField(
@@ -1037,6 +1017,28 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   prefixIcon: Icon(LucideIcons.type, size: 16),
                 ),
                 onChanged: (_) => setState(() {}),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Expanded(
+                    child: CfButton.secondary(
+                      label: _isGeneratingText
+                          ? 'Menganalisis Suara Video...'
+                          : '✨ Buat Hook Otomatis dari Ucapan (Ollama)',
+                      icon: LucideIcons.sparkles,
+                      onPressed: _isGeneratingText ? null : () => _generateTextFromSpokenWords(_currentClip),
+                    ),
+                  ),
+                  if (_headlineController.text.isNotEmpty) ...[
+                    const SizedBox(width: 8),
+                    IconButton(
+                      icon: const Icon(LucideIcons.trash2, color: Colors.redAccent, size: 18),
+                      tooltip: 'Hapus Teks Headline',
+                      onPressed: () => setState(() => _headlineController.clear()),
+                    ),
+                  ],
+                ],
               ),
               const SizedBox(height: 14),
 
@@ -1320,208 +1322,316 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  // --- 5. Panel Captions & Subtitles (Auto Caption CapCut, PRD §16.1) ---
-  Widget _buildCaptionsPanel(bool isDesktop, Clip? clip) {
-    final captionsAsync = clip != null ? ref.watch(clipCaptionsProvider(clip.id)) : null;
-    final captionsData = captionsAsync?.value;
+  String _presetDisplayName(String preset) {
+    switch (preset) {
+      case 'futuristic': return 'CapCut Pop';
+      case 'bold_bounce': return 'Bold Bounce';
+      case 'classic_clean': return 'Classic Clean';
+      case 'highlight_box': return 'Highlight Box';
+      case 'minimal_sub': return 'Minimal Sub';
+      default: return preset;
+    }
+  }
+
+  // --- 5. Panel Captions & Subtitles ---
+  Widget _buildCaptionsPanel(bool isDesktop) {
+    final colorOptions = [
+      {'name': 'Kuning Neon', 'hex': '#FFE600', 'color': const Color(0xFFFFE600)},
+      {'name': 'Cyan Listrik', 'hex': '#00F0FF', 'color': const Color(0xFF00F0FF)},
+      {'name': 'Merah Membara', 'hex': '#FF3B30', 'color': const Color(0xFFFF3B30)},
+      {'name': 'Hijau Stabilo', 'hex': '#00FF66', 'color': const Color(0xFF00FF66)},
+      {'name': 'Putih Bersih', 'hex': '#FFFFFF', 'color': const Color(0xFFFFFFFF)},
+    ];
+
+    final presetOptions = [
+      {'id': 'futuristic', 'name': 'Futuristic (CapCut Pop)', 'desc': 'Kuning neon, font tebal, animasi pop'},
+      {'id': 'bold_bounce', 'name': 'Bold Bounce', 'desc': 'Cyan elektrik, bounce dinamis'},
+      {'id': 'classic_clean', 'name': 'Classic Clean', 'desc': 'Putih bersih, bayangan halus'},
+      {'id': 'highlight_box', 'name': 'Highlight Box', 'desc': 'Kotak latar kontras dengan border neon'},
+      {'id': 'minimal_sub', 'name': 'Minimal Sub', 'desc': 'Subtitle minimalis bawah layar'},
+    ];
 
     return Column(
       children: [
-        _panelHeader('Gaya Auto-Captions (CapCut)', isDesktop: isDesktop),
+        _panelHeader('Gaya Auto-Captions (PRD §16.1)', isDesktop: isDesktop),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.all(CfSpace.s4),
             children: [
-              // Switcher Mode: Cepat vs Akurat (FR-67)
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: CfColors.surfaceRaised,
-                  borderRadius: CfRadius.bMd,
-                  border: Border.all(color: CfColors.border),
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Row(
-                          children: [
-                            Icon(
-                              _isAccuratePreview ? LucideIcons.flame : LucideIcons.zap,
-                              size: 16,
-                              color: _isAccuratePreview ? CfColors.brand : CfColors.selection,
-                            ),
-                            const SizedBox(width: 6),
-                            Text(
-                              _isAccuratePreview ? 'Mode: Akurat (FFmpeg)' : 'Mode: Cepat (Interaktif)',
-                              style: const TextStyle(
-                                color: CfColors.textPrimary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.bold,
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (_isAccuratePreview)
-                          TextButton.icon(
-                            icon: const Icon(LucideIcons.rotateCcw, size: 12, color: CfColors.textSecondary),
-                            label: const Text('Mode Cepat', style: TextStyle(fontSize: 11, color: CfColors.textSecondary)),
-                            onPressed: clip != null ? () => _switchToFastPreview(clip) : null,
-                          )
-                        else
-                          CfButton.primary(
-                            label: _isRenderingPreview ? 'Rendering...' : 'Pratinjau Akurat',
-                            icon: LucideIcons.playCircle,
-                            isLoading: _isRenderingPreview,
-                            onPressed: clip != null && !_isRenderingPreview
-                                ? () => _triggerAccuratePreview(clip)
-                                : null,
-                          ),
-                      ],
-                    ),
-                    const SizedBox(height: 6),
-                    Text(
-                      _isAccuratePreview
-                          ? 'Menampilkan video pendek yang telah dibakar subtitle oleh FFmpeg libass.'
-                          : 'Menggambar halaman subtitle seketika di Flutter saat menggeser kontrol.',
-                      style: const TextStyle(color: CfColors.textTertiary, fontSize: 11),
-                    ),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 14),
-
-              // Toggle Subtitle
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 activeTrackColor: CfColors.brand,
-                title: const Text('Aktifkan Auto-Caption', style: TextStyle(color: CfColors.textPrimary, fontSize: 13, fontWeight: FontWeight.bold)),
-                subtitle: const Text('Membakar transkrip kata demi kata ke dalam klip', style: TextStyle(color: CfColors.textTertiary, fontSize: 11)),
+                title: const Text('Bakar Subtitle Otomatis', style: TextStyle(color: CfColors.textPrimary, fontSize: 13)),
+                subtitle: const Text('Menampilkan animasi kata demi kata hasil transkripsi Whisper', style: TextStyle(color: CfColors.textTertiary, fontSize: 11)),
                 value: _showCaptions,
-                onChanged: (v) {
-                  setState(() => _showCaptions = v);
-                  _saveCaptionEditSpec();
-                },
-              ),
-              const SizedBox(height: 14),
-
-              // Galeri Preset (5 Preset PRD §16.1)
-              const Text('Galeri Preset Caption (PRD §16.1):', style: TextStyle(color: CfColors.textSecondary, fontSize: 13, fontWeight: FontWeight.w600)),
-              const SizedBox(height: 8),
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    _presetCard('futuristic', 'Futuristic', '#FFE600', 'Kuning Pop & Montserrat'),
-                    _presetCard('bold_bounce', 'Bold Bounce', '#00FFA3', 'Mint Bold Pop'),
-                    _presetCard('classic_clean', 'Classic', '#FFFFFF', 'Clean Subtitle 2 Baris'),
-                    _presetCard('highlight_box', 'Highlight Box', '#FF3B30', 'Kotak CapCut Kontras'),
-                    _presetCard('minimal_sub', 'Minimal Sub', '#38BDF8', 'Biru Langit Tipis'),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-
-              // Warna Kata Aktif
-              const Text('Warna Kata Aktif:', style: TextStyle(color: CfColors.textSecondary, fontSize: 13)),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  _colorSwatch('#FFE600', 'Kuning'),
-                  _colorSwatch('#00FFA3', 'Mint'),
-                  _colorSwatch('#00F0FF', 'Cyan'),
-                  _colorSwatch('#FF3B30', 'Merah'),
-                  _colorSwatch('#38BDF8', 'Sky'),
-                  _colorSwatch('#FFFFFF', 'Putih'),
-                ],
-              ),
-              const SizedBox(height: 16),
-
-              // Slider Kata Per Halaman
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  const Text('Kata per Halaman:', style: TextStyle(color: CfColors.textSecondary, fontSize: 13)),
-                  Text('$_wordsPerPage kata', style: const TextStyle(color: CfColors.brand, fontWeight: FontWeight.bold, fontSize: 13)),
-                ],
-              ),
-              Slider(
-                value: _wordsPerPage.toDouble(),
-                min: 1,
-                max: 6,
-                divisions: 5,
-                activeColor: CfColors.brand,
-                onChanged: (v) {
-                  setState(() => _wordsPerPage = v.toInt());
-                  _saveCaptionEditSpec();
-                },
+                onChanged: (v) => setState(() => _showCaptions = v),
               ),
               const SizedBox(height: 12),
-
-              // Slider Posisi Y
+              const Text('Preset Animasi Kata CapCut:', style: TextStyle(color: CfColors.textSecondary, fontSize: 13, fontWeight: FontWeight.bold)),
+              const SizedBox(height: 8),
+              ...presetOptions.map((opt) {
+                final isSelected = _captionPreset == opt['id'];
+                return ListTile(
+                  dense: true,
+                  contentPadding: EdgeInsets.zero,
+                  leading: Icon(
+                    isSelected ? LucideIcons.checkCircle2 : LucideIcons.circle,
+                    color: isSelected ? CfColors.brand : CfColors.textTertiary,
+                    size: 18,
+                  ),
+                  title: Text(opt['name']!, style: TextStyle(color: isSelected ? CfColors.brand : CfColors.textPrimary, fontSize: 13, fontWeight: isSelected ? FontWeight.bold : FontWeight.normal)),
+                  subtitle: Text(opt['desc']!, style: const TextStyle(color: CfColors.textTertiary, fontSize: 11)),
+                  onTap: () {
+                    setState(() {
+                      _captionPreset = opt['id']!;
+                      if (_captionPreset == 'bold_bounce') {
+                        _captionActiveColor = '#00F0FF';
+                      } else if (_captionPreset == 'highlight_box') {
+                        _captionActiveColor = '#00FF66';
+                      } else if (_captionPreset == 'classic_clean' || _captionPreset == 'minimal_sub') {
+                        _captionActiveColor = '#FFFFFF';
+                      } else {
+                        _captionActiveColor = '#FFE600';
+                      }
+                    });
+                  },
+                );
+              }),
+              const SizedBox(height: 12),
+              const Text(
+                'Warna Sorotan Kata Aktif:',
+                style: TextStyle(color: CfColors.textSecondary, fontSize: 12, fontWeight: FontWeight.w600),
+              ),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: colorOptions.map((c) {
+                  final isSelected = _captionActiveColor.toUpperCase() == c['hex'].toString().toUpperCase();
+                  return GestureDetector(
+                    onTap: () => setState(() => _captionActiveColor = c['hex'] as String),
+                    child: Container(
+                      width: 32,
+                      height: 32,
+                      decoration: BoxDecoration(
+                        color: c['color'] as Color,
+                        shape: BoxShape.circle,
+                        border: Border.all(
+                          color: isSelected ? Colors.white : Colors.transparent,
+                          width: 2.5,
+                        ),
+                        boxShadow: isSelected
+                            ? [
+                                BoxShadow(
+                                  color: (c['color'] as Color).withValues(alpha: 0.6),
+                                  blurRadius: 8,
+                                ),
+                              ]
+                            : null,
+                      ),
+                      child: isSelected
+                          ? const Icon(LucideIcons.check, size: 16, color: Colors.black)
+                          : null,
+                    ),
+                  );
+                }).toList(),
+              ),
+              const SizedBox(height: 14),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  const Text('Posisi Vertikal (Y):', style: TextStyle(color: CfColors.textSecondary, fontSize: 13)),
-                  Text('${(_captionPosY * 100).toInt()}%', style: const TextStyle(color: CfColors.brand, fontWeight: FontWeight.bold, fontSize: 13)),
+                  const Text('Posisi Vertikal Layar (Y):', style: TextStyle(color: CfColors.textSecondary, fontSize: 12, fontWeight: FontWeight.w500)),
+                  Text(
+                    '${(_captionPositionY * 100).toInt()}% ${_captionPositionY == 0.72 ? '(Zona Aman)' : ''}',
+                    style: const TextStyle(color: CfColors.selection, fontSize: 12, fontWeight: FontWeight.bold, fontFamily: 'GeistMono'),
+                  ),
                 ],
               ),
               Slider(
-                value: _captionPosY,
+                value: _captionPositionY,
                 min: 0.50,
                 max: 0.90,
-                divisions: 20,
+                divisions: 40,
                 activeColor: CfColors.brand,
-                onChanged: (v) {
-                  setState(() => _captionPosY = v);
-                  _saveCaptionEditSpec();
-                },
+                inactiveColor: CfColors.surfaceRaised,
+                onChanged: (v) => setState(() => _captionPositionY = double.parse(v.toStringAsFixed(2))),
               ),
-              const SizedBox(height: 12),
-
-              // Uppercase & Animasi
-              SwitchListTile(
-                contentPadding: EdgeInsets.zero,
-                activeTrackColor: CfColors.brand,
-                title: const Text('HURUF BESAR (Uppercase)', style: TextStyle(color: CfColors.textPrimary, fontSize: 13)),
-                value: _captionUppercase,
-                onChanged: (v) {
-                  setState(() => _captionUppercase = v);
-                  _saveCaptionEditSpec();
-                },
-              ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 10),
               Row(
                 children: [
-                  const Text('Animasi Kata:', style: TextStyle(color: CfColors.textSecondary, fontSize: 13)),
-                  const SizedBox(width: 12),
                   Expanded(
-                    child: DropdownButtonFormField<String>(
-                      initialValue: _captionAnimation,
-                      dropdownColor: CfColors.surfaceRaised,
-                      decoration: const InputDecoration(contentPadding: EdgeInsets.symmetric(horizontal: 12)),
-                      items: const [
-                        DropdownMenuItem(value: 'pop', child: Text('Pop (CapCut Scale 1.15x)')),
-                        DropdownMenuItem(value: 'bounce', child: Text('Bounce')),
-                        DropdownMenuItem(value: 'none', child: Text('None (Tanpa Animasi)')),
-                      ],
-                      onChanged: (v) {
-                        if (v != null) {
-                          setState(() => _captionAnimation = v);
-                          _saveCaptionEditSpec();
-                        }
-                      },
+                    child: SwitchListTile(
+                      contentPadding: EdgeInsets.zero,
+                      activeTrackColor: CfColors.brand,
+                      title: const Text('ALL CAPS', style: TextStyle(color: CfColors.textPrimary, fontSize: 12, fontWeight: FontWeight.w600)),
+                      value: _captionUppercase,
+                      onChanged: (v) => setState(() => _captionUppercase = v),
+                    ),
+                  ),
+                  Expanded(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      decoration: BoxDecoration(
+                        color: CfColors.surfaceRaised,
+                        borderRadius: CfRadius.bSm,
+                        border: Border.all(color: CfColors.border),
+                      ),
+                      child: DropdownButtonHideUnderline(
+                        child: DropdownButton<String>(
+                          value: _captionAnimation,
+                          isExpanded: true,
+                          dropdownColor: CfColors.surfaceHigh,
+                          items: const [
+                            DropdownMenuItem(value: 'pop', child: Text('Animasi: Pop', style: TextStyle(fontSize: 12))),
+                            DropdownMenuItem(value: 'bounce', child: Text('Animasi: Bounce', style: TextStyle(fontSize: 12))),
+                            DropdownMenuItem(value: 'fade', child: Text('Animasi: Fade', style: TextStyle(fontSize: 12))),
+                            DropdownMenuItem(value: 'none', child: Text('Animasi: None', style: TextStyle(fontSize: 12))),
+                          ],
+                          onChanged: (v) {
+                            if (v != null) setState(() => _captionAnimation = v);
+                          },
+                        ),
+                      ),
                     ),
                   ),
                 ],
               ),
-              const SizedBox(height: 20),
+              const SizedBox(height: 6),
+              Text('Ukuran Font Subtitle (${_captionFontSize.toInt()} pt)', style: const TextStyle(color: CfColors.textSecondary, fontSize: 13)),
+              Slider(
+                value: _captionFontSize,
+                min: 14.0,
+                max: 26.0,
+                divisions: 6,
+                activeColor: CfColors.brand,
+                onChanged: (v) => setState(() => _captionFontSize = v),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: CfButton.primary(
+                  label: 'Simpan Gaya Subtitle',
+                  icon: LucideIcons.save,
+                  onPressed: _handleApplySettings,
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Divider(color: CfColors.border),
+              const SizedBox(height: 8),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  const Text(
+                    'Transkrip Ucapan Video',
+                    style: TextStyle(
+                      color: CfColors.textPrimary,
+                      fontSize: 13,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  if (_currentClip != null)
+                    TextButton.icon(
+                      style: TextButton.styleFrom(padding: EdgeInsets.zero),
+                      onPressed: _isGeneratingText ? null : () => _generateTextFromSpokenWords(_currentClip),
+                      icon: const Icon(LucideIcons.sparkles, size: 14, color: CfColors.brand),
+                      label: Text(
+                        _isGeneratingText ? 'Memproses...' : 'Buat Teks AI',
+                        style: const TextStyle(fontSize: 12, color: CfColors.brand),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              if (_currentClip != null) () {
+                final transcriptAsync = ref.watch(clipTranscriptProvider(_currentClip!.id));
+                final words = transcriptAsync.value ?? [];
+                final captionsAsync = ref.watch(clipCaptionsProvider(_currentClip!.id));
+                final overrides = captionsAsync.value?.editSpec.overrides ??
+                    ((_currentClip!.editSpec?['captions']?['overrides'] as List<dynamic>?) ?? [])
+                        .map((o) => CaptionOverride.fromJson(o as Map<String, dynamic>))
+                        .toList();
+                final overrideMap = {
+                  for (final o in overrides)
+                    if (o.idx != null) o.idx!: o
+                };
 
-              // Bagian Override / Edit Kata (FR-65, FR-66)
-              if (captionsData != null && captionsData.pages.isNotEmpty)
-                _buildWordOverrideSection(captionsData),
+                if (transcriptAsync.isLoading) {
+                  return const Center(
+                    child: Padding(
+                      padding: EdgeInsets.all(16),
+                      child: CircularProgressIndicator(color: CfColors.brand),
+                    ),
+                  );
+                }
+                if (words.isEmpty) {
+                  return const Text(
+                    'Tidak ada transkrip kata untuk klip ini.',
+                    style: TextStyle(color: CfColors.textTertiary, fontSize: 12),
+                  );
+                }
+                return Container(
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: CfColors.surfaceRaised,
+                    borderRadius: CfRadius.bSm,
+                    border: Border.all(color: CfColors.border),
+                  ),
+                  child: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: words.map((w) {
+                      final o = overrideMap[w.idx];
+                      final isDeleted = o?.delete == true;
+                      final isEdited = o?.text != null && o!.text != w.word;
+                      final displayWord = o?.text ?? w.word;
+                      final isCurrent = _currentPlaybackMs >= w.startMs && _currentPlaybackMs <= w.endMs;
+
+                      return InkWell(
+                        onTap: () {
+                          _videoController?.seekTo(Duration(milliseconds: w.startMs));
+                        },
+                        borderRadius: BorderRadius.circular(4),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: isDeleted
+                                ? Colors.red.withValues(alpha: 0.15)
+                                : isCurrent
+                                    ? CfColors.selection.withValues(alpha: 0.3)
+                                    : isEdited
+                                        ? Colors.amber.withValues(alpha: 0.15)
+                                        : CfColors.surface,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: isDeleted
+                                  ? Colors.red.shade700
+                                  : isCurrent
+                                      ? CfColors.selection
+                                      : isEdited
+                                          ? Colors.amber
+                                          : CfColors.border,
+                            ),
+                          ),
+                          child: Text(
+                            displayWord,
+                            style: TextStyle(
+                              decoration: isDeleted ? TextDecoration.lineThrough : null,
+                              color: isDeleted
+                                  ? Colors.redAccent
+                                  : isCurrent
+                                      ? CfColors.selection
+                                      : isEdited
+                                          ? Colors.amberAccent
+                                          : CfColors.textPrimary,
+                              fontSize: 12,
+                              fontWeight: isCurrent ? FontWeight.bold : FontWeight.normal,
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                );
+              }(),
             ],
           ),
         ),
@@ -1529,260 +1639,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  Widget _presetCard(String presetId, String title, String colorHex, String desc) {
-    final isSelected = _captionPreset == presetId;
-    final color = _parseHexColor(colorHex);
-
-    return InkWell(
-      onTap: () {
-        setState(() {
-          _captionPreset = presetId;
-          _activeWordColorHex = colorHex;
-        });
-        _saveCaptionEditSpec();
-      },
-      borderRadius: CfRadius.bMd,
-      child: Container(
-        width: 140,
-        margin: const EdgeInsets.only(right: 10),
-        padding: const EdgeInsets.all(10),
-        decoration: BoxDecoration(
-          color: isSelected ? CfColors.brand.withValues(alpha: 0.15) : CfColors.surfaceRaised,
-          borderRadius: CfRadius.bMd,
-          border: Border.all(
-            color: isSelected ? CfColors.brand : CfColors.border,
-            width: isSelected ? 2 : 1,
-          ),
-        ),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    color: isSelected ? CfColors.brand : CfColors.textPrimary,
-                    fontSize: 12,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-                Container(
-                  width: 12,
-                  height: 12,
-                  decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-                ),
-              ],
-            ),
-            const SizedBox(height: 6),
-            Text(
-              desc,
-              style: const TextStyle(color: CfColors.textTertiary, fontSize: 10),
-              maxLines: 2,
-              overflow: TextOverflow.ellipsis,
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _colorSwatch(String hex, String label) {
-    final color = _parseHexColor(hex);
-    final isSelected = _activeWordColorHex.toLowerCase() == hex.toLowerCase();
-
-    return Padding(
-      padding: const EdgeInsets.only(right: 10),
-      child: InkWell(
-        onTap: () {
-          setState(() => _activeWordColorHex = hex);
-          _saveCaptionEditSpec();
-        },
-        borderRadius: BorderRadius.circular(20),
-        child: Container(
-          width: 34,
-          height: 34,
-          decoration: BoxDecoration(
-            color: color,
-            shape: BoxShape.circle,
-            border: Border.all(
-              color: isSelected ? Colors.white : Colors.transparent,
-              width: 3,
-            ),
-            boxShadow: isSelected
-                ? [const BoxShadow(color: Colors.white30, blurRadius: 4, spreadRadius: 1)]
-                : null,
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildWordOverrideSection(ClipCaptionsData captionsData) {
-    final totalWords = captionsData.pages.fold<int>(0, (sum, p) => sum + p.words.length);
-
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: CfColors.surfaceRaised,
-        borderRadius: CfRadius.bMd,
-        border: Border.all(color: CfColors.border),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            children: [
-              const Text(
-                'Koreksi Kata & Override (FR-65)',
-                style: TextStyle(
-                  color: CfColors.textPrimary,
-                  fontSize: 13,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              Text(
-                '$totalWords kata',
-                style: const TextStyle(color: CfColors.textTertiary, fontSize: 11),
-              ),
-            ],
-          ),
-          const SizedBox(height: 4),
-          const Text(
-            'Ketuk kata untuk mengoreksi teks atau menghapus dari subtitle (tanpa merusak transkrip master).',
-            style: TextStyle(color: CfColors.textTertiary, fontSize: 11),
-          ),
-          const SizedBox(height: 12),
-          ...captionsData.pages.map((page) {
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 8),
-              child: Column(
-                 crossAxisAlignment: CrossAxisAlignment.start,
-                 children: [
-                   Text(
-                     'Hal ${page.id} (${page.startS.toStringAsFixed(1)}s - ${page.endS.toStringAsFixed(1)}s):',
-                     style: const TextStyle(
-                       color: CfColors.brand,
-                       fontSize: 11,
-                       fontFamily: 'GeistMono',
-                       fontWeight: FontWeight.w600,
-                     ),
-                   ),
-                   const SizedBox(height: 4),
-                   Wrap(
-                     spacing: 6,
-                     runSpacing: 4,
-                     children: page.words.map((w) {
-                       return ActionChip(
-                         avatar: w.interpolated
-                             ? const Icon(LucideIcons.alertTriangle, size: 12, color: Colors.amber)
-                             : null,
-                         label: Text(w.text),
-                         labelStyle: TextStyle(
-                           color: w.interpolated ? Colors.amber : CfColors.textPrimary,
-                           fontSize: 11,
-                         ),
-                         backgroundColor: CfColors.surface,
-                         side: BorderSide(
-                           color: w.interpolated ? Colors.amber.withValues(alpha: 0.5) : CfColors.border,
-                         ),
-                         onPressed: () => _showEditWordDialog(w),
-                       );
-                     }).toList(),
-                   ),
-                 ],
-              ),
-            );
-          }),
-        ],
-      ),
-    );
-  }
-
-  void _showEditWordDialog(CaptionWord word) {
-    final textCtrl = TextEditingController(text: word.text);
-
-    showDialog(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: CfColors.surface,
-        title: Row(
-          children: [
-            const Icon(LucideIcons.edit3, color: CfColors.brand, size: 18),
-            const SizedBox(width: 8),
-            Text('Edit Kata [idx: ${word.idx}]', style: const TextStyle(fontSize: 15)),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            if (word.interpolated)
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.all(8),
-                decoration: BoxDecoration(
-                  color: Colors.amber.withValues(alpha: 0.15),
-                  borderRadius: BorderRadius.circular(6),
-                  border: Border.all(color: Colors.amber),
-                ),
-                child: const Row(
-                  children: [
-                    Icon(LucideIcons.info, color: Colors.amber, size: 14),
-                    SizedBox(width: 6),
-                    Expanded(
-                      child: Text(
-                        'Kata ini diinterpolasi karena Whisper tidak memberikan timestamp pasti (FR-66).',
-                        style: TextStyle(color: Colors.amber, fontSize: 11),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            const Text('Teks Kata:', style: TextStyle(color: CfColors.textSecondary, fontSize: 12)),
-            const SizedBox(height: 6),
-            TextField(
-              controller: textCtrl,
-              autofocus: true,
-              decoration: const InputDecoration(
-                hintText: 'Masukkan teks koreksi...',
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () {
-              Navigator.pop(ctx);
-              final updatedOverrides = List<CaptionOverride>.from(_captionOverrides);
-              updatedOverrides.removeWhere((o) => o.idx == word.idx);
-              updatedOverrides.add(CaptionOverride(idx: word.idx, delete: true));
-              _saveCaptionEditSpec(overrides: updatedOverrides);
-            },
-            child: const Text('Hapus Kata', style: TextStyle(color: CfColors.error)),
-          ),
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text('Batal', style: TextStyle(color: CfColors.textTertiary)),
-          ),
-          CfButton.primary(
-            label: 'Simpan',
-            onPressed: () {
-              Navigator.pop(ctx);
-              final updatedOverrides = List<CaptionOverride>.from(_captionOverrides);
-              updatedOverrides.removeWhere((o) => o.idx == word.idx);
-              updatedOverrides.add(CaptionOverride(idx: word.idx, text: textCtrl.text.trim()));
-              _saveCaptionEditSpec(overrides: updatedOverrides);
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  // --- Multi-Track Timeline Terintegrasi Data Riil ---
+  // --- Multi-Track Timeline Terintegrasi Data Riil ala CapCut ---
   Widget _buildMultiTrackTimeline(Clip? clip) {
     final curSec = (_currentPlaybackMs / 1000).floor();
     final durSec = ((clip?.durationMs ?? 30000) / 1000).floor();
@@ -1816,92 +1673,206 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ),
           const SizedBox(height: 6),
 
-          // 2. Trek Video Utama (Kuning #F6C214)
-          Container(
-            height: 44,
-            decoration: BoxDecoration(
-              color: CfColors.surfaceRaised,
-              borderRadius: BorderRadius.circular(8),
-              border: Border.all(color: CfColors.selection, width: 2),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 14,
-                  decoration: const BoxDecoration(
-                    color: CfColors.selection,
-                    borderRadius: BorderRadius.only(topLeft: Radius.circular(6), bottomLeft: Radius.circular(6)),
-                  ),
-                  child: const Center(child: Icon(LucideIcons.chevronLeft, size: 10, color: CfColors.onAccent)),
+          // 2. Trek Video Utama (Kuning #F6C214) - Klik untuk buka Tab 0 Format & Cut
+          InkWell(
+            onTap: () => setState(() {
+              _activeTabIndex = 0;
+              _showToolPanel = true;
+            }),
+            borderRadius: BorderRadius.circular(8),
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 150),
+              height: 44,
+              decoration: BoxDecoration(
+                color: CfColors.surfaceRaised,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: _activeTabIndex == 0 ? Colors.white : CfColors.selection,
+                  width: _activeTabIndex == 0 ? 2.5 : 1.5,
                 ),
-                Expanded(
+                boxShadow: _activeTabIndex == 0
+                    ? [
+                        BoxShadow(
+                          color: CfColors.selection.withValues(alpha: 0.4),
+                          blurRadius: 8,
+                          spreadRadius: 1,
+                        ),
+                      ]
+                    : null,
+              ),
+              child: Row(
+                children: [
+                  Container(
+                    width: 14,
+                    decoration: const BoxDecoration(
+                      color: CfColors.selection,
+                      borderRadius: BorderRadius.only(topLeft: Radius.circular(6), bottomLeft: Radius.circular(6)),
+                    ),
+                    child: const Center(child: Icon(LucideIcons.chevronLeft, size: 10, color: CfColors.onAccent)),
+                  ),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(LucideIcons.film, size: 13, color: CfColors.selection),
+                              const SizedBox(width: 6),
+                              Text(
+                                clip?.title ?? 'Klip Video Utama',
+                                style: const TextStyle(color: CfColors.textPrimary, fontSize: 11, fontWeight: FontWeight.bold),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            children: [
+                              Text(
+                                clip?.durationLabel ?? '30s',
+                                style: const TextStyle(color: CfColors.textSecondary, fontSize: 10, fontFamily: 'GeistMono'),
+                              ),
+                              const SizedBox(width: 6),
+                              const Icon(LucideIcons.scissors, size: 12, color: CfColors.selection),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  Container(
+                    width: 14,
+                    decoration: const BoxDecoration(
+                      color: CfColors.selection,
+                      borderRadius: BorderRadius.only(topRight: Radius.circular(6), bottomRight: Radius.circular(6)),
+                    ),
+                    child: const Center(child: Icon(LucideIcons.chevronRight, size: 10, color: CfColors.onAccent)),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+
+          // 3. Trek Audio: Ungu #A27CF4 - Klik untuk buka Tab 2 Audio
+          _TrackBlock(
+            color: const Color(0xFFA27CF4),
+            icon: LucideIcons.music,
+            label: 'Audio Master',
+            sublabel: clip?.durationLabel ?? '30s',
+            isSelected: _activeTabIndex == 2,
+            isActive: _volumeLevel > 0,
+            onTap: () => setState(() {
+              _activeTabIndex = 2;
+              _showToolPanel = true;
+            }),
+            trailing: InkWell(
+              onTap: () => setState(() => _volumeLevel = _volumeLevel > 0 ? 0.0 : 1.0),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  _volumeLevel > 0 ? LucideIcons.volume2 : LucideIcons.volumeX,
+                  size: 14,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+
+          // 4. Trek Teks (Hook Headline): Hijau #22B866 - Klik untuk buka Tab 1 Typography
+          _TrackBlock(
+            color: const Color(0xFF22B866),
+            icon: LucideIcons.type,
+            label: _headlineController.text.isNotEmpty ? _headlineController.text : 'Hook Headline',
+            sublabel: _showHeadline ? 'Aktif' : 'Disembunyikan',
+            isSelected: _activeTabIndex == 1,
+            isActive: _showHeadline,
+            onTap: () => setState(() {
+              _activeTabIndex = 1;
+              _showToolPanel = true;
+            }),
+            trailing: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                InkWell(
+                  onTap: () => setState(() => _showHeadline = !_showHeadline),
+                  borderRadius: BorderRadius.circular(4),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 8),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(
-                          clip?.title ?? 'Klip Video',
-                          style: const TextStyle(color: CfColors.textPrimary, fontSize: 11, fontWeight: FontWeight.bold),
-                        ),
-                        Text(
-                          clip?.durationLabel ?? '30s',
-                          style: const TextStyle(color: CfColors.textSecondary, fontSize: 10, fontFamily: 'GeistMono'),
-                        ),
-                      ],
+                    padding: const EdgeInsets.all(4),
+                    child: Icon(
+                      _showHeadline ? LucideIcons.eye : LucideIcons.eyeOff,
+                      size: 14,
+                      color: Colors.white,
                     ),
                   ),
                 ),
-                Container(
-                  width: 14,
-                  decoration: const BoxDecoration(
-                    color: CfColors.selection,
-                    borderRadius: BorderRadius.only(topRight: Radius.circular(6), bottomRight: Radius.circular(6)),
+                if (_headlineController.text.isNotEmpty) ...[
+                  const SizedBox(width: 4),
+                  InkWell(
+                    onTap: () => setState(() => _headlineController.clear()),
+                    borderRadius: BorderRadius.circular(4),
+                    child: const Padding(
+                      padding: EdgeInsets.all(4),
+                      child: Icon(LucideIcons.trash2, size: 14, color: Colors.white70),
+                    ),
                   ),
-                  child: const Center(child: Icon(LucideIcons.chevronRight, size: 10, color: CfColors.onAccent)),
-                ),
+                ],
               ],
             ),
           ),
           const SizedBox(height: 6),
 
-          // 3. Trek Audio: Ungu #A27CF4
-          _TrackBlock(
-            color: const Color(0xFFA27CF4),
-            icon: LucideIcons.music,
-            label: 'Audio Master (${clip?.durationLabel ?? "30s"})',
-            leftOffset: 20,
-            width: 180,
-          ),
-          const SizedBox(height: 6),
-
-          // 4. Trek Teks (Hook Headline): Hijau #22B866
-          _TrackBlock(
-            color: const Color(0xFF22B866),
-            icon: LucideIcons.type,
-            label: _headlineController.text.isNotEmpty ? _headlineController.text : 'Hook Headline',
-            leftOffset: 10,
-            width: 200,
-          ),
-          const SizedBox(height: 6),
-
-          // 5. Trek Efek: Pink #F2456C
+          // 5. Trek Efek: Pink #F2456C - Klik untuk buka Tab 4 Filter
           _TrackBlock(
             color: const Color(0xFFF2456C),
             icon: LucideIcons.sparkles,
             label: 'Filter: $_selectedFilter',
-            leftOffset: 40,
-            width: 160,
+            sublabel: '${(_filterIntensity * 100).toInt()}%',
+            isSelected: _activeTabIndex == 4,
+            isActive: _selectedFilter != 'Normal',
+            onTap: () => setState(() {
+              _activeTabIndex = 4;
+              _showToolPanel = true;
+            }),
+            trailing: _selectedFilter != 'Normal'
+                ? InkWell(
+                    onTap: () => setState(() => _selectedFilter = 'Normal'),
+                    borderRadius: BorderRadius.circular(4),
+                    child: const Padding(
+                      padding: EdgeInsets.all(4),
+                      child: Icon(LucideIcons.x, size: 14, color: Colors.white),
+                    ),
+                  )
+                : null,
           ),
           const SizedBox(height: 6),
 
-          // 6. Trek Captions: Biru #169DDF
+          // 6. Trek Captions: Biru #169DDF - Klik untuk buka Tab 5 Captions
           _TrackBlock(
             color: const Color(0xFF169DDF),
-            icon: LucideIcons.mic,
-            label: 'Captions: $_captionPreset',
-            leftOffset: 15,
-            width: 220,
+            icon: LucideIcons.subtitles,
+            label: 'Captions: ${_presetDisplayName(_captionPreset)}',
+            sublabel: _showCaptions ? '${(_captionPositionY * 100).toInt()}% Y' : 'Off',
+            isSelected: _activeTabIndex == 5,
+            isActive: _showCaptions,
+            onTap: () => setState(() {
+              _activeTabIndex = 5;
+              _showToolPanel = true;
+            }),
+            trailing: InkWell(
+              onTap: () => setState(() => _showCaptions = !_showCaptions),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.all(4),
+                child: Icon(
+                  _showCaptions ? LucideIcons.eye : LucideIcons.eyeOff,
+                  size: 14,
+                  color: Colors.white,
+                ),
+              ),
+            ),
           ),
         ],
       ),
@@ -1914,38 +1885,56 @@ class _TrackBlock extends StatelessWidget {
     required this.color,
     required this.icon,
     required this.label,
-    required this.leftOffset,
-    required this.width,
+    this.sublabel,
+    required this.isSelected,
+    required this.onTap,
+    this.trailing,
+    this.isActive = true,
   });
 
   final Color color;
   final IconData icon;
   final String label;
-  final double leftOffset;
-  final double width;
+  final String? sublabel;
+  final bool isSelected;
+  final VoidCallback onTap;
+  final Widget? trailing;
+  final bool isActive;
 
   @override
   Widget build(BuildContext context) {
-    return SizedBox(
-      height: 32,
-      child: Stack(
-        children: [
-          Positioned(
-            left: leftOffset,
-            width: width,
-            top: 0,
-            bottom: 0,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 8),
-              decoration: BoxDecoration(
-                color: color,
-                borderRadius: BorderRadius.circular(6),
-              ),
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(6),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 150),
+        height: 38,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: isActive ? color.withValues(alpha: 0.9) : color.withValues(alpha: 0.35),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(
+            color: isSelected ? Colors.white : Colors.transparent,
+            width: isSelected ? 2.0 : 1.0,
+          ),
+          boxShadow: isSelected
+              ? [
+                  BoxShadow(
+                    color: color.withValues(alpha: 0.5),
+                    blurRadius: 6,
+                    spreadRadius: 1,
+                  ),
+                ]
+              : null,
+        ),
+        child: Row(
+          children: [
+            Icon(icon, size: 14, color: CfColors.onAccent),
+            const SizedBox(width: 8),
+            Expanded(
               child: Row(
                 children: [
-                  Icon(icon, size: 13, color: CfColors.onAccent),
-                  const SizedBox(width: 4),
-                  Expanded(
+                  Flexible(
                     child: Text(
                       label,
                       style: const TextStyle(
@@ -1957,11 +1946,26 @@ class _TrackBlock extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                   ),
+                  if (sublabel != null) ...[
+                    const SizedBox(width: 6),
+                    Text(
+                      '($sublabel)',
+                      style: TextStyle(
+                        color: CfColors.onAccent.withValues(alpha: 0.75),
+                        fontSize: 10,
+                        fontFamily: 'GeistMono',
+                      ),
+                    ),
+                  ],
                 ],
               ),
             ),
-          ),
-        ],
+            if (trailing != null) ...[
+              const SizedBox(width: 6),
+              trailing!,
+            ],
+          ],
+        ),
       ),
     );
   }

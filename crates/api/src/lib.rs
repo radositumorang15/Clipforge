@@ -244,7 +244,7 @@ async fn list_sources(State(state): State<Arc<AppState>>) -> Result<impl IntoRes
 async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, ApiError> {
     let rows = sqlx::query(
         r#"
-        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at
+        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec
         FROM clips
         ORDER BY created_at DESC
         "#,
@@ -268,6 +268,7 @@ async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoR
             let description: Option<String> = r.get("description");
             let hashtags: Option<Vec<String>> = r.get("hashtags");
             let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
+            let edit_spec: serde_json::Value = r.get("edit_spec");
 
             serde_json::json!({
                 "id": id,
@@ -281,7 +282,8 @@ async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoR
                 "title": title,
                 "description": description,
                 "hashtags": hashtags,
-                "created_at": created_at
+                "created_at": created_at,
+                "edit_spec": edit_spec
             })
         })
         .collect();
@@ -324,7 +326,7 @@ async fn get_source_clips(
 ) -> Result<impl IntoResponse, ApiError> {
     let rows = sqlx::query(
         r#"
-        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at
+        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec
         FROM clips
         WHERE source_id = $1
         ORDER BY score DESC
@@ -350,6 +352,7 @@ async fn get_source_clips(
             let description: Option<String> = r.get("description");
             let hashtags: Option<Vec<String>> = r.get("hashtags");
             let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
+            let edit_spec: serde_json::Value = r.get("edit_spec");
 
             serde_json::json!({
                 "id": id,
@@ -363,7 +366,8 @@ async fn get_source_clips(
                 "title": title,
                 "description": description,
                 "hashtags": hashtags,
-                "created_at": created_at
+                "created_at": created_at,
+                "edit_spec": edit_spec
             })
         })
         .collect();
@@ -508,7 +512,7 @@ async fn update_clip(
             .await;
     }
     if let Some(spec) = payload.edit_spec {
-        let _ = sqlx::query("UPDATE clips SET edit_spec = $1 WHERE id = $2")
+        let _ = sqlx::query("UPDATE clips SET edit_spec = COALESCE(edit_spec, '{}'::jsonb) || $1 WHERE id = $2")
             .bind(spec)
             .bind(clip_id)
             .execute(&state.pool)
@@ -925,7 +929,14 @@ async fn update_clip_edit_handler(
             }
         }
 
-    if let Some(captions) = payload.captions {
+    if let Some(mut captions) = payload.captions {
+        if captions.overrides.is_empty()
+            && let Some(existing_cap) = current_spec.get("captions")
+            && let Some(existing_ov) = existing_cap.get("overrides")
+            && let Ok(ov_list) = serde_json::from_value::<Vec<clipforge_media::caption::CaptionOverride>>(existing_ov.clone())
+        {
+            captions.overrides = ov_list;
+        }
         current_spec["captions"] = serde_json::to_value(captions).unwrap_or_default();
     }
 

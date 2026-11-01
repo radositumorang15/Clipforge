@@ -51,6 +51,7 @@ class Clip {
     this.hashtags,
     required this.status,
     this.cropMode,
+    this.editSpec,
     required this.createdAt,
   });
 
@@ -111,6 +112,9 @@ class Clip {
   /// Mode crop (misalnya "center", "speaker-track", dll.).
   final String? cropMode;
 
+  /// Spesifikasi edit klip (format, audio, captions, effects, overlay) - PRD Bagian 16 & 17.
+  final Map<String, dynamic>? editSpec;
+
   /// Waktu pembuatan record.
   final DateTime createdAt;
 
@@ -164,6 +168,9 @@ class Clip {
       }(),
       status: ClipStatus.fromJson((json['state'] ?? json['status'] ?? 'candidate').toString()),
       cropMode: json['crop_mode'] as String?,
+      editSpec: json['edit_spec'] is Map
+          ? (json['edit_spec'] as Map).cast<String, dynamic>()
+          : null,
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now()
           : DateTime.now(),
@@ -192,6 +199,7 @@ class Clip {
       if (hashtags != null) 'hashtags': hashtags,
       'status': status.toJson(),
       if (cropMode != null) 'crop_mode': cropMode,
+      if (editSpec != null) 'edit_spec': editSpec,
       'created_at': createdAt.toIso8601String(),
     };
   }
@@ -217,6 +225,7 @@ class Clip {
     List<String>? hashtags,
     ClipStatus? status,
     String? cropMode,
+    Map<String, dynamic>? editSpec,
     DateTime? createdAt,
   }) {
     return Clip(
@@ -239,6 +248,7 @@ class Clip {
       hashtags: hashtags ?? this.hashtags,
       status: status ?? this.status,
       cropMode: cropMode ?? this.cropMode,
+      editSpec: editSpec ?? this.editSpec,
       createdAt: createdAt ?? this.createdAt,
     );
   }

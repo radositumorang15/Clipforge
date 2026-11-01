@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/caption.dart';
 import '../models/clip.dart';
 import '../models/source.dart';
+import '../models/transcript_word.dart';
 import '../network/api_client.dart';
 
 /// Notifier untuk ID sumber video yang sedang aktif diproses di Studio.
@@ -42,7 +43,7 @@ final clipsProvider =
   final api = ref.watch(apiClientProvider);
 
   try {
-    if (sourceId == null || sourceId == 'all') {
+    if (sourceId == null || sourceId == 'all' || sourceId.isEmpty) {
       final res = await api.get<List<dynamic>>('/clips');
       if (res.data == null) return [];
       return res.data!
@@ -135,6 +136,55 @@ final systemHealthProvider = FutureProvider.autoDispose<Map<String, dynamic>>((r
   }
 });
 
+/// Provider status kesehatan backend daemon.
+final daemonHealthProvider =
+    FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
+  final api = ref.watch(apiClientProvider);
+  try {
+    final healthRes = await api.get<Map<String, dynamic>>('/health');
+    return healthRes.data ?? {'status': 'healthy'};
+  } catch (e) {
+    return {'status': 'offline', 'error': e.toString()};
+  }
+});
+
+/// Provider transkrip kata-kata nyata dari video berdasarkan clip_id.
+final clipTranscriptProvider =
+    FutureProvider.autoDispose.family<List<TranscriptWord>, String>((ref, clipId) async {
+  final api = ref.watch(apiClientProvider);
+  try {
+    final res = await api.get<Map<String, dynamic>>('/clips/$clipId/transcript');
+    final rawWords = res.data?['words'] as List<dynamic>? ?? [];
+    return rawWords
+        .map((w) => TranscriptWord.fromJson(w as Map<String, dynamic>))
+        .toList();
+  } catch (e) {
+    debugPrint('Error fetching transcript for clip $clipId: $e');
+    return [];
+  }
+});
+
+/// Notifier state lokal untuk preview real-time pengaturan caption sebelum/sesudah disimpan
+class ActiveCaptionPreviewNotifier extends Notifier<Map<String, CaptionEditSpec>> {
+  @override
+  Map<String, CaptionEditSpec> build() => {};
+
+  void setSpec(String clipId, CaptionEditSpec? spec) {
+    if (spec == null) {
+      final copy = Map<String, CaptionEditSpec>.from(state);
+      copy.remove(clipId);
+      state = copy;
+    } else {
+      state = {...state, clipId: spec};
+    }
+  }
+}
+
+final activeCaptionPreviewProvider =
+    NotifierProvider<ActiveCaptionPreviewNotifier, Map<String, CaptionEditSpec>>(
+  ActiveCaptionPreviewNotifier.new,
+);
+
 /// Provider data auto caption untuk sebuah klip (FR-62, FR-63, FR-67)
 final clipCaptionsProvider =
     FutureProvider.autoDispose.family<ClipCaptionsData?, String>((ref, clipId) async {
@@ -162,3 +212,167 @@ final stylePresetsProvider =
     return [];
   }
 });
+
+/// Meminta backend Ollama AI untuk generate metadata (judul, hook, deskripsi, hashtags)
+/// secara otomatis berdasarkan ucapan kata-kata nyata dari transkrip video.
+Future<Map<String, dynamic>?> generateClipText(WidgetRef ref, String clipId) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>('/clips/$clipId/generate-text');
+    // Refresh clips agar data terbaru langsung ter-update di UI
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    return res.data;
+  } catch (e) {
+    debugPrint('Error generating clip text for clip $clipId: $e');
+    return null;
+  }
+}
+
+/// Update data klip (judul, deskripsi, edit_spec, status, hook_headline, start_ms, end_ms) ke backend PostgreSQL.
+Future<bool> updateClipData(WidgetRef ref, String clipId, Map<String, dynamic> payload) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    await api.put('/clips/$clipId', data: payload);
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    return true;
+  } catch (e) {
+    debugPrint('Error updating clip $clipId: $e');
+    return false;
+  }
+}
+
+/// Update pengaturan caption klip (preset, warna aktif, posisi Y, huruf besar, animasi) ke backend PostgreSQL.
+Future<bool> updateClipCaptionSettings(WidgetRef ref, String clipId, CaptionEditSpec captionsSpec) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    await api.put('/clips/$clipId/edit', data: {
+      'captions': captionsSpec.toJson(),
+    });
+    ref.invalidate(clipCaptionsProvider(clipId));
+    ref.invalidate(clipTranscriptProvider(clipId));
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    return true;
+  } catch (e) {
+    debugPrint('Error updating caption settings for clip $clipId: $e');
+    return false;
+  }
+}
+
+/// Simpan override kata per kata (ubah teks / sembunyikan kata / sisipkan kata) ke `edit_spec.captions.overrides` (PRD FR-65)
+Future<bool> updateClipWordOverride(WidgetRef ref, String clipId, CaptionOverride newOverride) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    // 1. Ambil edit_spec saat ini
+    final currentRes = await api.get<Map<String, dynamic>>('/clips/$clipId/edit');
+    final currentEdit = currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
+    final currentCaptions = currentEdit['captions'] as Map<String, dynamic>? ?? {};
+    final rawOverrides = (currentCaptions['overrides'] as List<dynamic>? ?? [])
+        .map((o) => CaptionOverride.fromJson(o as Map<String, dynamic>))
+        .toList();
+
+    // Hapus override lama untuk idx yang sama jika ada
+    if (newOverride.idx != null) {
+      rawOverrides.removeWhere((o) => o.idx == newOverride.idx);
+    } else if (newOverride.afterIdx != null) {
+      rawOverrides.removeWhere((o) => o.afterIdx == newOverride.afterIdx && o.text == newOverride.text);
+    }
+
+    // Tambahkan jika bukan reset (restore)
+    if (newOverride.delete == true ||
+        (newOverride.text != null && newOverride.text!.isNotEmpty) ||
+        newOverride.afterIdx != null) {
+      rawOverrides.add(newOverride);
+    }
+
+    final updatedCaptions = Map<String, dynamic>.from(currentCaptions);
+    updatedCaptions['overrides'] = rawOverrides.map((o) => o.toJson()).toList();
+
+    await api.put('/clips/$clipId/edit', data: {
+      'captions': updatedCaptions,
+    });
+
+    ref.invalidate(clipCaptionsProvider(clipId));
+    ref.invalidate(clipTranscriptProvider(clipId));
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    return true;
+  } catch (e) {
+    debugPrint('Error updating word override for clip $clipId: $e');
+    return false;
+  }
+}
+
+/// Reset seluruh override kata kembali ke transkrip asli Whisper (PRD FR-65).
+Future<bool> resetClipWordOverrides(WidgetRef ref, String clipId) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final currentRes = await api.get<Map<String, dynamic>>('/clips/$clipId/edit');
+    final currentEdit = currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
+    final currentCaptions = currentEdit['captions'] as Map<String, dynamic>? ?? {};
+
+    final updatedCaptions = Map<String, dynamic>.from(currentCaptions);
+    updatedCaptions['overrides'] = [];
+
+    await api.put('/clips/$clipId/edit', data: {
+      'captions': updatedCaptions,
+    });
+
+    ref.invalidate(clipCaptionsProvider(clipId));
+    ref.invalidate(clipTranscriptProvider(clipId));
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    return true;
+  } catch (e) {
+    debugPrint('Error resetting word overrides for clip $clipId: $e');
+    return false;
+  }
+}
+
+/// Terapkan sekumpulan override kata sekaligus (untuk mode Full Text Paragraph Editor).
+Future<bool> applyAllWordOverrides(WidgetRef ref, String clipId, List<CaptionOverride> overrides) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final currentRes = await api.get<Map<String, dynamic>>('/clips/$clipId/edit');
+    final currentEdit = currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
+    final currentCaptions = currentEdit['captions'] as Map<String, dynamic>? ?? {};
+
+    final updatedCaptions = Map<String, dynamic>.from(currentCaptions);
+    updatedCaptions['overrides'] = overrides.map((o) => o.toJson()).toList();
+
+    await api.put('/clips/$clipId/edit', data: {
+      'captions': updatedCaptions,
+    });
+
+    ref.invalidate(clipCaptionsProvider(clipId));
+    ref.invalidate(clipTranscriptProvider(clipId));
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    return true;
+  } catch (e) {
+    debugPrint('Error applying word overrides for clip $clipId: $e');
+    return false;
+  }
+}
+
+/// Mengatur batas awal (trim in) atau batas akhir (trim out) dari kata tertentu (PRD FR-46).
+Future<bool> trimClipBoundaries(WidgetRef ref, String clipId, {int? startMs, int? endMs}) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final payload = <String, dynamic>{};
+    if (startMs != null) payload['start_ms'] = startMs;
+    if (endMs != null) payload['end_ms'] = endMs;
+
+    await api.put('/clips/$clipId', data: payload);
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    ref.invalidate(clipTranscriptProvider(clipId));
+    ref.invalidate(clipCaptionsProvider(clipId));
+    return true;
+  } catch (e) {
+    debugPrint('Error trimming clip $clipId: $e');
+    return false;
+  }
+}

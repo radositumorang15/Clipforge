@@ -16,7 +16,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 String _resolveBaseUrl() {
   return const String.fromEnvironment(
     'API_BASE_URL',
-    defaultValue: 'http://127.0.0.1:3000/api/v1',
+    defaultValue: 'https://dance-real-collapse-knowing.trycloudflare.com/api/v1',
   );
 }
 
