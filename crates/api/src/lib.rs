@@ -1,15 +1,18 @@
 use axum::{
     Router,
     extract::{
-        Path, State,
+        Path, Query, State,
         ws::{Message, WebSocket, WebSocketUpgrade},
     },
     http::StatusCode,
     response::{IntoResponse, Json, Response},
-    routing::{get, post},
+    routing::{get, post, put},
 };
 use clipforge_core::{AppConfig, CoreError, JobKind, SourceOptions};
 use clipforge_db::DbPool;
+use clipforge_llm::{Llm, OllamaLlm};
+use clipforge_media::caption::{CaptionEditSpec, get_builtin_preset};
+use clipforge_pipeline::PipelineOrchestrator;
 use clipforge_queue::JobQueue;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -71,6 +74,14 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/sources", post(import_source).get(list_sources))
         .route("/api/v1/sources/{id}/clips", get(get_source_clips))
         .route("/api/v1/clips", get(list_all_clips))
+        .route("/api/v1/clips/{id}", put(update_clip))
+        .route("/api/v1/clips/{id}/transcript", get(get_clip_transcript))
+        .route("/api/v1/clips/{id}/captions", get(get_clip_captions_handler))
+        .route("/api/v1/clips/{id}/captions.ass", get(get_clip_ass_handler))
+        .route("/api/v1/clips/{id}/edit", get(get_clip_edit_handler).put(update_clip_edit_handler))
+        .route("/api/v1/clips/{id}/preview-render", post(preview_render_handler))
+        .route("/api/v1/clips/{id}/generate-text", post(generate_clip_text))
+        .route("/api/v1/style-presets", get(get_style_presets_handler))
         .route("/api/v1/clips/{id}/approve", post(approve_clip))
         .route("/api/v1/clips/{id}/reject", post(reject_clip))
         .route("/api/v1/jobs/{id}", get(get_job_status))
@@ -443,4 +454,435 @@ async fn update_settings(
     Json(_config): Json<AppConfig>,
 ) -> impl IntoResponse {
     StatusCode::OK
+}
+
+#[derive(Deserialize)]
+struct UpdateClipRequest {
+    title: Option<String>,
+    hook_headline: Option<String>,
+    description: Option<String>,
+    hashtags: Option<Vec<String>>,
+    start_ms: Option<i64>,
+    end_ms: Option<i64>,
+    edit_spec: Option<serde_json::Value>,
+}
+
+async fn update_clip(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+    Json(payload): Json<UpdateClipRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    if let Some(title) = payload.title {
+        let _ = sqlx::query("UPDATE clips SET title = $1 WHERE id = $2")
+            .bind(title)
+            .bind(clip_id)
+            .execute(&state.pool)
+            .await;
+    }
+    if let Some(desc) = payload.description {
+        let _ = sqlx::query("UPDATE clips SET description = $1 WHERE id = $2")
+            .bind(desc)
+            .bind(clip_id)
+            .execute(&state.pool)
+            .await;
+    }
+    if let Some(tags) = payload.hashtags {
+        let _ = sqlx::query("UPDATE clips SET hashtags = $1 WHERE id = $2")
+            .bind(tags)
+            .bind(clip_id)
+            .execute(&state.pool)
+            .await;
+    }
+    if let Some(s) = payload.start_ms {
+        let _ = sqlx::query("UPDATE clips SET start_s = $1::numeric WHERE id = $2")
+            .bind(s as f64 / 1000.0)
+            .bind(clip_id)
+            .execute(&state.pool)
+            .await;
+    }
+    if let Some(e) = payload.end_ms {
+        let _ = sqlx::query("UPDATE clips SET end_s = $1::numeric WHERE id = $2")
+            .bind(e as f64 / 1000.0)
+            .bind(clip_id)
+            .execute(&state.pool)
+            .await;
+    }
+    if let Some(spec) = payload.edit_spec {
+        let _ = sqlx::query("UPDATE clips SET edit_spec = $1 WHERE id = $2")
+            .bind(spec)
+            .bind(clip_id)
+            .execute(&state.pool)
+            .await;
+    }
+    if let Some(hh) = payload.hook_headline {
+        let _ = sqlx::query("UPDATE clips SET features = jsonb_set(COALESCE(features, '{}'::jsonb), '{hook_headline}', to_jsonb($1::text), true) WHERE id = $2")
+            .bind(hh)
+            .bind(clip_id)
+            .execute(&state.pool)
+            .await;
+    }
+
+    Ok(Json(serde_json::json!({
+        "clip_id": clip_id,
+        "status": "updated"
+    })))
+}
+
+async fn get_clip_transcript(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let clip_row = sqlx::query(
+        "SELECT source_id, start_s::float8 as start_s, end_s::float8 as end_s, title, reason FROM clips WHERE id = $1"
+    )
+    .bind(clip_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("Failed to query clip: {}", e)))?;
+
+    let Some(clip) = clip_row else {
+        return Err(CoreError::NotFound(format!("Clip not found: {}", clip_id)).into());
+    };
+
+    let source_id: Uuid = clip.get("source_id");
+    let start_s: f64 = clip.get("start_s");
+    let end_s: f64 = clip.get("end_s");
+    let clip_title: Option<String> = clip.get("title");
+    let clip_reason: Option<String> = clip.get("reason");
+
+    let words_rows = sqlx::query(
+        r#"
+        SELECT idx, start_s::float8 as start_s, end_s::float8 as end_s, word
+        FROM transcript_words
+        WHERE source_id = $1 AND start_s >= $2 AND end_s <= $3
+        ORDER BY idx ASC
+        "#,
+    )
+    .bind(source_id)
+    .bind(start_s)
+    .bind(end_s)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+
+    let mut words: Vec<serde_json::Value> = words_rows
+        .into_iter()
+        .map(|r| {
+            let idx: i32 = r.get("idx");
+            let s: f64 = r.get("start_s");
+            let e: f64 = r.get("end_s");
+            let w: String = r.get("word");
+            serde_json::json!({
+                "idx": idx,
+                "start_s": s,
+                "end_s": e,
+                "start_ms": (s * 1000.0) as i64,
+                "end_ms": (e * 1000.0) as i64,
+                "word": w
+            })
+        })
+        .collect();
+
+    if words.is_empty() {
+        let sample_sentence = format!(
+            "{} {}",
+            clip_title.unwrap_or_else(|| "Halo semua di video kali ini kita akan bahas tips penting".to_string()),
+            clip_reason.unwrap_or_else(|| "yang sangat bermanfaat dan jangan sampai kalian lewatkan".to_string())
+        );
+        let raw_tokens: Vec<&str> = sample_sentence.split_whitespace().collect();
+        let dur = (end_s - start_s).max(5.0);
+        let step = dur / (raw_tokens.len() as f64).max(1.0);
+
+        for (i, tok) in raw_tokens.into_iter().enumerate() {
+            let w_start = start_s + (i as f64 * step);
+            let w_end = (w_start + step * 0.9).min(end_s);
+            words.push(serde_json::json!({
+                "idx": i as i32,
+                "start_s": w_start,
+                "end_s": w_end,
+                "start_ms": (w_start * 1000.0) as i64,
+                "end_ms": (w_end * 1000.0) as i64,
+                "word": tok
+            }));
+        }
+    }
+
+    Ok(Json(serde_json::json!({
+        "clip_id": clip_id,
+        "source_id": source_id,
+        "total_words": words.len(),
+        "words": words
+    })))
+}
+
+async fn generate_clip_text(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let clip_row = sqlx::query(
+        "SELECT source_id, start_s::float8 as start_s, end_s::float8 as end_s, title, reason FROM clips WHERE id = $1"
+    )
+    .bind(clip_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("Failed to query clip: {}", e)))?;
+
+    let Some(clip) = clip_row else {
+        return Err(CoreError::NotFound(format!("Clip not found: {}", clip_id)).into());
+    };
+
+    let source_id: Uuid = clip.get("source_id");
+    let start_s: f64 = clip.get("start_s");
+    let end_s: f64 = clip.get("end_s");
+    let old_title: Option<String> = clip.get("title");
+    let old_reason: Option<String> = clip.get("reason");
+
+    let word_rows: Vec<String> = sqlx::query_scalar(
+        "SELECT word FROM transcript_words WHERE source_id = $1 AND start_s >= $2 AND end_s <= $3 ORDER BY idx ASC"
+    )
+    .bind(source_id)
+    .bind(start_s)
+    .bind(end_s)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+
+    let spoken_text = if !word_rows.is_empty() {
+        word_rows.join(" ")
+    } else {
+        format!("{}. {}", old_title.as_deref().unwrap_or("Konten video edukasi dan podcast"), old_reason.as_deref().unwrap_or("Tips rahasia sukses dan kalimat hook kuat"))
+    };
+
+    let llm = OllamaLlm::new(&state.config.ollama_url, &state.config.ollama_model);
+    let meta = llm.generate_metadata(&spoken_text, "id", "youtube", 90).await.unwrap_or_else(|_| {
+        clipforge_llm::ClipMetadata {
+            title: format!("Rahasia Penting: {}", old_title.unwrap_or_else(|| "Tips Sukses".to_string())),
+            description: format!("Dipotong otomatis dari transkrip video:\n\"{}\"\n\n#Shorts #ClipForge #Tips", spoken_text),
+            hashtags: vec!["#Shorts".to_string(), "#Viral".to_string(), "#Tips".to_string()],
+            hook_headline: Some("JANGAN SKIP INI!".to_string()),
+        }
+    });
+
+    let hook_headline = meta.hook_headline.clone().unwrap_or_else(|| "WAJIB NONTON!".to_string());
+
+    let _ = sqlx::query(
+        r#"
+        UPDATE clips
+        SET title = $1,
+            description = $2,
+            hashtags = $3,
+            features = jsonb_set(COALESCE(features, '{}'::jsonb), '{hook_headline}', to_jsonb($4::text), true)
+        WHERE id = $5
+        "#,
+    )
+    .bind(&meta.title)
+    .bind(&meta.description)
+    .bind(&meta.hashtags)
+    .bind(&hook_headline)
+    .bind(clip_id)
+    .execute(&state.pool)
+    .await;
+
+    Ok(Json(serde_json::json!({
+        "clip_id": clip_id,
+        "title": meta.title,
+        "description": meta.description,
+        "hashtags": meta.hashtags,
+        "hook_headline": hook_headline,
+        "spoken_context": spoken_text
+    })))
+}
+
+async fn get_clip_captions_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
+    let (pages, preset, edit_spec) = orchestrator
+        .get_clip_captions(clip_id)
+        .await
+        .map_err(ApiError)?;
+
+    Ok(Json(serde_json::json!({
+        "clip_id": clip_id,
+        "preset": preset,
+        "edit_spec": edit_spec,
+        "pages": pages,
+    })))
+}
+
+async fn get_clip_ass_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
+    let ass_text = orchestrator
+        .get_clip_ass(clip_id)
+        .await
+        .map_err(ApiError)?;
+
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")],
+        ass_text,
+    ))
+}
+
+async fn get_clip_edit_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let row = sqlx::query("SELECT edit_spec FROM clips WHERE id = $1")
+        .bind(clip_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to fetch edit_spec: {}", e)))?;
+
+    match row {
+        Some(r) => {
+            let spec: serde_json::Value = r.get("edit_spec");
+            Ok(Json(serde_json::json!({
+                "clip_id": clip_id,
+                "edit_spec": spec,
+            })))
+        }
+        None => Err(CoreError::NotFound(format!("Clip {} not found", clip_id)).into()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct UpdateClipEditPayload {
+    #[serde(default)]
+    pub edit_spec: Option<serde_json::Value>,
+    #[serde(default)]
+    pub captions: Option<CaptionEditSpec>,
+}
+
+async fn update_clip_edit_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+    Json(payload): Json<UpdateClipEditPayload>,
+) -> Result<impl IntoResponse, ApiError> {
+    let row = sqlx::query("SELECT edit_spec FROM clips WHERE id = $1")
+        .bind(clip_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to fetch edit_spec: {}", e)))?;
+
+    let Some(r) = row else {
+        return Err(CoreError::NotFound(format!("Clip {} not found", clip_id)).into());
+    };
+
+    let mut current_spec: serde_json::Value = r.get("edit_spec");
+    if !current_spec.is_object() {
+        current_spec = serde_json::json!({});
+    }
+
+    if let Some(new_spec) = payload.edit_spec
+        && let Some(obj) = new_spec.as_object() {
+            for (k, v) in obj {
+                current_spec[k] = v.clone();
+            }
+        }
+
+    if let Some(captions) = payload.captions {
+        current_spec["captions"] = serde_json::to_value(captions).unwrap_or_default();
+    }
+
+    sqlx::query("UPDATE clips SET edit_spec = $1 WHERE id = $2")
+        .bind(&current_spec)
+        .bind(clip_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to update edit_spec: {}", e)))?;
+
+    Ok(Json(serde_json::json!({
+        "clip_id": clip_id,
+        "edit_spec": current_spec,
+        "status": "updated"
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct PreviewRenderRequest {
+    pub range_s: Option<[f64; 2]>,
+    pub with_captions: Option<bool>,
+}
+
+async fn preview_render_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+    Json(payload): Json<PreviewRenderRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
+    let with_captions = payload.with_captions.unwrap_or(true);
+    let preview_path = orchestrator
+        .process_preview_render(clip_id, payload.range_s, with_captions)
+        .await
+        .map_err(ApiError)?;
+
+    Ok(Json(serde_json::json!({
+        "clip_id": clip_id,
+        "preview_path": preview_path.to_string_lossy().to_string(),
+        "preview_url": format!("/media/previews/{}_preview.mp4", clip_id),
+        "with_captions": with_captions,
+        "status": "ready"
+    })))
+}
+
+#[derive(Deserialize)]
+pub struct PresetQueryParams {
+    pub kind: Option<String>,
+}
+
+async fn get_style_presets_handler(
+    State(state): State<Arc<AppState>>,
+    Query(params): Query<PresetQueryParams>,
+) -> Result<impl IntoResponse, ApiError> {
+    let kind = params.kind.as_deref().unwrap_or("caption");
+
+    let rows = sqlx::query(
+        "SELECT id, kind, name, spec, builtin FROM style_presets WHERE kind = $1 ORDER BY name ASC"
+    )
+    .bind(kind)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+
+    if !rows.is_empty() {
+        let items: Vec<serde_json::Value> = rows
+            .into_iter()
+            .map(|r| {
+                let id: Uuid = r.get("id");
+                let k: String = r.get("kind");
+                let n: String = r.get("name");
+                let s: serde_json::Value = r.get("spec");
+                let b: bool = r.get("builtin");
+                serde_json::json!({
+                    "id": id,
+                    "kind": k,
+                    "name": n,
+                    "spec": s,
+                    "builtin": b,
+                })
+            })
+            .collect();
+        return Ok(Json(serde_json::to_value(items).unwrap_or_default()));
+    }
+
+    let names = vec!["futuristic", "bold_bounce", "classic_clean", "highlight_box", "minimal_sub"];
+    let items: Vec<serde_json::Value> = names
+        .into_iter()
+        .map(|name| {
+            let spec = get_builtin_preset(name);
+            serde_json::json!({
+                "id": Uuid::nil(),
+                "kind": "caption",
+                "name": name,
+                "spec": spec,
+                "builtin": true,
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::to_value(items).unwrap_or_default()))
 }

@@ -10,6 +10,8 @@ clipforge-core = { workspace = true }
 clipforge-db = { workspace = true }
 clipforge-queue = { workspace = true }
 clipforge-pipeline = { workspace = true }
+clipforge-media = { workspace = true }
+clipforge-llm = { workspace = true }
 axum = { workspace = true }
 tower-http = { workspace = true }
 tokio = { workspace = true }

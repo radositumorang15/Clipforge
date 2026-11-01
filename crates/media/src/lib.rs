@@ -3,6 +3,8 @@ use std::path::Path;
 use tokio::process::Command;
 use tracing::{info, warn};
 
+pub mod caption;
+
 pub struct FfmpegMedia;
 
 #[derive(Debug, Clone)]
@@ -139,6 +141,28 @@ impl FfmpegMedia {
         crop_mode: &str, // "center" atau "blur_fill"
         try_nvenc: bool,
     ) -> Result<(), CoreError> {
+        Self::render_clip_with_ass(
+            input_path,
+            output_path,
+            start_s,
+            end_s,
+            crop_mode,
+            try_nvenc,
+            None,
+        )
+        .await
+    }
+
+    /// FR-12, FR-64: Render clip dengan pembakaran subtitle ASS
+    pub async fn render_clip_with_ass(
+        input_path: &Path,
+        output_path: &Path,
+        start_s: f64,
+        end_s: f64,
+        crop_mode: &str, // "center" atau "blur_fill"
+        try_nvenc: bool,
+        ass_path: Option<&Path>,
+    ) -> Result<(), CoreError> {
         let duration = end_s - start_s;
         if duration <= 0.0 {
             return Err(CoreError::Validation(
@@ -147,20 +171,50 @@ impl FfmpegMedia {
         }
 
         info!(
-            "Rendering clip ({:.2}s to {:.2}s, duration {:.2}s, crop {})",
-            start_s, end_s, duration, crop_mode
+            "Rendering clip ({:.2}s to {:.2}s, duration {:.2}s, crop {}, with_ass: {})",
+            start_s,
+            end_s,
+            duration,
+            crop_mode,
+            ass_path.is_some()
         );
 
-        // Filter video untuk 9:16 (1080x1920)
-        let vf_filter = match crop_mode {
-            "center" => "crop=ih*9/16:ih,scale=1080:1920",
-            "blur_fill" => {
-                // Background blurred full 1080x1920, foreground original centered
+        // Filter video untuk 9:16 (1080x1920) dengan integrasi libass
+        let vf_filter = match (crop_mode, ass_path) {
+            ("blur_fill", Some(ass_file)) => {
+                let ass_escaped = ass_file
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .replace(':', "\\:");
+                format!(
+                    "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:20[bg]; \
+                     [0:v]scale=1080:1920:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2[fg]; \
+                     [bg][fg]overlay=(W-w)/2:(H-h)/2[composed]; \
+                     [composed]ass='{}'",
+                    ass_escaped
+                )
+            }
+            ("blur_fill", None) => {
                 "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:20[bg]; \
                  [0:v]scale=1080:1920:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2[fg]; \
-                 [bg][fg]overlay=(W-w)/2:(H-h)/2"
+                 [bg][fg]overlay=(W-w)/2:(H-h)/2".to_string()
             }
-            _ => "scale=1080:1920",
+            ("center", Some(ass_file)) => {
+                let ass_escaped = ass_file
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .replace(':', "\\:");
+                format!("crop=ih*9/16:ih,scale=1080:1920,ass='{}'", ass_escaped)
+            }
+            ("center", None) => "crop=ih*9/16:ih,scale=1080:1920".to_string(),
+            (_, Some(ass_file)) => {
+                let ass_escaped = ass_file
+                    .to_string_lossy()
+                    .replace('\\', "/")
+                    .replace(':', "\\:");
+                format!("scale=1080:1920,ass='{}'", ass_escaped)
+            }
+            (_, None) => "scale=1080:1920".to_string(),
         };
 
         let start_str = format!("{:.3}", start_s);
@@ -186,9 +240,9 @@ impl FfmpegMedia {
                 .arg(input_path.as_os_str());
 
             if crop_mode == "blur_fill" {
-                base_cmd.args(["-filter_complex", vf_filter]);
+                base_cmd.args(["-filter_complex", &vf_filter]);
             } else {
-                base_cmd.args(["-vf", vf_filter]);
+                base_cmd.args(["-vf", &vf_filter]);
             }
 
             base_cmd.args(["-c:v", vcodec, "-c:a", "aac", "-b:a", "192k"]);

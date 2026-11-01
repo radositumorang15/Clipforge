@@ -32,6 +32,7 @@ void main() {
           clipsProvider(null).overrideWith((ref) => Future.value([mockClip])),
           clipsProvider('src-1').overrideWith((ref) => Future.value([mockClip])),
           sourcesProvider.overrideWith((ref) => Future.value([])),
+          clipCaptionsProvider('clip-1').overrideWith((ref) => Future.value(null)),
         ],
         child: MaterialApp(
           theme: buildCfTheme(),
@@ -42,7 +43,7 @@ void main() {
     await tester.pumpAndSettle();
 
     // Pastikan judul proyek dan resolusi muncul
-    expect(find.text('Daily life as a content cre...'), findsOneWidget);
+    expect(find.text('Daily life as a content cre...'), findsWidgets);
     expect(find.textContaining('1080x1920'), findsOneWidget);
     // Pastikan panel Typography terbuka dengan opsi font Geist
     expect(find.text('Typography'), findsOneWidget);

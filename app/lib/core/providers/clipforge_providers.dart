@@ -2,6 +2,7 @@
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/caption.dart';
 import '../models/clip.dart';
 import '../models/source.dart';
 import '../network/api_client.dart';
@@ -131,5 +132,33 @@ final systemHealthProvider = FutureProvider.autoDispose<Map<String, dynamic>>((r
     return healthRes.data ?? {'status': 'healthy'};
   } catch (e) {
     return {'status': 'offline', 'error': e.toString()};
+  }
+});
+
+/// Provider data auto caption untuk sebuah klip (FR-62, FR-63, FR-67)
+final clipCaptionsProvider =
+    FutureProvider.autoDispose.family<ClipCaptionsData?, String>((ref, clipId) async {
+  final api = ref.watch(apiClientProvider);
+  try {
+    final res = await api.get<Map<String, dynamic>>('/clips/$clipId/captions');
+    if (res.data == null) return null;
+    return ClipCaptionsData.fromJson(res.data!);
+  } catch (e) {
+    debugPrint('Error fetching captions for clip $clipId: $e');
+    return null;
+  }
+});
+
+/// Provider daftar preset gaya caption
+final stylePresetsProvider =
+    FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
+  final api = ref.watch(apiClientProvider);
+  try {
+    final res = await api.get<List<dynamic>>('/style-presets?kind=caption');
+    if (res.data == null) return [];
+    return res.data!.cast<Map<String, dynamic>>();
+  } catch (e) {
+    debugPrint('Error fetching style presets: $e');
+    return [];
   }
 });

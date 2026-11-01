@@ -318,6 +318,8 @@ dependencies = [
  "chrono",
  "clipforge-core",
  "clipforge-db",
+ "clipforge-llm",
+ "clipforge-media",
  "clipforge-pipeline",
  "clipforge-queue",
  "serde",
@@ -399,6 +401,8 @@ name = "clipforge-media"
 version = "0.1.0"
 dependencies = [
  "clipforge-core",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio",
  "tracing",
