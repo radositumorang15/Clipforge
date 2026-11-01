@@ -78,3 +78,4 @@ VALUES
 )
 ON CONFLICT (kind, name) DO UPDATE
 SET spec = EXCLUDED.spec, builtin = EXCLUDED.builtin;
+

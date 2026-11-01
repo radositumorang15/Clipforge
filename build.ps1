@@ -293,8 +293,22 @@ function Start-RustDaemon {
 
     $logFile = "$LOG_DIR\rust_daemon.log"
 
-    Start-Process -FilePath "cargo" `
-        -ArgumentList "run", "-p", "clipforge-daemon", "--", "serve" `
+    $binPath = if (Test-Path "$ROOT_DIR\target\release\clipforge-daemon.exe") {
+        "$ROOT_DIR\target\release\clipforge-daemon.exe"
+    } elseif (Test-Path "$ROOT_DIR\target\debug\clipforge-daemon.exe") {
+        "$ROOT_DIR\target\debug\clipforge-daemon.exe"
+    } else {
+        "cargo"
+    }
+
+    $argList = if ($binPath -eq "cargo") {
+        @("run", "-p", "clipforge-daemon", "--", "serve")
+    } else {
+        @("serve")
+    }
+
+    Start-Process -FilePath $binPath `
+        -ArgumentList $argList `
         -WorkingDirectory $ROOT_DIR `
         -WindowStyle Hidden `
         -RedirectStandardOutput "$logFile" `

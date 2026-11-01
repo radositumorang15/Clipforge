@@ -111,7 +111,8 @@ impl Llm for OllamaLlm {
                 format: json_schema.clone(),
                 options: serde_json::json!({
                     "temperature": 0.2,
-                    "num_ctx": 4096
+                    "num_ctx": 4096,
+                    "num_gpu": 0
                 }),
                 keep_alive: Some(300), // Keep warm during batch
             };
@@ -184,7 +185,10 @@ impl Llm for OllamaLlm {
             prompt: &prompt,
             stream: false,
             format: json_schema,
-            options: serde_json::json!({ "temperature": 0.4 }),
+            options: serde_json::json!({
+                "temperature": 0.4,
+                "num_gpu": 0
+            }),
             keep_alive: Some(300),
         };
 
@@ -195,6 +199,13 @@ impl Llm for OllamaLlm {
             .send()
             .await
             .map_err(|e| CoreError::ExternalService(format!("Ollama connection error: {}", e)))?;
+
+        let status = res.status();
+        if !status.is_success() {
+            let err_text = res.text().await.unwrap_or_default();
+            warn!("Ollama HTTP {} error: {}", status, err_text);
+            return Err(CoreError::ExternalService(format!("Ollama HTTP error: {}", err_text)));
+        }
 
         let resp_body: OllamaGenerateResponse = res.json().await.map_err(|e| {
             CoreError::ExternalService(format!("Failed to parse Ollama response: {}", e))

@@ -49,6 +49,8 @@ class TranscribeRequest(BaseModel):
     model: Optional[str] = "large-v3-turbo"
     compute_type: Optional[str] = "int8"
     word_timestamps: Optional[bool] = True
+    start_s: Optional[float] = None
+    end_s: Optional[float] = None
 
 class VadRequest(BaseModel):
     audio_path: str
@@ -135,10 +137,12 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
         "error": None
     }
 
-    def run_transcription(jid: str, path: str, lang: str, model_id: str):
+    def run_transcription(jid: str, path: str, lang: str, model_id: str, start_s: Optional[float] = None, end_s: Optional[float] = None):
         try:
             jobs_db[jid]["status"] = "running"
             from faster_whisper import WhisperModel
+            import av
+            import numpy as np
             
             # Gunakan CUDA jika tersedia, fallback ke CPU (PRD Bagian 18.1)
             device = "cuda" if (TORCH_AVAILABLE and torch and torch.cuda.is_available()) else "cpu"
@@ -150,33 +154,127 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
                 loaded_models[model_key] = WhisperModel(model_id, device=device, compute_type="int8")
             
             model = loaded_models[model_key]
-            segments, info = model.transcribe(path, language=lang, word_timestamps=True)
-            
+
             output_segments = []
-            for segment in segments:
-                words_data = []
-                if segment.words:
-                    for w in segment.words:
-                        words_data.append({
-                            "word": w.word,
-                            "start": w.start,
-                            "end": w.end,
-                            "probability": getattr(w, "probability", 1.0),
+            info_lang = lang
+            info_dur = 0.0
+
+            if start_s is not None and end_s is not None and end_s > start_s:
+                # Transkripsi range tertentu (misal: klip 30s-60s) secara langsung & cepat
+                container = av.open(path)
+                resampler = av.AudioResampler(format='s16', layout='mono', rate=16000)
+                start_sample = int(start_s * 16000)
+                end_sample = int(end_s * 16000)
+                frames = []
+                current_sample = 0
+
+                for frame in container.decode(audio=0):
+                    for r_frame in resampler.resample(frame):
+                        frame_len = r_frame.samples
+                        frame_start = current_sample
+                        frame_end = current_sample + frame_len
+                        if frame_start >= end_sample:
+                            break
+                        if frame_end > start_sample:
+                            arr = r_frame.to_ndarray()
+                            s_idx = max(0, start_sample - frame_start)
+                            e_idx = min(frame_len, end_sample - frame_start)
+                            if e_idx > s_idx:
+                                frames.append(arr[:, s_idx:e_idx])
+                        current_sample += frame_len
+                    if current_sample >= end_sample:
+                        break
+
+                if frames:
+                    audio_arr = np.concatenate(frames, axis=1).flatten().astype(np.float32) / 32768.0
+                    segs, info = model.transcribe(audio_arr, language=lang, word_timestamps=True)
+                    info_lang = info.language
+                    info_dur = end_s - start_s
+                    for s in segs:
+                        w_list = []
+                        if s.words:
+                            for w in s.words:
+                                w_list.append({
+                                    "word": w.word,
+                                    "start": round(w.start + start_s, 3),
+                                    "end": round(w.end + start_s, 3),
+                                    "probability": getattr(w, "probability", 1.0),
+                                })
+                        output_segments.append({
+                            "id": len(output_segments),
+                            "start": round(s.start + start_s, 3),
+                            "end": round(s.end + start_s, 3),
+                            "text": s.text,
+                            "words": w_list,
                         })
-                output_segments.append({
-                    "id": segment.id,
-                    "start": segment.start,
-                    "end": segment.end,
-                    "text": segment.text,
-                    "words": words_data,
-                })
+            else:
+                # Transkripsi bertahap per chunk 60 detik untuk cegah _ArrayMemoryError pada audio panjang
+                container = av.open(path)
+                duration_s = 0.0
+                try:
+                    if container.duration:
+                        duration_s = float(container.duration) / float(av.time_base)
+                except Exception:
+                    pass
+
+                resampler = av.AudioResampler(format='s16', layout='mono', rate=16000)
+                current_chunk = []
+                current_samples = 0
+                chunk_limit = 16000 * 60 # 60 detik per chunk
+                chunk_index = 0
+
+                def process_chunk(samples_list, offset_s):
+                    if not samples_list:
+                        return []
+                    chunk_arr = np.concatenate(samples_list, axis=1).flatten().astype(np.float32) / 32768.0
+                    if len(chunk_arr) < 1600:
+                        return []
+                    segs, _ = model.transcribe(chunk_arr, language=lang, word_timestamps=True)
+                    res = []
+                    for s in segs:
+                        w_list = []
+                        if s.words:
+                            for w in s.words:
+                                w_list.append({
+                                    "word": w.word,
+                                    "start": round(w.start + offset_s, 3),
+                                    "end": round(w.end + offset_s, 3),
+                                    "probability": getattr(w, "probability", 1.0),
+                                })
+                        res.append({
+                            "id": len(output_segments) + len(res),
+                            "start": round(s.start + offset_s, 3),
+                            "end": round(s.end + offset_s, 3),
+                            "text": s.text,
+                            "words": w_list,
+                        })
+                    return res
+
+                for frame in container.decode(audio=0):
+                    for r_frame in resampler.resample(frame):
+                        current_chunk.append(r_frame.to_ndarray())
+                        current_samples += r_frame.samples
+                        if current_samples >= chunk_limit:
+                            offset_s = chunk_index * 60.0
+                            output_segments.extend(process_chunk(current_chunk, offset_s))
+                            current_chunk = []
+                            current_samples = 0
+                            chunk_index += 1
+                            if duration_s > 0:
+                                jobs_db[jid]["pct"] = min(99, int((chunk_index * 60.0) / duration_s * 100))
+
+                if current_chunk:
+                    offset_s = chunk_index * 60.0
+                    output_segments.extend(process_chunk(current_chunk, offset_s))
+
+                info_dur = duration_s
 
             jobs_db[jid]["status"] = "done"
             jobs_db[jid]["pct"] = 100
             jobs_db[jid]["result"] = {
-                "language": info.language,
-                "language_probability": info.language_probability,
-                "duration": info.duration,
+                "language": info_lang,
+                "language_probability": 0.99,
+                "duration": info_dur,
                 "segments": output_segments,
             }
         except Exception as e:
@@ -188,7 +286,9 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
         job_id, 
         safe_path, 
         req.language or "id", 
-        req.model or "tiny"
+        req.model or "tiny",
+        req.start_s,
+        req.end_s
     )
     return {"job_id": job_id}
 

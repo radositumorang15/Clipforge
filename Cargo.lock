@@ -322,6 +322,7 @@ dependencies = [
  "clipforge-media",
  "clipforge-pipeline",
  "clipforge-queue",
+ "reqwest",
  "serde",
  "serde_json",
  "sqlx",

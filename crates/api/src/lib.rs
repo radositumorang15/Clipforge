@@ -528,6 +528,127 @@ async fn update_clip(
     })))
 }
 
+async fn ensure_clip_transcribed(
+    pool: &sqlx::PgPool,
+    sidecar_url: &str,
+    source_id: Uuid,
+    start_s: f64,
+    end_s: f64,
+) {
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM transcript_words WHERE source_id = $1 AND start_s >= $2 AND end_s <= $3",
+    )
+    .bind(source_id)
+    .bind(start_s)
+    .bind(end_s)
+    .fetch_one(pool)
+    .await
+    .unwrap_or(0);
+
+    if count > 0 {
+        return;
+    }
+
+    let audio_path = format!("workspace/proxies/{}_audio.wav", source_id);
+    let full_path = std::path::Path::new(&audio_path);
+    if !full_path.exists() {
+        return;
+    }
+
+    let Ok(abs_audio_path) = std::fs::canonicalize(full_path) else {
+        return;
+    };
+
+    let client = reqwest::Client::new();
+    let body = serde_json::json!({
+        "audio_path": abs_audio_path.to_string_lossy().to_string(),
+        "language": "id",
+        "model": "tiny",
+        "start_s": start_s,
+        "end_s": end_s,
+        "word_timestamps": true
+    });
+
+    let Ok(resp) = client
+        .post(format!("{}/v1/transcribe", sidecar_url.trim_end_matches('/')))
+        .header("X-Sidecar-Token", "dev_token_clipforge")
+        .json(&body)
+        .send()
+        .await else {
+        return;
+    };
+
+    let Ok(job_data) = resp.json::<serde_json::Value>().await else {
+        return;
+    };
+
+    let Some(job_id) = job_data.get("job_id").and_then(|v| v.as_str()) else {
+        return;
+    };
+
+    for _ in 0..20 {
+        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+        let Ok(chk) = client
+            .get(format!("{}/v1/jobs/{}", sidecar_url.trim_end_matches('/'), job_id))
+            .header("X-Sidecar-Token", "dev_token_clipforge")
+            .send()
+            .await else {
+            continue;
+        };
+
+        let Ok(data) = chk.json::<serde_json::Value>().await else {
+            continue;
+        };
+
+        if data.get("status").and_then(|v| v.as_str()) != Some("done") {
+            continue;
+        }
+
+        if let Some(segments) = data
+            .get("result")
+            .and_then(|r| r.get("segments"))
+            .and_then(|s| s.as_array())
+        {
+            let base_idx: i32 = sqlx::query_scalar(
+                "SELECT COALESCE(MAX(idx), -1) + 1 FROM transcript_words WHERE source_id = $1",
+            )
+            .bind(source_id)
+            .fetch_one(pool)
+            .await
+            .unwrap_or(0);
+
+            let mut cur_idx = base_idx;
+            for seg in segments {
+                if let Some(words) = seg.get("words").and_then(|w| w.as_array()) {
+                    for w in words {
+                        let w_text = w.get("word").and_then(|v| v.as_str()).unwrap_or("").trim();
+                        let w_start = w.get("start").and_then(|v| v.as_f64()).unwrap_or(start_s);
+                        let w_end = w.get("end").and_then(|v| v.as_f64()).unwrap_or(w_start + 0.25);
+                        if !w_text.is_empty() {
+                            let _ = sqlx::query(
+                                r#"
+                                INSERT INTO transcript_words (source_id, idx, start_s, end_s, word)
+                                VALUES ($1, $2, $3::numeric, $4::numeric, $5)
+                                ON CONFLICT DO NOTHING
+                                "#,
+                            )
+                            .bind(source_id)
+                            .bind(cur_idx)
+                            .bind(w_start)
+                            .bind(w_end)
+                            .bind(w_text)
+                            .execute(pool)
+                            .await;
+                            cur_idx += 1;
+                        }
+                    }
+                }
+            }
+        }
+        break;
+    }
+}
+
 async fn get_clip_transcript(
     State(state): State<Arc<AppState>>,
     Path(clip_id): Path<Uuid>,
@@ -549,6 +670,8 @@ async fn get_clip_transcript(
     let end_s: f64 = clip.get("end_s");
     let clip_title: Option<String> = clip.get("title");
     let clip_reason: Option<String> = clip.get("reason");
+
+    ensure_clip_transcribed(&state.pool, &state.config.sidecar_url, source_id, start_s, end_s).await;
 
     let words_rows = sqlx::query(
         r#"
@@ -637,6 +760,8 @@ async fn generate_clip_text(
     let old_title: Option<String> = clip.get("title");
     let old_reason: Option<String> = clip.get("reason");
 
+    ensure_clip_transcribed(&state.pool, &state.config.sidecar_url, source_id, start_s, end_s).await;
+
     let word_rows: Vec<String> = sqlx::query_scalar(
         "SELECT word FROM transcript_words WHERE source_id = $1 AND start_s >= $2 AND end_s <= $3 ORDER BY idx ASC"
     )
@@ -650,13 +775,29 @@ async fn generate_clip_text(
     let spoken_text = if !word_rows.is_empty() {
         word_rows.join(" ")
     } else {
-        format!("{}. {}", old_title.as_deref().unwrap_or("Konten video edukasi dan podcast"), old_reason.as_deref().unwrap_or("Tips rahasia sukses dan kalimat hook kuat"))
+        let clean_title = old_title
+            .as_deref()
+            .unwrap_or("Konten edukasi dan bisnis")
+            .replace("Rahasia Penting: ", "")
+            .replace("Rahasia Penting:", "");
+        format!("{}. {}", clean_title.trim(), old_reason.as_deref().unwrap_or("Tips rahasia sukses dan kalimat hook kuat"))
     };
 
     let llm = OllamaLlm::new(&state.config.ollama_url, &state.config.ollama_model);
     let meta = llm.generate_metadata(&spoken_text, "id", "youtube", 90).await.unwrap_or_else(|_| {
+        let clean_old_title = old_title
+            .unwrap_or_else(|| "Tips Sukses".to_string())
+            .replace("Rahasia Penting: ", "")
+            .replace("Rahasia Penting:", "")
+            .trim()
+            .to_string();
+        let fallback_title = if clean_old_title.is_empty() {
+            "Tips Sukses Menarik".to_string()
+        } else {
+            clean_old_title
+        };
         clipforge_llm::ClipMetadata {
-            title: format!("Rahasia Penting: {}", old_title.unwrap_or_else(|| "Tips Sukses".to_string())),
+            title: fallback_title,
             description: format!("Dipotong otomatis dari transkrip video:\n\"{}\"\n\n#Shorts #ClipForge #Tips", spoken_text),
             hashtags: vec!["#Shorts".to_string(), "#Viral".to_string(), "#Tips".to_string()],
             hook_headline: Some("JANGAN SKIP INI!".to_string()),
