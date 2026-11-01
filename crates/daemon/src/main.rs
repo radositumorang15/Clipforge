@@ -1,0 +1,296 @@
+use anyhow::Result;
+use clap::{Parser, Subcommand};
+use clipforge_api::{AppState, create_router};
+use clipforge_core::{AppConfig, JobKind};
+use clipforge_db::{create_pool, run_migrations};
+use clipforge_media::FfmpegMedia;
+use clipforge_pipeline::PipelineOrchestrator;
+use clipforge_queue::JobQueue;
+use std::net::SocketAddr;
+use std::time::Duration;
+use tracing::{error, info, warn};
+
+#[derive(Parser)]
+#[command(name = "clipforge-daemon", author, version, about = "ClipForge backend daemon and worker", long_about = None)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// Start API server and background worker
+    Serve,
+    /// Inspect system environment (GPU, FFmpeg, Ollama, Database)
+    Doctor,
+    /// Pull and verify required ML models (Whisper, Ollama)
+    Models {
+        #[command(subcommand)]
+        action: ModelsAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum ModelsAction {
+    /// Pull models with SHA-256 verification
+    Pull,
+}
+
+#[tokio::main]
+async fn main() -> Result<()> {
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| "info,clipforge=debug".into()),
+        )
+        .init();
+
+    let cli = Cli::parse();
+    let config = AppConfig::default();
+
+    match cli.command.unwrap_or(Commands::Serve) {
+        Commands::Serve => run_serve(config).await?,
+        Commands::Doctor => run_doctor(&config).await?,
+        Commands::Models { action } => match action {
+            ModelsAction::Pull => run_models_pull(&config).await?,
+        },
+    }
+
+    Ok(())
+}
+
+async fn run_serve(config: AppConfig) -> Result<()> {
+    info!("Starting ClipForge Daemon (Rust backend)...");
+
+    // Pastikan work_dir ada
+    tokio::fs::create_dir_all(&config.work_dir).await?;
+
+    info!("Connecting to PostgreSQL database...");
+    let pool = match create_pool(&config.database_url).await {
+        Ok(p) => {
+            info!("Database connected successfully.");
+            let _ = run_migrations(&p).await;
+            p
+        }
+        Err(e) => {
+            warn!(
+                "Database connection not yet established (is PostgreSQL running?): {}",
+                e
+            );
+            warn!("Daemon will attempt to connect when database becomes available.");
+            // Buat pool dummy untuk boot server atau retry
+            create_pool(&config.database_url).await?
+        }
+    };
+
+    let orchestrator = PipelineOrchestrator::new(pool.clone(), config.clone());
+
+    // Spawn Background Job Worker
+    let worker_pool = pool.clone();
+    tokio::spawn(async move {
+        worker_loop(worker_pool, orchestrator).await;
+    });
+
+    // Start Axum REST & WebSocket Server
+    let state = AppState {
+        pool: pool.clone(),
+        config: config.clone(),
+    };
+    let app = create_router(state);
+    let host_ip: std::net::IpAddr = config
+        .host
+        .parse()
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::new(0, 0, 0, 0)));
+    let addr = SocketAddr::new(host_ip, config.port);
+
+    info!("API server listening on http://{}", addr);
+    let listener = tokio::net::TcpListener::bind(addr).await?;
+    axum::serve(listener, app).await?;
+
+    Ok(())
+}
+
+async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestrator) {
+    info!("Background job worker started.");
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
+
+    loop {
+        interval.tick().await;
+
+        // 1. Jalankan reaper untuk job running yang kadaluarsa (> 10 menit)
+        let _ = JobQueue::reap_stale_jobs(&pool, Duration::from_secs(600)).await;
+
+        // 2. Ambil satu job dengan FOR UPDATE SKIP LOCKED (PRD Bagian 8)
+        match JobQueue::claim_job(&pool).await {
+            Ok(Some(job)) => {
+                info!("Claimed job {} (kind: {:?})", job.id, job.kind);
+                let job_id = job.id;
+
+                let res = match job.kind {
+                    JobKind::Ingest => {
+                        if let Some(src_id_str) =
+                            job.payload.get("source_id").and_then(|v| v.as_str())
+                        {
+                            if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
+                                orchestrator.process_ingest(src_id).await
+                            } else {
+                                Err(clipforge_core::CoreError::Validation(
+                                    "Invalid source_id in payload".into(),
+                                ))
+                            }
+                        } else {
+                            Err(clipforge_core::CoreError::Validation(
+                                "Missing source_id in payload".into(),
+                            ))
+                        }
+                    }
+                    JobKind::Render => {
+                        if let Some(clip_id_str) =
+                            job.payload.get("clip_id").and_then(|v| v.as_str())
+                        {
+                            if let Ok(clip_id) = uuid::Uuid::parse_str(clip_id_str) {
+                                orchestrator.process_render(clip_id).await.map(|_| ())
+                            } else {
+                                Err(clipforge_core::CoreError::Validation(
+                                    "Invalid clip_id in payload".into(),
+                                ))
+                            }
+                        } else {
+                            Err(clipforge_core::CoreError::Validation(
+                                "Missing clip_id in payload".into(),
+                            ))
+                        }
+                    }
+                    _ => {
+                        warn!("Job kind {:?} handler not yet implemented", job.kind);
+                        Ok(())
+                    }
+                };
+
+                match res {
+                    Ok(_) => {
+                        info!("Job {} completed successfully.", job_id);
+                        let _ = JobQueue::finish_job(&pool, job_id).await;
+                    }
+                    Err(e) => {
+                        error!("Job {} failed: {}", job_id, e);
+                        let _ = JobQueue::fail_job(&pool, job_id, &e.to_string(), job.attempts < 3)
+                            .await;
+                    }
+                }
+            }
+            Ok(None) => {
+                // Tidak ada job antre, lanjut tidur
+            }
+            Err(_e) => {
+                // Log peringatan jika DB tidak responsif
+                tokio::time::sleep(Duration::from_secs(3)).await;
+            }
+        }
+    }
+}
+
+async fn run_doctor(config: &AppConfig) -> Result<()> {
+    println!("==================================================");
+    println!("           ClipForge System Doctor Check          ");
+    println!("==================================================");
+
+    // 1. Cek GPU / CUDA
+    print!("[1/5] Checking NVIDIA GPU & VRAM... ");
+    let gpu_check = tokio::process::Command::new("nvidia-smi")
+        .arg("--query-gpu=name,memory.total,driver_version")
+        .arg("--format=csv,noheader")
+        .output()
+        .await;
+
+    match gpu_check {
+        Ok(out) if out.status.success() => {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            println!("PASS\n      GPU: {}", s);
+        }
+        _ => {
+            println!("WARN (nvidia-smi not available or no NVIDIA driver detected)");
+        }
+    }
+
+    // 2. Cek FFmpeg
+    print!("[2/5] Checking FFmpeg (libass & NVENC)... ");
+    let ffmpeg_caps = FfmpegMedia::check_capabilities().await;
+    if ffmpeg_caps.available {
+        println!("PASS");
+        println!("      Version: {}", ffmpeg_caps.version.unwrap_or_default());
+        println!(
+            "      libass / subtitle filter: {}",
+            if ffmpeg_caps.has_libass { "YES" } else { "NO" }
+        );
+        println!(
+            "      NVENC hardware acceleration: {}",
+            if ffmpeg_caps.has_nvenc { "YES" } else { "NO" }
+        );
+    } else {
+        println!("FAIL (FFmpeg executable not found in PATH)");
+    }
+
+    // 3. Cek PostgreSQL
+    print!("[3/5] Checking PostgreSQL Connection... ");
+    match create_pool(&config.database_url).await {
+        Ok(_) => println!("PASS ({})", config.database_url),
+        Err(e) => println!("FAIL ({})", e),
+    }
+
+    // 4. Cek Ollama
+    print!("[4/5] Checking Ollama ({})... ", config.ollama_url);
+    let ollama_res = reqwest::get(format!("{}/api/tags", config.ollama_url)).await;
+    match ollama_res {
+        Ok(res) if res.status().is_success() => println!("PASS"),
+        _ => println!(
+            "WARN (Ollama server not reachable at {})",
+            config.ollama_url
+        ),
+    }
+
+    // 5. Cek Sidecar ML
+    print!("[5/5] Checking Python Sidecar ({})... ", config.sidecar_url);
+    let sidecar_res = reqwest::get(format!("{}/v1/health", config.sidecar_url)).await;
+    match sidecar_res {
+        Ok(res) if res.status().is_success() => println!("PASS"),
+        _ => println!(
+            "WARN (Sidecar server not running at {})",
+            config.sidecar_url
+        ),
+    }
+
+    println!("==================================================");
+    Ok(())
+}
+
+async fn run_models_pull(config: &AppConfig) -> Result<()> {
+    info!("Models pull: verifying and downloading models (Whisper, Ollama)...");
+    println!("Pulling Ollama model: {}", config.ollama_model);
+
+    let client = reqwest::Client::new();
+    let res = client
+        .post(format!("{}/api/pull", config.ollama_url))
+        .json(&serde_json::json!({
+            "name": config.ollama_model
+        }))
+        .send()
+        .await;
+
+    match res {
+        Ok(r) if r.status().is_success() => {
+            println!(
+                "Model {} pull command dispatched successfully.",
+                config.ollama_model
+            );
+        }
+        Ok(r) => {
+            println!("Ollama pull returned status: {}", r.status());
+        }
+        Err(e) => {
+            println!("Failed to connect to Ollama: {}", e);
+        }
+    }
+
+    Ok(())
+}

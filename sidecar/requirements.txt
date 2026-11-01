@@ -1,0 +1,12 @@
+# requirements.txt for ClipForge ML Sidecar
+# PRD Bagian 18.1 & 18.4
+
+fastapi==0.115.5
+uvicorn[standard]==0.32.1
+pydantic==2.10.2
+torch==2.5.1
+faster-whisper==1.1.0
+torchaudio==2.5.1
+transformers==4.46.3
+numpy==1.26.4
+

@@ -1,0 +1,202 @@
+// Klien HTTP menggunakan Dio untuk berkomunikasi dengan backend ClipForge.
+// Endpoint dasar: http://<host_ip>:3000/api/v1
+
+import 'package:dio/dio.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+
+/// Menentukan base URL backend ClipForge.
+///
+/// Secara default menggunakan `http://127.0.0.1:3000/api/v1`.
+/// Untuk pengujian di Android fisik via kabel USB, jalankan perintah:
+/// `adb reverse tcp:3000 tcp:3000`
+///
+/// Jika menggunakan Cloudflare Tunnel (tanpa kabel):
+/// Ubah URL default ini menjadi URL publik tunnel Anda, misalnya:
+/// `https://xxxx.trycloudflare.com/api/v1`
+String _resolveBaseUrl() {
+  return const String.fromEnvironment(
+    'API_BASE_URL',
+    defaultValue: 'http://127.0.0.1:3000/api/v1',
+  );
+}
+
+/// Provider Dio tunggal untuk seluruh aplikasi.
+final dioProvider = Provider<Dio>((ref) {
+  final dio = Dio(
+    BaseOptions(
+      baseUrl: _resolveBaseUrl(),
+      connectTimeout: const Duration(seconds: 15),
+      receiveTimeout: const Duration(seconds: 30),
+      sendTimeout: const Duration(seconds: 30),
+      headers: {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+      },
+    ),
+  );
+
+  // Interceptor untuk logging dan penanganan error.
+  dio.interceptors.add(_ErrorInterceptor());
+
+  return dio;
+});
+
+/// Provider turunan yang menyediakan [ApiClient] siap pakai.
+final apiClientProvider = Provider<ApiClient>((ref) {
+  return ApiClient(ref.watch(dioProvider));
+});
+
+/// Pembungkus Dio dengan metode bantuan untuk endpoint ClipForge.
+class ApiClient {
+  const ApiClient(this._dio);
+
+  final Dio _dio;
+
+  Dio get dio => _dio;
+  String get baseUrl => _dio.options.baseUrl;
+
+  /// GET request.
+  Future<Response<T>> get<T>(
+    String path, {
+    Map<String, dynamic>? queryParameters,
+    CancelToken? cancelToken,
+  }) =>
+      _dio.get<T>(
+        path,
+        queryParameters: queryParameters,
+        cancelToken: cancelToken,
+      );
+
+  /// POST request.
+  Future<Response<T>> post<T>(
+    String path, {
+    Object? data,
+    Map<String, dynamic>? queryParameters,
+    CancelToken? cancelToken,
+  }) =>
+      _dio.post<T>(
+        path,
+        data: data,
+        queryParameters: queryParameters,
+        cancelToken: cancelToken,
+      );
+
+  /// PUT request.
+  Future<Response<T>> put<T>(
+    String path, {
+    Object? data,
+    Map<String, dynamic>? queryParameters,
+    CancelToken? cancelToken,
+  }) =>
+      _dio.put<T>(
+        path,
+        data: data,
+        queryParameters: queryParameters,
+        cancelToken: cancelToken,
+      );
+
+  /// PATCH request.
+  Future<Response<T>> patch<T>(
+    String path, {
+    Object? data,
+    Map<String, dynamic>? queryParameters,
+    CancelToken? cancelToken,
+  }) =>
+      _dio.patch<T>(
+        path,
+        data: data,
+        queryParameters: queryParameters,
+        cancelToken: cancelToken,
+      );
+
+  /// DELETE request.
+  Future<Response<T>> delete<T>(
+    String path, {
+    Object? data,
+    Map<String, dynamic>? queryParameters,
+    CancelToken? cancelToken,
+  }) =>
+      _dio.delete<T>(
+        path,
+        data: data,
+        queryParameters: queryParameters,
+        cancelToken: cancelToken,
+      );
+}
+
+// ── Interceptor penanganan error ──────────────────────────────────────────────
+
+class _ErrorInterceptor extends Interceptor {
+  @override
+  void onError(DioException err, ErrorInterceptorHandler handler) {
+    // Bungkus error Dio menjadi ApiException yang lebih informatif.
+    final statusCode = err.response?.statusCode;
+    final data = err.response?.data;
+
+    String message;
+    if (data is Map<String, dynamic> && data.containsKey('message') && data['message'] != null) {
+      message = data['message'].toString();
+    } else if (data is Map<String, dynamic> && data.containsKey('error') && data['error'] != null) {
+      final errObj = data['error'];
+      if (errObj is Map<String, dynamic> && errObj.containsKey('message')) {
+        message = errObj['message']?.toString() ?? errObj.toString();
+      } else {
+        message = errObj.toString();
+      }
+    } else if (err.type == DioExceptionType.connectionTimeout ||
+        err.type == DioExceptionType.connectionError) {
+      message = 'Koneksi ke backend ClipForge gagal (Port 3000). Pastikan backend aktif.';
+    } else if (err.type == DioExceptionType.receiveTimeout ||
+        err.type == DioExceptionType.sendTimeout) {
+      message = 'Waktu permintaan ke backend habis (Timeout).';
+    } else {
+      message = err.message ?? 'Terjadi kesalahan komunikasi dengan server ClipForge.';
+    }
+
+    final apiError = ApiException(
+      statusCode: statusCode,
+      message: message,
+      originalError: err,
+    );
+
+    handler.reject(
+      DioException(
+        requestOptions: err.requestOptions,
+        response: err.response,
+        type: err.type,
+        error: apiError,
+      ),
+    );
+  }
+}
+
+/// Exception khusus API ClipForge.
+class ApiException implements Exception {
+  const ApiException({
+    this.statusCode,
+    required this.message,
+    this.originalError,
+  });
+
+  final int? statusCode;
+  final String message;
+  final DioException? originalError;
+
+  /// Apakah error ini karena tidak ada koneksi ke server.
+  bool get isConnectionError =>
+      originalError?.type == DioExceptionType.connectionTimeout ||
+      originalError?.type == DioExceptionType.connectionError;
+
+  /// Apakah error ini karena timeout.
+  bool get isTimeout =>
+      originalError?.type == DioExceptionType.receiveTimeout ||
+      originalError?.type == DioExceptionType.sendTimeout;
+
+  @override
+  String toString() {
+    if (statusCode != null) {
+      return 'ApiException ($statusCode): $message';
+    }
+    return 'ApiException: $message';
+  }
+}

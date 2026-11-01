@@ -1,0 +1,190 @@
+use chrono::{DateTime, Utc};
+use clipforge_core::{CoreError, Job, JobKind, JobState};
+use clipforge_db::DbPool;
+use sqlx::Row;
+use std::time::Duration;
+use tracing::warn;
+use uuid::Uuid;
+
+pub struct JobQueue;
+
+impl JobQueue {
+    pub async fn enqueue(
+        pool: &DbPool,
+        kind: JobKind,
+        payload: serde_json::Value,
+    ) -> Result<Uuid, CoreError> {
+        let kind_str = match kind {
+            JobKind::Ingest => "ingest",
+            JobKind::Transcribe => "transcribe",
+            JobKind::Analyze => "analyze",
+            JobKind::Render => "render",
+            JobKind::Upload => "upload",
+            JobKind::SyncAnalytics => "sync_analytics",
+        };
+
+        let row = sqlx::query(
+            r#"
+            INSERT INTO jobs (kind, payload, state, attempts, run_at, created_at)
+            VALUES ($1, $2, 'queued', 0, now(), now())
+            RETURNING id
+            "#,
+        )
+        .bind(kind_str)
+        .bind(payload)
+        .fetch_one(pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to enqueue job: {}", e)))?;
+
+        let id: Uuid = row.get("id");
+
+        // Notify workers via PostgreSQL LISTEN/NOTIFY (PRD Bagian 5)
+        let _ = sqlx::query("NOTIFY clipforge_jobs, 'new_job'")
+            .execute(pool)
+            .await;
+
+        Ok(id)
+    }
+
+    pub async fn claim_job(pool: &DbPool) -> Result<Option<Job>, CoreError> {
+        // Query sesuai PRD Bagian 8: update jobs set state = 'running' ... FOR UPDATE SKIP LOCKED
+        let row_opt = sqlx::query(
+            r#"
+            UPDATE jobs
+            SET state = 'running', locked_at = now(), attempts = attempts + 1
+            WHERE id = (
+                SELECT id FROM jobs
+                WHERE state = 'queued' AND run_at <= now()
+                ORDER BY run_at
+                FOR UPDATE SKIP LOCKED
+                LIMIT 1
+            )
+            RETURNING id, kind, payload, state, attempts, run_at, locked_at, last_error, created_at
+            "#,
+        )
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to claim job: {}", e)))?;
+
+        match row_opt {
+            Some(row) => {
+                let id: Uuid = row.get("id");
+                let kind_str: String = row.get("kind");
+                let payload: serde_json::Value = row.get("payload");
+                let state_str: String = row.get("state");
+                let attempts: i32 = row.get("attempts");
+                let run_at: DateTime<Utc> = row.get("run_at");
+                let locked_at: Option<DateTime<Utc>> = row.get("locked_at");
+                let last_error: Option<String> = row.get("last_error");
+                let created_at: DateTime<Utc> = row.get("created_at");
+
+                let kind = match kind_str.as_str() {
+                    "ingest" => JobKind::Ingest,
+                    "transcribe" => JobKind::Transcribe,
+                    "analyze" => JobKind::Analyze,
+                    "render" => JobKind::Render,
+                    "upload" => JobKind::Upload,
+                    "sync_analytics" => JobKind::SyncAnalytics,
+                    other => {
+                        return Err(CoreError::Validation(format!(
+                            "Unknown job kind: {}",
+                            other
+                        )));
+                    }
+                };
+
+                let state = match state_str.as_str() {
+                    "queued" => JobState::Queued,
+                    "running" => JobState::Running,
+                    "done" => JobState::Done,
+                    "failed" => JobState::Failed,
+                    other => {
+                        return Err(CoreError::Validation(format!(
+                            "Unknown job state: {}",
+                            other
+                        )));
+                    }
+                };
+
+                Ok(Some(Job {
+                    id,
+                    kind,
+                    payload,
+                    state,
+                    attempts,
+                    run_at,
+                    locked_at,
+                    last_error,
+                    created_at,
+                }))
+            }
+            None => Ok(None),
+        }
+    }
+
+    pub async fn finish_job(pool: &DbPool, job_id: Uuid) -> Result<(), CoreError> {
+        sqlx::query("UPDATE jobs SET state = 'done', locked_at = NULL WHERE id = $1")
+            .bind(job_id)
+            .execute(pool)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to finish job: {}", e)))?;
+        Ok(())
+    }
+
+    pub async fn fail_job(
+        pool: &DbPool,
+        job_id: Uuid,
+        error_msg: &str,
+        retryable: bool,
+    ) -> Result<(), CoreError> {
+        if retryable {
+            // Exponential backoff: retry in 30s * attempts
+            sqlx::query(
+                r#"
+                UPDATE jobs
+                SET state = 'queued',
+                    locked_at = NULL,
+                    last_error = $2,
+                    run_at = now() + (interval '30 seconds' * attempts)
+                WHERE id = $1
+                "#,
+            )
+            .bind(job_id)
+            .bind(error_msg)
+            .execute(pool)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to schedule retry: {}", e)))?;
+        } else {
+            sqlx::query(
+                "UPDATE jobs SET state = 'failed', locked_at = NULL, last_error = $2 WHERE id = $1",
+            )
+            .bind(job_id)
+            .bind(error_msg)
+            .execute(pool)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to mark job failed: {}", e)))?;
+        }
+        Ok(())
+    }
+
+    pub async fn reap_stale_jobs(pool: &DbPool, timeout: Duration) -> Result<u64, CoreError> {
+        let timeout_secs = timeout.as_secs() as i64;
+        let res = sqlx::query(
+            r#"
+            UPDATE jobs
+            SET state = 'queued', locked_at = NULL, last_error = 'Stale job recovered by reaper'
+            WHERE state = 'running' AND locked_at < (now() - ($1 * interval '1 second'))
+            "#,
+        )
+        .bind(timeout_secs)
+        .execute(pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to reap jobs: {}", e)))?;
+
+        let count = res.rows_affected();
+        if count > 0 {
+            warn!("Reaped {} stale running jobs back to queued", count);
+        }
+        Ok(count)
+    }
+}

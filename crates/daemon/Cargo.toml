@@ -1,0 +1,31 @@
+[package]
+name = "clipforge-daemon"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "clipforge-daemon"
+path = "src/main.rs"
+
+[dependencies]
+clipforge-core = { workspace = true }
+clipforge-db = { workspace = true }
+clipforge-queue = { workspace = true }
+clipforge-media = { workspace = true }
+clipforge-scoring = { workspace = true }
+clipforge-llm = { workspace = true }
+clipforge-youtube = { workspace = true }
+clipforge-pipeline = { workspace = true }
+clipforge-api = { workspace = true }
+tokio = { workspace = true }
+clap = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+anyhow = { workspace = true }
+uuid = { workspace = true }
+sqlx = { workspace = true }
+axum = { workspace = true }
+reqwest = { workspace = true }
+serde_json = { workspace = true }

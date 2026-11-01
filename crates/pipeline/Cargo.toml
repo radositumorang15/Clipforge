@@ -1,0 +1,23 @@
+[package]
+name = "clipforge-pipeline"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+clipforge-core = { workspace = true }
+clipforge-db = { workspace = true }
+clipforge-media = { workspace = true }
+clipforge-scoring = { workspace = true }
+clipforge-llm = { workspace = true }
+tokio = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+uuid = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+reqwest = { workspace = true }
+sqlx = { workspace = true }
+

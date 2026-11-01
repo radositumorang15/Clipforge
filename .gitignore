@@ -1,0 +1,56 @@
+# Rust / Cargo
+/target/
+**/*.rs.bk
+*.pdb
+
+# Workspace runtime data & temporary media
+/workspace/
+/logs/
+*.log
+*.tmp
+*.zip
+
+# Python ML Sidecar
+sidecar/__pycache__/
+sidecar/*/__pycache__/
+sidecar/.venv/
+sidecar/venv/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Flutter App
+app/.dart_tool/
+app/.flutter-plugins
+app/.flutter-plugins-dependencies
+app/.packages
+app/build/
+app/workspace/
+app/android/.gradle/
+app/android/local.properties
+app/android/app/build/
+app/ios/Flutter/Generated.xcconfig
+app/ios/Flutter/flutter_export_environment.sh
+app/ios/Pods/
+app/windows/flutter/ephemeral/
+app/windows/flutter/Generated.props
+app/windows/flutter/generated_plugin_registrant.cc
+app/windows/flutter/generated_plugin_registrant.h
+app/windows/flutter/generated_plugins.cmake
+
+# Agent / Scratch
+.agents/
+*.xml
+screen_*.png
+
+# IDE & Editor files
+.vscode/
+.idea/
+*.iml
+*.sublime-project
+*.sublime-workspace
+
+# OS Generated
+.DS_Store
+Thumbs.db
+desktop.ini

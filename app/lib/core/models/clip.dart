@@ -1,0 +1,275 @@
+// Model data Clip — merepresentasikan potongan klip kandidat dari video sumber.
+// Lihat PRD untuk deskripsi lengkap entitas Clip.
+
+/// Status alur kerja klip.
+enum ClipStatus {
+  candidate,
+  approved,
+  rejected,
+  rendering,
+  rendered,
+  uploading,
+  uploaded,
+  failed;
+
+  /// Membuat enum dari string JSON.
+  static ClipStatus fromJson(String value) => switch (value) {
+        'candidate' => ClipStatus.candidate,
+        'approved' => ClipStatus.approved,
+        'rejected' => ClipStatus.rejected,
+        'rendering' => ClipStatus.rendering,
+        'rendered' => ClipStatus.rendered,
+        'uploading' => ClipStatus.uploading,
+        'uploaded' => ClipStatus.uploaded,
+        'failed' => ClipStatus.failed,
+        _ => ClipStatus.candidate,
+      };
+
+  /// Konversi ke string untuk JSON.
+  String toJson() => name;
+}
+
+/// Potongan klip kandidat yang dihasilkan dari analisis AI.
+class Clip {
+  const Clip({
+    required this.id,
+    required this.sourceId,
+    required this.startMs,
+    required this.endMs,
+    required this.durationMs,
+    this.compositeScore,
+    this.hookScore,
+    this.punchlineScore,
+    this.climaxScore,
+    this.standaloneScore,
+    this.audioEventScore,
+    this.visualScore,
+    this.hookHeadline,
+    this.reason,
+    this.title,
+    this.description,
+    this.hashtags,
+    required this.status,
+    this.cropMode,
+    required this.createdAt,
+  });
+
+  /// Identifier unik (UUID).
+  final String id;
+
+  /// ID video sumber yang menghasilkan klip ini.
+  final String sourceId;
+
+  /// Titik awal klip dalam milidetik.
+  final int startMs;
+
+  /// Titik akhir klip dalam milidetik.
+  final int endMs;
+
+  /// Durasi klip dalam milidetik.
+  final int durationMs;
+
+  /// Skor komposit (0.0–1.0).
+  final double? compositeScore;
+
+  /// Skor hook (0.0–1.0).
+  final double? hookScore;
+
+  /// Skor punchline (0.0–1.0).
+  final double? punchlineScore;
+
+  /// Skor climax (0.0–1.0).
+  final double? climaxScore;
+
+  /// Skor standalone (0.0–1.0).
+  final double? standaloneScore;
+
+  /// Skor audio event / tawa-sorak (0.0–1.0).
+  final double? audioEventScore;
+
+  /// Skor visual (0.0–1.0).
+  final double? visualScore;
+
+  /// Judul hook pendek yang dihasilkan AI.
+  final String? hookHeadline;
+
+  /// Alasan satu kalimat mengapa klip ini terpilih.
+  final String? reason;
+
+  /// Judul klip (bisa diedit pengguna).
+  final String? title;
+
+  /// Deskripsi klip (bisa diedit pengguna).
+  final String? description;
+
+  /// Daftar hashtag (bisa diedit pengguna).
+  final List<String>? hashtags;
+
+  /// Status alur kerja klip.
+  final ClipStatus status;
+
+  /// Mode crop (misalnya "center", "speaker-track", dll.).
+  final String? cropMode;
+
+  /// Waktu pembuatan record.
+  final DateTime createdAt;
+
+  /// Membuat [Clip] dari Map JSON.
+  factory Clip.fromJson(Map<String, dynamic> json) {
+    final startS = (json['start_s'] as num?)?.toDouble();
+    final endS = (json['end_s'] as num?)?.toDouble();
+
+    final startMs = json['start_ms'] as int? ?? (startS != null ? (startS * 1000).toInt() : 0);
+    final endMs = json['end_ms'] as int? ?? (endS != null ? (endS * 1000).toInt() : 0);
+    final durationMs = json['duration_ms'] as int? ?? (endMs - startMs);
+
+    final scoreVal = (json['score'] ?? json['composite_score'] as num?)?.toDouble();
+
+    Map<String, dynamic>? features;
+    if (json['features'] is Map<String, dynamic>) {
+      features = json['features'] as Map<String, dynamic>;
+    }
+
+    return Clip(
+      id: (json['id'] ?? '') as String,
+      sourceId: (json['source_id'] ?? '') as String,
+      startMs: startMs,
+      endMs: endMs,
+      durationMs: durationMs > 0 ? durationMs : 30000,
+      compositeScore: scoreVal,
+      hookScore: (features?['text_hook'] ?? json['hook_score'] as num?)?.toDouble(),
+      punchlineScore: (features?['punchline'] ?? features?['audio_energy'] ?? json['punchline_score'] as num?)?.toDouble(),
+      climaxScore: (features?['climax'] ?? features?['scene_motion'] ?? json['climax_score'] as num?)?.toDouble(),
+      standaloneScore: (features?['standalone'] ?? features?['visual_epic'] ?? json['standalone_score'] as num?)?.toDouble(),
+      audioEventScore: (features?['audio_event'] ?? json['audio_event_score'] as num?)?.toDouble(),
+      visualScore: (features?['visual_epic'] ?? json['visual_score'] as num?)?.toDouble(),
+      hookHeadline: (json['hook_headline'] ?? json['title']) as String? ?? 'Kandidat Klip Potensial',
+      reason: json['reason'] as String?,
+      title: json['title'] as String?,
+      description: json['description'] as String?,
+      hashtags: () {
+        final raw = json['hashtags'];
+        if (raw is List) {
+          return raw.map((e) => e.toString()).toList();
+        }
+        if (raw is String && raw.startsWith('{') && raw.endsWith('}')) {
+          return raw
+              .substring(1, raw.length - 1)
+              .split(',')
+              .map((e) => e.trim().replaceAll('"', ''))
+              .where((e) => e.isNotEmpty)
+              .toList();
+        }
+        return null;
+      }(),
+      status: ClipStatus.fromJson((json['state'] ?? json['status'] ?? 'candidate').toString()),
+      cropMode: json['crop_mode'] as String?,
+      createdAt: json['created_at'] != null
+          ? DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now()
+          : DateTime.now(),
+    );
+  }
+
+  /// Konversi ke Map JSON.
+  Map<String, dynamic> toJson() {
+    return {
+      'id': id,
+      'source_id': sourceId,
+      'start_ms': startMs,
+      'end_ms': endMs,
+      'duration_ms': durationMs,
+      if (compositeScore != null) 'composite_score': compositeScore,
+      if (hookScore != null) 'hook_score': hookScore,
+      if (punchlineScore != null) 'punchline_score': punchlineScore,
+      if (climaxScore != null) 'climax_score': climaxScore,
+      if (standaloneScore != null) 'standalone_score': standaloneScore,
+      if (audioEventScore != null) 'audio_event_score': audioEventScore,
+      if (visualScore != null) 'visual_score': visualScore,
+      if (hookHeadline != null) 'hook_headline': hookHeadline,
+      if (reason != null) 'reason': reason,
+      if (title != null) 'title': title,
+      if (description != null) 'description': description,
+      if (hashtags != null) 'hashtags': hashtags,
+      'status': status.toJson(),
+      if (cropMode != null) 'crop_mode': cropMode,
+      'created_at': createdAt.toIso8601String(),
+    };
+  }
+
+  /// Membuat salinan dengan field yang diperbarui.
+  Clip copyWith({
+    String? id,
+    String? sourceId,
+    int? startMs,
+    int? endMs,
+    int? durationMs,
+    double? compositeScore,
+    double? hookScore,
+    double? punchlineScore,
+    double? climaxScore,
+    double? standaloneScore,
+    double? audioEventScore,
+    double? visualScore,
+    String? hookHeadline,
+    String? reason,
+    String? title,
+    String? description,
+    List<String>? hashtags,
+    ClipStatus? status,
+    String? cropMode,
+    DateTime? createdAt,
+  }) {
+    return Clip(
+      id: id ?? this.id,
+      sourceId: sourceId ?? this.sourceId,
+      startMs: startMs ?? this.startMs,
+      endMs: endMs ?? this.endMs,
+      durationMs: durationMs ?? this.durationMs,
+      compositeScore: compositeScore ?? this.compositeScore,
+      hookScore: hookScore ?? this.hookScore,
+      punchlineScore: punchlineScore ?? this.punchlineScore,
+      climaxScore: climaxScore ?? this.climaxScore,
+      standaloneScore: standaloneScore ?? this.standaloneScore,
+      audioEventScore: audioEventScore ?? this.audioEventScore,
+      visualScore: visualScore ?? this.visualScore,
+      hookHeadline: hookHeadline ?? this.hookHeadline,
+      reason: reason ?? this.reason,
+      title: title ?? this.title,
+      description: description ?? this.description,
+      hashtags: hashtags ?? this.hashtags,
+      status: status ?? this.status,
+      cropMode: cropMode ?? this.cropMode,
+      createdAt: createdAt ?? this.createdAt,
+    );
+  }
+
+  /// Format durasi yang mudah dibaca, misalnya "00:14".
+  String get durationLabel {
+    final totalSeconds = durationMs ~/ 1000;
+    final minutes = totalSeconds ~/ 60;
+    final seconds = totalSeconds % 60;
+    return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
+  }
+
+  /// Format rentang waktu, misalnya "00:14 – 01:08".
+  String get timeRangeLabel {
+    String formatMs(int ms) {
+      final totalSec = ms ~/ 1000;
+      final m = totalSec ~/ 60;
+      final s = totalSec % 60;
+      return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+    }
+
+    return '${formatMs(startMs)} – ${formatMs(endMs)}';
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) || (other is Clip && other.id == id);
+
+  @override
+  int get hashCode => id.hashCode;
+
+  @override
+  String toString() => 'Clip($id, ${status.name}, $durationLabel)';
+}
