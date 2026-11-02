@@ -1,5 +1,5 @@
 // Widget Overlay Animasi Subtitle Kata per Kata ala CapCut / Alex Hormozi (PRD §16.1, FR-62, FR-67).
-// Menampilkan transkrip ucapan video dengan animasi karaoke glow, pop bounce, dan style presets.
+// Menampilkan transkrip ucapan video dengan animasi karaoke glow, pop bounce, dan 14 visual style presets.
 
 import 'package:flutter/material.dart';
 import '../models/transcript_word.dart';
@@ -54,7 +54,6 @@ class CapCutCaptionOverlay extends StatelessWidget {
     if (activeWord != null) {
       currentIdx = words.indexOf(activeWord);
     } else {
-      // Jika video sedang dijeda (pause) atau di antara jeda kalimat, cari kata terdekat
       if (currentPlaybackMs < words.first.startMs) {
         currentIdx = 0;
       } else if (currentPlaybackMs > words.last.endMs) {
@@ -69,37 +68,25 @@ class CapCutCaptionOverlay extends StatelessWidget {
       }
     }
 
-    // Tentukan jendela 3 kata yang ditampilkan sekaligus di layar (sesuai grouping PRD §16.1 max_words: 3)
+    // Tentukan jendela 3 kata yang ditampilkan sekaligus di layar (PRD §16.1 max_words: 3)
     final startIdx = (currentIdx - 1).clamp(0, words.length);
     final endIdx = (currentIdx + 2).clamp(0, words.length);
     final visibleWords = words.sublist(startIdx, endIdx);
 
-    // Tentukan warna aktif berdasarkan parameter atau preset PRD §16.1
+    // 2. Resolusi gaya berdasarkan 14 preset visual ClipForge
+    final normalizedStyle = style.toLowerCase().trim();
+    final presetConfig = _resolvePresetConfig(normalizedStyle);
+
     Color resolvedActiveColor;
     if (activeColor != null) {
       resolvedActiveColor = activeColor!;
     } else if (activeColorHex != null && activeColorHex!.isNotEmpty) {
-      resolvedActiveColor = parseHex(activeColorHex, const Color(0xFFFFE600));
+      resolvedActiveColor = parseHex(activeColorHex, presetConfig.defaultActiveColor);
     } else {
-      switch (style.toLowerCase()) {
-        case 'bold_bounce':
-          resolvedActiveColor = const Color(0xFF00F0FF); // Electric Cyan
-          break;
-        case 'highlight_box':
-          resolvedActiveColor = const Color(0xFF00FF66); // Neon Green
-          break;
-        case 'classic_clean':
-        case 'minimal_sub':
-          resolvedActiveColor = const Color(0xFFFFFFFF); // Pure White
-          break;
-        case 'futuristic':
-        default:
-          resolvedActiveColor = const Color(0xFFFFE600); // Neon Yellow
-          break;
-      }
+      resolvedActiveColor = presetConfig.defaultActiveColor;
     }
 
-    final isHighlightBox = style.toLowerCase() == 'highlight_box';
+    final isHighlightBox = normalizedStyle == 'highlight_box' || normalizedStyle == 'netflix';
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
@@ -127,11 +114,193 @@ class CapCutCaptionOverlay extends StatelessWidget {
             fontFamily: fontFamily,
             baseFontSize: fontSize,
             animationType: animationType,
+            presetConfig: presetConfig,
           );
         }).toList(),
       ),
     );
   }
+
+  static _CaptionPresetConfig _resolvePresetConfig(String s) {
+    switch (s) {
+      case 'mozi_opus':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFF22C55E),
+          isBoxFill: false,
+          strokeWidth: 4.0,
+          scaleBoost: 1.25,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.0,
+          glowRadius: 10.0,
+        );
+      case 'burn_text':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFF22C55E),
+          isBoxFill: false,
+          strokeWidth: 4.5,
+          scaleBoost: 1.22,
+          fontStyle: FontStyle.italic,
+          letterSpacing: 0.5,
+          glowRadius: 12.0,
+        );
+      case 'dramatic_bangers':
+      case 'bold_bounce':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFFFACC15),
+          isBoxFill: false,
+          strokeWidth: 4.2,
+          scaleBoost: 1.28,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 1.0,
+          glowRadius: 8.0,
+        );
+      case 'golden_words':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFFEAB308),
+          isBoxFill: false,
+          strokeWidth: 3.5,
+          scaleBoost: 1.18,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.8,
+          glowRadius: 8.0,
+        );
+      case 'artistic':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFFF97316),
+          isBoxFill: false,
+          strokeWidth: 3.5,
+          scaleBoost: 1.20,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.5,
+          glowRadius: 9.0,
+        );
+      case 'fill_block':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Colors.black,
+          isBoxFill: true,
+          boxBgColor: Colors.white,
+          strokeWidth: 0.0,
+          scaleBoost: 1.20,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.5,
+          glowRadius: 0.0,
+        );
+      case 'popping':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFF22C55E),
+          isBoxFill: false,
+          strokeWidth: 4.0,
+          scaleBoost: 1.30,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.2,
+          glowRadius: 8.0,
+        );
+      case 'futuristic':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFF38BDF8),
+          isBoxFill: false,
+          strokeWidth: 3.8,
+          scaleBoost: 1.20,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.6,
+          glowRadius: 14.0,
+        );
+      case 'classical':
+      case 'classic_clean':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFF22C55E),
+          isBoxFill: false,
+          strokeWidth: 3.2,
+          scaleBoost: 1.15,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.4,
+          glowRadius: 6.0,
+        );
+      case 'classical_v2':
+      case 'minimal_sub':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Colors.white,
+          isBoxFill: false,
+          strokeWidth: 3.0,
+          scaleBoost: 1.12,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.2,
+          glowRadius: 4.0,
+        );
+      case 'rapid_modern':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFF22C55E),
+          isBoxFill: false,
+          strokeWidth: 3.8,
+          scaleBoost: 1.18,
+          fontStyle: FontStyle.normal,
+          letterSpacing: -0.3,
+          glowRadius: 7.0,
+        );
+      case 'virality':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Colors.white,
+          isBoxFill: false,
+          strokeWidth: 4.0,
+          scaleBoost: 1.25,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.5,
+          glowRadius: 10.0,
+        );
+      case 'movie':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFFFACC15),
+          isBoxFill: false,
+          strokeWidth: 2.8,
+          scaleBoost: 1.10,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.8,
+          glowRadius: 4.0,
+        );
+      case 'oldy':
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFFE5E7EB),
+          isBoxFill: false,
+          strokeWidth: 3.0,
+          scaleBoost: 1.10,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.6,
+          glowRadius: 5.0,
+        );
+      default:
+        return const _CaptionPresetConfig(
+          defaultActiveColor: Color(0xFF38BDF8),
+          isBoxFill: false,
+          strokeWidth: 3.8,
+          scaleBoost: 1.20,
+          fontStyle: FontStyle.normal,
+          letterSpacing: 0.4,
+          glowRadius: 10.0,
+        );
+    }
+  }
+}
+
+class _CaptionPresetConfig {
+  const _CaptionPresetConfig({
+    required this.defaultActiveColor,
+    required this.isBoxFill,
+    this.boxBgColor,
+    required this.strokeWidth,
+    required this.scaleBoost,
+    required this.fontStyle,
+    required this.letterSpacing,
+    required this.glowRadius,
+  });
+
+  final Color defaultActiveColor;
+  final bool isBoxFill;
+  final Color? boxBgColor;
+  final double strokeWidth;
+  final double scaleBoost;
+  final FontStyle fontStyle;
+  final double letterSpacing;
+  final double glowRadius;
 }
 
 /// Satu kata individual dengan animasi pembesaran (pop/bounce), text stroke outline, dan glowing highlight.
@@ -143,6 +312,7 @@ class _CapCutWordTile extends StatelessWidget {
     required this.fontFamily,
     required this.baseFontSize,
     required this.animationType,
+    required this.presetConfig,
   });
 
   final String word;
@@ -151,6 +321,7 @@ class _CapCutWordTile extends StatelessWidget {
   final String fontFamily;
   final double baseFontSize;
   final String animationType;
+  final _CaptionPresetConfig presetConfig;
 
   @override
   Widget build(BuildContext context) {
@@ -161,11 +332,49 @@ class _CapCutWordTile extends StatelessWidget {
       } else if (animationType == 'fade') {
         targetScale = 1.05;
       } else {
-        targetScale = 1.20; // pop / bounce
+        targetScale = presetConfig.scaleBoost; // pop / bounce
       }
     }
 
     final currentFontWeight = isCurrent ? FontWeight.w900 : FontWeight.w800;
+
+    // Jika mode fill_block aktif pada kata saat ini: tampilkan box putih berlatar belakang
+    if (isCurrent && presetConfig.isBoxFill) {
+      return AnimatedScale(
+        scale: targetScale,
+        duration: const Duration(milliseconds: 120),
+        curve: Curves.easeOutBack,
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+          decoration: BoxDecoration(
+            color: presetConfig.boxBgColor ?? Colors.white,
+            borderRadius: BorderRadius.circular(4),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: 0.4),
+                blurRadius: 4,
+                offset: const Offset(1, 2),
+              ),
+            ],
+          ),
+          child: Text(
+            word,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: baseFontSize,
+              fontFamily: fontFamily,
+              fontWeight: FontWeight.w900,
+              fontStyle: presetConfig.fontStyle,
+              letterSpacing: presetConfig.letterSpacing,
+              color: Colors.black,
+            ),
+          ),
+        ),
+      );
+    }
+
+    final hasStroke = presetConfig.strokeWidth > 0;
+    final strokeW = isCurrent ? presetConfig.strokeWidth : (presetConfig.strokeWidth * 0.75).clamp(2.0, 4.0);
 
     return AnimatedScale(
       scale: targetScale,
@@ -174,24 +383,27 @@ class _CapCutWordTile extends StatelessWidget {
       child: Stack(
         alignment: Alignment.center,
         children: [
-          // Lapisan 1: Text Stroke Hitam Pekat (Outline CapCut agar selalu kontras di latar video apa pun)
-          Text(
-            word,
-            textAlign: TextAlign.center,
-            style: TextStyle(
-              fontSize: baseFontSize,
-              fontFamily: fontFamily,
-              fontWeight: currentFontWeight,
-              foreground: Paint()
-                ..style = PaintingStyle.stroke
-                ..strokeWidth = isCurrent ? 4.0 : 3.0
-                ..strokeCap = StrokeCap.round
-                ..strokeJoin = StrokeJoin.round
-                ..color = Colors.black,
+          // Lapisan 1: Text Stroke Hitam Pekat
+          if (hasStroke)
+            Text(
+              word,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: baseFontSize,
+                fontFamily: fontFamily,
+                fontWeight: currentFontWeight,
+                fontStyle: presetConfig.fontStyle,
+                letterSpacing: presetConfig.letterSpacing,
+                foreground: Paint()
+                  ..style = PaintingStyle.stroke
+                  ..strokeWidth = strokeW
+                  ..strokeCap = StrokeCap.round
+                  ..strokeJoin = StrokeJoin.round
+                  ..color = Colors.black,
+              ),
             ),
-          ),
 
-          // Lapisan 2: Text Fill Berwarna (Kuning/Cyan cerah saat terucap, Putih saat netral)
+          // Lapisan 2: Text Fill Berwarna dengan Glowing Shadow sesuai preset
           Text(
             word,
             textAlign: TextAlign.center,
@@ -199,15 +411,18 @@ class _CapCutWordTile extends StatelessWidget {
               fontSize: baseFontSize,
               fontFamily: fontFamily,
               fontWeight: currentFontWeight,
+              fontStyle: presetConfig.fontStyle,
+              letterSpacing: presetConfig.letterSpacing,
               color: isCurrent ? activeColor : Colors.white,
               shadows: isCurrent
                   ? [
+                      if (presetConfig.glowRadius > 0)
+                        Shadow(
+                          color: activeColor.withValues(alpha: 0.85),
+                          blurRadius: presetConfig.glowRadius,
+                        ),
                       Shadow(
-                        color: activeColor.withValues(alpha: 0.8),
-                        blurRadius: 8,
-                      ),
-                      Shadow(
-                        color: Colors.black.withValues(alpha: 0.7),
+                        color: Colors.black.withValues(alpha: 0.75),
                         blurRadius: 4,
                         offset: const Offset(1, 2),
                       ),

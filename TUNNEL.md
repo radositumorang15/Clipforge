@@ -8,8 +8,8 @@ Dokumentasi konfigurasi Cloudflare Tunnel untuk mengakses backend ClipForge (Por
 
 | Komponen | URL Publik | Keterangan |
 | :--- | :--- | :--- |
-| **Public Tunnel URL** | `https://sys-audience-leo-creates.trycloudflare.com` | Akses web publik & file media proxy |
-| **API Endpoint** | `https://sys-audience-leo-creates.trycloudflare.com/api/v1` | Endpoint REST API Flutter |
+| **Public Tunnel URL** | `https://realtors-hill-linear-shown.trycloudflare.com` | Akses web publik & file media proxy |
+| **API Endpoint** | `https://realtors-hill-linear-shown.trycloudflare.com/api/v1` | Endpoint REST API Flutter |
 | **Local Target** | `http://127.0.0.1:3000` | Server Axum Rust Backend lokal |
 
 > **Catatan:** Quick Tunnel `trycloudflare.com` aktif secara gratis tanpa login. Jika tunnel dimulai ulang, URL baru akan dibuat otomatis dan disinkronkan oleh skrip `start-tunnel.ps1`.
@@ -32,12 +32,12 @@ Aplikasi yang terpasang di HP Android akan langsung terhubung ke backend ClipFor
 ### 2. Dari PC / Laptop Lain
 Pada perangkat lain, Anda dapat menjalankan aplikasi Flutter dengan menyetel argumen define:
 ```bash
-flutter run -d windows --dart-define=API_BASE_URL=https://sys-audience-leo-creates.trycloudflare.com/api/v1
+flutter run -d windows --dart-define=API_BASE_URL=https://realtors-hill-linear-shown.trycloudflare.com/api/v1
 ```
 
 ### 3. Akses via Web Browser (Flutter Web)
 ```bash
-flutter run -d chrome --dart-define=API_BASE_URL=https://sys-audience-leo-creates.trycloudflare.com/api/v1
+flutter run -d chrome --dart-define=API_BASE_URL=https://realtors-hill-linear-shown.trycloudflare.com/api/v1
 ```
 
 ---
@@ -68,8 +68,8 @@ Gunakan skrip PowerShell `start-tunnel.ps1` di root proyek untuk mengontrol tunn
 
 1. **`.env` & `app/.env`:**
    ```env
-   API_BASE_URL=https://sys-audience-leo-creates.trycloudflare.com/api/v1
-   PUBLIC_TUNNEL_URL=https://sys-audience-leo-creates.trycloudflare.com
+   API_BASE_URL=https://realtors-hill-linear-shown.trycloudflare.com/api/v1
+   PUBLIC_TUNNEL_URL=https://realtors-hill-linear-shown.trycloudflare.com
    LOCAL_API_URL=http://127.0.0.1:3000/api/v1
    ```
 
@@ -78,7 +78,7 @@ Gunakan skrip PowerShell `start-tunnel.ps1` di root proyek untuk mengontrol tunn
    String _resolveBaseUrl() {
      return const String.fromEnvironment(
        'API_BASE_URL',
-       defaultValue: 'https://sys-audience-leo-creates.trycloudflare.com/api/v1',
+       defaultValue: 'https://realtors-hill-linear-shown.trycloudflare.com/api/v1',
      );
    }
    ```

@@ -2,7 +2,7 @@
 // Lihat DESIGN.md §4.10 dan referensi screenshot.
 
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../theme/cf_colors.dart';
 import '../theme/cf_space.dart';
 

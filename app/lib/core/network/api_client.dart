@@ -2,6 +2,7 @@
 // Endpoint dasar: http://<host_ip>:3000/api/v1
 
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 /// Menentukan base URL backend ClipForge.
@@ -14,9 +15,24 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// Ubah URL default ini menjadi URL publik tunnel Anda, misalnya:
 /// `https://xxxx.trycloudflare.com/api/v1`
 String _resolveBaseUrl() {
+  const envUrl = String.fromEnvironment('API_BASE_URL');
+  if (envUrl.isNotEmpty) {
+    return envUrl;
+  }
+
+  // Jika berjalan di Windows / Desktop lokal (PC yang sama dengan backend),
+  // selalu gunakan koneksi langsung ke 127.0.0.1:3000 tanpa melewati internet/tunnel
+  if (!kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.windows ||
+       defaultTargetPlatform == TargetPlatform.linux ||
+       defaultTargetPlatform == TargetPlatform.macOS)) {
+    return 'http://127.0.0.1:3000/api/v1';
+  }
+
+  // Untuk Android fisik via Cloudflare Tunnel (disinkronkan otomatis oleh start-tunnel.ps1)
   return const String.fromEnvironment(
-    'API_BASE_URL',
-    defaultValue: 'https://sys-audience-leo-creates.trycloudflare.com/api/v1',
+    'REMOTE_API_URL',
+    defaultValue: 'http://127.0.0.1:3000/api/v1',
   );
 }
 
@@ -25,9 +41,9 @@ final dioProvider = Provider<Dio>((ref) {
   final dio = Dio(
     BaseOptions(
       baseUrl: _resolveBaseUrl(),
-      connectTimeout: const Duration(seconds: 15),
-      receiveTimeout: const Duration(seconds: 30),
-      sendTimeout: const Duration(seconds: 30),
+      connectTimeout: const Duration(seconds: 30),
+      receiveTimeout: const Duration(minutes: 10),
+      sendTimeout: const Duration(minutes: 10),
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
@@ -124,7 +140,7 @@ class ApiClient {
       );
 }
 
-// ── Interceptor penanganan error ──────────────────────────────────────────────
+// â”€â”€ Interceptor penanganan error â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
 class _ErrorInterceptor extends Interceptor {
   @override

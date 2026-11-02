@@ -6,6 +6,7 @@ import 'app_shell.dart';
 import 'core/models/clip.dart';
 import 'features/analytics/screens/analytics_screen.dart';
 import 'features/editor/screens/editor_screen.dart';
+import 'features/export/screens/pre_export_screen.dart';
 import 'features/library/screens/library_screen.dart';
 import 'features/review/screens/review_screen.dart';
 import 'features/schedule/screens/schedule_screen.dart';
@@ -13,7 +14,8 @@ import 'features/settings/screens/settings_screen.dart';
 import 'features/studio/screens/studio_screen.dart';
 
 final GlobalKey<NavigatorState> _rootNavigatorKey = GlobalKey<NavigatorState>();
-final GlobalKey<NavigatorState> _shellNavigatorKey = GlobalKey<NavigatorState>();
+final GlobalKey<NavigatorState> _shellNavigatorKey =
+    GlobalKey<NavigatorState>();
 
 final appRouter = GoRouter(
   navigatorKey: _rootNavigatorKey,
@@ -28,33 +30,28 @@ final appRouter = GoRouter(
       routes: [
         GoRoute(
           path: '/',
-          pageBuilder: (context, state) => const NoTransitionPage(
-            child: LibraryScreen(),
-          ),
+          pageBuilder: (context, state) =>
+              const NoTransitionPage(child: LibraryScreen()),
         ),
         GoRoute(
           path: '/studio',
-          pageBuilder: (context, state) => const NoTransitionPage(
-            child: StudioScreen(),
-          ),
+          pageBuilder: (context, state) =>
+              const NoTransitionPage(child: StudioScreen()),
         ),
         GoRoute(
           path: '/schedule',
-          pageBuilder: (context, state) => const NoTransitionPage(
-            child: ScheduleScreen(),
-          ),
+          pageBuilder: (context, state) =>
+              const NoTransitionPage(child: ScheduleScreen()),
         ),
         GoRoute(
           path: '/analytics',
-          pageBuilder: (context, state) => const NoTransitionPage(
-            child: AnalyticsScreen(),
-          ),
+          pageBuilder: (context, state) =>
+              const NoTransitionPage(child: AnalyticsScreen()),
         ),
         GoRoute(
           path: '/settings',
-          pageBuilder: (context, state) => const NoTransitionPage(
-            child: SettingsScreen(),
-          ),
+          pageBuilder: (context, state) =>
+              const NoTransitionPage(child: SettingsScreen()),
         ),
       ],
     ),
@@ -74,6 +71,11 @@ final appRouter = GoRouter(
         return EditorScreen(initialClip: clip, clipId: clipId);
       },
     ),
+    GoRoute(
+      parentNavigatorKey: _rootNavigatorKey,
+      path: '/pre-export',
+      builder: (context, state) =>
+          PreExportScreen(sourceId: state.uri.queryParameters['sourceId']),
+    ),
   ],
 );
-

@@ -26,11 +26,11 @@ param(
 )
 
 # --- Konfigurasi -----------------------------------------------------------
-$ROOT_DIR       = "D:\flutterproject\Clipforge"
+$ROOT_DIR       = $PSScriptRoot
 $FLUTTER_DIR    = if (Test-Path "$ROOT_DIR\app") { "$ROOT_DIR\app" } else { "D:\flutterproject\clipforge_app" }
 $SIDECAR_DIR    = "$ROOT_DIR\sidecar"
 $LOG_DIR        = "$ROOT_DIR\logs"
-$OLLAMA_EXE     = "C:\Users\asus\AppData\Local\Programs\Ollama\ollama.exe"
+$OLLAMA_EXE     = if (Get-Command ollama -ErrorAction SilentlyContinue) { (Get-Command ollama).Source } else { "ollama" }
 
 $RUST_PORT      = 3000
 $SIDECAR_PORT   = 8000
@@ -253,16 +253,26 @@ function Start-Ollama {
     }
 
     # Pastikan model tersedia
-    Write-Info "Memeriksa model $OLLAMA_MODEL..."
+    Write-Info "Memeriksa ketersediaan model Ollama..."
     try {
         $tags = Invoke-RestMethod -Uri "http://127.0.0.1:$OLLAMA_PORT/api/tags" -TimeoutSec 10
-        $hasModel = $tags.models | Where-Object { $_.name -like "$OLLAMA_MODEL*" }
-        if ($hasModel) {
-            Write-Ok "Model $OLLAMA_MODEL tersedia"
+        $availableModels = @($tags.models | ForEach-Object { $_.name })
+
+        # 1. Cek apakah model default ($OLLAMA_MODEL) ada
+        $hasTarget = $availableModels | Where-Object { $_ -like "$OLLAMA_MODEL*" }
+        if ($hasTarget) {
+            Write-Ok "Model terkonfigurasi tersedia: $OLLAMA_MODEL"
+        } elseif ($availableModels.Count -gt 0) {
+            # 2. Jika model default belum ada tapi ada model lain di Ollama, alihkan ke model yang sudah ada
+            $chosenModel = $availableModels[0]
+            Write-Ok "Model '$OLLAMA_MODEL' belum ada. Beralih ke model lokal yang tersedia: $chosenModel"
+            $script:OLLAMA_MODEL = $chosenModel
         } else {
-            Write-Warn "Model $OLLAMA_MODEL belum ada, menarik model..."
+            # 3. Jika belum ada model sama sekali di Ollama, baru unduh model default
+            Write-Warn "Belum ada model sama sekali di Ollama. Mengunduh $OLLAMA_MODEL..."
             & $OLLAMA_EXE pull $OLLAMA_MODEL
         }
+        $env:CLIPFORGE_OLLAMA_MODEL = $script:OLLAMA_MODEL
     } catch {
         Write-Fail "Gagal cek model Ollama: $_"
     }
@@ -305,6 +315,10 @@ function Start-RustDaemon {
         @("run", "-p", "clipforge-daemon", "--", "serve")
     } else {
         @("serve")
+    }
+
+    if ($OLLAMA_MODEL) {
+        $env:CLIPFORGE_OLLAMA_MODEL = $OLLAMA_MODEL
     }
 
     Start-Process -FilePath $binPath `

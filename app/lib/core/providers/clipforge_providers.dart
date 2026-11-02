@@ -1,3 +1,4 @@
+import 'dart:io';
 // Providers Riverpod untuk sinkronisasi state data nyata antara backend dan frontend.
 
 import 'package:flutter/foundation.dart';
@@ -19,7 +20,9 @@ class ActiveSourceIdNotifier extends Notifier<String?> {
 }
 
 final activeSourceIdProvider =
-    NotifierProvider<ActiveSourceIdNotifier, String?>(ActiveSourceIdNotifier.new);
+    NotifierProvider<ActiveSourceIdNotifier, String?>(
+      ActiveSourceIdNotifier.new,
+    );
 
 /// Provider daftar video sumber (sources) nyata dari database PostgreSQL.
 final sourcesProvider = FutureProvider.autoDispose<List<Source>>((ref) async {
@@ -36,10 +39,30 @@ final sourcesProvider = FutureProvider.autoDispose<List<Source>>((ref) async {
   }
 });
 
+Future<bool> updateSourceOptions(
+  WidgetRef ref,
+  String sourceId,
+  Map<String, dynamic> options,
+) async {
+  try {
+    await ref
+        .read(apiClientProvider)
+        .put('/sources/$sourceId/options', data: options);
+    ref.invalidate(sourcesProvider);
+    ref.invalidate(activeSourceIdProvider);
+    return true;
+  } catch (e) {
+    debugPrint('Error updating source options $sourceId: $e');
+    return false;
+  }
+}
+
 /// Provider kandidat klip nyata berdasarkan source_id.
 /// Jika source_id null atau 'all', mengambil seluruh klip dari seluruh sumber di database PostgreSQL.
-final clipsProvider =
-    FutureProvider.autoDispose.family<List<Clip>, String?>((ref, sourceId) async {
+final clipsProvider = FutureProvider.autoDispose.family<List<Clip>, String?>((
+  ref,
+  sourceId,
+) async {
   final api = ref.watch(apiClientProvider);
 
   try {
@@ -78,7 +101,9 @@ final allClipsProvider = FutureProvider.autoDispose<List<Clip>>((ref) async {
 });
 
 /// Provider statistik analytics nyata dari database.
-final analyticsProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
+final analyticsProvider = FutureProvider.autoDispose<Map<String, dynamic>>((
+  ref,
+) async {
   final api = ref.watch(apiClientProvider);
   try {
     final res = await api.get<Map<String, dynamic>>('/analytics');
@@ -90,35 +115,42 @@ final analyticsProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref)
 });
 
 /// Provider konfigurasi backend nyata.
-final backendSettingsProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
-  final api = ref.watch(apiClientProvider);
-  try {
-    final res = await api.get<Map<String, dynamic>>('/settings');
-    return res.data ?? {};
-  } catch (e) {
-    debugPrint('Error fetching settings: $e');
-    return {};
-  }
-});
+final backendSettingsProvider =
+    FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
+      final api = ref.watch(apiClientProvider);
+      try {
+        final res = await api.get<Map<String, dynamic>>('/settings');
+        return res.data ?? {};
+      } catch (e) {
+        debugPrint('Error fetching settings: $e');
+        return {};
+      }
+    });
 
 /// Provider klip yang disetujui atau siap diupload untuk antrean Jadwal Upload.
-final scheduledClipsProvider = FutureProvider.autoDispose<List<Clip>>((ref) async {
+final scheduledClipsProvider = FutureProvider.autoDispose<List<Clip>>((
+  ref,
+) async {
   try {
     final allClips = await ref.watch(allClipsProvider.future);
     if (allClips.isNotEmpty) {
       return allClips
-          .where((c) =>
-              c.status == ClipStatus.approved ||
-              c.status == ClipStatus.rendered ||
-              c.status == ClipStatus.candidate)
+          .where(
+            (c) =>
+                c.status == ClipStatus.approved ||
+                c.status == ClipStatus.rendered ||
+                c.status == ClipStatus.candidate,
+          )
           .toList();
     }
     final clips = await ref.watch(clipsProvider(null).future);
     return clips
-        .where((c) =>
-            c.status == ClipStatus.approved ||
-            c.status == ClipStatus.rendered ||
-            c.status == ClipStatus.candidate)
+        .where(
+          (c) =>
+              c.status == ClipStatus.approved ||
+              c.status == ClipStatus.rendered ||
+              c.status == ClipStatus.candidate,
+        )
         .toList();
   } catch (_) {
     return [];
@@ -126,7 +158,9 @@ final scheduledClipsProvider = FutureProvider.autoDispose<List<Clip>>((ref) asyn
 });
 
 /// Provider pemeriksaan kesehatan sistem nyata (Doctor Check).
-final systemHealthProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
+final systemHealthProvider = FutureProvider.autoDispose<Map<String, dynamic>>((
+  ref,
+) async {
   final api = ref.watch(apiClientProvider);
   try {
     final healthRes = await api.get<Map<String, dynamic>>('/health');
@@ -137,8 +171,9 @@ final systemHealthProvider = FutureProvider.autoDispose<Map<String, dynamic>>((r
 });
 
 /// Provider status kesehatan backend daemon.
-final daemonHealthProvider =
-    FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
+final daemonHealthProvider = FutureProvider.autoDispose<Map<String, dynamic>>((
+  ref,
+) async {
   final api = ref.watch(apiClientProvider);
   try {
     final healthRes = await api.get<Map<String, dynamic>>('/health');
@@ -149,23 +184,26 @@ final daemonHealthProvider =
 });
 
 /// Provider transkrip kata-kata nyata dari video berdasarkan clip_id.
-final clipTranscriptProvider =
-    FutureProvider.autoDispose.family<List<TranscriptWord>, String>((ref, clipId) async {
-  final api = ref.watch(apiClientProvider);
-  try {
-    final res = await api.get<Map<String, dynamic>>('/clips/$clipId/transcript');
-    final rawWords = res.data?['words'] as List<dynamic>? ?? [];
-    return rawWords
-        .map((w) => TranscriptWord.fromJson(w as Map<String, dynamic>))
-        .toList();
-  } catch (e) {
-    debugPrint('Error fetching transcript for clip $clipId: $e');
-    return [];
-  }
-});
+final clipTranscriptProvider = FutureProvider.autoDispose
+    .family<List<TranscriptWord>, String>((ref, clipId) async {
+      final api = ref.watch(apiClientProvider);
+      try {
+        final res = await api.get<Map<String, dynamic>>(
+          '/clips/$clipId/transcript',
+        );
+        final rawWords = res.data?['words'] as List<dynamic>? ?? [];
+        return rawWords
+            .map((w) => TranscriptWord.fromJson(w as Map<String, dynamic>))
+            .toList();
+      } catch (e) {
+        debugPrint('Error fetching transcript for clip $clipId: $e');
+        return [];
+      }
+    });
 
 /// Notifier state lokal untuk preview real-time pengaturan caption sebelum/sesudah disimpan
-class ActiveCaptionPreviewNotifier extends Notifier<Map<String, CaptionEditSpec>> {
+class ActiveCaptionPreviewNotifier
+    extends Notifier<Map<String, CaptionEditSpec>> {
   @override
   Map<String, CaptionEditSpec> build() => {};
 
@@ -181,44 +219,52 @@ class ActiveCaptionPreviewNotifier extends Notifier<Map<String, CaptionEditSpec>
 }
 
 final activeCaptionPreviewProvider =
-    NotifierProvider<ActiveCaptionPreviewNotifier, Map<String, CaptionEditSpec>>(
-  ActiveCaptionPreviewNotifier.new,
-);
+    NotifierProvider<
+      ActiveCaptionPreviewNotifier,
+      Map<String, CaptionEditSpec>
+    >(ActiveCaptionPreviewNotifier.new);
 
 /// Provider data auto caption untuk sebuah klip (FR-62, FR-63, FR-67)
-final clipCaptionsProvider =
-    FutureProvider.autoDispose.family<ClipCaptionsData?, String>((ref, clipId) async {
-  final api = ref.watch(apiClientProvider);
-  try {
-    final res = await api.get<Map<String, dynamic>>('/clips/$clipId/captions');
-    if (res.data == null) return null;
-    return ClipCaptionsData.fromJson(res.data!);
-  } catch (e) {
-    debugPrint('Error fetching captions for clip $clipId: $e');
-    return null;
-  }
-});
+final clipCaptionsProvider = FutureProvider.autoDispose
+    .family<ClipCaptionsData?, String>((ref, clipId) async {
+      final api = ref.watch(apiClientProvider);
+      try {
+        final res = await api.get<Map<String, dynamic>>(
+          '/clips/$clipId/captions',
+        );
+        if (res.data == null) return null;
+        return ClipCaptionsData.fromJson(res.data!);
+      } catch (e) {
+        debugPrint('Error fetching captions for clip $clipId: $e');
+        return null;
+      }
+    });
 
 /// Provider daftar preset gaya caption
 final stylePresetsProvider =
     FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
-  final api = ref.watch(apiClientProvider);
-  try {
-    final res = await api.get<List<dynamic>>('/style-presets?kind=caption');
-    if (res.data == null) return [];
-    return res.data!.cast<Map<String, dynamic>>();
-  } catch (e) {
-    debugPrint('Error fetching style presets: $e');
-    return [];
-  }
-});
+      final api = ref.watch(apiClientProvider);
+      try {
+        final res = await api.get<List<dynamic>>('/style-presets?kind=caption');
+        if (res.data == null) return [];
+        return res.data!.cast<Map<String, dynamic>>();
+      } catch (e) {
+        debugPrint('Error fetching style presets: $e');
+        return [];
+      }
+    });
 
 /// Meminta backend Ollama AI untuk generate metadata (judul, hook, deskripsi, hashtags)
 /// secara otomatis berdasarkan ucapan kata-kata nyata dari transkrip video.
-Future<Map<String, dynamic>?> generateClipText(WidgetRef ref, String clipId) async {
+Future<Map<String, dynamic>?> generateClipText(
+  WidgetRef ref,
+  String clipId,
+) async {
   final api = ref.read(apiClientProvider);
   try {
-    final res = await api.post<Map<String, dynamic>>('/clips/$clipId/generate-text');
+    final res = await api.post<Map<String, dynamic>>(
+      '/clips/$clipId/generate-text',
+    );
     // Refresh clips agar data terbaru langsung ter-update di UI
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
@@ -230,7 +276,11 @@ Future<Map<String, dynamic>?> generateClipText(WidgetRef ref, String clipId) asy
 }
 
 /// Update data klip (judul, deskripsi, edit_spec, status, hook_headline, start_ms, end_ms) ke backend PostgreSQL.
-Future<bool> updateClipData(WidgetRef ref, String clipId, Map<String, dynamic> payload) async {
+Future<bool> updateClipData(
+  WidgetRef ref,
+  String clipId,
+  Map<String, dynamic> payload,
+) async {
   final api = ref.read(apiClientProvider);
   try {
     await api.put('/clips/$clipId', data: payload);
@@ -244,12 +294,17 @@ Future<bool> updateClipData(WidgetRef ref, String clipId, Map<String, dynamic> p
 }
 
 /// Update pengaturan caption klip (preset, warna aktif, posisi Y, huruf besar, animasi) ke backend PostgreSQL.
-Future<bool> updateClipCaptionSettings(WidgetRef ref, String clipId, CaptionEditSpec captionsSpec) async {
+Future<bool> updateClipCaptionSettings(
+  WidgetRef ref,
+  String clipId,
+  CaptionEditSpec captionsSpec,
+) async {
   final api = ref.read(apiClientProvider);
   try {
-    await api.put('/clips/$clipId/edit', data: {
-      'captions': captionsSpec.toJson(),
-    });
+    await api.put(
+      '/clips/$clipId/edit',
+      data: {'captions': captionsSpec.toJson()},
+    );
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
     ref.invalidate(clipsProvider);
@@ -262,13 +317,21 @@ Future<bool> updateClipCaptionSettings(WidgetRef ref, String clipId, CaptionEdit
 }
 
 /// Simpan override kata per kata (ubah teks / sembunyikan kata / sisipkan kata) ke `edit_spec.captions.overrides` (PRD FR-65)
-Future<bool> updateClipWordOverride(WidgetRef ref, String clipId, CaptionOverride newOverride) async {
+Future<bool> updateClipWordOverride(
+  WidgetRef ref,
+  String clipId,
+  CaptionOverride newOverride,
+) async {
   final api = ref.read(apiClientProvider);
   try {
     // 1. Ambil edit_spec saat ini
-    final currentRes = await api.get<Map<String, dynamic>>('/clips/$clipId/edit');
-    final currentEdit = currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
-    final currentCaptions = currentEdit['captions'] as Map<String, dynamic>? ?? {};
+    final currentRes = await api.get<Map<String, dynamic>>(
+      '/clips/$clipId/edit',
+    );
+    final currentEdit =
+        currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
+    final currentCaptions =
+        currentEdit['captions'] as Map<String, dynamic>? ?? {};
     final rawOverrides = (currentCaptions['overrides'] as List<dynamic>? ?? [])
         .map((o) => CaptionOverride.fromJson(o as Map<String, dynamic>))
         .toList();
@@ -277,7 +340,9 @@ Future<bool> updateClipWordOverride(WidgetRef ref, String clipId, CaptionOverrid
     if (newOverride.idx != null) {
       rawOverrides.removeWhere((o) => o.idx == newOverride.idx);
     } else if (newOverride.afterIdx != null) {
-      rawOverrides.removeWhere((o) => o.afterIdx == newOverride.afterIdx && o.text == newOverride.text);
+      rawOverrides.removeWhere(
+        (o) => o.afterIdx == newOverride.afterIdx && o.text == newOverride.text,
+      );
     }
 
     // Tambahkan jika bukan reset (restore)
@@ -290,9 +355,7 @@ Future<bool> updateClipWordOverride(WidgetRef ref, String clipId, CaptionOverrid
     final updatedCaptions = Map<String, dynamic>.from(currentCaptions);
     updatedCaptions['overrides'] = rawOverrides.map((o) => o.toJson()).toList();
 
-    await api.put('/clips/$clipId/edit', data: {
-      'captions': updatedCaptions,
-    });
+    await api.put('/clips/$clipId/edit', data: {'captions': updatedCaptions});
 
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
@@ -309,16 +372,18 @@ Future<bool> updateClipWordOverride(WidgetRef ref, String clipId, CaptionOverrid
 Future<bool> resetClipWordOverrides(WidgetRef ref, String clipId) async {
   final api = ref.read(apiClientProvider);
   try {
-    final currentRes = await api.get<Map<String, dynamic>>('/clips/$clipId/edit');
-    final currentEdit = currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
-    final currentCaptions = currentEdit['captions'] as Map<String, dynamic>? ?? {};
+    final currentRes = await api.get<Map<String, dynamic>>(
+      '/clips/$clipId/edit',
+    );
+    final currentEdit =
+        currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
+    final currentCaptions =
+        currentEdit['captions'] as Map<String, dynamic>? ?? {};
 
     final updatedCaptions = Map<String, dynamic>.from(currentCaptions);
     updatedCaptions['overrides'] = [];
 
-    await api.put('/clips/$clipId/edit', data: {
-      'captions': updatedCaptions,
-    });
+    await api.put('/clips/$clipId/edit', data: {'captions': updatedCaptions});
 
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
@@ -332,19 +397,25 @@ Future<bool> resetClipWordOverrides(WidgetRef ref, String clipId) async {
 }
 
 /// Terapkan sekumpulan override kata sekaligus (untuk mode Full Text Paragraph Editor).
-Future<bool> applyAllWordOverrides(WidgetRef ref, String clipId, List<CaptionOverride> overrides) async {
+Future<bool> applyAllWordOverrides(
+  WidgetRef ref,
+  String clipId,
+  List<CaptionOverride> overrides,
+) async {
   final api = ref.read(apiClientProvider);
   try {
-    final currentRes = await api.get<Map<String, dynamic>>('/clips/$clipId/edit');
-    final currentEdit = currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
-    final currentCaptions = currentEdit['captions'] as Map<String, dynamic>? ?? {};
+    final currentRes = await api.get<Map<String, dynamic>>(
+      '/clips/$clipId/edit',
+    );
+    final currentEdit =
+        currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
+    final currentCaptions =
+        currentEdit['captions'] as Map<String, dynamic>? ?? {};
 
     final updatedCaptions = Map<String, dynamic>.from(currentCaptions);
     updatedCaptions['overrides'] = overrides.map((o) => o.toJson()).toList();
 
-    await api.put('/clips/$clipId/edit', data: {
-      'captions': updatedCaptions,
-    });
+    await api.put('/clips/$clipId/edit', data: {'captions': updatedCaptions});
 
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
@@ -358,7 +429,12 @@ Future<bool> applyAllWordOverrides(WidgetRef ref, String clipId, List<CaptionOve
 }
 
 /// Mengatur batas awal (trim in) atau batas akhir (trim out) dari kata tertentu (PRD FR-46).
-Future<bool> trimClipBoundaries(WidgetRef ref, String clipId, {int? startMs, int? endMs}) async {
+Future<bool> trimClipBoundaries(
+  WidgetRef ref,
+  String clipId, {
+  int? startMs,
+  int? endMs,
+}) async {
   final api = ref.read(apiClientProvider);
   try {
     final payload = <String, dynamic>{};
@@ -374,5 +450,78 @@ Future<bool> trimClipBoundaries(WidgetRef ref, String clipId, {int? startMs, int
   } catch (e) {
     debugPrint('Error trimming clip $clipId: $e');
     return false;
+  }
+}
+
+
+/// Merender klip menjadi file MP4 1080p final dengan subtitle dan crop (PRD Ã‚Â§5.3 & FR-12)
+Future<Map<String, dynamic>?> renderClipVideo(
+  WidgetRef ref,
+  String clipId,
+) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>('/clips/$clipId/render');
+    return res.data;
+  } catch (e) {
+    debugPrint('Error rendering clip $clipId: $e');
+    return null;
+  }
+}
+
+/// Mengunduh video yang telah dirender ke folder Downloads pengguna
+Future<String?> downloadRenderedClip(
+  WidgetRef ref, {
+  required String downloadUrl,
+  required String fileName,
+  void Function(int received, int total)? onProgress,
+}) async {
+  try {
+    String? downloadsDir;
+    if (Platform.isWindows) {
+      final userProfile = Platform.environment['USERPROFILE'];
+      if (userProfile != null) {
+        final d = Directory('$userProfile\\Downloads');
+        if (d.existsSync()) downloadsDir = d.path;
+      }
+    } else if (Platform.isMacOS || Platform.isLinux) {
+      final home = Platform.environment['HOME'];
+      if (home != null) {
+        final d = Directory('$home/Downloads');
+        if (d.existsSync()) downloadsDir = d.path;
+      }
+    }
+    downloadsDir ??= Directory.current.path;
+
+    // Sanitasi nama file dan hindari overwrite
+    String safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    if (!safeName.toLowerCase().endsWith('.mp4')) {
+      safeName += '.mp4';
+    }
+
+    String targetPath = '$downloadsDir${Platform.pathSeparator}$safeName';
+    int counter = 1;
+    final baseWithoutExt = safeName.substring(0, safeName.length - 4);
+    while (File(targetPath).existsSync()) {
+      targetPath = '$downloadsDir${Platform.pathSeparator}${baseWithoutExt}_$counter.mp4';
+      counter++;
+    }
+
+    final dio = ref.read(dioProvider);
+    final baseUrl = dio.options.baseUrl;
+    final fullUrl = downloadUrl.startsWith('http')
+        ? downloadUrl
+        : '${baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '')}$downloadUrl';
+
+    await dio.download(
+      fullUrl,
+      targetPath,
+      onReceiveProgress: onProgress,
+    );
+
+    return targetPath;
+  } catch (e) {
+    debugPrint('Error downloading rendered clip: $e');
+    return null;
   }
 }

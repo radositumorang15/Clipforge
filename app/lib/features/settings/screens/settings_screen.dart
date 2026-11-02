@@ -3,7 +3,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../core/providers/clipforge_providers.dart';
 import '../../../core/theme/cf_colors.dart';
 import '../../../core/theme/cf_radius.dart';
@@ -62,7 +62,7 @@ class SettingsScreen extends ConsumerWidget {
               title: 'Akun Platform',
               children: [
                 _SettingsTile(
-                  icon: LucideIcons.youtube,
+                  icon: LucideIcons.video,
                   title: 'YouTube Shorts Channel',
                   subtitle: isYouTubeConnected
                       ? 'Client ID: ${settings['youtube_client_id']} · Terhubung'

@@ -5,12 +5,7 @@ import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
 import '../theme/cf_space.dart';
 
-enum CfButtonVariant {
-  primary,
-  secondary,
-  text,
-  destructive,
-}
+enum CfButtonVariant { primary, secondary, text, destructive }
 
 /// Tombol standar ClipForge dengan varian primer, sekunder, teks, dan destruktif.
 class CfButton extends StatelessWidget {
@@ -118,12 +113,17 @@ class CfButton extends StatelessWidget {
           Icon(icon, size: 18, color: fgColor),
           const SizedBox(width: CfSpace.s2),
         ],
-        Text(
-          label,
-          style: TextStyle(
-            color: fgColor,
-            fontSize: 14,
-            fontWeight: FontWeight.w600,
+        Flexible(
+          child: Text(
+            label,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: fgColor,
+              fontSize: 14,
+              fontWeight: FontWeight.w600,
+            ),
           ),
         ),
       ],

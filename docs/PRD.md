@@ -1,4 +1,4 @@
-# PRD: ClipForge — Auto-Clipper & YouTube Shorts Uploader (Rust + Flutter)
+m# PRD: ClipForge — Auto-Clipper & YouTube Shorts Uploader (Rust + Flutter)
 
 Oct 22, 2026 · @Rado
 
@@ -700,6 +700,13 @@ FFmpeg harus dibangun dengan libass agar caption bergaya bisa dibakar. Pengeceka
 | FR-55 | Platform | Adapter platform: YouTube Shorts (MVP), TikTok (v1), lihat bagian 17 | MVP dan v1 |
 | FR-56 | Platform | Pilih platform tujuan per upload, batas durasi dibaca per platform | v1 |
 | FR-57 | Mobile | HP mengirim video dari galeri ke backend, mereview, dan mengedit klip | v1 |
+| FR-62 | Studio | Layar Pre-Export Settings: target klip 1–50, preset durasi Auto/15–30/30–60/60–90/90+, niche, tujuan video, target audiens, dan custom prompt | v1 |
+| FR-63 | Studio | Preferensi format Pre-Export: rasio, latar blur/putih/hitam, square dalam bingkai 9:16, layout Auto-Frame atau Gaming, dan resolusi output | v1/v2 |
+| FR-64 | Pipeline | Target jumlah klip dan preset durasi mengatur jumlah kandidat dinamis (minimal dua kali target sebelum NMS) | v1 |
+| FR-65 | Pipeline | Niche, tujuan, audiens, dan custom prompt menjadi konteks scoring/LLM tanpa mengubah skema JSON output tervalidasi | v1 |
+| FR-66 | Database | Menyimpan kontrak Pre-Export di `sources.options` dengan default untuk proyek lama | v1 |
+| FR-67 | Render | Menerapkan mode latar blur, putih, hitam, dan square-in-vertical pada render FFmpeg | v1 |
+| FR-68 | Editor | Menampilkan dan menyimpan kembali pengaturan Pre-Export saat proyek dibuka | v1 |
 
 **Penempatan fase.** Fase 2 (MVP): FR-41 (file lokal), FR-42 sampai FR-44, FR-46 (trim lewat kata), FR-47, FR-48 (center dan blur fill), FR-55 (YouTube). Fase 3 (v1): FR-41 (galeri dan URL), FR-46 (edit teks), FR-48 (wajah), FR-49, FR-50, FR-51, FR-53 sampai FR-57. Fase 4 atau sesudahnya: FR-45 dan FR-52.
 

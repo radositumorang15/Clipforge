@@ -2,10 +2,11 @@
 // Lihat DESIGN.md §4.5 dan §2.
 
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
 import '../theme/cf_space.dart';
+import 'cf_thumbnail.dart';
 
 class ProjectListTile extends StatelessWidget {
   const ProjectListTile({
@@ -13,6 +14,7 @@ class ProjectListTile extends StatelessWidget {
     required this.title,
     required this.dateText,
     required this.fileSizeText,
+    this.sourceId,
     this.thumbnailUrl,
     this.onTap,
     this.onMenuTap,
@@ -21,6 +23,7 @@ class ProjectListTile extends StatelessWidget {
   final String title;
   final String dateText;
   final String fileSizeText;
+  final String? sourceId;
   final String? thumbnailUrl;
   final VoidCallback? onTap;
   final VoidCallback? onMenuTap;
@@ -39,23 +42,30 @@ class ProjectListTile extends StatelessWidget {
           ),
           child: Row(
             children: [
-              // Thumbnail 64x64
-              Container(
-                width: 64,
-                height: 64,
-                decoration: BoxDecoration(
-                  color: CfColors.surfaceRaised,
-                  borderRadius: CfRadius.bMd,
-                  border: Border.all(color: CfColors.border),
-                ),
-                child: const Center(
-                  child: Icon(
-                    LucideIcons.film,
-                    size: 24,
-                    color: CfColors.textTertiary,
-                  ),
-                ),
-              ),
+              // Thumbnail 64x64 nyata dari video
+              sourceId != null
+                  ? CfThumbnail(
+                      sourceId: sourceId,
+                      width: 64,
+                      height: 64,
+                      showPlayIcon: false,
+                    )
+                  : Container(
+                      width: 64,
+                      height: 64,
+                      decoration: BoxDecoration(
+                        color: CfColors.surfaceRaised,
+                        borderRadius: CfRadius.bMd,
+                        border: Border.all(color: CfColors.border),
+                      ),
+                      child: const Center(
+                        child: Icon(
+                          LucideIcons.film,
+                          size: 24,
+                          color: CfColors.textTertiary,
+                        ),
+                      ),
+                    ),
               const SizedBox(width: CfSpace.s3),
               // Judul dan metadata
               Expanded(

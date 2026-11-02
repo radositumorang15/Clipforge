@@ -14,16 +14,16 @@ enum ClipStatus {
 
   /// Membuat enum dari string JSON.
   static ClipStatus fromJson(String value) => switch (value) {
-        'candidate' => ClipStatus.candidate,
-        'approved' => ClipStatus.approved,
-        'rejected' => ClipStatus.rejected,
-        'rendering' => ClipStatus.rendering,
-        'rendered' => ClipStatus.rendered,
-        'uploading' => ClipStatus.uploading,
-        'uploaded' => ClipStatus.uploaded,
-        'failed' => ClipStatus.failed,
-        _ => ClipStatus.candidate,
-      };
+    'candidate' => ClipStatus.candidate,
+    'approved' => ClipStatus.approved,
+    'rejected' => ClipStatus.rejected,
+    'rendering' => ClipStatus.rendering,
+    'rendered' => ClipStatus.rendered,
+    'uploading' => ClipStatus.uploading,
+    'uploaded' => ClipStatus.uploaded,
+    'failed' => ClipStatus.failed,
+    _ => ClipStatus.candidate,
+  };
 
   /// Konversi ke string untuk JSON.
   String toJson() => name;
@@ -123,11 +123,15 @@ class Clip {
     final startS = (json['start_s'] as num?)?.toDouble();
     final endS = (json['end_s'] as num?)?.toDouble();
 
-    final startMs = json['start_ms'] as int? ?? (startS != null ? (startS * 1000).toInt() : 0);
-    final endMs = json['end_ms'] as int? ?? (endS != null ? (endS * 1000).toInt() : 0);
+    final startMs =
+        json['start_ms'] as int? ??
+        (startS != null ? (startS * 1000).toInt() : 0);
+    final endMs =
+        json['end_ms'] as int? ?? (endS != null ? (endS * 1000).toInt() : 0);
     final durationMs = json['duration_ms'] as int? ?? (endMs - startMs);
 
-    final scoreVal = (json['score'] ?? json['composite_score'] as num?)?.toDouble();
+    final scoreVal = (json['score'] ?? json['composite_score'] as num?)
+        ?.toDouble();
 
     Map<String, dynamic>? features;
     if (json['features'] is Map<String, dynamic>) {
@@ -141,13 +145,32 @@ class Clip {
       endMs: endMs,
       durationMs: durationMs > 0 ? durationMs : 30000,
       compositeScore: scoreVal,
-      hookScore: (features?['text_hook'] ?? json['hook_score'] as num?)?.toDouble(),
-      punchlineScore: (features?['punchline'] ?? features?['audio_energy'] ?? json['punchline_score'] as num?)?.toDouble(),
-      climaxScore: (features?['climax'] ?? features?['scene_motion'] ?? json['climax_score'] as num?)?.toDouble(),
-      standaloneScore: (features?['standalone'] ?? features?['visual_epic'] ?? json['standalone_score'] as num?)?.toDouble(),
-      audioEventScore: (features?['audio_event'] ?? json['audio_event_score'] as num?)?.toDouble(),
-      visualScore: (features?['visual_epic'] ?? json['visual_score'] as num?)?.toDouble(),
-      hookHeadline: (json['hook_headline'] ?? json['title']) as String? ?? 'Kandidat Klip Potensial',
+      hookScore: (features?['text_hook'] ?? json['hook_score'] as num?)
+          ?.toDouble(),
+      punchlineScore:
+          (features?['punchline'] ??
+                  features?['audio_energy'] ??
+                  json['punchline_score'] as num?)
+              ?.toDouble(),
+      climaxScore:
+          (features?['climax'] ??
+                  features?['scene_motion'] ??
+                  json['climax_score'] as num?)
+              ?.toDouble(),
+      standaloneScore:
+          (features?['standalone'] ??
+                  features?['visual_epic'] ??
+                  json['standalone_score'] as num?)
+              ?.toDouble(),
+      audioEventScore:
+          (features?['audio_event'] ?? json['audio_event_score'] as num?)
+              ?.toDouble(),
+      visualScore: (features?['visual_epic'] ?? json['visual_score'] as num?)
+          ?.toDouble(),
+      hookHeadline:
+          (json['hook_headline'] ?? features?['hook_headline'] ?? json['title'])
+              as String? ??
+          'Kandidat Klip Potensial',
       reason: json['reason'] as String?,
       title: json['title'] as String?,
       description: json['description'] as String?,
@@ -166,7 +189,9 @@ class Clip {
         }
         return null;
       }(),
-      status: ClipStatus.fromJson((json['state'] ?? json['status'] ?? 'candidate').toString()),
+      status: ClipStatus.fromJson(
+        (json['state'] ?? json['status'] ?? 'candidate').toString(),
+      ),
       cropMode: json['crop_mode'] as String?,
       editSpec: json['edit_spec'] is Map
           ? (json['edit_spec'] as Map).cast<String, dynamic>()

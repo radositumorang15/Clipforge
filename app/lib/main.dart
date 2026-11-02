@@ -6,8 +6,15 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/theme/cf_theme.dart';
 import 'router.dart';
 
+import 'dart:io';
+import 'package:flutter/foundation.dart';
+import 'package:video_player_win/video_player_win_plugin.dart';
+
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  if (!kIsWeb && Platform.isWindows) {
+    WindowsVideoPlayer.registerWith();
+  }
   runApp(
     const ProviderScope(
       child: ClipForgeApp(),

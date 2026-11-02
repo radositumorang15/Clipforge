@@ -58,6 +58,65 @@ impl FfmpegMedia {
         }
     }
 
+    /// Deteksi durasi video nyata (dalam detik) via ffprobe
+    pub async fn probe_duration(path: &Path) -> Result<f64, CoreError> {
+        let output = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-show_entries",
+                "format=duration",
+                "-of",
+                "default=noprint_wrappers=1:nokey=1",
+            ])
+            .arg(path.as_os_str())
+            .output()
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to run ffprobe: {}", e)))?;
+
+        if !output.status.success() {
+            let err = String::from_utf8_lossy(&output.stderr);
+            return Err(CoreError::ExternalService(format!("ffprobe error: {}", err)));
+        }
+
+        let s = String::from_utf8_lossy(&output.stdout);
+        let duration: f64 = s
+            .trim()
+            .parse()
+            .map_err(|e| CoreError::Validation(format!("Invalid duration output: {}", e)))?;
+
+        Ok(duration)
+    }
+
+    /// Ekstrak thumbnail JPEG dari video pada timestamp tertentu (scale 360:-1)
+    pub async fn extract_thumbnail(
+        input_path: &Path,
+        timestamp_s: f64,
+        output_path: &Path,
+    ) -> Result<(), CoreError> {
+        let ts_str = format!("{:.2}", timestamp_s.max(0.0));
+        let status = Command::new("ffmpeg")
+            .arg("-y")
+            .arg("-ss")
+            .arg(&ts_str)
+            .arg("-i")
+            .arg(input_path.as_os_str())
+            .args(["-vf", "scale=360:-1", "-vframes", "1", "-q:v", "3"])
+            .arg(output_path.as_os_str())
+            .status()
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to run ffmpeg for thumbnail: {}", e)))?;
+
+        if !status.success() {
+            return Err(CoreError::ExternalService(format!(
+                "FFmpeg thumbnail extraction exited with status: {}",
+                status
+            )));
+        }
+
+        Ok(())
+    }
+
     /// FR-03: Buat proxy audio mono 16 kHz untuk transkripsi Whisper
     pub async fn generate_proxy_audio(
         input_path: &Path,
@@ -89,13 +148,13 @@ impl FfmpegMedia {
         Ok(())
     }
 
-    /// FR-03: Buat proxy video 360p untuk analisis dan preview cepat
+    /// FR-03: Buat proxy video 1080p untuk analisis dan preview cepat
     pub async fn generate_proxy_video(
         input_path: &Path,
         output_path: &Path,
     ) -> Result<(), CoreError> {
         info!(
-            "Generating 360p video proxy: {:?} -> {:?}",
+            "Generating 1080p video proxy: {:?} -> {:?}",
             input_path, output_path
         );
 
@@ -105,7 +164,7 @@ impl FfmpegMedia {
             .arg(input_path.as_os_str())
             .args([
                 "-vf",
-                "scale=-2:360",
+                "scale=-2:1080",
                 "-c:v",
                 "libx264",
                 "-preset",
@@ -181,7 +240,7 @@ impl FfmpegMedia {
 
         // Filter video untuk 9:16 (1080x1920) dengan integrasi libass
         let vf_filter = match (crop_mode, ass_path) {
-            ("blur_fill", Some(ass_file)) => {
+            ("blur_fill" | "blur" | "blur_bg", Some(ass_file)) => {
                 let ass_escaped = ass_file
                     .to_string_lossy()
                     .replace('\\', "/")
@@ -194,19 +253,39 @@ impl FfmpegMedia {
                     ass_escaped
                 )
             }
-            ("blur_fill", None) => {
+            ("blur_fill" | "blur" | "blur_bg", None) => {
                 "[0:v]scale=1080:1920:force_original_aspect_ratio=increase,crop=1080:1920,boxblur=20:20[bg]; \
                  [0:v]scale=1080:1920:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2[fg]; \
                  [bg][fg]overlay=(W-w)/2:(H-h)/2".to_string()
             }
-            ("center", Some(ass_file)) => {
+            ("white" | "white_bg", Some(ass_file)) | ("black" | "black_bg", Some(ass_file)) => {
+                let bg = if crop_mode.contains("white") { "white" } else { "black" };
+                let ass_escaped = ass_file.to_string_lossy().replace('\\', "/").replace(':', "\\:");
+                format!(
+                    "color=c={bg}:s=1080x1920[bg];[0:v]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{ass_escaped}'"
+                )
+            }
+            ("white" | "white_bg", None) | ("black" | "black_bg", None) => {
+                let bg = if crop_mode.contains("white") { "white" } else { "black" };
+                format!(
+                    "color=c={bg}:s=1080x1920[bg];[0:v]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2"
+                )
+            }
+            ("square_frame" | "square" | "gaming", Some(ass_file)) => {
+                let ass_escaped = ass_file.to_string_lossy().replace('\\', "/").replace(':', "\\:");
+                format!("color=c=black:s=1080x1920[bg];[0:v]scale=1080:1080:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{ass_escaped}'")
+            }
+            ("square_frame" | "square" | "gaming", None) => {
+                "color=c=black:s=1080x1920[bg];[0:v]scale=1080:1080:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2".to_string()
+            }
+            ("center" | "crop_9_16", Some(ass_file)) => {
                 let ass_escaped = ass_file
                     .to_string_lossy()
                     .replace('\\', "/")
                     .replace(':', "\\:");
                 format!("crop=ih*9/16:ih,scale=1080:1920,ass='{}'", ass_escaped)
             }
-            ("center", None) => "crop=ih*9/16:ih,scale=1080:1920".to_string(),
+            ("center" | "crop_9_16", None) => "crop=ih*9/16:ih,scale=1080:1920".to_string(),
             (_, Some(ass_file)) => {
                 let ass_escaped = ass_file
                     .to_string_lossy()
@@ -239,7 +318,7 @@ impl FfmpegMedia {
                 .arg("-i")
                 .arg(input_path.as_os_str());
 
-            if crop_mode == "blur_fill" {
+            if vf_filter.contains('[') {
                 base_cmd.args(["-filter_complex", &vf_filter]);
             } else {
                 base_cmd.args(["-vf", &vf_filter]);

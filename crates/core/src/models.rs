@@ -18,12 +18,28 @@ pub struct SourceOptions {
     pub mode: String,
     #[serde(default = "default_aspect_ratio")]
     pub aspect_ratio: String,
-    #[serde(default = "default_target_clip_count")]
+    #[serde(default = "default_target_clip_count", alias = "clip_count")]
     pub target_clip_count: u32,
     #[serde(default = "default_crop_mode")]
     pub crop_mode: String,
     pub language: Option<String>,
     pub output_resolution: Option<String>,
+    #[serde(default = "default_duration_preset", alias = "target_duration")]
+    pub duration_preset: String,
+    #[serde(default = "default_niche")]
+    pub niche: String,
+    #[serde(default = "default_video_goal")]
+    pub video_goal: String,
+    #[serde(default)]
+    pub target_audience: String,
+    #[serde(default)]
+    pub custom_prompt: String,
+    #[serde(default = "default_background_mode")]
+    pub background_mode: String,
+    #[serde(default = "default_layout")]
+    pub layout: String,
+    #[serde(default = "default_export_resolution")]
+    pub export_resolution: String,
 }
 
 fn default_mode() -> String {
@@ -38,6 +54,12 @@ fn default_target_clip_count() -> u32 {
 fn default_crop_mode() -> String {
     "blur_fill".to_string()
 }
+fn default_duration_preset() -> String { "auto".to_string() }
+fn default_niche() -> String { "general".to_string() }
+fn default_video_goal() -> String { "viral".to_string() }
+fn default_background_mode() -> String { "blur".to_string() }
+fn default_layout() -> String { "auto_frame".to_string() }
+fn default_export_resolution() -> String { "1080p".to_string() }
 
 impl Default for SourceOptions {
     fn default() -> Self {
@@ -48,6 +70,14 @@ impl Default for SourceOptions {
             crop_mode: default_crop_mode(),
             language: Some("id".to_string()),
             output_resolution: Some("1080x1920".to_string()),
+            duration_preset: default_duration_preset(),
+            niche: default_niche(),
+            video_goal: default_video_goal(),
+            target_audience: String::new(),
+            custom_prompt: String::new(),
+            background_mode: default_background_mode(),
+            layout: default_layout(),
+            export_resolution: default_export_resolution(),
         }
     }
 }
@@ -234,4 +264,3 @@ pub struct StylePreset {
     pub spec: serde_json::Value,
     pub builtin: bool,
 }
-

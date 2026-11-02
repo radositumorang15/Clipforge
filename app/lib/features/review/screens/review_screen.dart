@@ -4,7 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:video_player/video_player.dart';
 import '../../../core/models/caption.dart';
 import '../../../core/models/clip.dart';
@@ -19,7 +19,9 @@ import '../../../core/theme/cf_space.dart';
 import '../../../core/theme/cf_track_colors.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/capcut_caption_overlay.dart';
+import '../../../core/widgets/cf_thumbnail.dart';
 import '../../../core/widgets/clip_card.dart';
+import '../../../core/widgets/clip_timeline.dart';
 import '../../../core/widgets/score_bar.dart';
 import '../../../core/widgets/score_bar_group.dart';
 
@@ -39,6 +41,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   bool _isPlayerLoading = false;
   bool _hasPlayerError = false;
   int _currentPlaybackMs = 0;
+  bool _showProjectsOverview = false;
+  bool _isTrimming = false;
+  final Map<String, Clip> _trimOverrides = {};
 
   @override
   void dispose() {
@@ -186,6 +191,61 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     }
   }
 
+  Future<void> _handleTrim(Clip clip, {int? startMs, int? endMs}) async {
+    final newStart = startMs ?? clip.startMs;
+    final newEnd = endMs ?? clip.endMs;
+    if (newEnd <= newStart || newEnd - newStart < 1000) return;
+    if (_isTrimming) return;
+    setState(() => _isTrimming = true);
+    try {
+      final ok = await trimClipBoundaries(
+        ref,
+        clip.id,
+        startMs: newStart,
+        endMs: newEnd,
+      );
+      if (!mounted) return;
+      if (ok) {
+        final updated = clip.copyWith(
+          startMs: newStart,
+          endMs: newEnd,
+          durationMs: newEnd - newStart,
+        );
+        setState(() {
+          _trimOverrides[clip.id] = updated;
+          _currentPlaybackMs = newStart;
+        });
+        ref.invalidate(clipsProvider(ref.read(activeSourceIdProvider)));
+        ref.invalidate(allClipsProvider);
+        _setupVideoForClip(updated);
+      }
+    } finally {
+      if (mounted) setState(() => _isTrimming = false);
+    }
+  }
+
+  Future<void> _handleTimelineSpecPatch(
+    Clip clip,
+    Map<String, dynamic> patch,
+  ) async {
+    final mergedSpec = <String, dynamic>{
+      ...?clip.editSpec,
+      ...patch,
+    };
+    final newHook = patch['hook_headline'] as String? ?? clip.hookHeadline;
+    final updated = clip.copyWith(
+      hookHeadline: newHook,
+      editSpec: mergedSpec,
+    );
+    setState(() {
+      _trimOverrides[clip.id] = updated;
+    });
+    await updateClipData(ref, clip.id, {
+      ...?newHook == null ? null : {'hook_headline': newHook},
+      'edit_spec': mergedSpec,
+    });
+  }
+
   void _handleReject(Clip currentClip, int totalClips) {
     ref.read(apiClientProvider).post<dynamic>('/clips/${currentClip.id}/reject').then((_) {}, onError: (_) {});
 
@@ -207,9 +267,20 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   @override
   Widget build(BuildContext context) {
     final activeId = ref.watch(activeSourceIdProvider);
-    final clipsAsync = ref.watch(clipsProvider(activeId));
     final sourcesAsync = ref.watch(sourcesProvider);
+    final allClipsAsync = ref.watch(allClipsProvider);
     final sources = sourcesAsync.value ?? [];
+    final allClips = allClipsAsync.value ?? [];
+
+    if (_showProjectsOverview || (activeId == null && sources.isNotEmpty)) {
+      return _buildProjectsOverviewScaffold(
+        context,
+        sources: sources,
+        allClips: allClips,
+      );
+    }
+
+    final clipsAsync = ref.watch(clipsProvider(activeId));
 
     return clipsAsync.when(
       loading: () => const Scaffold(
@@ -265,8 +336,12 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         elevation: 0,
         leading: IconButton(
           icon: const Icon(LucideIcons.chevronLeft, color: CfColors.textPrimary),
-          tooltip: 'Kembali',
-          onPressed: () => context.go('/'),
+          tooltip: 'Kembali ke Daftar Proyek',
+          onPressed: () {
+            setState(() {
+              _showProjectsOverview = true;
+            });
+          },
         ),
         title: const Text(
           'Layar Review',
@@ -346,6 +421,15 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           ),
         ),
         actions: [
+          IconButton(
+            icon: const Icon(LucideIcons.layoutGrid, color: CfColors.brand, size: 20),
+            tooltip: 'Lihat Semua Proyek / Batch Klip',
+            onPressed: () {
+              setState(() {
+                _showProjectsOverview = true;
+              });
+            },
+          ),
           if (sources.isNotEmpty)
             PopupMenuButton<String>(
               icon: const Icon(LucideIcons.film, color: CfColors.textSecondary, size: 20),
@@ -605,6 +689,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         child: AdaptiveLayout(
           compact: (ctx) => _ReviewCompactView(
             clip: clip,
+            candidates: candidates,
             isPlaying: _isPlaying,
             videoController: _videoController,
             isPlayerLoading: _isPlayerLoading,
@@ -615,6 +700,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             onRetryVideo: () => _setupVideoForClip(clip, forceReload: true),
             onApprove: () => _handleApprove(clip, candidates.length),
             onReject: () => _handleReject(clip, candidates.length),
+            onTrim: (s, e) => _handleTrim(clip, startMs: s, endMs: e),
+            onSeek: (value) => _videoController?.seekTo(Duration(milliseconds: value)),
+            onEditSpecChanged: (patch) => _handleTimelineSpecPatch(clip, patch),
           ),
           expanded: (ctx) => _ReviewDesktopView(
             candidates: candidates,
@@ -633,8 +721,442 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             onRetryVideo: () => _setupVideoForClip(clip, forceReload: true),
             onApprove: () => _handleApprove(clip, candidates.length),
             onReject: () => _handleReject(clip, candidates.length),
+            onTrim: (s, e) => _handleTrim(clip, startMs: s, endMs: e),
+            onSeek: (value) => _videoController?.seekTo(Duration(milliseconds: value)),
+            onEditSpecChanged: (patch) => _handleTimelineSpecPatch(clip, patch),
           ),
         ),
+      ),
+    );
+  }
+
+  Widget _buildProjectsOverviewScaffold(
+    BuildContext context, {
+    required List<Source> sources,
+    required List<Clip> allClips,
+  }) {
+    final Map<String, List<Clip>> clipsBySource = {};
+    for (final c in allClips) {
+      clipsBySource.putIfAbsent(c.sourceId, () => []).add(c);
+    }
+
+    Future<void> handleRefresh() async {
+      ref.invalidate(sourcesProvider);
+      ref.invalidate(allClipsProvider);
+      final activeId = ref.read(activeSourceIdProvider);
+      if (activeId != null) {
+        ref.invalidate(clipsProvider(activeId));
+      }
+    }
+
+    return Scaffold(
+      backgroundColor: CfColors.bg,
+      appBar: AppBar(
+        backgroundColor: CfColors.bg,
+        elevation: 0,
+        leading: IconButton(
+          icon: const Icon(LucideIcons.chevronLeft, color: CfColors.textPrimary),
+          tooltip: 'Kembali ke Beranda',
+          onPressed: () => context.go('/'),
+        ),
+        title: Row(
+          children: [
+            const Icon(LucideIcons.layoutGrid, size: 18, color: CfColors.brand),
+            const SizedBox(width: 8),
+            const Text(
+              'Proyek & Hasil Generate AI',
+              style: TextStyle(
+                color: CfColors.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.bold,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+              decoration: BoxDecoration(
+                color: CfColors.surfaceRaised,
+                borderRadius: CfRadius.bSm,
+                border: Border.all(color: CfColors.border),
+              ),
+              child: Text(
+                '${sources.length} Proyek • ${allClips.length} Klip',
+                style: const TextStyle(
+                  color: CfColors.textSecondary,
+                  fontSize: 11,
+                  fontFamily: 'GeistMono',
+                ),
+              ),
+            ),
+          ],
+        ),
+        actions: [
+          IconButton(
+            icon: const Icon(LucideIcons.refreshCw, size: 18, color: CfColors.brand),
+            tooltip: 'Segarkan data',
+            onPressed: handleRefresh,
+          ),
+          const SizedBox(width: 4),
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 8),
+            child: ElevatedButton.icon(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: CfColors.brand,
+                foregroundColor: Colors.black,
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                shape: RoundedRectangleBorder(borderRadius: CfRadius.bMd),
+              ),
+              icon: const Icon(LucideIcons.plus, size: 16),
+              label: const Text(
+                'Generate Baru',
+                style: TextStyle(fontWeight: FontWeight.bold, fontSize: 13),
+              ),
+              onPressed: () => context.go('/studio'),
+            ),
+          ),
+        ],
+      ),
+      body: sources.isEmpty
+          ? Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    padding: const EdgeInsets.all(CfSpace.s5),
+                    decoration: BoxDecoration(
+                      color: CfColors.surface,
+                      shape: BoxShape.circle,
+                      border: Border.all(color: CfColors.border),
+                    ),
+                    child: const Icon(LucideIcons.video, size: 36, color: CfColors.brand),
+                  ),
+                  const SizedBox(height: CfSpace.s4),
+                  const Text(
+                    'Belum Ada Proyek Video di Database',
+                    style: TextStyle(
+                      color: CfColors.textPrimary,
+                      fontSize: 16,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                  const SizedBox(height: CfSpace.s2),
+                  const Text(
+                    'Mulai proses pemotongan video Shorts di Layar Studio.',
+                    style: TextStyle(color: CfColors.textSecondary, fontSize: 13),
+                  ),
+                  const SizedBox(height: CfSpace.s4),
+                  ElevatedButton.icon(
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: CfColors.brand,
+                      foregroundColor: Colors.black,
+                    ),
+                    icon: const Icon(LucideIcons.sparkles, size: 18),
+                    label: const Text('Buka Studio', style: TextStyle(fontWeight: FontWeight.bold)),
+                    onPressed: () => context.go('/studio'),
+                  ),
+                ],
+              ),
+            )
+          : ListView.builder(
+              padding: const EdgeInsets.all(CfSpace.s5),
+              itemCount: sources.length,
+              itemBuilder: (context, index) {
+                final source = sources[index];
+                final projectClips = clipsBySource[source.id] ?? [];
+                return _buildProjectGroupCard(context, source, projectClips);
+              },
+            ),
+    );
+  }
+
+  Widget _buildProjectGroupCard(
+    BuildContext context,
+    Source source,
+    List<Clip> projectClips,
+  ) {
+    final durStr = source.durationSec != null
+        ? '${(source.durationSec! ~/ 60)}:${(source.durationSec! % 60).toInt().toString().padLeft(2, '0')}'
+        : '-';
+    final dateStr =
+        '${source.createdAt.day.toString().padLeft(2, '0')}/${source.createdAt.month.toString().padLeft(2, '0')}/${source.createdAt.year} · ${source.createdAt.hour.toString().padLeft(2, '0')}:${source.createdAt.minute.toString().padLeft(2, '0')}';
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: CfSpace.s4),
+      decoration: BoxDecoration(
+        color: CfColors.surface,
+        borderRadius: CfRadius.bLg,
+        border: Border.all(color: CfColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          // Header proyek
+          Padding(
+            padding: const EdgeInsets.all(CfSpace.s4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                // Thumbnail Video Sumber Nyata
+                CfThumbnail(
+                  sourceId: source.id,
+                  width: 120,
+                  height: 75,
+                  fit: BoxFit.cover,
+                  showPlayIcon: true,
+                ),
+                const SizedBox(width: CfSpace.s4),
+                // Informasi Proyek
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Text(
+                              source.fileName,
+                              style: const TextStyle(
+                                color: CfColors.textPrimary,
+                                fontSize: 15,
+                                fontWeight: FontWeight.bold,
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                            decoration: BoxDecoration(
+                              color: source.status.name == 'ready'
+                                  ? CfColors.success.withValues(alpha: 0.15)
+                                  : CfColors.brand.withValues(alpha: 0.15),
+                              borderRadius: CfRadius.bSm,
+                              border: Border.all(
+                                color: source.status.name == 'ready'
+                                    ? CfColors.success
+                                    : CfColors.brand,
+                              ),
+                            ),
+                            child: Text(
+                              source.status.name.toUpperCase(),
+                              style: TextStyle(
+                                color: source.status.name == 'ready'
+                                    ? CfColors.success
+                                    : CfColors.brand,
+                                fontSize: 10,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      Wrap(
+                        spacing: 12,
+                        runSpacing: 4,
+                        children: [
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(LucideIcons.clock, size: 12, color: CfColors.textTertiary),
+                              const SizedBox(width: 4),
+                              Text(
+                                durStr,
+                                style: const TextStyle(
+                                  color: CfColors.textSecondary,
+                                  fontSize: 12,
+                                  fontFamily: 'GeistMono',
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(LucideIcons.calendar, size: 12, color: CfColors.textTertiary),
+                              const SizedBox(width: 4),
+                              Text(
+                                dateStr,
+                                style: const TextStyle(
+                                  color: CfColors.textSecondary,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              const Icon(LucideIcons.scissors, size: 12, color: CfColors.brand),
+                              const SizedBox(width: 4),
+                              Text(
+                                '${projectClips.length} Klip Dihasilkan',
+                                style: const TextStyle(
+                                  color: CfColors.brand,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: CfSpace.s3),
+                // Tombol Buka Review Proyek
+                ElevatedButton.icon(
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: CfColors.brand,
+                    foregroundColor: Colors.black,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    shape: RoundedRectangleBorder(borderRadius: CfRadius.bMd),
+                  ),
+                  icon: const Icon(LucideIcons.playCircle, size: 16),
+                  label: Text(
+                    projectClips.isEmpty ? 'Lihat Proyek' : 'Review ${projectClips.length} Klip →',
+                    style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                  ),
+                  onPressed: () {
+                    ref.read(activeSourceIdProvider.notifier).setSourceId(source.id);
+                    setState(() {
+                      _showProjectsOverview = false;
+                      _currentIndex = 0;
+                    });
+                  },
+                ),
+              ],
+            ),
+          ),
+
+          // Strip Mini Gallery Klip yang dihasilkan
+          if (projectClips.isNotEmpty) ...[
+            const Divider(color: CfColors.border, height: 1),
+            Container(
+              padding: const EdgeInsets.fromLTRB(CfSpace.s4, CfSpace.s2, CfSpace.s4, CfSpace.s3),
+              decoration: const BoxDecoration(
+                color: CfColors.surfaceRaised,
+                borderRadius: BorderRadius.only(
+                  bottomLeft: Radius.circular(12),
+                  bottomRight: Radius.circular(12),
+                ),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Text(
+                        'Hasil Pemotongan Klip AI:',
+                        style: TextStyle(
+                          color: CfColors.textTertiary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const Spacer(),
+                      Text(
+                        'Klik kartu klip untuk langsung review',
+                        style: TextStyle(
+                          color: CfColors.textTertiary.withValues(alpha: 0.7),
+                          fontSize: 10,
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  SizedBox(
+                    height: 120,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      itemCount: projectClips.length,
+                      separatorBuilder: (_, _) => const SizedBox(width: CfSpace.s3),
+                      itemBuilder: (context, cIdx) {
+                        final clip = projectClips[cIdx];
+                        return InkWell(
+                          onTap: () {
+                            ref.read(activeSourceIdProvider.notifier).setSourceId(source.id);
+                            setState(() {
+                              _showProjectsOverview = false;
+                              _currentIndex = cIdx;
+                            });
+                          },
+                          borderRadius: CfRadius.bMd,
+                          child: Container(
+                            width: 130,
+                            padding: const EdgeInsets.all(6),
+                            decoration: BoxDecoration(
+                              color: CfColors.surface,
+                              borderRadius: CfRadius.bMd,
+                              border: Border.all(color: CfColors.border),
+                            ),
+                            child: Column(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                // Thumbnail Klip 9:16
+                                Expanded(
+                                  child: CfThumbnail(
+                                    clipId: clip.id,
+                                    sourceId: clip.sourceId,
+                                    width: double.infinity,
+                                    height: double.infinity,
+                                    fit: BoxFit.cover,
+                                    durationLabel: clip.durationLabel,
+                                  ),
+                                ),
+                                const SizedBox(height: 6),
+                                Text(
+                                  clip.title ?? 'Klip #${cIdx + 1}',
+                                  style: const TextStyle(
+                                    color: CfColors.textPrimary,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                ),
+                                const SizedBox(height: 2),
+                                Row(
+                                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    Text(
+                                      clip.timeRangeLabel,
+                                      style: const TextStyle(
+                                        color: CfColors.textTertiary,
+                                        fontSize: 9,
+                                        fontFamily: 'GeistMono',
+                                      ),
+                                    ),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                      decoration: BoxDecoration(
+                                        color: CfColors.brand.withValues(alpha: 0.15),
+                                        borderRadius: CfRadius.bXs,
+                                      ),
+                                      child: Text(
+                                        '★ ${((clip.compositeScore ?? 0.0) * 100).toInt()}%',
+                                        style: const TextStyle(
+                                          color: CfColors.brand,
+                                          fontSize: 9,
+                                          fontWeight: FontWeight.bold,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ],
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }
@@ -644,6 +1166,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 class _ReviewCompactView extends StatelessWidget {
   const _ReviewCompactView({
     required this.clip,
+    this.candidates = const [],
     required this.isPlaying,
     this.videoController,
     this.isPlayerLoading = false,
@@ -654,9 +1177,13 @@ class _ReviewCompactView extends StatelessWidget {
     this.onRetryVideo,
     required this.onApprove,
     required this.onReject,
+    required this.onTrim,
+    this.onSeek,
+    this.onEditSpecChanged,
   });
 
   final Clip clip;
+  final List<Clip> candidates;
   final bool isPlaying;
   final VideoPlayerController? videoController;
   final bool isPlayerLoading;
@@ -667,6 +1194,9 @@ class _ReviewCompactView extends StatelessWidget {
   final VoidCallback? onRetryVideo;
   final VoidCallback onApprove;
   final VoidCallback onReject;
+  final Future<void> Function(int startMs, int endMs) onTrim;
+  final ValueChanged<int>? onSeek;
+  final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -715,10 +1245,16 @@ class _ReviewCompactView extends StatelessWidget {
                 ),
                 const SizedBox(height: CfSpace.s2),
 
-                // 3. Mini Timeline Trim dengan handle kuning
-                _MiniTrimTimeline(
+                // 3. Timeline CapCut Multi-Track
+                ClipTimeline(
                   clip: clip,
                   currentPlaybackMs: currentPlaybackMs,
+                  videoController: videoController,
+                  existingClips: candidates,
+                  onSeek: onSeek ?? (_) {},
+                  onTrim: onTrim,
+                  onTrackTap: (tabIdx) => context.go('/editor?clipId=${clip.id}', extra: clip),
+                  onEditSpecChanged: onEditSpecChanged,
                 ),
                 const SizedBox(height: CfSpace.s4),
 
@@ -849,6 +1385,9 @@ class _ReviewDesktopView extends StatelessWidget {
     this.onRetryVideo,
     required this.onApprove,
     required this.onReject,
+    required this.onTrim,
+    this.onSeek,
+    this.onEditSpecChanged,
   });
 
   final List<Clip> candidates;
@@ -864,6 +1403,9 @@ class _ReviewDesktopView extends StatelessWidget {
   final VoidCallback? onRetryVideo;
   final VoidCallback onApprove;
   final VoidCallback onReject;
+  final Future<void> Function(int startMs, int endMs) onTrim;
+  final ValueChanged<int>? onSeek;
+  final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
 
   @override
   Widget build(BuildContext context) {
@@ -886,15 +1428,61 @@ class _ReviewDesktopView extends StatelessWidget {
             decoration: const BoxDecoration(
               border: Border(right: BorderSide(color: CfColors.border)),
             ),
-            child: ListView.separated(
-              padding: const EdgeInsets.all(CfSpace.s3),
-              itemCount: candidates.length,
-              separatorBuilder: (_, index) => const SizedBox(height: CfSpace.s2),
-              itemBuilder: (ctx, i) => ClipCard(
-                clip: candidates[i],
-                isSelected: i == selectedIndex,
-                onTap: () => onSelectCandidate(i),
-              ),
+            child: Column(
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: CfSpace.s3, vertical: CfSpace.s2),
+                  decoration: const BoxDecoration(
+                    border: Border(bottom: BorderSide(color: CfColors.border)),
+                    color: CfColors.surfaceRaised,
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(LucideIcons.clapperboard, size: 14, color: CfColors.brand),
+                      const SizedBox(width: 6),
+                      const Expanded(
+                        child: Text(
+                          'Kandidat Klip AI',
+                          style: TextStyle(
+                            color: CfColors.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.bold,
+                          ),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        decoration: BoxDecoration(
+                          color: CfColors.brand.withValues(alpha: 0.15),
+                          borderRadius: CfRadius.bXs,
+                        ),
+                        child: Text(
+                          '${candidates.length} Klip',
+                          style: const TextStyle(
+                            color: CfColors.brand,
+                            fontSize: 10,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Expanded(
+                  child: ListView.separated(
+                    padding: const EdgeInsets.all(CfSpace.s3),
+                    itemCount: candidates.length,
+                    separatorBuilder: (_, index) => const SizedBox(height: CfSpace.s2),
+                    itemBuilder: (ctx, i) => ClipCard(
+                      clip: candidates[i],
+                      isSelected: i == selectedIndex,
+                      onTap: () => onSelectCandidate(i),
+                    ),
+                  ),
+                ),
+              ],
             ),
           ),
         ),
@@ -928,9 +1516,15 @@ class _ReviewDesktopView extends StatelessWidget {
                   onPlayToggle: onPlayToggle,
                 ),
                 const SizedBox(height: CfSpace.s3),
-                _MiniTrimTimeline(
+                ClipTimeline(
                   clip: clip,
                   currentPlaybackMs: currentPlaybackMs,
+                  videoController: videoController,
+                  existingClips: candidates,
+                  onSeek: onSeek ?? (_) {},
+                  onTrim: onTrim,
+                  onTrackTap: (tabIdx) => context.go('/editor?clipId=${clip.id}', extra: clip),
+                  onEditSpecChanged: onEditSpecChanged,
                 ),
                 const SizedBox(height: CfSpace.s4),
                 // Tombol Aksi
@@ -963,7 +1557,7 @@ class _ReviewDesktopView extends StatelessWidget {
 
         // Panel Kanan: Inspektor Metadata & Sinyal Skor
         SizedBox(
-          width: 340,
+          width: 360,
           child: Container(
             decoration: const BoxDecoration(
               border: Border(left: BorderSide(color: CfColors.border)),
@@ -1745,12 +2339,26 @@ class _ClipCaptionSettingsCardState extends ConsumerState<_ClipCaptionSettingsCa
     ];
 
     final presetOptions = [
-      {'id': 'futuristic', 'name': 'Futuristic (CapCut Pop)', 'desc': 'Kuning neon, font tebal, animasi pop'},
-      {'id': 'bold_bounce', 'name': 'Bold Bounce', 'desc': 'Cyan elektrik, bounce dinamis'},
-      {'id': 'classic_clean', 'name': 'Classic Clean', 'desc': 'Putih bersih, bayangan halus'},
-      {'id': 'highlight_box', 'name': 'Highlight Box', 'desc': 'Kotak hitam dengan border neon'},
-      {'id': 'minimal_sub', 'name': 'Minimal Sub', 'desc': 'Subtitle minimalis bawah layar'},
+      {'id': 'mozi_opus', 'name': 'Mozi Opus'},
+      {'id': 'burn_text', 'name': 'Burn Text'},
+      {'id': 'dramatic_bangers', 'name': 'Dramatic Bangers'},
+      {'id': 'golden_words', 'name': 'Golden Words'},
+      {'id': 'artistic', 'name': 'Artistic'},
+      {'id': 'fill_block', 'name': 'Fill Block'},
+      {'id': 'popping', 'name': 'Popping'},
+      {'id': 'futuristic', 'name': 'Futuristic (CapCut Pop)'},
+      {'id': 'classical', 'name': 'Classical'},
+      {'id': 'classical_v2', 'name': 'Classical V2'},
+      {'id': 'rapid_modern', 'name': 'Rapid Modern'},
+      {'id': 'virality', 'name': 'Virality'},
+      {'id': 'movie', 'name': 'Movie'},
+      {'id': 'oldy', 'name': 'Oldy'},
+      {'id': 'bold_bounce', 'name': 'Bold Bounce'},
+      {'id': 'classic_clean', 'name': 'Classic Clean'},
+      {'id': 'highlight_box', 'name': 'Highlight Box'},
+      {'id': 'minimal_sub', 'name': 'Minimal Sub'},
     ];
+    final currentPreset = presetOptions.any((opt) => opt['id'] == _preset) ? _preset : 'futuristic';
 
     return Container(
       decoration: BoxDecoration(
@@ -1763,22 +2371,21 @@ class _ClipCaptionSettingsCardState extends ConsumerState<_ClipCaptionSettingsCa
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Row(
-                children: [
-                  Icon(LucideIcons.subtitles, size: 16, color: CfColors.brand),
-                  SizedBox(width: 8),
-                  Text(
-                    'Pengaturan Subtitle (PRD §16.1)',
-                    style: TextStyle(
-                      color: CfColors.textPrimary,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
+              const Icon(LucideIcons.subtitles, size: 16, color: CfColors.brand),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Pengaturan Subtitle (PRD §16.1)',
+                  style: TextStyle(
+                    color: CfColors.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
                   ),
-                ],
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
+              const SizedBox(width: 6),
               Container(
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
                 decoration: BoxDecoration(
@@ -1813,7 +2420,7 @@ class _ClipCaptionSettingsCardState extends ConsumerState<_ClipCaptionSettingsCa
             ),
             child: DropdownButtonHideUnderline(
               child: DropdownButton<String>(
-                value: _preset,
+                value: currentPreset,
                 isExpanded: true,
                 dropdownColor: CfColors.surfaceHigh,
                 items: presetOptions.map((opt) {
@@ -2198,22 +2805,21 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              const Row(
-                children: [
-                  Icon(LucideIcons.mic, size: 16, color: CfColors.brand),
-                  SizedBox(width: 8),
-                  Text(
-                    'Transkrip Ucapan AI (Whisper)',
-                    style: TextStyle(
-                      color: CfColors.textPrimary,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
+              const Icon(LucideIcons.mic, size: 16, color: CfColors.brand),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Transkrip Ucapan AI (Whisper)',
+                  style: TextStyle(
+                    color: CfColors.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
                   ),
-                ],
+                  overflow: TextOverflow.ellipsis,
+                ),
               ),
+              const SizedBox(width: 6),
               // Segmented Switch Mode Kata vs Mode Editor Paragraf Penuh
               Container(
                 decoration: BoxDecoration(
@@ -2293,7 +2899,10 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
 
           // Toolbar Aksi (Tambah Kata & Pulihkan Asli)
           if (!_isParagraphMode) ...[
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
                 OutlinedButton.icon(
                   style: OutlinedButton.styleFrom(
@@ -2306,7 +2915,6 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
                   label: const Text('Sisipkan Kata Baru', style: TextStyle(fontSize: 11)),
                   onPressed: () => _showAddWordDialog(context, ref, widget.clip, words),
                 ),
-                const SizedBox(width: 8),
                 if (overrides.isNotEmpty)
                   TextButton.icon(
                     style: TextButton.styleFrom(
@@ -2325,7 +2933,6 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
                       }
                     },
                   ),
-                const Spacer(),
                 if (words.isNotEmpty)
                   Text(
                     '${words.length} kata',
@@ -2717,7 +3324,7 @@ class _VideoPreviewBox extends ConsumerWidget {
                           CircularProgressIndicator(color: CfColors.brand),
                           SizedBox(height: CfSpace.s3),
                           Text(
-                            'Menyiapkan proxy video 360p...',
+                            'Menyiapkan preview video proxy 1080p...',
                             style: TextStyle(color: CfColors.textSecondary, fontSize: 12),
                           ),
                         ],
@@ -2768,6 +3375,59 @@ class _VideoPreviewBox extends ConsumerWidget {
                   ),
                 ),
 
+              // Filter Tint Sinematik
+              if (clip.editSpec?['filter'] != null && clip.editSpec?['filter'] != 'Normal')
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Container(
+                      color: _getFilterColor(clip.editSpec?['filter'] as String)
+                          .withValues(alpha: 0.2),
+                    ),
+                  ),
+                ),
+
+              // Watermark
+              if (clip.editSpec?['show_watermark'] != false)
+                Positioned(
+                  top: 12,
+                  right: 12,
+                  child: Text(
+                    clip.editSpec?['watermark_text'] as String? ?? '@username',
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 11,
+                      fontWeight: FontWeight.bold,
+                      shadows: [Shadow(color: Colors.black, blurRadius: 4)],
+                    ),
+                  ),
+                ),
+
+              // Hook Headline
+              if (clip.hookHeadline != null && clip.hookHeadline!.isNotEmpty && clip.editSpec?['show_headline'] != false)
+                Positioned(
+                  top: 36,
+                  left: 12,
+                  right: 12,
+                  child: Center(
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.6),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: Text(
+                        clip.hookHeadline!,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Color(0xFF22C55E),
+                          fontSize: 12,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+
               // 2. Badge resolusi dan durasi di sudut atas
               Positioned(
                 top: 12,
@@ -2784,7 +3444,7 @@ class _VideoPreviewBox extends ConsumerWidget {
                       const Icon(LucideIcons.video, size: 12, color: CfColors.brand),
                       const SizedBox(width: 4),
                       Text(
-                        '360p Proxy · ${durationSec}s',
+                        '1080p Proxy · ${durationSec}s',
                         style: const TextStyle(color: Colors.white, fontSize: 10, fontWeight: FontWeight.bold),
                       ),
                     ],
@@ -2896,128 +3556,15 @@ class _TimecodePlaybackBar extends StatelessWidget {
   }
 }
 
-/// Mini timeline trim dengan handle kuning selection (#F6C214) sesuai referensi screenshot.
-class _MiniTrimTimeline extends StatelessWidget {
-  const _MiniTrimTimeline({
-    this.clip,
-    this.currentPlaybackMs = 0,
-  });
-
-  final Clip? clip;
-  final int currentPlaybackMs;
-
-  @override
-  Widget build(BuildContext context) {
-    double playheadFraction = 0.0;
-    if (clip != null && clip!.durationMs > 0) {
-      final posInClip = (currentPlaybackMs - clip!.startMs).clamp(0, clip!.durationMs);
-      playheadFraction = posInClip / clip!.durationMs;
-    }
-
-    return Container(
-      height: 60,
-      decoration: BoxDecoration(
-        color: CfColors.surfaceRaised,
-        borderRadius: CfRadius.bMd,
-        border: Border.all(color: CfColors.border),
-      ),
-      child: LayoutBuilder(
-        builder: (context, constraints) {
-          final totalWidth = constraints.maxWidth;
-          const trimLeft = 20.0;
-          const trimRight = 40.0;
-          final activeWidth = (totalWidth - trimLeft - trimRight).clamp(10.0, totalWidth);
-          final playheadX = trimLeft + (playheadFraction * activeWidth);
-
-          return Stack(
-            children: [
-              // Strip frame thumbnail video
-              Positioned.fill(
-                child: Row(
-                  children: List.generate(
-                    8,
-                    (index) => Expanded(
-                      child: Container(
-                        margin: const EdgeInsets.symmetric(horizontal: 1),
-                        color: CfColors.surfaceHigh,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-              // Area klip terpilih (bingkai kuning selection #F6C214)
-              Positioned(
-                left: trimLeft,
-                right: trimRight,
-                top: 0,
-                bottom: 0,
-                child: Container(
-                  decoration: BoxDecoration(
-                    border: Border.all(color: CfColors.selection, width: 2),
-                    borderRadius: CfRadius.bSm,
-                  ),
-                ),
-              ),
-              // Handle trim kiri (<)
-              Positioned(
-                left: trimLeft,
-                top: 0,
-                bottom: 0,
-                child: Container(
-                  width: 14,
-                  decoration: const BoxDecoration(
-                    color: CfColors.selection,
-                    borderRadius: BorderRadius.only(
-                      topLeft: Radius.circular(6),
-                      bottomLeft: Radius.circular(6),
-                    ),
-                  ),
-                  child: const Center(
-                    child: Icon(
-                      LucideIcons.chevronLeft,
-                      size: 12,
-                      color: CfColors.onAccent,
-                    ),
-                  ),
-                ),
-              ),
-              // Handle trim kanan (>)
-              Positioned(
-                right: trimRight,
-                top: 0,
-                bottom: 0,
-                child: Container(
-                  width: 14,
-                  decoration: const BoxDecoration(
-                    color: CfColors.selection,
-                    borderRadius: BorderRadius.only(
-                      topRight: Radius.circular(6),
-                      bottomRight: Radius.circular(6),
-                    ),
-                  ),
-                  child: const Center(
-                    child: Icon(
-                      LucideIcons.chevronRight,
-                      size: 12,
-                      color: CfColors.onAccent,
-                    ),
-                  ),
-                ),
-              ),
-              // Playhead putih dengan indikator dinamis
-              Positioned(
-                left: playheadX,
-                top: 0,
-                bottom: 0,
-                child: Container(
-                  width: 2,
-                  color: Colors.white,
-                ),
-              ),
-            ],
-          );
-        },
-      ),
-    );
+Color _getFilterColor(String filter) {
+  switch (filter) {
+    case 'Vibrant': return const Color(0xFFFF5252);
+    case 'Warm': return const Color(0xFFFF9800);
+    case 'Cool': return const Color(0xFF2196F3);
+    case 'Mono': return const Color(0xFF9E9E9E);
+    case 'Fade': return const Color(0xFF78909C);
+    case 'Cyberpunk': return const Color(0xFFE040FB);
+    case 'Cinematic': return const Color(0xFF00E676);
+    default: return Colors.transparent;
   }
 }

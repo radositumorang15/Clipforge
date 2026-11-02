@@ -112,8 +112,13 @@ impl PipelineOrchestrator {
         // 1. Buat proxy audio 16 kHz
         FfmpegMedia::generate_proxy_audio(&input_path, &audio_proxy).await?;
 
-        // 2. Buat proxy video 360p
+        // 2. Buat proxy video 1080p
         FfmpegMedia::generate_proxy_video(&input_path, &video_proxy).await?;
+
+        // 3. Probe durasi video nyata via ffprobe
+        let probed_duration = FfmpegMedia::probe_duration(&input_path)
+            .await
+            .unwrap_or(0.0);
 
         // Update database
         sqlx::query(
@@ -122,13 +127,15 @@ impl PipelineOrchestrator {
             SET path = $1,
                 proxy_audio_path = $2,
                 proxy_video_path = $3,
+                duration_s = $4::numeric,
                 status = 'analyzing'
-            WHERE id = $4
+            WHERE id = $5
             "#,
         )
         .bind(input_path.to_string_lossy().to_string())
         .bind(audio_proxy.to_string_lossy().to_string())
         .bind(video_proxy.to_string_lossy().to_string())
+        .bind(probed_duration)
         .bind(source_id)
         .execute(&self.pool)
         .await
@@ -238,12 +245,80 @@ impl PipelineOrchestrator {
         // Siapkan LLM Ollama untuk evaluasi hook
         let llm = OllamaLlm::new(&self.config.ollama_url, &self.config.ollama_model);
 
-        // Buat jendela kandidat klip default (25 detik - 45 detik)
-        let sample_slices = vec![
-            (10.0, 42.0, "Momen pembuka dengan intonasi tinggi"),
-            (50.0, 85.0, "Penjelasan inti pembahasan dan klimaks"),
-            (110.0, 148.0, "Tips praktis yang padat dan menarik"),
-        ];
+        let source_row = sqlx::query("SELECT duration_s::float8 as duration_s, proxy_video_path, path, options FROM sources WHERE id = $1")
+            .bind(source_id)
+            .fetch_one(&self.pool)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to fetch source options: {}", e)))?;
+        let mut duration_s: f64 = source_row.get::<Option<f64>, _>("duration_s").unwrap_or(0.0);
+        if duration_s <= 0.0 {
+            let proxy_path_str: Option<String> = source_row.get("proxy_video_path");
+            let source_path_str: Option<String> = source_row.get("path");
+            let probe_target = proxy_path_str.or(source_path_str).map(PathBuf::from);
+            if let Some(p) = probe_target {
+                if let Ok(dur) = FfmpegMedia::probe_duration(&p).await {
+                    if dur > 0.0 {
+                        duration_s = dur;
+                        let _ = sqlx::query("UPDATE sources SET duration_s = $1::numeric WHERE id = $2")
+                            .bind(duration_s)
+                            .bind(source_id)
+                            .execute(&self.pool)
+                            .await;
+                    }
+                }
+            }
+        }
+        if duration_s <= 0.0 {
+            duration_s = 300.0;
+        }
+        let options: serde_json::Value = source_row.get("options");
+        let target_count = options
+            .get("target_clip_count")
+            .or_else(|| options.get("clip_count"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(5)
+            .clamp(1, 50) as usize;
+        let duration_preset = options
+            .get("duration_preset")
+            .or_else(|| options.get("target_duration"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("auto");
+        let (min_duration, max_duration): (f64, f64) = match duration_preset {
+            "15-30s" | "15_30" | "15-30" => (15.0, 30.0),
+            "30-60s" | "30_60" | "30-60" => (30.0, 60.0),
+            "60-90s" | "60_90" | "60-90" => (60.0, 90.0),
+            "90-180s" | "90_plus" | "90-180" => (90.0, 180.0),
+            _ => (30.0, 45.0),
+        };
+        let niche = options.get("niche").and_then(|v| v.as_str()).unwrap_or("general");
+        let goal = options.get("video_goal").and_then(|v| v.as_str()).unwrap_or("viral");
+        let audience = options.get("target_audience").and_then(|v| v.as_str()).unwrap_or("");
+        let custom_prompt = options.get("custom_prompt").and_then(|v| v.as_str()).unwrap_or("");
+        let context = format!(
+            "Niche: {niche}. Goal: {goal}. Audience: {audience}. Instructions: {custom_prompt}"
+        );
+
+        let candidate_count = target_count.saturating_mul(2).max(3);
+        let window_length: f64 =
+            ((min_duration + max_duration) / 2.0).min(duration_s.max(min_duration));
+        let step = (window_length * 0.65).max(1.0);
+        let mut sample_slices: Vec<(f64, f64, String)> = (0..candidate_count)
+            .map(|index| {
+                let start = (10.0 + index as f64 * step).min((duration_s - window_length).max(0.0));
+                let end = (start + window_length).min(duration_s);
+                (start, end, context.clone())
+            })
+            .filter(|(start, end, _)| *end > *start)
+            .collect();
+
+        if sample_slices.is_empty() {
+            let fallback_len = window_length.min(duration_s).max(15.0);
+            sample_slices = vec![
+                (0.0, fallback_len, context.clone()),
+                ((duration_s * 0.33).min(duration_s - fallback_len).max(0.0), (duration_s * 0.33 + fallback_len).min(duration_s), context.clone()),
+                ((duration_s * 0.66).min(duration_s - fallback_len).max(0.0), (duration_s * 0.66 + fallback_len).min(duration_s), context.clone()),
+            ];
+        }
 
         let mut weights = HashMap::new();
         weights.insert("audio_energy".to_string(), 0.25);
@@ -254,7 +329,7 @@ impl PipelineOrchestrator {
 
         for (start_s, end_s, sample_text) in sample_slices {
             let hook_eval = llm
-                .evaluate_hook(sample_text, "id")
+                .evaluate_hook(&sample_text, "id")
                 .await
                 .unwrap_or_else(|_| clipforge_llm::HookEvaluation {
                     hook: 0.85,
@@ -284,7 +359,11 @@ impl PipelineOrchestrator {
         }
 
         // Terapkan NMS (Non-Maximum Suppression)
-        let selected_clips = non_maximum_suppression(candidate_windows, 0.50, 5);
+        let selected_clips = non_maximum_suppression(
+            candidate_windows,
+            0.50,
+            target_count,
+        );
 
         for (idx, clip) in selected_clips.iter().enumerate() {
             let meta = llm
@@ -457,7 +536,7 @@ impl PipelineOrchestrator {
 
         let row = sqlx::query(
             r#"
-            SELECT c.start_s::float8 as start_s, c.end_s::float8 as end_s, s.path as source_path
+            SELECT c.start_s::float8 as start_s, c.end_s::float8 as end_s, c.edit_spec, s.path as source_path
             FROM clips c
             JOIN sources s ON s.id = c.source_id
             WHERE c.id = $1
@@ -546,6 +625,7 @@ impl PipelineOrchestrator {
 
         let start_s: f64 = row.get("start_s");
         let end_s: f64 = row.get("end_s");
+        let raw_edit_spec: serde_json::Value = row.get("edit_spec");
         let source_path_str: String = row.get("source_path");
         let source_path = PathBuf::from(&source_path_str);
 
@@ -555,7 +635,19 @@ impl PipelineOrchestrator {
         let output_clip_path = renders_dir.join(format!("{}.mp4", clip_id));
 
         let (pages, preset, edit_spec) = self.get_clip_captions(clip_id).await?;
-        let is_caption_disabled = edit_spec.preset.as_deref() == Some("none");
+        let show_captions = raw_edit_spec
+            .get("show_captions")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
+        let is_caption_disabled = !show_captions || edit_spec.preset.as_deref() == Some("none");
+        let crop_mode = raw_edit_spec
+            .get("crop_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or("blur_fill");
+        let background_mode = raw_edit_spec
+            .get("background_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or(crop_mode);
 
         if !is_caption_disabled {
             let ass_content = generate_ass(&pages, &preset, Some(&edit_spec), 1080, 1920, None);
@@ -567,7 +659,7 @@ impl PipelineOrchestrator {
                 &output_clip_path,
                 start_s,
                 end_s,
-                "blur_fill",
+                background_mode,
                 true, // NVENC if available
                 Some(&ass_path),
             )
@@ -578,7 +670,7 @@ impl PipelineOrchestrator {
                 &output_clip_path,
                 start_s,
                 end_s,
-                "blur_fill",
+                background_mode,
                 true,
             )
             .await?;

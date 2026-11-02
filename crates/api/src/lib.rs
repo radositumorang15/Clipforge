@@ -11,7 +11,7 @@ use axum::{
 use clipforge_core::{AppConfig, CoreError, JobKind, SourceOptions};
 use clipforge_db::DbPool;
 use clipforge_llm::{Llm, OllamaLlm};
-use clipforge_media::caption::{CaptionEditSpec, get_builtin_preset};
+use clipforge_media::{FfmpegMedia, caption::{CaptionEditSpec, get_builtin_preset}};
 use clipforge_pipeline::PipelineOrchestrator;
 use clipforge_queue::JobQueue;
 use serde::{Deserialize, Serialize};
@@ -73,6 +73,9 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/health", get(health_check))
         .route("/api/v1/sources", post(import_source).get(list_sources))
         .route("/api/v1/sources/{id}/clips", get(get_source_clips))
+        .route("/api/v1/sources/{id}/thumbnail", get(get_source_thumbnail_handler))
+        .route("/api/v1/clips/{id}/thumbnail", get(get_clip_thumbnail_handler))
+        .route("/api/v1/sources/{id}/options", put(update_source_options))
         .route("/api/v1/clips", get(list_all_clips))
         .route("/api/v1/clips/{id}", put(update_clip))
         .route("/api/v1/clips/{id}/transcript", get(get_clip_transcript))
@@ -80,6 +83,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/clips/{id}/captions.ass", get(get_clip_ass_handler))
         .route("/api/v1/clips/{id}/edit", get(get_clip_edit_handler).put(update_clip_edit_handler))
         .route("/api/v1/clips/{id}/preview-render", post(preview_render_handler))
+        .route("/api/v1/clips/{id}/render", post(render_clip_handler))
+        .route("/api/v1/clips/{id}/download", get(download_clip_handler))
         .route("/api/v1/clips/{id}/generate-text", post(generate_clip_text))
         .route("/api/v1/style-presets", get(get_style_presets_handler))
         .route("/api/v1/clips/{id}/approve", post(approve_clip))
@@ -241,6 +246,37 @@ async fn list_sources(State(state): State<Arc<AppState>>) -> Result<impl IntoRes
     Ok(Json(items))
 }
 
+async fn update_source_options(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+    Json(options): Json<serde_json::Value>,
+) -> Result<impl IntoResponse, ApiError> {
+    if !options.is_object() {
+        return Err(CoreError::Validation("Source options must be an object".to_string()).into());
+    }
+    let allowed = [
+        "target_clip_count", "clip_count", "duration_preset", "target_duration", "niche", "video_goal",
+        "target_audience", "custom_prompt", "aspect_ratio", "background_mode",
+        "layout", "export_resolution", "crop_mode", "language", "platform",
+    ];
+    let mut sanitized = serde_json::Map::new();
+    for key in allowed {
+        if let Some(value) = options.get(key) {
+            sanitized.insert(key.to_string(), value.clone());
+        }
+    }
+    let value = serde_json::Value::Object(sanitized);
+    sqlx::query(
+        "UPDATE sources SET options = COALESCE(options, '{}'::jsonb) || $1 WHERE id = $2",
+    )
+    .bind(&value)
+    .bind(id)
+    .execute(&state.pool)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("Failed to update source options: {}", e)))?;
+    Ok(Json(serde_json::json!({ "source_id": id, "options": value })))
+}
+
 async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, ApiError> {
     let rows = sqlx::query(
         r#"
@@ -276,7 +312,8 @@ async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoR
                 "start_s": start_s,
                 "end_s": end_s,
                 "score": score,
-                "features": features,
+                "features": features.clone(),
+                "hook_headline": features.get("hook_headline").cloned().unwrap_or(serde_json::Value::Null),
                 "reason": reason,
                 "state": clip_state,
                 "title": title,
@@ -360,7 +397,8 @@ async fn get_source_clips(
                 "start_s": start_s,
                 "end_s": end_s,
                 "score": score,
-                "features": features,
+                "features": features.clone(),
+                "hook_headline": features.get("hook_headline").cloned().unwrap_or(serde_json::Value::Null),
                 "reason": reason,
                 "state": clip_state,
                 "title": title,
@@ -981,6 +1019,102 @@ async fn preview_render_handler(
     })))
 }
 
+async fn render_clip_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    info!("Starting direct render for clip {}", clip_id);
+    let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
+    let output_clip_path = orchestrator
+        .process_render(clip_id)
+        .await
+        .map_err(ApiError)?;
+
+    let clip_row = sqlx::query("SELECT title, edit_spec FROM clips WHERE id = $1")
+        .bind(clip_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(e.to_string()))?;
+
+    let raw_title = clip_row
+        .as_ref()
+        .and_then(|r| {
+            r.get::<Option<String>, _>("title")
+                .or_else(|| {
+            r.get::<Option<serde_json::Value>, _>("edit_spec")
+                .and_then(|spec| spec.get("hook_headline").and_then(|h| h.as_str().map(|s| s.to_string())))
+        })
+        })
+        .unwrap_or_else(|| format!("clip_{}", &clip_id.to_string()[..8]));
+
+    let safe_title: String = raw_title
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let file_name = format!("{}.mp4", safe_title);
+
+    Ok(Json(serde_json::json!({
+        "clip_id": clip_id,
+        "status": "rendered",
+        "render_path": output_clip_path.to_string_lossy().to_string(),
+        "download_url": format!("/media/renders/{}.mp4", clip_id),
+        "api_download_url": format!("/api/v1/clips/{}/download", clip_id),
+        "file_name": file_name,
+    })))
+}
+
+async fn download_clip_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let renders_dir = state.config.work_dir.join("renders");
+    let clip_mp4 = renders_dir.join(format!("{}.mp4", clip_id));
+
+    let file_path = if clip_mp4.exists() {
+        clip_mp4
+    } else {
+        let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
+        orchestrator.process_render(clip_id).await.map_err(ApiError)?
+    };
+
+    let clip_row = sqlx::query("SELECT title, edit_spec FROM clips WHERE id = $1")
+        .bind(clip_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(e.to_string()))?;
+
+    let raw_title = clip_row
+        .as_ref()
+        .and_then(|r| {
+            r.get::<Option<String>, _>("title")
+                .or_else(|| {
+            r.get::<Option<serde_json::Value>, _>("edit_spec")
+                .and_then(|spec| spec.get("hook_headline").and_then(|h| h.as_str().map(|s| s.to_string())))
+        })
+        })
+        .unwrap_or_else(|| format!("clip_{}", &clip_id.to_string()[..8]));
+
+    let safe_title: String = raw_title
+        .chars()
+        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+        .collect();
+    let file_name = format!("{}.mp4", safe_title);
+
+    let bytes = tokio::fs::read(&file_path)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to read rendered clip: {}", e)))?;
+
+    let content_disposition = format!("attachment; filename=\"{}\"", file_name);
+
+    Ok((
+        [
+            (axum::http::header::CONTENT_TYPE, "video/mp4".to_string()),
+            (axum::http::header::CONTENT_DISPOSITION, content_disposition),
+        ],
+        bytes,
+    ))
+}
+
 #[derive(Deserialize)]
 pub struct PresetQueryParams {
     pub kind: Option<String>,
@@ -1037,4 +1171,109 @@ async fn get_style_presets_handler(
         .collect();
 
     Ok(Json(serde_json::to_value(items).unwrap_or_default()))
+}
+
+async fn get_clip_thumbnail_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let thumbs_dir = state.config.work_dir.join("thumbnails");
+    tokio::fs::create_dir_all(&thumbs_dir).await.ok();
+    let thumb_path = thumbs_dir.join(format!("{}.jpg", clip_id));
+
+    if thumb_path.exists() {
+        if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
+            return Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], bytes));
+        }
+    }
+
+    let clip_row = sqlx::query("SELECT source_id, start_s::float8 as start_s FROM clips WHERE id = $1")
+        .bind(clip_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to query clip: {}", e)))?;
+
+    let Some(clip) = clip_row else {
+        return Err(CoreError::NotFound(format!("Clip not found: {}", clip_id)).into());
+    };
+
+    let source_id: Uuid = clip.get("source_id");
+    let start_s: f64 = clip.get("start_s");
+
+    let proxy_path = state.config.work_dir.join("proxies").join(format!("{}_preview.mp4", source_id));
+    let video_input = if proxy_path.exists() {
+        proxy_path
+    } else {
+        let src_row = sqlx::query("SELECT path, proxy_video_path FROM sources WHERE id = $1")
+            .bind(source_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to query source: {}", e)))?;
+        let Some(s) = src_row else {
+            return Err(CoreError::NotFound(format!("Source not found: {}", source_id)).into());
+        };
+        let p: String = s.get("path");
+        std::path::PathBuf::from(p)
+    };
+
+    if !video_input.exists() {
+        return Err(CoreError::NotFound(format!("Video file not found: {:?}", video_input)).into());
+    }
+
+    FfmpegMedia::extract_thumbnail(&video_input, start_s + 0.5, &thumb_path)
+        .await
+        .map_err(ApiError)?;
+
+    let bytes = tokio::fs::read(&thumb_path)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to read thumbnail: {}", e)))?;
+
+    Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], bytes))
+}
+
+async fn get_source_thumbnail_handler(
+    State(state): State<Arc<AppState>>,
+    Path(source_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let thumbs_dir = state.config.work_dir.join("thumbnails");
+    tokio::fs::create_dir_all(&thumbs_dir).await.ok();
+    let thumb_path = thumbs_dir.join(format!("source_{}.jpg", source_id));
+
+    if thumb_path.exists() {
+        if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
+            return Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], bytes));
+        }
+    }
+
+    let src_row = sqlx::query("SELECT path, proxy_video_path FROM sources WHERE id = $1")
+        .bind(source_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to query source: {}", e)))?;
+
+    let Some(s) = src_row else {
+        return Err(CoreError::NotFound(format!("Source not found: {}", source_id)).into());
+    };
+
+    let proxy_path = state.config.work_dir.join("proxies").join(format!("{}_preview.mp4", source_id));
+    let video_input = if proxy_path.exists() {
+        proxy_path
+    } else {
+        let p: String = s.get("path");
+        std::path::PathBuf::from(p)
+    };
+
+    if !video_input.exists() {
+        return Err(CoreError::NotFound(format!("Video file not found: {:?}", video_input)).into());
+    }
+
+    FfmpegMedia::extract_thumbnail(&video_input, 2.0, &thumb_path)
+        .await
+        .map_err(ApiError)?;
+
+    let bytes = tokio::fs::read(&thumb_path)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to read thumbnail: {}", e)))?;
+
+    Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], bytes))
 }

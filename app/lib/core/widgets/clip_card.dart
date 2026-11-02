@@ -2,13 +2,14 @@
 // Lihat DESIGN.md §4.5 dan PRD Bagian 12.
 
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/clip.dart';
 import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
 import '../theme/cf_space.dart';
 import '../theme/cf_track_colors.dart';
 import 'score_bar.dart';
+import 'cf_thumbnail.dart';
 import 'score_bar_group.dart';
 
 class ClipCard extends StatelessWidget {
@@ -78,46 +79,13 @@ class ClipCard extends StatelessWidget {
               Row(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  // Placeholder thumbnail 9:16
-                  Container(
-                    width: 54,
-                    height: 96,
-                    decoration: BoxDecoration(
-                      color: CfColors.surfaceRaised,
-                      borderRadius: CfRadius.bMd,
-                      border: Border.all(color: CfColors.border),
-                    ),
-                    child: Stack(
-                      alignment: Alignment.center,
-                      children: [
-                        const Icon(
-                          LucideIcons.play,
-                          size: 20,
-                          color: CfColors.textTertiary,
-                        ),
-                        Positioned(
-                          bottom: 4,
-                          child: Container(
-                            padding: const EdgeInsets.symmetric(
-                              horizontal: 4,
-                              vertical: 1,
-                            ),
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.7),
-                              borderRadius: CfRadius.bXs,
-                            ),
-                            child: Text(
-                              clip.durationLabel,
-                              style: const TextStyle(
-                                color: CfColors.textPrimary,
-                                fontSize: 9,
-                                fontFamily: 'GeistMono',
-                              ),
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
+                  // Thumbnail snapshot nyata 9:16 dari video
+                  CfThumbnail(
+                    clipId: clip.id,
+                    sourceId: clip.sourceId,
+                    width: 58,
+                    height: 100,
+                    durationLabel: clip.durationLabel,
                   ),
                   const SizedBox(width: CfSpace.s3),
                   // Informasi utama klip

@@ -3,7 +3,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../core/models/clip.dart';
 import '../../../core/providers/clipforge_providers.dart';
 import '../../../core/responsive/adaptive_layout.dart';
@@ -282,7 +282,10 @@ class _FoldersSection extends ConsumerWidget {
               ),
             ),
             InkWell(
-              onTap: () => context.go('/review'),
+              onTap: () {
+                ref.read(activeSourceIdProvider.notifier).setSourceId(null);
+                context.go('/review');
+              },
               child: const Text(
                 'Lihat semua klip',
                 style: TextStyle(
@@ -303,7 +306,10 @@ class _FoldersSection extends ConsumerWidget {
               FolderCard(
                 name: 'Kandidat AI',
                 itemCount: candidateCount,
-                onTap: () => context.go('/review'),
+                onTap: () {
+                  ref.read(activeSourceIdProvider.notifier).setSourceId(null);
+                  context.go('/review');
+                },
               ),
               const SizedBox(width: CfSpace.s3),
               FolderCard(
@@ -347,10 +353,29 @@ class _ProjectsSection extends ConsumerWidget {
                 fontWeight: FontWeight.w600,
               ),
             ),
-            IconButton(
-              icon: const Icon(LucideIcons.refreshCw, size: 16, color: CfColors.textSecondary),
-              tooltip: 'Muat ulang data',
-              onPressed: () => ref.invalidate(sourcesProvider),
+            Row(
+              children: [
+                InkWell(
+                  onTap: () {
+                    ref.read(activeSourceIdProvider.notifier).setSourceId(null);
+                    context.go('/review');
+                  },
+                  child: const Text(
+                    'Lihat Per Proyek →',
+                    style: TextStyle(
+                      color: CfColors.brand,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                IconButton(
+                  icon: const Icon(LucideIcons.refreshCw, size: 16, color: CfColors.textSecondary),
+                  tooltip: 'Muat ulang data',
+                  onPressed: () => ref.invalidate(sourcesProvider),
+                ),
+              ],
             ),
           ],
         ),
@@ -434,6 +459,7 @@ class _ProjectsSection extends ConsumerWidget {
                   title: src.fileName,
                   dateText: dateStr,
                   fileSizeText: durStr,
+                  sourceId: src.id,
                   onTap: () {
                     ref.read(activeSourceIdProvider.notifier).setSourceId(src.id);
                     context.go('/review');

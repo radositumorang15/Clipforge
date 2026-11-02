@@ -42,15 +42,24 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    // Pastikan judul proyek dan resolusi muncul
-    expect(find.text('Daily life as a content cre...'), findsWidgets);
-    expect(find.textContaining('1080x1920'), findsOneWidget);
-    // Pastikan panel Typography terbuka dengan opsi font Geist
-    expect(find.text('Typography'), findsOneWidget);
-    expect(find.text('Geist'), findsOneWidget);
-    // Pastikan bilah tab memiliki tab Cut dan Music
-    expect(find.text('Cut'), findsOneWidget);
-    expect(find.text('Music'), findsOneWidget);
-    expect(find.text('Sticker'), findsOneWidget);
+    // Pastikan tombol Export dan resolusi muncul di Top Bar
+    expect(find.text('Export'), findsOneWidget);
+    expect(find.text('1080p'), findsOneWidget);
+
+    // Pastikan bilah tab memiliki 6 tab editor utama sesuai PRD
+    expect(find.text('Format'), findsWidgets);
+    expect(find.text('Audio'), findsWidgets);
+    expect(find.text('Text'), findsWidgets);
+    expect(find.text('Effects'), findsWidgets);
+    expect(find.text('Overlay'), findsWidgets);
+    expect(find.text('Captions'), findsWidgets);
+
+    // Buka tab Text (Typography & Hook)
+    await tester.tap(find.text('Text').first);
+    await tester.pumpAndSettle();
+
+    // Pastikan panel Typography terbuka dengan Template Hook Visual
+    expect(find.text('Typography & Hook'), findsOneWidget);
+    expect(find.text('Template Hook Visual'), findsOneWidget);
   });
 }

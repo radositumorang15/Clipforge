@@ -112,7 +112,6 @@ impl Llm for OllamaLlm {
                 options: serde_json::json!({
                     "temperature": 0.2,
                     "num_ctx": 4096,
-                    "num_gpu": 0
                 }),
                 keep_alive: Some(300), // Keep warm during batch
             };
@@ -187,7 +186,6 @@ impl Llm for OllamaLlm {
             format: json_schema,
             options: serde_json::json!({
                 "temperature": 0.4,
-                "num_gpu": 0
             }),
             keep_alive: Some(300),
         };

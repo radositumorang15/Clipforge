@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/providers/clipforge_providers.dart';
 import '../../../core/theme/cf_colors.dart';
@@ -34,11 +34,41 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     text: r'D:\flutterproject\Clipforge\workspace\sample_video.mp4',
   );
 
+  // --- State Konfirmasi & Parameter Dasar ---
   bool _confirmRights = true;
   String _selectedLanguage = 'id (Indonesia)';
   String _selectedAspectRatio = '9:16 (Vertical Shorts)';
   String _selectedCropMode = 'Blur Fill';
-  int _clipCount = 8;
+
+  // --- State Pre-Export Settings (Dipindahkan dari Editor ke Studio) ---
+  int _clipCount = 5;
+  String _targetClipDuration = 'Auto (AI)';
+  String _selectedNiche = 'Action & Highlight';
+  String _selectedVideoGoal = 'Viral / FYP';
+  final TextEditingController _audienceController = TextEditingController();
+  final TextEditingController _customPromptController = TextEditingController();
+
+  static const List<int> _clipCountOptions = [1, 3, 5, 10, 15, 25, 50];
+  static const List<Map<String, String>> _durationOptions = [
+    {'id': 'Auto (AI)', 'sub': '30-45s'},
+    {'id': '15-30s', 'sub': 'Shorts'},
+    {'id': '30-60s', 'sub': 'Standard'},
+    {'id': '60-90s', 'sub': 'In-depth'},
+    {'id': '90-180s', 'sub': 'Long'},
+  ];
+  static const List<String> _nicheOptions = [
+    'Humor & Comedy',
+    'Epic & Clutch Plays',
+    'Action & Highlight',
+    'Podcast & Talk',
+    'Tutorial & Tech',
+  ];
+  static const List<String> _goalOptions = [
+    'Viral / FYP',
+    'Best Highlights',
+    'Entertainment',
+    'Education',
+  ];
 
   bool _isProcessing = false;
   String? _statusMessage;
@@ -60,13 +90,19 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   void dispose() {
     _urlController.dispose();
     _localPathController.dispose();
+    _audienceController.dispose();
+    _customPromptController.dispose();
     super.dispose();
   }
 
   String _detectPlatform(String url) {
     final lower = url.toLowerCase();
-    if (lower.contains('tiktok.com')) return 'TikTok';
-    if (lower.contains('youtube.com') || lower.contains('youtu.be')) return 'YouTube';
+    if (lower.contains('tiktok.com')) {
+      return 'TikTok';
+    }
+    if (lower.contains('youtube.com') || lower.contains('youtu.be')) {
+      return 'YouTube';
+    }
     return 'URL Web';
   }
 
@@ -135,9 +171,18 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           'path': targetPath,
           'options': {
             'language': _selectedLanguage.startsWith('id') ? 'id' : 'en',
-            'aspect_ratio': _selectedAspectRatio.startsWith('9:16') ? '9:16' : '1:1',
+            'aspect_ratio': _selectedAspectRatio.startsWith('9:16')
+                ? '9:16'
+                : _selectedAspectRatio.startsWith('1:1')
+                    ? '1:1'
+                    : '16:9',
             'crop_mode': _selectedCropMode.toLowerCase().replaceAll(' ', '_'),
             'clip_count': _clipCount,
+            'target_duration': _targetClipDuration,
+            'niche': _selectedNiche,
+            'video_goal': _selectedVideoGoal,
+            'target_audience': _audienceController.text.trim(),
+            'custom_prompt': _customPromptController.text.trim(),
             'platform': _detectPlatform(targetPath).toLowerCase(),
           },
         },
@@ -156,24 +201,25 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
       }
 
       setState(() {
-        _statusMessage = 'Job terdaftar di antrean PostgreSQL (ID: ${jobId?.substring(0, 8) ?? ""})...';
+        _statusMessage =
+            'Job terdaftar di antrean PostgreSQL (ID: ${jobId?.substring(0, 8) ?? ""})...';
         _ingestStatus = CfStatusType.running;
         _ingestProgress = 0.3;
       });
 
-      // Polling status job nyata dari backend
       if (jobId != null) {
         bool isJobFinished = false;
         int checkCount = 0;
 
-        // Berikan waktu polling hingga ~8 menit (240 x 2s)
         while (!isJobFinished && checkCount < 240) {
           checkCount++;
           await Future<void>.delayed(const Duration(seconds: 2));
           if (!mounted) return;
 
           try {
-            final jobRes = await apiClient.get<Map<String, dynamic>>('/jobs/$jobId');
+            final jobRes = await apiClient.get<Map<String, dynamic>>(
+              '/jobs/$jobId',
+            );
             final jobData = jobRes.data;
             final jobState = jobData?['state'] as String?;
 
@@ -182,33 +228,43 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                 if (checkCount <= 8) {
                   _ingestStatus = CfStatusType.running;
                   _ingestProgress = (0.2 + (checkCount * 0.1)).clamp(0.2, 0.95);
-                  _statusMessage = 'Sedang memproses video dan membuat proxy 360p...';
+                  _statusMessage =
+                      'Sedang memproses video dan membuat proxy 1080p...';
                 } else if (checkCount <= 25) {
                   _ingestStatus = CfStatusType.done;
                   _ingestProgress = 1.0;
                   _transcribeStatus = CfStatusType.running;
-                  _transcribeProgress = ((checkCount - 8) * 0.05).clamp(0.1, 0.95);
-                  _statusMessage = 'Faster-Whisper sedang mentranskripsi audio & kata...';
+                  _transcribeProgress = ((checkCount - 8) * 0.05).clamp(
+                    0.1,
+                    0.95,
+                  );
+                  _statusMessage =
+                      'Faster-Whisper sedang mentranskripsi audio & kata...';
                 } else {
                   _ingestStatus = CfStatusType.done;
                   _transcribeStatus = CfStatusType.done;
                   _analyzeStatus = CfStatusType.running;
-                  _analyzeProgress = ((checkCount - 25) * 0.03).clamp(0.1, 0.95);
-                  _statusMessage = 'Ollama Qwen 2.5 sedang mengevaluasi skor hook & klimaks...';
+                  _analyzeProgress = ((checkCount - 25) * 0.03).clamp(
+                    0.1,
+                    0.95,
+                  );
+                  _statusMessage =
+                      'Ollama Qwen 2.5 sedang mengevaluasi skor hook ($_selectedNiche · $_selectedVideoGoal)...';
                 }
               });
             } else if (jobState == 'done') {
               isJobFinished = true;
               break;
             } else if (jobState == 'failed') {
-              final lastErr = jobData?['last_error'] ?? 'Job pemrosesan pipeline gagal';
-              throw Exception(lastErr);
+              final lastErr =
+                  jobData?['last_error'] ?? 'Job pemrosesan pipeline gagal';
+              throw Exception('Job gagal: $lastErr');
             }
           } catch (pollingErr) {
-            if (pollingErr is Exception && pollingErr.toString().contains('gagal')) {
+            if (pollingErr is Exception &&
+                pollingErr.toString().contains('gagal')) {
               rethrow;
             }
-            // Lanjut ke polling berikutnya jika transient network error
           }
         }
 
@@ -228,19 +284,21 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             _statusMessage = 'Pipeline Berhasil! Kandidat klip siap direview.';
           });
 
-          // Segarkan provider daftar sumber & klip agar data nyata langsung muncul
           ref.invalidate(sourcesProvider);
           if (sourceId != null) {
             ref.invalidate(clipsProvider(sourceId));
           }
 
           if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               backgroundColor: CfColors.brand,
               content: Text(
                 '$_clipCount kandidat klip berhasil dibuat! Buka Layar Review.',
-                style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+                style: const TextStyle(
+                  color: Colors.black,
+                  fontWeight: FontWeight.bold,
+                ),
               ),
               action: SnackBarAction(
                 label: 'Buka Review',
@@ -251,17 +309,17 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             ),
           );
         } else {
-          // Timeout atau background
           setState(() {
             _isProcessing = false;
-            _statusMessage = 'AI masih menganalisis di server. Anda bisa memantau atau menyegarkan di Layar Review.';
+            _statusMessage =
+                'AI masih menganalisis di server. Anda bisa memantau atau menyegarkan di Layar Review.';
           });
           ref.invalidate(sourcesProvider);
           if (sourceId != null) {
             ref.invalidate(clipsProvider(sourceId));
           }
           if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
+          ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               backgroundColor: CfColors.surfaceRaised,
               content: const Text(
@@ -302,6 +360,370 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     }
   }
 
+  /// Menampilkan Modal Dialog Pre-Export Settings di halaman Studio
+  void _showPreExportSettingsDialog() {
+    showDialog<void>(
+      context: context,
+      builder: (ctx) => Dialog(
+        backgroundColor: const Color(0xFF14161D),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(18),
+          side: const BorderSide(color: CfColors.border),
+        ),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(maxWidth: 540, maxHeight: 680),
+          child: StatefulBuilder(
+            builder: (context, setModalState) {
+              return Padding(
+                padding: const EdgeInsets.all(22),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Pre-Export Settings',
+                                style: TextStyle(
+                                  color: CfColors.textPrimary,
+                                  fontSize: 18,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              SizedBox(height: 2),
+                              Text(
+                                'Configure target clips, duration, and AI preferences before rendering starts',
+                                style: TextStyle(
+                                  color: CfColors.textSecondary,
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          icon: const Icon(
+                            LucideIcons.x,
+                            color: CfColors.textSecondary,
+                          ),
+                          onPressed: () => Navigator.pop(ctx),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        child: _buildPreExportFields(
+                          onStateChanged: () {
+                            setModalState(() {});
+                            setState(() {});
+                          },
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    SizedBox(
+                      width: double.infinity,
+                      height: 46,
+                      child: ElevatedButton(
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFF2563EB),
+                          foregroundColor: Colors.white,
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                        ),
+                        onPressed: () {
+                          Navigator.pop(ctx);
+                          if (!_isProcessing) _startPipeline();
+                        },
+                        child: const Text(
+                          'Start Export & Render →',
+                          style: TextStyle(
+                            fontSize: 14,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Komponen form Pre-Export Settings (Target Clip Count, Duration, Niche, Goal, Audience, Prompt)
+  Widget _buildPreExportFields({required VoidCallback onStateChanged}) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        // 1. TARGET CLIP COUNT
+        const Text(
+          'TARGET CLIP COUNT',
+          style: TextStyle(
+            color: CfColors.textTertiary,
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 0.8,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: _clipCountOptions.map((c) {
+            final active = _clipCount == c;
+            return ChoiceChip(
+              label: Text('$c clips'),
+              selected: active,
+              selectedColor: const Color(0xFF2563EB),
+              backgroundColor: CfColors.surfaceRaised,
+              labelStyle: TextStyle(
+                color: active ? Colors.white : CfColors.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+              onSelected: (_) {
+                _clipCount = c;
+                onStateChanged();
+              },
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 16),
+
+        // 2. TARGET CLIP DURATION
+        const Text(
+          'TARGET CLIP DURATION',
+          style: TextStyle(
+            color: CfColors.textTertiary,
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 0.8,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: _durationOptions.map((d) {
+            final active = _targetClipDuration == d['id'];
+            return InkWell(
+              onTap: () {
+                _targetClipDuration = d['id']!;
+                onStateChanged();
+              },
+              borderRadius: BorderRadius.circular(10),
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 9,
+                ),
+                decoration: BoxDecoration(
+                  color: active
+                      ? const Color(0xFF1E3A8A).withValues(alpha: 0.4)
+                      : CfColors.surfaceRaised,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(
+                    color: active
+                        ? const Color(0xFF3B82F6)
+                        : CfColors.border,
+                  ),
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      d['id']!,
+                      style: const TextStyle(
+                        color: CfColors.textPrimary,
+                        fontSize: 12,
+                        fontWeight: FontWeight.bold,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      '(${d['sub']})',
+                      style: const TextStyle(
+                        color: CfColors.textTertiary,
+                        fontSize: 10,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 16),
+
+        // 3. NICHE / TOPIC
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'NICHE / TOPIC',
+              style: TextStyle(
+                color: CfColors.textTertiary,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.8,
+              ),
+            ),
+            TextButton(
+              onPressed: () {
+                _selectedNiche = 'Action & Highlight';
+                onStateChanged();
+              },
+              child: const Text(
+                'Reset',
+                style: TextStyle(color: Color(0xFF22D3EE), fontSize: 11),
+              ),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: _nicheOptions.map((n) {
+            final active = _selectedNiche == n;
+            return ChoiceChip(
+              label: Text(n),
+              selected: active,
+              selectedColor: const Color(0xFF2563EB),
+              backgroundColor: CfColors.surfaceRaised,
+              labelStyle: TextStyle(
+                color: active ? Colors.white : CfColors.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+              onSelected: (_) {
+                _selectedNiche = n;
+                onStateChanged();
+              },
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 16),
+
+        // 4. VIDEO GOAL
+        Row(
+          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+          children: [
+            const Text(
+              'VIDEO GOAL',
+              style: TextStyle(
+                color: CfColors.textTertiary,
+                fontSize: 11,
+                fontWeight: FontWeight.bold,
+                letterSpacing: 0.8,
+              ),
+            ),
+            TextButton(
+              onPressed: () {
+                _selectedVideoGoal = 'Viral / FYP';
+                onStateChanged();
+              },
+              child: const Text(
+                'Reset',
+                style: TextStyle(color: Color(0xFF22D3EE), fontSize: 11),
+              ),
+            ),
+          ],
+        ),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: _goalOptions.map((g) {
+            final active = _selectedVideoGoal == g;
+            return ChoiceChip(
+              label: Text(active ? '$g ✓' : g),
+              selected: active,
+              selectedColor: const Color(0xFF2563EB),
+              backgroundColor: CfColors.surfaceRaised,
+              labelStyle: TextStyle(
+                color: active ? Colors.white : CfColors.textPrimary,
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+              onSelected: (_) {
+                _selectedVideoGoal = g;
+                onStateChanged();
+              },
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 16),
+
+        // 5. TARGET AUDIENCE
+        const Text(
+          'TARGET AUDIENCE (Optional)',
+          style: TextStyle(
+            color: CfColors.textTertiary,
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _audienceController,
+          style: const TextStyle(color: CfColors.textPrimary, fontSize: 13),
+          decoration: InputDecoration(
+            hintText: 'Type target audience (e.g. Gen Z Gamers, TikTok)',
+            hintStyle: const TextStyle(
+              color: CfColors.textTertiary,
+              fontSize: 12,
+            ),
+            filled: true,
+            fillColor: CfColors.surfaceRaised,
+            border: OutlineInputBorder(
+              borderRadius: CfRadius.bMd,
+              borderSide: const BorderSide(color: CfColors.border),
+            ),
+          ),
+        ),
+        const SizedBox(height: 14),
+
+        // 6. CUSTOM PROMPT AI
+        const Text(
+          'CUSTOM PROMPT AI (SPECIAL INSTRUCTIONS) (Optional)',
+          style: TextStyle(
+            color: CfColors.textTertiary,
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+          ),
+        ),
+        const SizedBox(height: 6),
+        TextField(
+          controller: _customPromptController,
+          maxLines: 2,
+          style: const TextStyle(color: CfColors.textPrimary, fontSize: 13),
+          decoration: InputDecoration(
+            hintText: 'Instruksi khusus pemotongan & render AI...',
+            hintStyle: const TextStyle(
+              color: CfColors.textTertiary,
+              fontSize: 12,
+            ),
+            filled: true,
+            fillColor: CfColors.surfaceRaised,
+            border: OutlineInputBorder(
+              borderRadius: CfRadius.bMd,
+              borderSide: const BorderSide(color: CfColors.border),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final currentUrl = _urlController.text.trim();
@@ -322,9 +744,13 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         ),
         actions: [
           IconButton(
-            icon: const Icon(LucideIcons.listFilter, color: CfColors.textSecondary, size: 20),
-            tooltip: 'Riwayat Job',
-            onPressed: () {},
+            icon: const Icon(
+              LucideIcons.slidersHorizontal,
+              color: CfColors.brand,
+              size: 20,
+            ),
+            tooltip: 'Pre-Export Settings',
+            onPressed: _showPreExportSettingsDialog,
           ),
         ],
       ),
@@ -346,7 +772,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     child: GestureDetector(
                       onTap: () => setState(() => _inputMode = _InputMode.url),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: CfSpace.s2),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: CfSpace.s2,
+                        ),
                         decoration: BoxDecoration(
                           color: _inputMode == _InputMode.url
                               ? CfColors.brand.withValues(alpha: 0.15)
@@ -387,9 +815,12 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                   const SizedBox(width: CfSpace.s2),
                   Expanded(
                     child: GestureDetector(
-                      onTap: () => setState(() => _inputMode = _InputMode.localFile),
+                      onTap: () =>
+                          setState(() => _inputMode = _InputMode.localFile),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(vertical: CfSpace.s2),
+                        padding: const EdgeInsets.symmetric(
+                          vertical: CfSpace.s2,
+                        ),
                         decoration: BoxDecoration(
                           color: _inputMode == _InputMode.localFile
                               ? CfColors.brand.withValues(alpha: 0.15)
@@ -456,7 +887,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                           ),
                         ),
                         Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 3,
+                          ),
                           decoration: BoxDecoration(
                             color: platformName == 'YouTube'
                                 ? Colors.red.withValues(alpha: 0.2)
@@ -489,11 +923,23 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                         fontFamily: 'GeistMono',
                       ),
                       decoration: InputDecoration(
-                        hintText: 'https://www.youtube.com/watch?v=... atau https://www.tiktok.com/@...',
-                        hintStyle: const TextStyle(color: CfColors.textTertiary, fontSize: 12),
-                        prefixIcon: const Icon(LucideIcons.globe, color: CfColors.brand, size: 18),
+                        hintText:
+                            'https://www.youtube.com/watch?v=... atau https://www.tiktok.com/@...',
+                        hintStyle: const TextStyle(
+                          color: CfColors.textTertiary,
+                          fontSize: 12,
+                        ),
+                        prefixIcon: const Icon(
+                          LucideIcons.globe,
+                          color: CfColors.brand,
+                          size: 18,
+                        ),
                         suffixIcon: IconButton(
-                          icon: const Icon(LucideIcons.clipboard, size: 16, color: CfColors.textSecondary),
+                          icon: const Icon(
+                            LucideIcons.clipboard,
+                            size: 16,
+                            color: CfColors.textSecondary,
+                          ),
                           tooltip: 'Tempel dari Clipboard',
                           onPressed: _pasteFromClipboard,
                         ),
@@ -505,36 +951,6 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                         ),
                       ),
                       onChanged: (val) => setState(() {}),
-                    ),
-                    const SizedBox(height: CfSpace.s2),
-                    const Text(
-                      'Mendukung YouTube video panjang, Shorts, dan video publik TikTok.',
-                      style: TextStyle(color: CfColors.textTertiary, fontSize: 11),
-                    ),
-                    const SizedBox(height: CfSpace.s2),
-                    // Quick suggestion chips
-                    Wrap(
-                      spacing: CfSpace.s2,
-                      children: [
-                        ActionChip(
-                          backgroundColor: CfColors.surfaceRaised,
-                          label: const Text('Contoh YouTube', style: TextStyle(color: CfColors.textSecondary, fontSize: 10)),
-                          onPressed: () {
-                            setState(() {
-                              _urlController.text = 'https://www.youtube.com/watch?v=dQw4w9WgXcQ';
-                            });
-                          },
-                        ),
-                        ActionChip(
-                          backgroundColor: CfColors.surfaceRaised,
-                          label: const Text('Contoh TikTok', style: TextStyle(color: CfColors.textSecondary, fontSize: 10)),
-                          onPressed: () {
-                            setState(() {
-                              _urlController.text = 'https://www.tiktok.com/@creator/video/71829103849102';
-                            });
-                          },
-                        ),
-                      ],
                     ),
                   ],
                 ),
@@ -568,10 +984,21 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                       ),
                       decoration: InputDecoration(
                         hintText: r'D:\Videos\podcast_interview.mp4',
-                        hintStyle: const TextStyle(color: CfColors.textTertiary, fontSize: 12),
-                        prefixIcon: const Icon(LucideIcons.film, color: CfColors.brand, size: 18),
+                        hintStyle: const TextStyle(
+                          color: CfColors.textTertiary,
+                          fontSize: 12,
+                        ),
+                        prefixIcon: const Icon(
+                          LucideIcons.film,
+                          color: CfColors.brand,
+                          size: 18,
+                        ),
                         suffixIcon: IconButton(
-                          icon: const Icon(LucideIcons.clipboard, size: 16, color: CfColors.textSecondary),
+                          icon: const Icon(
+                            LucideIcons.clipboard,
+                            size: 16,
+                            color: CfColors.textSecondary,
+                          ),
                           tooltip: 'Tempel path',
                           onPressed: _pasteFromClipboard,
                         ),
@@ -595,17 +1022,23 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                 color: CfColors.surface,
                 borderRadius: CfRadius.bLg,
                 border: Border.all(
-                  color: _confirmRights ? CfColors.border : CfColors.warning.withValues(alpha: 0.6),
+                  color: _confirmRights
+                      ? CfColors.border
+                      : CfColors.warning.withValues(alpha: 0.6),
                 ),
               ),
-              padding: const EdgeInsets.symmetric(horizontal: CfSpace.s3, vertical: CfSpace.s2),
+              padding: const EdgeInsets.symmetric(
+                horizontal: CfSpace.s3,
+                vertical: CfSpace.s2,
+              ),
               child: Row(
                 children: [
                   Checkbox(
                     value: _confirmRights,
                     activeColor: CfColors.brand,
                     checkColor: Colors.black,
-                    onChanged: (val) => setState(() => _confirmRights = val ?? false),
+                    onChanged: (val) =>
+                        setState(() => _confirmRights = val ?? false),
                   ),
                   const Expanded(
                     child: Text(
@@ -622,7 +1055,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             ),
             const SizedBox(height: CfSpace.s4),
 
-            // 4. Formulir Parameter Pemotongan AI
+            // 4. Kartu Pre-Export Settings & Parameter Auto-Clipper AI
             Container(
               decoration: BoxDecoration(
                 color: CfColors.surface,
@@ -634,14 +1067,22 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   const Text(
-                    'Parameter Auto-Clipper AI',
+                    'Pre-Export Settings & Parameter AI',
                     style: TextStyle(
                       color: CfColors.textPrimary,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
+                      fontSize: 15,
+                      fontWeight: FontWeight.bold,
                     ),
                   ),
-                  const SizedBox(height: CfSpace.s3),
+                  const SizedBox(height: 2),
+                  const Text(
+                    'Configure target clips, duration, and AI preferences before rendering starts',
+                    style: TextStyle(
+                      color: CfColors.textSecondary,
+                      fontSize: 12,
+                    ),
+                  ),
+                  const SizedBox(height: CfSpace.s4),
                   _buildDropdownRow(
                     'Bahasa Audio',
                     _selectedLanguage,
@@ -652,7 +1093,11 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                   _buildDropdownRow(
                     'Aspek Rasio',
                     _selectedAspectRatio,
-                    ['9:16 (Vertical Shorts)', '1:1 (Square)', '16:9 (Landscape)'],
+                    [
+                      '9:16 (Vertical Shorts)',
+                      '1:1 (Square)',
+                      '16:9 (Landscape)',
+                    ],
                     (v) => setState(() => _selectedAspectRatio = v!),
                   ),
                   const SizedBox(height: CfSpace.s3),
@@ -662,49 +1107,47 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     ['Blur Fill', 'Center Crop', 'Face Tracking'],
                     (v) => setState(() => _selectedCropMode = v!),
                   ),
-                  const SizedBox(height: CfSpace.s3),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      const Text(
-                        'Target Jumlah Klip',
-                        style: TextStyle(color: CfColors.textSecondary, fontSize: 13),
-                      ),
-                      Row(
-                        children: [
-                          IconButton(
-                            icon: const Icon(LucideIcons.minusCircle, size: 18, color: CfColors.textSecondary),
-                            onPressed: _clipCount > 3 ? () => setState(() => _clipCount--) : null,
-                          ),
-                          Text(
-                            '$_clipCount',
-                            style: const TextStyle(
-                              color: CfColors.textPrimary,
-                              fontSize: 14,
-                              fontWeight: FontWeight.bold,
-                              fontFamily: 'GeistMono',
-                            ),
-                          ),
-                          IconButton(
-                            icon: const Icon(LucideIcons.plusCircle, size: 18, color: CfColors.brand),
-                            onPressed: _clipCount < 15 ? () => setState(() => _clipCount++) : null,
-                          ),
-                        ],
-                      ),
-                    ],
+                  const Padding(
+                    padding: EdgeInsets.symmetric(vertical: 14),
+                    child: Divider(color: CfColors.border, height: 1),
                   ),
+                  _buildPreExportFields(onStateChanged: () => setState(() {})),
                 ],
               ),
             ),
             const SizedBox(height: CfSpace.s4),
 
             // 5. Tombol Mulai Eksekusi
-            CfButton.primary(
-              label: _isProcessing ? 'Sedang Memproses AI...' : 'Mulai Analisis AI Sekarang',
-              icon: LucideIcons.sparkles,
-              isLoading: _isProcessing,
+            SizedBox(
+              width: double.infinity,
+              height: 46,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: const Color(0xFF2563EB),
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+                onPressed: _isProcessing ? null : _startPipeline,
+                icon: const Icon(LucideIcons.sparkles, size: 16),
+                label: Text(
+                  _isProcessing
+                      ? 'Sedang Memproses AI...'
+                      : 'Start Export & Render →',
+                  style: const TextStyle(
+                    fontSize: 14,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: CfSpace.s2),
+            CfButton.secondary(
+              label: 'Buka Modal Pre-Export Settings',
+              icon: LucideIcons.slidersHorizontal,
               isFullWidth: true,
-              onPressed: _isProcessing ? null : _startPipeline,
+              onPressed: _isProcessing ? null : _showPreExportSettingsDialog,
             ),
             if (_statusMessage != null) ...[
               const SizedBox(height: CfSpace.s2),
@@ -757,7 +1200,6 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             ),
             const SizedBox(height: CfSpace.s5),
 
-            // Tombol ke layar Review
             CfButton.secondary(
               label: 'Buka Hasil di Layar Review',
               icon: LucideIcons.checkSquare,
@@ -795,7 +1237,11 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               value: value,
               dropdownColor: CfColors.surfaceRaised,
               style: const TextStyle(color: CfColors.textPrimary, fontSize: 13),
-              icon: const Icon(LucideIcons.chevronDown, size: 16, color: CfColors.textSecondary),
+              icon: const Icon(
+                LucideIcons.chevronDown,
+                size: 16,
+                color: CfColors.textSecondary,
+              ),
               items: options
                   .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                   .toList(),
@@ -807,3 +1253,4 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     );
   }
 }
+
