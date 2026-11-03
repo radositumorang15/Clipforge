@@ -10,7 +10,7 @@ use clipforge_media::caption::{
 use clipforge_media::FfmpegMedia;
 use clipforge_queue::JobQueue;
 use clipforge_scoring::{
-    CandidateWindow, SignalWeights, apply_finishing_margins,
+    CandidateWindow, SignalWeights, apply_finishing_margins, compute_percentile_ranks,
     compute_composite_score_advanced, select_final_clips, snap_to_sentence_boundaries,
 };
 use sqlx::Row;
@@ -156,7 +156,7 @@ impl PipelineOrchestrator {
         ).await;
 
         // 2. Buat proxy video untuk pratinjau & thumbnail
-        FfmpegMedia::generate_proxy_video(&input_path, &video_proxy).await?;
+        FfmpegMedia::generate_proxy_video_360p(&input_path, &video_proxy).await?;
 
         self.log_step(
             job_id,
@@ -481,6 +481,12 @@ impl PipelineOrchestrator {
                     continue;
                 }
 
+                let window_text = if !words_in_window.is_empty() {
+                    words_in_window.iter().map(|w| w.word.as_str()).collect::<Vec<_>>().join(" ")
+                } else {
+                    String::new()
+                };
+
                 let signals = ClipSignals {
                     audio_energy: Some(audio_energy),
                     scene_motion: None,
@@ -491,29 +497,39 @@ impl PipelineOrchestrator {
                     energy_spike: Some(energy_spike),
                 };
 
-                let pre_score = compute_composite_score_advanced(
-                    &signals,
-                    &weights.pre_llm_weights(),
-                    is_best_highlights,
-                );
-
-                let window_text = if !words_in_window.is_empty() {
-                    words_in_window.iter().map(|w| w.word.as_str()).collect::<Vec<_>>().join(" ")
-                } else {
-                    String::new()
-                };
-
                 candidate_windows.push(CandidateWindow {
                     start_s: w_start,
                     end_s: w_end,
                     signals,
-                    score: pre_score,
+                    score: 0.0,
                     reason: String::new(),
                     text: window_text,
                 });
             }
 
             t += stride;
+        }
+
+        // PRD Bagian 6 Langkah 3: Konversi semua sinyal mentah ke peringkat persentil (0 s.d. 1) per video
+        if !candidate_windows.is_empty() {
+            let raw_speech: Vec<f32> = candidate_windows.iter().map(|c| c.signals.speech_density.unwrap_or(0.0)).collect();
+            let raw_audio: Vec<f32> = candidate_windows.iter().map(|c| c.signals.audio_energy.unwrap_or(0.0)).collect();
+            let raw_spike: Vec<f32> = candidate_windows.iter().map(|c| c.signals.energy_spike.unwrap_or(0.0)).collect();
+
+            let pr_speech = compute_percentile_ranks(&raw_speech);
+            let pr_audio = compute_percentile_ranks(&raw_audio);
+            let pr_spike = compute_percentile_ranks(&raw_spike);
+
+            for (i, cand) in candidate_windows.iter_mut().enumerate() {
+                cand.signals.speech_density = Some(pr_speech[i]);
+                cand.signals.audio_energy = Some(pr_audio[i]);
+                cand.signals.energy_spike = Some(pr_spike[i]);
+                cand.score = compute_composite_score_advanced(
+                    &cand.signals,
+                    &weights.pre_llm_weights(),
+                    is_best_highlights,
+                );
+            }
         }
 
         info!("Total candidate windows generated across video: {}", candidate_windows.len());

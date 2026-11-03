@@ -1,17 +1,70 @@
-use clipforge_core::{ClipSignals, Niche};
+use clipforge_core::{Brief, ClipSignals, Niche};
 use clipforge_scoring::{
-    CandidateWindow, SignalWeights, compute_composite_score_with_weights, select_final_clips,
+    CandidateWindow, SignalWeights, compute_composite_score_with_weights, compute_percentile_ranks,
+    select_final_clips,
 };
 
-/// PRD Bagian 10: Uji Sebaran Klip pada Fixture Video 3 Jam (10800 Detik)
+/// PRD Bagian 10: Uji Validasi Brief & HTTP 422 (OPT-04)
 /// Lulus bila:
-/// 1. Klip tidak semuanya berada di 10% durasi pertama (< 1080s).
-/// 2. Klip terpilih mencakup minimal dua dari tiga area puncak (menit 20, 70, dan 150).
+/// 1. Alias lama terbaca benar.
+/// 2. Nilai di luar batas (clip_count di luar 1..50, teks melebihi batas) ditolak dengan Validation error.
+#[test]
+fn test_prd_brief_validation_and_alias_mapping() {
+    // 1. Alias lama terbaca dengan benar
+    let old_options = serde_json::json!({
+        "target_clip_count": 7,
+        "target_duration": "15-30s",
+        "niche": "Epic & Clutch Plays",
+        "video_goal": "Viral / FYP",
+        "target_audience": "Gamer TikTok",
+        "custom_prompt": "Fokus pada momen clutch ronde terakhir"
+    });
+
+    let brief = Brief::from_options(&old_options).expect("Brief harus berhasil membaca alias lama");
+    assert_eq!(brief.clip_count, 7);
+    assert_eq!(brief.duration_preset.as_str(), "15-30s");
+    assert_eq!(brief.niche, Niche::EpicClutch);
+
+    // 2. Batas clip_count (1..50)
+    let invalid_count = serde_json::json!({ "clip_count": 99 });
+    assert!(Brief::from_options(&invalid_count).is_err(), "clip_count > 50 harus ditolak");
+
+    let zero_count = serde_json::json!({ "clip_count": 0 });
+    assert!(Brief::from_options(&zero_count).is_err(), "clip_count = 0 harus ditolak");
+
+    // 3. Batas target_audience (maksimal 200 karakter)
+    let long_aud = "A".repeat(201);
+    let invalid_aud = serde_json::json!({ "target_audience": long_aud });
+    assert!(Brief::from_options(&invalid_aud).is_err(), "target_audience > 200 harus ditolak");
+
+    // 4. Batas custom_prompt (maksimal 500 karakter)
+    let long_prompt = "P".repeat(501);
+    let invalid_prompt = serde_json::json!({ "custom_prompt": long_prompt });
+    assert!(Brief::from_options(&invalid_prompt).is_err(), "custom_prompt > 500 harus ditolak");
+}
+
+/// PRD Bagian 10: Uji Normalisasi Peringkat Persentil (Percentile Rank) (PRD Bagian 6 Langkah 3)
+#[test]
+fn test_prd_percentile_rank_scaling() {
+    // Nilai kepadatan bicara mentah (misal kata per detik: 0.5 s.d 3.5)
+    let raw_values = vec![0.5f32, 1.2, 2.0, 3.5, 1.8];
+    let ranks = compute_percentile_ranks(&raw_values);
+
+    assert_eq!(ranks.len(), 5);
+    // Nilai terkecil (0.5) harus mendapat persentil 0.0
+    assert_eq!(ranks[0], 0.0);
+    // Nilai terbesar (3.5) harus mendapat persentil 1.0
+    assert_eq!(ranks[3], 1.0);
+    // Nilai di antara terurut secara proporsional
+    assert!(ranks[1] < ranks[4]);
+    assert!(ranks[4] < ranks[2]);
+}
+
+/// PRD Bagian 10: Uji Sebaran Klip pada Fixture Video 3 Jam (10800 Detik) (OPT-01, D1)
 #[test]
 fn test_prd_clip_distribution_across_3_hour_video() {
-    let duration_s = 10800.0f64; // 3 jam
+    let duration_s = 10800.0f64;
     let mut candidates = Vec::new();
-
     let weights = SignalWeights::for_niche(Niche::General);
 
     let mut t = 0.0f64;
@@ -20,23 +73,9 @@ fn test_prd_clip_distribution_across_3_hour_video() {
         let is_peak_2 = (t - 4200.0).abs() < 120.0;
         let is_peak_3 = (t - 9000.0).abs() < 120.0;
 
-        let hook_score = if is_peak_1 || is_peak_2 || is_peak_3 {
-            0.92f32
-        } else {
-            0.55f32
-        };
-
-        let energy = if is_peak_1 || is_peak_2 || is_peak_3 {
-            0.88f32
-        } else {
-            0.40f32
-        };
-
-        let spike = if is_peak_1 || is_peak_2 || is_peak_3 {
-            0.85f32
-        } else {
-            0.10f32
-        };
+        let hook_score = if is_peak_1 || is_peak_2 || is_peak_3 { 0.92f32 } else { 0.55f32 };
+        let energy = if is_peak_1 || is_peak_2 || is_peak_3 { 0.88f32 } else { 0.40f32 };
+        let spike = if is_peak_1 || is_peak_2 || is_peak_3 { 0.85f32 } else { 0.10f32 };
 
         let signals = ClipSignals {
             audio_energy: Some(energy),
@@ -50,7 +89,6 @@ fn test_prd_clip_distribution_across_3_hour_video() {
 
         let score = compute_composite_score_with_weights(&signals, &weights);
 
-        // Topik teks yang bervariasi sepanjang video 3 jam
         let text = if is_peak_1 {
             format!("pembukaan diskusi strategi bisnis finansial permodalan modal awal detik {:.0}", t)
         } else if is_peak_2 {
@@ -77,19 +115,17 @@ fn test_prd_clip_distribution_across_3_hour_video() {
         t += 30.0;
     }
 
-    // Ambil 5 klip terbaik dengan min_gap_s = 60 detik (PRD OPT-08)
     let selected = select_final_clips(candidates, 5, 60.0, 0.40);
-
     assert_eq!(selected.len(), 5, "Harus memilih 5 klip terbaik");
 
-    // Kriteria 1: Tidak semua klip di 10% durasi pertama (< 1080 detik)
+    // 1. Tidak semua klip di 10% durasi pertama (< 1080 detik)
     let first_10_percent = selected.iter().filter(|c| c.start_s < 1080.0).count();
     assert!(
         first_10_percent < selected.len(),
         "Klip tidak boleh semuanya berada di 10% durasi pertama (D1 regression)"
     );
 
-    // Kriteria 2: Klip mencakup minimal dua dari tiga area puncak (1200s, 4200s, 9000s)
+    // 2. Klip mencakup minimal dua dari tiga area puncak (1200s, 4200s, 9000s)
     let has_peak_1 = selected.iter().any(|c| (c.start_s - 1200.0).abs() < 150.0);
     let has_peak_2 = selected.iter().any(|c| (c.start_s - 4200.0).abs() < 150.0);
     let has_peak_3 = selected.iter().any(|c| (c.start_s - 9000.0).abs() < 150.0);
@@ -102,7 +138,7 @@ fn test_prd_clip_distribution_across_3_hour_video() {
     );
 }
 
-/// PRD Bagian 10: Uji Jarak Minimum (Tidak ada pasangan klip lebih dekat dari min_gap_s)
+/// PRD Bagian 10: Uji Jarak Minimum 60 Detik (OPT-08)
 #[test]
 fn test_prd_minimum_gap_enforcement() {
     let min_gap_s = 60.0f64;
@@ -118,7 +154,7 @@ fn test_prd_minimum_gap_enforcement() {
         },
         CandidateWindow {
             start_s: 130.0,
-            end_s: 170.0, // Overlap & berjarak 0 detik dari w1
+            end_s: 170.0,
             signals: ClipSignals::default(),
             score: 0.92,
             reason: "terlalu dekat".into(),
@@ -126,7 +162,7 @@ fn test_prd_minimum_gap_enforcement() {
         },
         CandidateWindow {
             start_s: 170.0,
-            end_s: 210.0, // Berjarak hanya 30 detik dari w1 (170 - 140 = 30 < 60)
+            end_s: 210.0,
             signals: ClipSignals::default(),
             score: 0.90,
             reason: "kurang dari 60s".into(),
@@ -134,7 +170,7 @@ fn test_prd_minimum_gap_enforcement() {
         },
         CandidateWindow {
             start_s: 250.0,
-            end_s: 290.0, // Berjarak 110 detik dari w1 (> 60s, aman)
+            end_s: 290.0,
             signals: ClipSignals::default(),
             score: 0.85,
             reason: "jarak aman".into(),
@@ -162,7 +198,7 @@ fn test_prd_minimum_gap_enforcement() {
     }
 }
 
-/// PRD Bagian 10: Uji Tanpa Konstanta & Renormalisasi Sinyal
+/// PRD Bagian 10: Uji Tanpa Konstanta & Renormalisasi Sinyal (OPT-02, OPT-18)
 #[test]
 fn test_prd_no_fake_constants_and_renormalization() {
     let weights = SignalWeights::for_niche(Niche::PodcastTalk);
@@ -190,19 +226,17 @@ fn test_prd_no_fake_constants_and_renormalization() {
     let score_a = compute_composite_score_with_weights(&signals_a, &weights);
     let score_b = compute_composite_score_with_weights(&signals_b, &weights);
 
-    // Skor tidak boleh identik (menegaskan perbaikan D3)
     assert!(
         (score_a - score_b).abs() > 0.1,
         "Skor harus berbeda sesuai sinyal riil, tidak boleh identik konstan"
     );
 
     // Renormalisasi tidak menekan skor ke 0 saat sinyal lain None:
-    // Bobot podcast: speech_density 0.20, text_hook 0.55 -> Total bobot tersedia = 0.75
-    // score_a = (0.20 * 0.80 + 0.55 * 0.90) / 0.75 = (0.16 + 0.495) / 0.75 = 0.655 / 0.75 = 0.8733
+    // (0.20 * 0.80 + 0.55 * 0.90) / 0.75 = 0.655 / 0.75 = 0.8733
     assert!((score_a - 0.8733).abs() < 1e-3);
 }
 
-/// PRD Bagian 10: Uji Deduplikasi Teks Jaccard (FR-30)
+/// PRD Bagian 10: Uji Deduplikasi Teks Jaccard (OPT-08, FR-30)
 #[test]
 fn test_prd_jaccard_text_deduplication() {
     let w1 = CandidateWindow {
@@ -215,7 +249,7 @@ fn test_prd_jaccard_text_deduplication() {
     };
     let w2 = CandidateWindow {
         start_s: 300.0,
-        end_s: 340.0, // Jauh (gap 160s aman), tapi teks duplikat (> 40% kemiripan)
+        end_s: 340.0,
         signals: ClipSignals::default(),
         score: 0.90,
         reason: "teks duplikat".into(),
@@ -223,7 +257,7 @@ fn test_prd_jaccard_text_deduplication() {
     };
     let w3 = CandidateWindow {
         start_s: 500.0,
-        end_s: 540.0, // Jauh dan teks unik
+        end_s: 540.0,
         signals: ClipSignals::default(),
         score: 0.85,
         reason: "unik".into(),

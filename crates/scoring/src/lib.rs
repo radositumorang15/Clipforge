@@ -193,6 +193,23 @@ pub fn compute_composite_score(signals: &ClipSignals, weights: &HashMap<String, 
     }
 }
 
+/// PRD Bagian 6 Langkah 3: Mengubah slice nilai mentah menjadi peringkat persentil 0.0 sampai 1.0
+pub fn compute_percentile_ranks(values: &[f32]) -> Vec<f32> {
+    let n = values.len();
+    if n <= 1 {
+        return vec![0.5; n];
+    }
+
+    let mut indexed: Vec<(usize, f32)> = values.iter().copied().enumerate().collect();
+    indexed.sort_by(|a, b| a.1.total_cmp(&b.1));
+
+    let mut ranks = vec![0.0f32; n];
+    for (rank, &(orig_idx, _)) in indexed.iter().enumerate() {
+        ranks[orig_idx] = rank as f32 / (n - 1) as f32;
+    }
+    ranks
+}
+
 /// Menghitung persentase overlap (Intersection over Min Duration)
 pub fn calculate_overlap(start_a: f64, end_a: f64, start_b: f64, end_b: f64) -> f64 {
     let inter_start = start_a.max(start_b);

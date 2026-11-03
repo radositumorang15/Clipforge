@@ -325,9 +325,12 @@ impl Brief {
         if let Some(cnt) = v
             .get("clip_count")
             .or_else(|| v.get("target_clip_count"))
-            .and_then(|val| val.as_u64())
+            .and_then(|val| val.as_i64())
         {
-            brief.clip_count = (cnt as u8).clamp(1, 50);
+            if cnt < 1 || cnt > 50 {
+                return Err(CoreError::Validation("clip_count harus di antara 1 dan 50".to_string()));
+            }
+            brief.clip_count = cnt as u8;
         }
 
         if let Some(l) = v.get("language").and_then(|val| val.as_str()) {
@@ -368,20 +371,18 @@ impl Brief {
 
         if let Some(aud) = v.get("target_audience").and_then(|val| val.as_str()) {
             let trimmed = aud.trim();
-            brief.target_audience = if trimmed.len() > 200 {
-                trimmed[..200].to_string()
-            } else {
-                trimmed.to_string()
-            };
+            if trimmed.len() > 200 {
+                return Err(CoreError::Validation("target_audience melebihi batas maksimal 200 karakter".to_string()));
+            }
+            brief.target_audience = trimmed.to_string();
         }
 
         if let Some(cp) = v.get("custom_prompt").and_then(|val| val.as_str()) {
             let trimmed = cp.trim();
-            brief.custom_prompt = if trimmed.len() > 500 {
-                trimmed[..500].to_string()
-            } else {
-                trimmed.to_string()
-            };
+            if trimmed.len() > 500 {
+                return Err(CoreError::Validation("custom_prompt melebihi batas maksimal 500 karakter".to_string()));
+            }
+            brief.custom_prompt = trimmed.to_string();
         }
 
         Ok(brief)
