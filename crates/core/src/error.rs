@@ -8,6 +8,9 @@ pub enum CoreError {
     #[error("Serialization error: {0}")]
     Serialization(#[from] serde_json::Error),
 
+    #[error("Brief validation error: {0}")]
+    BriefValidation(String),
+
     #[error("Validation error: {0}")]
     Validation(String),
 

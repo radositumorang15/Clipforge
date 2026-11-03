@@ -275,11 +275,17 @@ pub fn rgb_to_ass_color(hex_str: &str) -> String {
     let g2 = chars.next().unwrap_or('F');
     let b1 = chars.next().unwrap_or('F');
     let b2 = chars.next().unwrap_or('F');
-    let a1 = chars.next().unwrap_or('0');
-    let a2 = chars.next().unwrap_or('0');
 
-    // ASS format: &HAABBGGRR& (alpha 00 = opaque, FF = transparent)
-    format!("&H{}{}{}{}{}{}{}{}&", a1, a2, b1, b2, g1, g2, r1, r2)
+    // PRD C1: Di CSS/HEX RGBA, FF = buram (opaque). Di ASS, FF = transparan (transparent).
+    // Jadi alfa ASS = 0xFF - AA. Bila hex 6 digit (tanpa alfa), bawaannya opaque (alfa ASS 00).
+    let alpha_str = if clean.len() >= 8 {
+        let aa_byte = u8::from_str_radix(&clean[6..8], 16).unwrap_or(255);
+        format!("{:02X}", 255 - aa_byte)
+    } else {
+        "00".to_string()
+    };
+
+    format!("&H{}{}{}{}{}{}{}&", alpha_str, b1, b2, g1, g2, r1, r2)
 }
 
 /// Format detik ke format waktu ASS: H:MM:SS.cc (centiseconds)
@@ -771,6 +777,8 @@ mod tests {
         assert_eq!(rgb_to_ass_color("#FFE600"), "&H0000E6FF&");
         assert_eq!(rgb_to_ass_color("#FFFFFF"), "&H00FFFFFF&");
         assert_eq!(rgb_to_ass_color("#000000"), "&H00000000&");
+        // PRD C1: Alfa terbalik: #000000B3 menjadi &H4C000000&
+        assert_eq!(rgb_to_ass_color("#000000B3"), "&H4C000000&");
     }
 
     #[test]

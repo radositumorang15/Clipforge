@@ -204,9 +204,26 @@ pub fn compute_percentile_ranks(values: &[f32]) -> Vec<f32> {
     indexed.sort_by(|a, b| a.1.total_cmp(&b.1));
 
     let mut ranks = vec![0.0f32; n];
-    for (rank, &(orig_idx, _)) in indexed.iter().enumerate() {
-        ranks[orig_idx] = rank as f32 / (n - 1) as f32;
+    let mut i = 0;
+    while i < n {
+        let val = indexed[i].1;
+        let mut j = i + 1;
+        while j < n && (indexed[j].1 - val).abs() < 1e-6 {
+            j += 1;
+        }
+
+        // PRD Bagian 6 Langkah 3: Rata-rata peringkat untuk nilai yang sama (ties / fractional ranking)
+        let avg_rank = (i + j - 1) as f32 / 2.0;
+        let pr = avg_rank / (n - 1) as f32;
+
+        for k in i..j {
+            let orig_idx = indexed[k].0;
+            ranks[orig_idx] = pr;
+        }
+
+        i = j;
     }
+
     ranks
 }
 

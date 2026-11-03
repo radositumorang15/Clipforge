@@ -51,7 +51,8 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let (status, code) = match &self.0 {
             CoreError::NotFound(_) => (StatusCode::NOT_FOUND, "NOT_FOUND"),
-            CoreError::Validation(_) => (StatusCode::UNPROCESSABLE_ENTITY, "VALIDATION_ERROR"),
+            CoreError::BriefValidation(_) => (StatusCode::UNPROCESSABLE_ENTITY, "BRIEF_VALIDATION_ERROR"),
+            CoreError::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
             CoreError::Serialization(_) => (StatusCode::BAD_REQUEST, "BAD_REQUEST"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
         };

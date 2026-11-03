@@ -92,7 +92,7 @@ impl PipelineOrchestrator {
                     "youtube:player_client=android",
                     "--no-playlist",
                     "-f",
-                    "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]/best",
+                    "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]",
                     "--merge-output-format",
                     "mp4",
                     "-o",
@@ -156,7 +156,7 @@ impl PipelineOrchestrator {
         ).await;
 
         // 2. Buat proxy video untuk pratinjau & thumbnail
-        FfmpegMedia::generate_proxy_video_360p(&input_path, &video_proxy).await?;
+        FfmpegMedia::generate_proxy_video(&input_path, &video_proxy).await?;
 
         self.log_step(
             job_id,
