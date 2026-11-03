@@ -170,7 +170,7 @@ impl JobQueue {
     }
 
     pub async fn reap_stale_jobs(pool: &DbPool, timeout: Duration) -> Result<u64, CoreError> {
-        // 1. Selesaikan job-job orphan yang sourcenya sudah berstatus 'ready'
+        // 1. Selesaikan job-job orphan yang sourcenya sudah berstatus 'ready' atau klip sudah ada di DB
         let _ = sqlx::query(
             r#"
             UPDATE jobs j
@@ -178,7 +178,7 @@ impl JobQueue {
             FROM sources s
             WHERE (j.payload->>'source_id')::uuid = s.id
               AND j.state IN ('queued', 'running')
-              AND s.status = 'ready'
+              AND (s.status = 'ready' OR EXISTS (SELECT 1 FROM clips WHERE clips.source_id = s.id))
             "#,
         )
         .execute(pool)

@@ -154,26 +154,20 @@ class Clip {
       hookScore: (signals?['text_hook'] ?? json['hook_score'] as num?)
           ?.toDouble(),
       punchlineScore:
-          (signals?['punchline'] ??
-                  signals?['audio_energy'] ??
-                  json['punchline_score'] as num?)
+          (signals?['punchline'] ?? json['punchline_score'] as num?)
               ?.toDouble(),
       climaxScore:
-          (signals?['climax'] ??
-                  signals?['scene_motion'] ??
-                  signals?['energy_spike'] ??
+          (signals?['energy_spike'] ??
+                  signals?['climax'] ??
                   json['climax_score'] as num?)
               ?.toDouble(),
       standaloneScore:
-          (signals?['standalone'] ??
-                  signals?['visual_epic'] ??
-                  signals?['speech_density'] ??
+          (signals?['speech_density'] ??
+                  signals?['standalone'] ??
                   json['standalone_score'] as num?)
               ?.toDouble(),
       audioEventScore:
-          (signals?['audio_event'] ??
-                  signals?['audio_energy'] ??
-                  json['audio_event_score'] as num?)
+          (signals?['audio_event'] ?? json['audio_event_score'] as num?)
               ?.toDouble(),
       visualScore: (signals?['visual_epic'] ??
               signals?['scene_motion'] ??

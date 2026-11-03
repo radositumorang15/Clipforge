@@ -300,7 +300,7 @@ Keluarkan JSON dengan:
 - title: judul menarik berbasis isi ucapan (maksimal {} karakter)
 - description: deskripsi ringkas yang merangkum isi klip (1-2 kalimat)
 - hashtags: array 3-5 hashtag relevan
-- hook_headline: 2-5 kata overlay penarik perhatian (misal: "FAKTA MENGEJUTKAN!")"#,
+- hook_headline: 2-5 kata huruf kapital penarik perhatian yang spesifik terhadap fakta unik atau pertanyaan di dalam klip ini (buat bervariasi sesuai konteks percakapan asli, JANGAN gunakan frasa generik berulang)"#,
             platform, language, max_title_len, clean_transcript, max_title_len
         );
 

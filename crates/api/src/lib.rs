@@ -204,13 +204,32 @@ async fn import_source(
 
     let source_id: Uuid = row.get("id");
 
-    // Masukkan ke antrean job ingest
-    let job_id = JobQueue::enqueue(
-        &state.pool,
-        JobKind::Ingest,
-        serde_json::json!({ "source_id": source_id }),
+    // Cegah job duplikat/zombie: jika sudah ada job aktif untuk source ini, kembalikan job yang ada
+    let existing_job_opt: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT id FROM jobs
+        WHERE state IN ('queued', 'running')
+          AND (payload->>'source_id')::uuid = $1
+        ORDER BY created_at DESC
+        LIMIT 1
+        "#,
     )
-    .await?;
+    .bind(source_id)
+    .fetch_optional(&state.pool)
+    .await
+    .unwrap_or(None);
+
+    let job_id = match existing_job_opt {
+        Some(existing_id) => existing_id,
+        None => {
+            JobQueue::enqueue(
+                &state.pool,
+                JobKind::Ingest,
+                serde_json::json!({ "source_id": source_id }),
+            )
+            .await?
+        }
+    };
 
     Ok((
         StatusCode::CREATED,
@@ -422,7 +441,7 @@ async fn get_source_clips(
 async fn get_active_job(
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Sinkronkan job orphan: jika source sudah ready, ubah status job yang tertinggal menjadi done
+    // Sinkronkan job orphan: jika source sudah ready atau klip sudah ada di DB, ubah status job yang tertinggal menjadi done
     let _ = sqlx::query(
         r#"
         UPDATE jobs j
@@ -430,7 +449,7 @@ async fn get_active_job(
         FROM sources s
         WHERE (j.payload->>'source_id')::uuid = s.id
           AND j.state IN ('queued', 'running')
-          AND s.status = 'ready'
+          AND (s.status = 'ready' OR EXISTS (SELECT 1 FROM clips WHERE clips.source_id = s.id))
         "#,
     )
     .execute(&state.pool)
@@ -514,7 +533,7 @@ async fn get_job_status(
             let payload: serde_json::Value = r.get("payload");
             let source_id = payload.get("source_id").and_then(|v| v.as_str());
 
-            // Jika job berstatus running/queued tetapi sourcenya sudah ready, sinkronkan ke done
+            // Jika job berstatus running/queued tetapi sourcenya sudah ready atau klip sudah ada di DB, sinkronkan ke done
             if (state_str == "running" || state_str == "queued") && source_id.is_some() {
                 if let Ok(s_uuid) = Uuid::parse_str(source_id.unwrap()) {
                     let s_status: Option<String> = sqlx::query_scalar("SELECT status FROM sources WHERE id = $1")
@@ -523,7 +542,15 @@ async fn get_job_status(
                         .await
                         .unwrap_or(None);
 
-                    if s_status.as_deref() == Some("ready") {
+                    let has_clips: bool = sqlx::query_scalar(
+                        "SELECT EXISTS (SELECT 1 FROM clips WHERE source_id = $1)",
+                    )
+                    .bind(s_uuid)
+                    .fetch_one(&state.pool)
+                    .await
+                    .unwrap_or(false);
+
+                    if s_status.as_deref() == Some("ready") || has_clips {
                         state_str = "done".to_string();
                         stage = Some("done".to_string());
                         progress = Some(1.0);
