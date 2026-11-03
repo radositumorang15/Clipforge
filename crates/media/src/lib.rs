@@ -32,14 +32,17 @@ impl FfmpegMedia {
         let mut has_nvenc = false;
 
         if available {
-            // Check filters for libass (ass, subtitles)
+            // PRD M3: Periksa nama filter persis agar tidak false positive dengan lowpass/highpass
             if let Ok(filter_out) = Command::new("ffmpeg")
                 .args(["-nostdin", "-hide_banner", "-filters"])
                 .output()
                 .await
             {
                 let s = String::from_utf8_lossy(&filter_out.stdout);
-                has_libass = s.contains("subtitles") || s.contains("ass");
+                has_libass = s.lines().any(|l| {
+                    let parts: Vec<&str> = l.split_whitespace().collect();
+                    parts.get(1).map_or(false, |&name| name == "ass" || name == "subtitles")
+                });
             }
 
             // Check encoders for nvenc (h264_nvenc, hevc_nvenc)
@@ -98,20 +101,21 @@ impl FfmpegMedia {
         output_path: &Path,
     ) -> Result<(), CoreError> {
         let ts_str = format!("{:.2}", timestamp_s.max(0.0));
-        let status = Command::new("ffmpeg")
-            .args(["-nostdin", "-hide_banner", "-y", "-ss", &ts_str])
+        let output = Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss", &ts_str])
             .arg("-i")
             .arg(input_path.as_os_str())
             .args(["-vf", "scale=360:-1", "-vframes", "1", "-q:v", "3"])
             .arg(output_path.as_os_str())
-            .status()
+            .output()
             .await
             .map_err(|e| CoreError::ExternalService(format!("Failed to run ffmpeg for thumbnail: {}", e)))?;
 
-        if !status.success() {
+        if !output.status.success() {
+            let err_text = String::from_utf8_lossy(&output.stderr);
             return Err(CoreError::ExternalService(format!(
-                "FFmpeg thumbnail extraction exited with status: {}",
-                status
+                "FFmpeg thumbnail extraction failed: {}",
+                err_text
             )));
         }
 
@@ -128,26 +132,110 @@ impl FfmpegMedia {
             input_path, output_path
         );
 
-        let status = Command::new("ffmpeg")
-            .args(["-nostdin", "-hide_banner", "-y", "-i"])
+        let output = Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(input_path.as_os_str())
             .args(["-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1"])
             .arg(output_path.as_os_str())
-            .status()
+            .output()
             .await
             .map_err(|e| CoreError::ExternalService(format!("Failed to run ffmpeg: {}", e)))?;
 
-        if !status.success() {
+        if !output.status.success() {
+            let err_text = String::from_utf8_lossy(&output.stderr);
             return Err(CoreError::ExternalService(format!(
-                "FFmpeg audio extraction exited with status: {}",
-                status
+                "FFmpeg audio extraction failed: {}",
+                err_text
             )));
         }
 
         Ok(())
     }
 
-    /// Ekstraksi profil RMS audio per hop (detik) dari file WAV mono 16kHz PCM
+    /// PRD OPT-10 / M2: Buat proxy video 360p ringan untuk analisis cepat tanpa beban berat
+    pub async fn generate_proxy_video_360p(
+        input_path: &Path,
+        output_path: &Path,
+    ) -> Result<(), CoreError> {
+        info!(
+            "Generating lightweight 360p video proxy: {:?} -> {:?}",
+            input_path, output_path
+        );
+
+        let output = Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(input_path.as_os_str())
+            .args([
+                "-vf",
+                "scale=-2:360,fps=15",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "32",
+                "-an",
+            ])
+            .arg(output_path.as_os_str())
+            .output()
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to run ffmpeg: {}", e)))?;
+
+        if !output.status.success() {
+            let err_text = String::from_utf8_lossy(&output.stderr);
+            return Err(CoreError::ExternalService(format!(
+                "FFmpeg 360p video creation failed: {}",
+                err_text
+            )));
+        }
+
+        Ok(())
+    }
+
+    /// Buat proxy video 720p/1080p untuk pratinjau Studio
+    pub async fn generate_proxy_video(
+        input_path: &Path,
+        output_path: &Path,
+    ) -> Result<(), CoreError> {
+        info!(
+            "Generating video preview proxy: {:?} -> {:?}",
+            input_path, output_path
+        );
+
+        let output = Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(input_path.as_os_str())
+            .args([
+                "-vf",
+                "scale=-2:720",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "fast",
+                "-crf",
+                "28",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "96k",
+            ])
+            .arg(output_path.as_os_str())
+            .output()
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to run ffmpeg: {}", e)))?;
+
+        if !output.status.success() {
+            let err_text = String::from_utf8_lossy(&output.stderr);
+            return Err(CoreError::ExternalService(format!(
+                "FFmpeg proxy video creation failed: {}",
+                err_text
+            )));
+        }
+
+        Ok(())
+    }
+
+    /// Ekstraksi profil RMS audio per hop (detik) dari file WAV mono 16kHz PCM (PRD Bagian 6 & 16.1)
     pub async fn extract_audio_rms_profile(
         wav_path: &Path,
         hop_s: f64,
@@ -179,7 +267,6 @@ impl FfmpegMedia {
         let samples_per_hop = (sample_rate * hop_s).max(1.0) as usize;
 
         let mut rms_profile = Vec::new();
-
         let mut hop_sum_sq = 0.0f64;
         let mut hop_count = 0usize;
 
@@ -207,48 +294,6 @@ impl FfmpegMedia {
         Ok(rms_profile)
     }
 
-    /// FR-03: Buat proxy video 1080p untuk analisis dan preview cepat
-    pub async fn generate_proxy_video(
-        input_path: &Path,
-        output_path: &Path,
-    ) -> Result<(), CoreError> {
-        info!(
-            "Generating 1080p video proxy: {:?} -> {:?}",
-            input_path, output_path
-        );
-
-        let status = Command::new("ffmpeg")
-            .args(["-nostdin", "-hide_banner", "-y", "-i"])
-            .arg(input_path.as_os_str())
-            .args([
-                "-vf",
-                "scale=-2:1080",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "fast",
-                "-crf",
-                "28",
-                "-c:a",
-                "aac",
-                "-b:a",
-                "96k",
-            ])
-            .arg(output_path.as_os_str())
-            .status()
-            .await
-            .map_err(|e| CoreError::ExternalService(format!("Failed to run ffmpeg: {}", e)))?;
-
-        if !status.success() {
-            return Err(CoreError::ExternalService(format!(
-                "FFmpeg proxy video creation exited with status: {}",
-                status
-            )));
-        }
-
-        Ok(())
-    }
-
     /// FR-12, FR-48: Render clip final dengan trim, opsi crop 9:16 (center / blur_fill), NVENC / CPU fallback
     pub async fn render_clip(
         input_path: &Path,
@@ -270,7 +315,7 @@ impl FfmpegMedia {
         .await
     }
 
-    /// FR-12, FR-64: Render clip dengan pembakaran subtitle ASS
+    /// FR-12, FR-64, PRD M8, M9: Render clip dengan pembakaran subtitle ASS, pixel format yuv420p & movflags +faststart
     pub async fn render_clip_with_ass(
         input_path: &Path,
         output_path: &Path,
@@ -319,21 +364,21 @@ impl FfmpegMedia {
                 let bg = if crop_mode.contains("white") { "white" } else { "black" };
                 let ass_escaped = ass_file.to_string_lossy().replace('\\', "/").replace(':', "\\:");
                 format!(
-                    "color=c={bg}:s=1080x1920[bg];[0:v]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{ass_escaped}'"
+                    "color=c={bg}:s=1080x1920:d={duration}[bg];[0:v]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{ass_escaped}'"
                 )
             }
             ("white" | "white_bg", None) | ("black" | "black_bg", None) => {
                 let bg = if crop_mode.contains("white") { "white" } else { "black" };
                 format!(
-                    "color=c={bg}:s=1080x1920[bg];[0:v]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2"
+                    "color=c={bg}:s=1080x1920:d={duration}[bg];[0:v]scale=1080:1920:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2"
                 )
             }
             ("square_frame" | "square" | "gaming", Some(ass_file)) => {
                 let ass_escaped = ass_file.to_string_lossy().replace('\\', "/").replace(':', "\\:");
-                format!("color=c=black:s=1080x1920[bg];[0:v]scale=1080:1080:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{ass_escaped}'")
+                format!("color=c=black:s=1080x1920:d={duration}[bg];[0:v]scale=1080:1080:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2,ass='{ass_escaped}'")
             }
             ("square_frame" | "square" | "gaming", None) => {
-                "color=c=black:s=1080x1920[bg];[0:v]scale=1080:1080:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2".to_string()
+                format!("color=c=black:s=1080x1920:d={duration}[bg];[0:v]scale=1080:1080:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
             }
             ("center" | "crop_9_16", Some(ass_file)) => {
                 let ass_escaped = ass_file
@@ -367,7 +412,7 @@ impl FfmpegMedia {
         for vcodec in codecs {
             let mut base_cmd = Command::new("ffmpeg");
             base_cmd
-                .args(["-nostdin", "-hide_banner", "-y", "-ss", &start_str, "-t", &duration_str, "-i"])
+                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss", &start_str, "-t", &duration_str, "-i"])
                 .arg(input_path.as_os_str());
 
             if vf_filter.contains('[') {
@@ -376,14 +421,21 @@ impl FfmpegMedia {
                 base_cmd.args(["-vf", &vf_filter]);
             }
 
-            base_cmd.args(["-c:v", vcodec, "-c:a", "aac", "-b:a", "192k"]);
+            base_cmd.args([
+                "-c:v", vcodec,
+                "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart",
+                "-c:a", "aac",
+                "-b:a", "192k",
+            ]);
             base_cmd.arg(output_path.as_os_str());
 
-            match base_cmd.status().await {
-                Ok(status) if status.success() => return Ok(()),
-                Ok(status) => {
-                    warn!("FFmpeg render with {} failed ({})", vcodec, status);
-                    last_err = format!("exit status: {}", status);
+            match base_cmd.output().await {
+                Ok(out) if out.status.success() => return Ok(()),
+                Ok(out) => {
+                    let err_text = String::from_utf8_lossy(&out.stderr);
+                    warn!("FFmpeg render with {} failed: {}", vcodec, err_text);
+                    last_err = err_text.trim().to_string();
                 }
                 Err(e) => {
                     warn!("FFmpeg render with {} failed to start: {}", vcodec, e);

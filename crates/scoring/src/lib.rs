@@ -8,6 +8,7 @@ pub struct CandidateWindow {
     pub signals: ClipSignals,
     pub score: f32,
     pub reason: String,
+    pub text: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -104,13 +105,19 @@ impl SignalWeights {
 
 /// PRD Bagian 6 & 15.2: Menghitung skor gabungan ternormalisasi
 /// S(w) = sum(theta_k * s_k(w)) / sum(theta_k untuk sinyal yang tersedia)
+/// Untuk Best Highlights, skor memakai nilai puncak (maksimum sinyal yang tersedia)
 pub fn compute_composite_score_with_weights(
     signals: &ClipSignals,
     weights: &SignalWeights,
 ) -> f32 {
-    let mut sum_weighted = 0.0f32;
-    let mut sum_weights = 0.0f32;
+    compute_composite_score_advanced(signals, weights, false)
+}
 
+pub fn compute_composite_score_advanced(
+    signals: &ClipSignals,
+    weights: &SignalWeights,
+    is_best_highlights: bool,
+) -> f32 {
     let signal_pairs: &[(Option<f32>, f32)] = &[
         (signals.speech_density, weights.speech_density),
         (signals.audio_energy, weights.audio_energy),
@@ -120,6 +127,23 @@ pub fn compute_composite_score_with_weights(
         (signals.visual_epic, weights.visual_epic),
         (signals.text_hook, weights.text_hook),
     ];
+
+    if is_best_highlights {
+        let mut max_val = 0.0f32;
+        let mut has_any = false;
+        for &(sig_opt, weight) in signal_pairs {
+            if let Some(val) = sig_opt {
+                if val.is_finite() && weight > 0.0 {
+                    max_val = max_val.max(val.clamp(0.0, 1.0));
+                    has_any = true;
+                }
+            }
+        }
+        return if has_any { max_val } else { 0.0 };
+    }
+
+    let mut sum_weighted = 0.0f32;
+    let mut sum_weights = 0.0f32;
 
     for &(sig_opt, weight) in signal_pairs {
         if let Some(val) = sig_opt {
@@ -192,7 +216,6 @@ pub fn non_maximum_suppression(
     max_overlap: f64,
     top_n: usize,
 ) -> Vec<CandidateWindow> {
-    // Urutkan dari skor tertinggi ke terendah secara stabil
     candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
 
     let mut selected: Vec<CandidateWindow> = Vec::new();
@@ -213,7 +236,7 @@ pub fn non_maximum_suppression(
     selected
 }
 
-/// Menghitung kesamaan Jaccard antara dua string kata
+/// Menghitung kesamaan Jaccard antara dua string kata (PRD FR-30)
 pub fn word_jaccard_similarity(text_a: &str, text_b: &str) -> f64 {
     let set_a: HashSet<&str> = text_a.split_whitespace().collect();
     let set_b: HashSet<&str> = text_b.split_whitespace().collect();
@@ -232,47 +255,56 @@ pub fn word_jaccard_similarity(text_a: &str, text_b: &str) -> f64 {
     }
 }
 
-/// PRD Bagian 6 (Langkah 8): Seleksi klip akhir dengan minimum gap & ambang skor
+/// PRD Bagian 6 (Langkah 8 & OPT-08): Seleksi klip akhir greedy dengan jarak minimum 60s, ambang skor, & dedup Jaccard
 pub fn select_final_clips(
-    mut candidates: Vec<CandidateWindow>,
+    candidates: Vec<CandidateWindow>,
     target_count: usize,
     min_gap_s: f64,
     score_threshold: f32,
 ) -> Vec<CandidateWindow> {
-    // Urutkan skor tertinggi ke terendah
+    select_final_clips_with_dedup(candidates, target_count, min_gap_s, score_threshold, 0.40)
+}
+
+pub fn select_final_clips_with_dedup(
+    mut candidates: Vec<CandidateWindow>,
+    target_count: usize,
+    min_gap_s: f64,
+    score_threshold: f32,
+    max_jaccard: f64,
+) -> Vec<CandidateWindow> {
     candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
 
-    let mut selected: Vec<CandidateWindow> = Vec::new();
+    let mut picked: Vec<CandidateWindow> = Vec::new();
 
-    for cand in candidates {
-        if cand.score < score_threshold && !selected.is_empty() {
-            // Berhenti jika sudah di bawah ambang dan sudah ada klip
-            continue;
+    for c in candidates {
+        if picked.len() >= target_count || c.score < score_threshold {
+            break;
         }
 
-        // Periksa jarak minimum dari klip yang sudah dipilih
-        let too_close = selected.iter().any(|s| {
-            let distance = if cand.start_s >= s.end_s {
-                cand.start_s - s.end_s
-            } else if s.start_s >= cand.end_s {
-                s.start_s - cand.end_s
-            } else {
-                0.0 // Overlap
-            };
-            distance < min_gap_s
+        // Syarat jarak minimum antar klip (PRD Bagian 6 butir 8)
+        let is_far_enough = picked.iter().all(|p| {
+            c.start_s >= p.end_s + min_gap_s || c.end_s + min_gap_s <= p.start_s
         });
 
-        if !too_close {
-            selected.push(cand);
-            if selected.len() >= target_count {
-                break;
-            }
+        // Syarat bukan duplikat teks (Jaccard similarity pada kata)
+        let is_duplicate = !c.text.is_empty() && picked.iter().any(|p| {
+            !p.text.is_empty() && word_jaccard_similarity(&c.text, &p.text) > max_jaccard
+        });
+
+        if is_far_enough && !is_duplicate {
+            picked.push(c);
         }
     }
 
-    // Urutkan klip yang terpilih berdasarkan waktu mulai kronologis
-    selected.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
-    selected
+    picked.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
+    picked
+}
+
+/// PRD Bagian 6 butir 9: Finishing klip (0.3s sebelum kata pertama, 0.4s setelah kata terakhir)
+pub fn apply_finishing_margins(start_s: f64, end_s: f64, max_duration_s: f64) -> (f64, f64) {
+    let finished_start = (start_s - 0.3).max(0.0);
+    let finished_end = (end_s + 0.4).min(max_duration_s);
+    (finished_start, finished_end)
 }
 
 /// PRD Bagian 11 & 15.2 (Tahap 4): Snap batas klip ke batas kalimat atau jeda pembicaraan
@@ -347,7 +379,6 @@ mod tests {
 
     #[test]
     fn test_compute_composite_score_renormalization() {
-        // Hanya 2 sinyal yang tersedia (text_hook: 0.9, speech_density: 0.6)
         let signals = ClipSignals {
             text_hook: Some(0.9),
             speech_density: Some(0.6),
@@ -368,39 +399,65 @@ mod tests {
             text_hook: 0.20,
         };
 
-        // Bobot tersedia = 0.20 + 0.20 = 0.40
-        // Skor = (0.6*0.2 + 0.9*0.2) / 0.4 = (0.12 + 0.18) / 0.4 = 0.30 / 0.40 = 0.75
         let score = compute_composite_score_with_weights(&signals, &weights);
         assert!((score - 0.75).abs() < 1e-4);
     }
 
     #[test]
-    fn test_select_final_clips_min_gap() {
+    fn test_select_final_clips_min_gap_and_dedup() {
         let w1 = CandidateWindow {
             start_s: 10.0,
             end_s: 40.0,
             signals: ClipSignals::default(),
             score: 0.95,
             reason: "first".into(),
+            text: "tips penting cara investasi bitcoin untuk pemula".into(),
         };
         let w2 = CandidateWindow {
             start_s: 45.0,
-            end_s: 75.0, // Terlalu dekat dengan w1 (hanya berjarak 5 detik < 60s)
+            end_s: 75.0, // Terlalu dekat (< 60s)
             signals: ClipSignals::default(),
             score: 0.90,
             reason: "too_close".into(),
+            text: "strategi manajemen risiko trading harian".into(),
         };
         let w3 = CandidateWindow {
             start_s: 150.0,
-            end_s: 180.0, // Berjarak 110 detik dari w1 (aman)
+            end_s: 180.0, // Duplikat teks dengan w1
             signals: ClipSignals::default(),
-            score: 0.85,
-            reason: "far_enough".into(),
+            score: 0.88,
+            reason: "duplicate_text".into(),
+            text: "tips penting cara investasi bitcoin untuk pemula sekarang".into(),
+        };
+        let w4 = CandidateWindow {
+            start_s: 300.0,
+            end_s: 330.0, // Jauh dan teks unik
+            signals: ClipSignals::default(),
+            score: 0.82,
+            reason: "unique_and_far".into(),
+            text: "kesimpulan akhir penutup diskusi hari ini".into(),
         };
 
-        let selected = select_final_clips(vec![w1, w2, w3], 3, 60.0, 0.50);
+        let selected = select_final_clips(vec![w1, w2, w3, w4], 3, 60.0, 0.50);
         assert_eq!(selected.len(), 2);
         assert_eq!(selected[0].reason, "first");
-        assert_eq!(selected[1].reason, "far_enough");
+        assert_eq!(selected[1].reason, "unique_and_far");
+    }
+
+    #[test]
+    fn test_best_highlights_uses_maximum() {
+        let signals = ClipSignals {
+            audio_energy: Some(0.95),
+            speech_density: Some(0.40),
+            energy_spike: Some(0.90),
+            scene_motion: None,
+            audio_event: None,
+            visual_epic: None,
+            text_hook: None,
+        };
+        let weights = SignalWeights::for_niche(Niche::ActionHighlight);
+
+        let max_score = compute_composite_score_advanced(&signals, &weights, true);
+        assert_eq!(max_score, 0.95);
     }
 }
