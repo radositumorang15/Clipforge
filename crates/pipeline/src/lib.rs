@@ -637,6 +637,10 @@ impl PipelineOrchestrator {
 
 
                         if let Ok(chk) = chk_res {
+                            if chk.status() == reqwest::StatusCode::NOT_FOUND {
+                                warn!("Whisper job {} not found on sidecar (404), aborting poll", job_id);
+                                break;
+                            }
 
                             if let Ok(data) = chk.json::<serde_json::Value>().await {
 

@@ -219,7 +219,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         if (options != null) {
           final lang = options['language'] as String?;
           if (lang != null) {
-            _selectedLanguage = lang == 'id' ? 'id (Indonesia)' : 'en (English)';
+            _selectedLanguage = lang == 'id'
+                ? 'id (Indonesia)'
+                : (lang == 'auto' ? 'Auto-detect' : 'en (English)');
           }
           final ar = options['aspect_ratio'] as String?;
           if (ar != null) {
@@ -356,7 +358,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         data: {
           'path': targetPath,
           'options': {
-            'language': _selectedLanguage.startsWith('id') ? 'id' : 'en',
+            'language': _selectedLanguage.toLowerCase().contains('auto')
+                ? 'auto'
+                : (_selectedLanguage.startsWith('id') ? 'id' : 'en'),
             'aspect_ratio': _selectedAspectRatio.startsWith('9:16')
                 ? '9:16'
                 : _selectedAspectRatio.startsWith('1:1')

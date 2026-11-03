@@ -16,6 +16,21 @@ except ImportError:
     torch = None
     TORCH_AVAILABLE = False
 
+# Daftarkan direktori runtime library NVIDIA CUDA jika tersedia (cublas, cudnn, nvrtc)
+import sys
+for _p in sys.path:
+    if 'site-packages' in _p:
+        _nvidia_dir = os.path.join(_p, 'nvidia')
+        if os.path.exists(_nvidia_dir):
+            for _root, _dirs, _ in os.walk(_nvidia_dir):
+                if 'bin' in _dirs:
+                    _bin_path = os.path.join(_root, 'bin')
+                    try:
+                        os.add_dll_directory(_bin_path)
+                        os.environ['PATH'] = _bin_path + ';' + os.environ.get('PATH', '')
+                    except Exception:
+                        pass
+
 try:
     import ctranslate2
     CUDA_AVAILABLE = ctranslate2.get_cuda_device_count() > 0
