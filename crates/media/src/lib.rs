@@ -17,7 +17,10 @@ pub struct FfmpegCapabilities {
 
 impl FfmpegMedia {
     pub async fn check_capabilities() -> FfmpegCapabilities {
-        let version_out = Command::new("ffmpeg").arg("-version").output().await;
+        let version_out = Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-version"])
+            .output()
+            .await;
 
         let available = version_out.is_ok();
         let version = version_out.ok().and_then(|o| {
@@ -31,7 +34,7 @@ impl FfmpegMedia {
         if available {
             // Check filters for libass (ass, subtitles)
             if let Ok(filter_out) = Command::new("ffmpeg")
-                .args(["-hide_banner", "-filters"])
+                .args(["-nostdin", "-hide_banner", "-filters"])
                 .output()
                 .await
             {
@@ -41,7 +44,7 @@ impl FfmpegMedia {
 
             // Check encoders for nvenc (h264_nvenc, hevc_nvenc)
             if let Ok(enc_out) = Command::new("ffmpeg")
-                .args(["-hide_banner", "-encoders"])
+                .args(["-nostdin", "-hide_banner", "-encoders"])
                 .output()
                 .await
             {
@@ -96,9 +99,7 @@ impl FfmpegMedia {
     ) -> Result<(), CoreError> {
         let ts_str = format!("{:.2}", timestamp_s.max(0.0));
         let status = Command::new("ffmpeg")
-            .arg("-y")
-            .arg("-ss")
-            .arg(&ts_str)
+            .args(["-nostdin", "-hide_banner", "-y", "-ss", &ts_str])
             .arg("-i")
             .arg(input_path.as_os_str())
             .args(["-vf", "scale=360:-1", "-vframes", "1", "-q:v", "3"])
@@ -127,10 +128,8 @@ impl FfmpegMedia {
             input_path, output_path
         );
 
-        // FFmpeg argumen array tanpa shell (PRD Bagian 13)
         let status = Command::new("ffmpeg")
-            .arg("-y")
-            .arg("-i")
+            .args(["-nostdin", "-hide_banner", "-y", "-i"])
             .arg(input_path.as_os_str())
             .args(["-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1"])
             .arg(output_path.as_os_str())
@@ -148,6 +147,66 @@ impl FfmpegMedia {
         Ok(())
     }
 
+    /// Ekstraksi profil RMS audio per hop (detik) dari file WAV mono 16kHz PCM
+    pub async fn extract_audio_rms_profile(
+        wav_path: &Path,
+        hop_s: f64,
+    ) -> Result<Vec<f32>, CoreError> {
+        let bytes = tokio::fs::read(wav_path)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to read wav file: {}", e)))?;
+
+        if bytes.len() < 44 {
+            return Ok(Vec::new());
+        }
+
+        // Cari chunk "data" di header WAV
+        let mut data_start = 44;
+        for i in 12..bytes.len().saturating_sub(4) {
+            if &bytes[i..i + 4] == b"data" {
+                data_start = i + 8;
+                break;
+            }
+        }
+
+        if data_start >= bytes.len() {
+            return Ok(Vec::new());
+        }
+
+        let pcm_data = &bytes[data_start..];
+        let num_samples = pcm_data.len() / 2;
+        let sample_rate = 16000.0f64;
+        let samples_per_hop = (sample_rate * hop_s).max(1.0) as usize;
+
+        let mut rms_profile = Vec::new();
+
+        let mut hop_sum_sq = 0.0f64;
+        let mut hop_count = 0usize;
+
+        for i in 0..num_samples {
+            let b0 = pcm_data[i * 2];
+            let b1 = pcm_data[i * 2 + 1];
+            let sample = i16::from_le_bytes([b0, b1]) as f64 / 32768.0;
+
+            hop_sum_sq += sample * sample;
+            hop_count += 1;
+
+            if hop_count >= samples_per_hop {
+                let rms = (hop_sum_sq / hop_count as f64).sqrt() as f32;
+                rms_profile.push(rms);
+                hop_sum_sq = 0.0;
+                hop_count = 0;
+            }
+        }
+
+        if hop_count > 0 {
+            let rms = (hop_sum_sq / hop_count as f64).sqrt() as f32;
+            rms_profile.push(rms);
+        }
+
+        Ok(rms_profile)
+    }
+
     /// FR-03: Buat proxy video 1080p untuk analisis dan preview cepat
     pub async fn generate_proxy_video(
         input_path: &Path,
@@ -159,8 +218,7 @@ impl FfmpegMedia {
         );
 
         let status = Command::new("ffmpeg")
-            .arg("-y")
-            .arg("-i")
+            .args(["-nostdin", "-hide_banner", "-y", "-i"])
             .arg(input_path.as_os_str())
             .args([
                 "-vf",
@@ -197,7 +255,7 @@ impl FfmpegMedia {
         output_path: &Path,
         start_s: f64,
         end_s: f64,
-        crop_mode: &str, // "center" atau "blur_fill"
+        crop_mode: &str,
         try_nvenc: bool,
     ) -> Result<(), CoreError> {
         Self::render_clip_with_ass(
@@ -218,7 +276,7 @@ impl FfmpegMedia {
         output_path: &Path,
         start_s: f64,
         end_s: f64,
-        crop_mode: &str, // "center" atau "blur_fill"
+        crop_mode: &str,
         try_nvenc: bool,
         ass_path: Option<&Path>,
     ) -> Result<(), CoreError> {
@@ -238,7 +296,6 @@ impl FfmpegMedia {
             ass_path.is_some()
         );
 
-        // Filter video untuk 9:16 (1080x1920) dengan integrasi libass
         let vf_filter = match (crop_mode, ass_path) {
             ("blur_fill" | "blur" | "blur_bg", Some(ass_file)) => {
                 let ass_escaped = ass_file
@@ -310,12 +367,7 @@ impl FfmpegMedia {
         for vcodec in codecs {
             let mut base_cmd = Command::new("ffmpeg");
             base_cmd
-                .arg("-y")
-                .arg("-ss")
-                .arg(&start_str)
-                .arg("-t")
-                .arg(&duration_str)
-                .arg("-i")
+                .args(["-nostdin", "-hide_banner", "-y", "-ss", &start_str, "-t", &duration_str, "-i"])
                 .arg(input_path.as_os_str());
 
             if vf_filter.contains('[') {

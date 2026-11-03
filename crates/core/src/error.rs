@@ -16,5 +16,10 @@ pub enum CoreError {
 
     #[error("External service error: {0}")]
     ExternalService(String),
-}
 
+    #[error("Timeout error: {0}")]
+    Timeout(String),
+
+    #[error("Cancelled: {0}")]
+    Cancelled(String),
+}

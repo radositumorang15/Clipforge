@@ -1,5 +1,5 @@
-use clipforge_core::{ClipSignals, TranscriptWord};
-use std::collections::HashMap;
+use clipforge_core::{ClipSignals, Niche, TranscriptWord};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug, Clone)]
 pub struct CandidateWindow {
@@ -10,36 +10,166 @@ pub struct CandidateWindow {
     pub reason: String,
 }
 
-/// PRD Bagian 11: Menghitung skor gabungan ternormalisasi
-/// score(w) = sum(theta_k * s_k(w))
-pub fn compute_composite_score(signals: &ClipSignals, weights: &HashMap<String, f32>) -> f32 {
-    let w_audio = weights.get("audio_energy").copied().unwrap_or(0.25);
-    let w_motion = weights.get("scene_motion").copied().unwrap_or(0.15);
-    let w_event = weights.get("audio_event").copied().unwrap_or(0.15);
-    let w_visual = weights.get("visual_epic").copied().unwrap_or(0.20);
-    let w_text = weights.get("text_hook").copied().unwrap_or(0.25);
+#[derive(Debug, Clone, PartialEq)]
+pub struct SignalWeights {
+    pub speech_density: f32,
+    pub audio_energy: f32,
+    pub energy_spike: f32,
+    pub audio_event: f32,
+    pub scene_motion: f32,
+    pub visual_epic: f32,
+    pub text_hook: f32,
+}
 
-    let s_audio = signals.audio_energy.unwrap_or(0.0);
-    let s_motion = signals.scene_motion.unwrap_or(0.0);
-    let s_event = signals.audio_event.unwrap_or(0.0);
-    let s_visual = signals.visual_epic.unwrap_or(0.0);
-    let s_text = signals.text_hook.unwrap_or(0.0);
+impl Default for SignalWeights {
+    fn default() -> Self {
+        Self::for_niche(Niche::General)
+    }
+}
 
-    let raw = (w_audio * s_audio)
-        + (w_motion * s_motion)
-        + (w_event * s_event)
-        + (w_visual * s_visual)
-        + (w_text * s_text);
+impl SignalWeights {
+    /// PRD Bagian 5: Profil bobot awal per niche
+    pub fn for_niche(niche: Niche) -> Self {
+        match niche {
+            Niche::Humor => Self {
+                speech_density: 0.10,
+                audio_energy: 0.10,
+                energy_spike: 0.10,
+                audio_event: 0.30,
+                scene_motion: 0.00,
+                visual_epic: 0.00,
+                text_hook: 0.40,
+            },
+            Niche::EpicClutch => Self {
+                speech_density: 0.05,
+                audio_energy: 0.20,
+                energy_spike: 0.25,
+                audio_event: 0.15,
+                scene_motion: 0.15,
+                visual_epic: 0.15,
+                text_hook: 0.05,
+            },
+            Niche::ActionHighlight => Self {
+                speech_density: 0.05,
+                audio_energy: 0.15,
+                energy_spike: 0.20,
+                audio_event: 0.10,
+                scene_motion: 0.20,
+                visual_epic: 0.20,
+                text_hook: 0.10,
+            },
+            Niche::PodcastTalk => Self {
+                speech_density: 0.20,
+                audio_energy: 0.05,
+                energy_spike: 0.10,
+                audio_event: 0.10,
+                scene_motion: 0.00,
+                visual_epic: 0.00,
+                text_hook: 0.55,
+            },
+            Niche::TutorialTech => Self {
+                speech_density: 0.20,
+                audio_energy: 0.00,
+                energy_spike: 0.00,
+                audio_event: 0.00,
+                scene_motion: 0.10,
+                visual_epic: 0.00,
+                text_hook: 0.70,
+            },
+            Niche::General => Self {
+                speech_density: 0.15,
+                audio_energy: 0.15,
+                energy_spike: 0.15,
+                audio_event: 0.10,
+                scene_motion: 0.05,
+                visual_epic: 0.05,
+                text_hook: 0.35,
+            },
+        }
+    }
 
-    let total_weights = w_audio + w_motion + w_event + w_visual + w_text;
-    if total_weights > 0.0 {
-        raw / total_weights
+    /// Bobot untuk penyaringan awal sebelum LLM (sinyal murah saja)
+    pub fn pre_llm_weights(&self) -> Self {
+        Self {
+            speech_density: self.speech_density,
+            audio_energy: self.audio_energy,
+            energy_spike: self.energy_spike,
+            audio_event: self.audio_event,
+            scene_motion: self.scene_motion,
+            visual_epic: self.visual_epic,
+            text_hook: 0.0,
+        }
+    }
+}
+
+/// PRD Bagian 6 & 15.2: Menghitung skor gabungan ternormalisasi
+/// S(w) = sum(theta_k * s_k(w)) / sum(theta_k untuk sinyal yang tersedia)
+pub fn compute_composite_score_with_weights(
+    signals: &ClipSignals,
+    weights: &SignalWeights,
+) -> f32 {
+    let mut sum_weighted = 0.0f32;
+    let mut sum_weights = 0.0f32;
+
+    let signal_pairs: &[(Option<f32>, f32)] = &[
+        (signals.speech_density, weights.speech_density),
+        (signals.audio_energy, weights.audio_energy),
+        (signals.energy_spike, weights.energy_spike),
+        (signals.audio_event, weights.audio_event),
+        (signals.scene_motion, weights.scene_motion),
+        (signals.visual_epic, weights.visual_epic),
+        (signals.text_hook, weights.text_hook),
+    ];
+
+    for &(sig_opt, weight) in signal_pairs {
+        if let Some(val) = sig_opt {
+            if val.is_finite() && weight > 0.0 {
+                sum_weighted += val.clamp(0.0, 1.0) * weight;
+                sum_weights += weight;
+            }
+        }
+    }
+
+    if sum_weights > 0.0 {
+        (sum_weighted / sum_weights).clamp(0.0, 1.0)
     } else {
         0.0
     }
 }
 
-/// Menghitung persentase overlap (Intersection over Union atau Overlap / Min Duration)
+/// Kompatibilitas mundur dengan HashMap
+pub fn compute_composite_score(signals: &ClipSignals, weights: &HashMap<String, f32>) -> f32 {
+    let mut sum_weighted = 0.0f32;
+    let mut sum_weights = 0.0f32;
+
+    let signal_pairs: &[(Option<f32>, &str, f32)] = &[
+        (signals.speech_density, "speech_density", 0.15),
+        (signals.audio_energy, "audio_energy", 0.25),
+        (signals.energy_spike, "energy_spike", 0.15),
+        (signals.audio_event, "audio_event", 0.15),
+        (signals.scene_motion, "scene_motion", 0.15),
+        (signals.visual_epic, "visual_epic", 0.20),
+        (signals.text_hook, "text_hook", 0.25),
+    ];
+
+    for &(sig_opt, key, default_w) in signal_pairs {
+        if let Some(val) = sig_opt {
+            let weight = weights.get(key).copied().unwrap_or(default_w);
+            if val.is_finite() && weight > 0.0 {
+                sum_weighted += val.clamp(0.0, 1.0) * weight;
+                sum_weights += weight;
+            }
+        }
+    }
+
+    if sum_weights > 0.0 {
+        (sum_weighted / sum_weights).clamp(0.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+/// Menghitung persentase overlap (Intersection over Min Duration)
 pub fn calculate_overlap(start_a: f64, end_a: f64, start_b: f64, end_b: f64) -> f64 {
     let inter_start = start_a.max(start_b);
     let inter_end = end_a.min(end_b);
@@ -56,18 +186,14 @@ pub fn calculate_overlap(start_a: f64, end_a: f64, start_b: f64, end_b: f64) -> 
     }
 }
 
-/// PRD Bagian 11 (Tahap 1b): Non-maximum suppression dengan tumpang tindih maksimal 50%
+/// PRD Bagian 6 & 15.2 (Tahap 1b): Non-maximum suppression dengan pengurutan stabil total_cmp
 pub fn non_maximum_suppression(
     mut candidates: Vec<CandidateWindow>,
     max_overlap: f64,
     top_n: usize,
 ) -> Vec<CandidateWindow> {
-    // Urutkan dari skor tertinggi ke terendah
-    candidates.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
+    // Urutkan dari skor tertinggi ke terendah secara stabil
+    candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
 
     let mut selected: Vec<CandidateWindow> = Vec::new();
 
@@ -87,7 +213,69 @@ pub fn non_maximum_suppression(
     selected
 }
 
-/// PRD Bagian 11 (Tahap 4): Snap batas klip ke akhir kalimat / kata terdekat
+/// Menghitung kesamaan Jaccard antara dua string kata
+pub fn word_jaccard_similarity(text_a: &str, text_b: &str) -> f64 {
+    let set_a: HashSet<&str> = text_a.split_whitespace().collect();
+    let set_b: HashSet<&str> = text_b.split_whitespace().collect();
+
+    if set_a.is_empty() || set_b.is_empty() {
+        return 0.0;
+    }
+
+    let intersection = set_a.intersection(&set_b).count();
+    let union = set_a.union(&set_b).count();
+
+    if union > 0 {
+        intersection as f64 / union as f64
+    } else {
+        0.0
+    }
+}
+
+/// PRD Bagian 6 (Langkah 8): Seleksi klip akhir dengan minimum gap & ambang skor
+pub fn select_final_clips(
+    mut candidates: Vec<CandidateWindow>,
+    target_count: usize,
+    min_gap_s: f64,
+    score_threshold: f32,
+) -> Vec<CandidateWindow> {
+    // Urutkan skor tertinggi ke terendah
+    candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+
+    let mut selected: Vec<CandidateWindow> = Vec::new();
+
+    for cand in candidates {
+        if cand.score < score_threshold && !selected.is_empty() {
+            // Berhenti jika sudah di bawah ambang dan sudah ada klip
+            continue;
+        }
+
+        // Periksa jarak minimum dari klip yang sudah dipilih
+        let too_close = selected.iter().any(|s| {
+            let distance = if cand.start_s >= s.end_s {
+                cand.start_s - s.end_s
+            } else if s.start_s >= cand.end_s {
+                s.start_s - cand.end_s
+            } else {
+                0.0 // Overlap
+            };
+            distance < min_gap_s
+        });
+
+        if !too_close {
+            selected.push(cand);
+            if selected.len() >= target_count {
+                break;
+            }
+        }
+    }
+
+    // Urutkan klip yang terpilih berdasarkan waktu mulai kronologis
+    selected.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
+    selected
+}
+
+/// PRD Bagian 11 & 15.2 (Tahap 4): Snap batas klip ke batas kalimat atau jeda pembicaraan
 pub fn snap_to_sentence_boundaries(
     start_s: f64,
     end_s: f64,
@@ -106,13 +294,13 @@ pub fn snap_to_sentence_boundaries(
         .min_by(|a, b| {
             let da = (a.start_s - start_s).abs();
             let db = (b.start_s - start_s).abs();
-            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            da.total_cmp(&db)
         })
         .map(|w| w.start_s)
         .unwrap_or(start_s);
 
-    // Cari kata penutup yang berakhiran tanda baca (. ! ?) di sekitar end_s
-    let punctuation = ['.', '!', '?'];
+    // Cari kata penutup yang berakhiran tanda baca (. ! ?) atau jeda di sekitar end_s
+    let punctuation = ['.', '!', '?', ';'];
     let sentence_end = words
         .iter()
         .filter(|w| {
@@ -128,14 +316,13 @@ pub fn snap_to_sentence_boundaries(
         .min_by(|a, b| {
             let da = (a.end_s - end_s).abs();
             let db = (b.end_s - end_s).abs();
-            da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            da.total_cmp(&db)
         })
         .map(|w| w.end_s);
 
     let final_end = match sentence_end {
         Some(e) => e,
         None => {
-            // Fallback: kata terakhir sebelum batas max_duration
             words
                 .iter()
                 .filter(|w| {
@@ -144,7 +331,7 @@ pub fn snap_to_sentence_boundaries(
                 .min_by(|a, b| {
                     let da = (a.end_s - end_s).abs();
                     let db = (b.end_s - end_s).abs();
-                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+                    da.total_cmp(&db)
                 })
                 .map(|w| w.end_s)
                 .unwrap_or(end_s)
@@ -159,56 +346,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn test_compute_composite_score() {
+    fn test_compute_composite_score_renormalization() {
+        // Hanya 2 sinyal yang tersedia (text_hook: 0.9, speech_density: 0.6)
         let signals = ClipSignals {
-            audio_energy: Some(0.8),
-            scene_motion: Some(0.6),
-            audio_event: Some(0.5),
-            visual_epic: Some(0.7),
             text_hook: Some(0.9),
+            speech_density: Some(0.6),
+            audio_energy: None,
+            scene_motion: None,
+            audio_event: None,
+            visual_epic: None,
+            energy_spike: None,
         };
 
-        let weights = HashMap::from([
-            ("audio_energy".to_string(), 0.25),
-            ("scene_motion".to_string(), 0.15),
-            ("audio_event".to_string(), 0.15),
-            ("visual_epic".to_string(), 0.20),
-            ("text_hook".to_string(), 0.25),
-        ]);
+        let weights = SignalWeights {
+            speech_density: 0.20,
+            audio_energy: 0.20,
+            energy_spike: 0.10,
+            audio_event: 0.10,
+            scene_motion: 0.10,
+            visual_epic: 0.10,
+            text_hook: 0.20,
+        };
 
-        let score = compute_composite_score(&signals, &weights);
-        // 0.25*0.8 + 0.15*0.6 + 0.15*0.5 + 0.20*0.7 + 0.25*0.9
-        // = 0.2 + 0.09 + 0.075 + 0.14 + 0.225 = 0.73
-        assert!((score - 0.73).abs() < 1e-4);
+        // Bobot tersedia = 0.20 + 0.20 = 0.40
+        // Skor = (0.6*0.2 + 0.9*0.2) / 0.4 = (0.12 + 0.18) / 0.4 = 0.30 / 0.40 = 0.75
+        let score = compute_composite_score_with_weights(&signals, &weights);
+        assert!((score - 0.75).abs() < 1e-4);
     }
 
     #[test]
-    fn test_overlap_and_nms() {
+    fn test_select_final_clips_min_gap() {
         let w1 = CandidateWindow {
             start_s: 10.0,
             end_s: 40.0,
             signals: ClipSignals::default(),
-            score: 0.9,
+            score: 0.95,
             reason: "first".into(),
         };
         let w2 = CandidateWindow {
-            start_s: 15.0,
-            end_s: 42.0, // High overlap with w1
+            start_s: 45.0,
+            end_s: 75.0, // Terlalu dekat dengan w1 (hanya berjarak 5 detik < 60s)
             signals: ClipSignals::default(),
-            score: 0.8,
-            reason: "second".into(),
+            score: 0.90,
+            reason: "too_close".into(),
         };
         let w3 = CandidateWindow {
-            start_s: 60.0,
-            end_s: 90.0, // No overlap with w1
+            start_s: 150.0,
+            end_s: 180.0, // Berjarak 110 detik dari w1 (aman)
             signals: ClipSignals::default(),
-            score: 0.7,
-            reason: "third".into(),
+            score: 0.85,
+            reason: "far_enough".into(),
         };
 
-        let result = non_maximum_suppression(vec![w1, w2, w3], 0.5, 5);
-        assert_eq!(result.len(), 2);
-        assert_eq!(result[0].reason, "first");
-        assert_eq!(result[1].reason, "third");
+        let selected = select_final_clips(vec![w1, w2, w3], 3, 60.0, 0.50);
+        assert_eq!(selected.len(), 2);
+        assert_eq!(selected[0].reason, "first");
+        assert_eq!(selected[1].reason, "far_enough");
     }
 }

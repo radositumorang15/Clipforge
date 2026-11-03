@@ -5,15 +5,7 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct TranscriptWord {
-    pub idx: i32,
-    pub start_s: f64,
-    pub end_s: f64,
-    pub word: String,
-    #[serde(default)]
-    pub interpolated: bool,
-}
+pub use clipforge_core::TranscriptWord;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct CaptionOverride {

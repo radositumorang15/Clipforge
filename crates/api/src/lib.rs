@@ -8,7 +8,7 @@ use axum::{
     response::{IntoResponse, Json, Response},
     routing::{get, post, put},
 };
-use clipforge_core::{AppConfig, CoreError, JobKind, SourceOptions};
+use clipforge_core::{AppConfig, Brief, CoreError, JobKind, SourceOptions};
 use clipforge_db::DbPool;
 use clipforge_llm::{Llm, OllamaLlm};
 use clipforge_media::{FfmpegMedia, caption::{CaptionEditSpec, get_builtin_preset}};
@@ -175,7 +175,10 @@ async fn import_source(
         hash_bytes[i % 32] ^= b;
     }
 
-    let opts = serde_json::to_value(req.options.unwrap_or_default())
+    let raw_val = serde_json::to_value(req.options.unwrap_or_default())
+        .map_err(|e| CoreError::Validation(e.to_string()))?;
+    let brief = Brief::from_options(&raw_val)?;
+    let opts = serde_json::to_value(brief.to_source_options())
         .map_err(|e| CoreError::Validation(e.to_string()))?;
 
     let row = sqlx::query(
@@ -639,6 +642,7 @@ async fn update_clip(
 async fn ensure_clip_transcribed(
     pool: &sqlx::PgPool,
     sidecar_url: &str,
+    sidecar_token: &str,
     source_id: Uuid,
     start_s: f64,
     end_s: f64,
@@ -679,7 +683,7 @@ async fn ensure_clip_transcribed(
 
     let Ok(resp) = client
         .post(format!("{}/v1/transcribe", sidecar_url.trim_end_matches('/')))
-        .header("X-Sidecar-Token", "dev_token_clipforge")
+        .header("X-Sidecar-Token", sidecar_token)
         .json(&body)
         .send()
         .await else {
@@ -698,7 +702,7 @@ async fn ensure_clip_transcribed(
         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
         let Ok(chk) = client
             .get(format!("{}/v1/jobs/{}", sidecar_url.trim_end_matches('/'), job_id))
-            .header("X-Sidecar-Token", "dev_token_clipforge")
+            .header("X-Sidecar-Token", sidecar_token)
             .send()
             .await else {
             continue;
@@ -779,7 +783,7 @@ async fn get_clip_transcript(
     let clip_title: Option<String> = clip.get("title");
     let clip_reason: Option<String> = clip.get("reason");
 
-    ensure_clip_transcribed(&state.pool, &state.config.sidecar_url, source_id, start_s, end_s).await;
+    ensure_clip_transcribed(&state.pool, &state.config.sidecar_url, &state.config.sidecar_token, source_id, start_s, end_s).await;
 
     let words_rows = sqlx::query(
         r#"
@@ -868,7 +872,7 @@ async fn generate_clip_text(
     let old_title: Option<String> = clip.get("title");
     let old_reason: Option<String> = clip.get("reason");
 
-    ensure_clip_transcribed(&state.pool, &state.config.sidecar_url, source_id, start_s, end_s).await;
+    ensure_clip_transcribed(&state.pool, &state.config.sidecar_url, &state.config.sidecar_token, source_id, start_s, end_s).await;
 
     let word_rows: Vec<String> = sqlx::query_scalar(
         "SELECT word FROM transcript_words WHERE source_id = $1 AND start_s >= $2 AND end_s <= $3 ORDER BY idx ASC"
