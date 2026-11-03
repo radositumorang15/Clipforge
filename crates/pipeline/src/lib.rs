@@ -15,7 +15,7 @@ use clipforge_scoring::{
 };
 use sqlx::Row;
 use std::path::{Path, PathBuf};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 use uuid::Uuid;
 
 pub struct PipelineOrchestrator {
@@ -52,6 +52,18 @@ impl PipelineOrchestrator {
 
     /// Tahap 1: Ingest (FR-01, FR-02, FR-03, FR-41)
     pub async fn process_ingest(&self, source_id: Uuid, job_id: Option<Uuid>) -> Result<(), CoreError> {
+        let res = self.process_ingest_internal(source_id, job_id).await;
+        if let Err(ref e) = res {
+            error!("Pipeline process_ingest failed for source {}: {}", source_id, e);
+            let _ = sqlx::query("UPDATE sources SET status = 'failed' WHERE id = $1")
+                .bind(source_id)
+                .execute(&self.pool)
+                .await;
+        }
+        res
+    }
+
+    async fn process_ingest_internal(&self, source_id: Uuid, job_id: Option<Uuid>) -> Result<(), CoreError> {
         info!("Starting ingest for source {}", source_id);
 
         let row = sqlx::query("SELECT path, options FROM sources WHERE id = $1")
@@ -138,6 +150,23 @@ impl PipelineOrchestrator {
             p
         };
 
+        // PRD P7 & P1: Validasi berkas unduhan/lokal: harus ada, ukuran > 1024 byte, dan lolos ffprobe
+        let file_meta = tokio::fs::metadata(&input_path).await.map_err(|e| {
+            CoreError::Validation(format!("Berkas video tidak dapat dibaca: {}", e))
+        })?;
+        if file_meta.len() < 1024 {
+            return Err(CoreError::Validation(
+                "Berkas video unduhan rusak atau terlalu kecil (< 1 KB)".into(),
+            ));
+        }
+
+        let probed_duration = FfmpegMedia::probe_duration(&input_path).await?;
+        if probed_duration <= 0.0 {
+            return Err(CoreError::Validation(
+                "Durasi video tidak valid atau 0 detik (gagal probe ffprobe)".into(),
+            ));
+        }
+
         let proxies_dir = self.config.work_dir.join("proxies");
         tokio::fs::create_dir_all(&proxies_dir).await?;
 
@@ -163,14 +192,8 @@ impl PipelineOrchestrator {
             "ingest",
             0.50,
             "Proxy Video Siap",
-            "Proxy video berhasil dibuat. Mengukur durasi video nyata...",
+            &format!("Proxy video siap (durasi: {:.1}s). Memperbarui status database...", probed_duration),
         ).await;
-
-        // 3. Probe durasi video nyata via ffprobe (PRD P1: gagalkan bila durasi tidak valid)
-        let probed_duration = FfmpegMedia::probe_duration(&input_path).await?;
-        if probed_duration <= 0.0 {
-            return Err(CoreError::Validation("Durasi video tidak valid atau 0 detik".into()));
-        }
 
         // Update database
         sqlx::query(
@@ -227,6 +250,10 @@ impl PipelineOrchestrator {
         let raw_options: serde_json::Value = source_row.get("options");
         let brief = Brief::from_options(&raw_options)?;
 
+        let lang_label = match brief.language {
+            clipforge_core::Lang::Auto => "deteksi otomatis",
+            other => other.as_str(),
+        };
         self.log_step(
             main_job_id,
             "transcribe",
@@ -234,12 +261,18 @@ impl PipelineOrchestrator {
             "Mentranskripsi Audio AI (Whisper)",
             &format!(
                 "Faster-Whisper CUDA sedang mentranskripsi audio (bahasa: {})...",
-                brief.language.as_str()
+                lang_label
             ),
         ).await;
 
         let client = reqwest::Client::new();
         let sidecar_url = format!("{}/v1/transcribe", self.config.sidecar_url.trim_end_matches('/'));
+
+        // PRD P3: Bahasa Whisper dari Brief (kirim null jika auto-detect)
+        let whisper_lang = match brief.language {
+            clipforge_core::Lang::Auto => serde_json::Value::Null,
+            other => serde_json::Value::String(other.as_str().to_string()),
+        };
 
         // Panggil sidecar Whisper dengan token dari config
         let transcribe_res = client
@@ -247,7 +280,7 @@ impl PipelineOrchestrator {
             .header("X-Sidecar-Token", &self.config.sidecar_token)
             .json(&serde_json::json!({
                 "audio_path": audio_proxy.to_string_lossy().to_string(),
-                "language": brief.language.as_str(),
+                "language": whisper_lang,
                 "model": "large-v3-turbo",
                 "compute_type": "int8",
                 "word_timestamps": true
@@ -286,6 +319,17 @@ impl PipelineOrchestrator {
 
                         if let Ok(chk) = chk_res {
                             if let Ok(data) = chk.json::<serde_json::Value>().await {
+                                let pct = data.get("pct").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                                if pct > 0.0 && attempts % 2 == 0 {
+                                    let overall_p = 0.55 + (pct / 100.0) * 0.15;
+                                    self.log_step(
+                                        main_job_id,
+                                        "transcribe",
+                                        overall_p,
+                                        "Mentranskripsi Audio AI (Whisper)",
+                                        &format!("Faster-Whisper CUDA sedang memproses audio ({:.0}%)...", pct),
+                                    ).await;
+                                }
                                 let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("");
                                 if status == "done" {
                                     info!("Transcription job {} finished successfully", job_id);
@@ -356,7 +400,7 @@ impl PipelineOrchestrator {
         .bind(source_id)
         .fetch_all(&self.pool)
         .await
-        .unwrap_or_default();
+        .map_err(|e| CoreError::ExternalService(format!("Failed to query transcript words: {}", e)))?;
 
         let all_words: Vec<TranscriptWord> = word_rows
             .into_iter()
@@ -404,7 +448,7 @@ impl PipelineOrchestrator {
 
         self.log_step(
             main_job_id,
-            "scoring",
+            "analyze",
             0.75,
             "Pemindaian Momen Seluruh Video",
             &format!(
@@ -554,7 +598,7 @@ impl PipelineOrchestrator {
 
         self.log_step(
             main_job_id,
-            "scoring",
+            "analyze",
             0.82,
             "Evaluasi AI Hook (Ollama LLM)",
             &format!(
@@ -618,7 +662,7 @@ impl PipelineOrchestrator {
 
         self.log_step(
             main_job_id,
-            "scoring",
+            "analyze",
             0.92,
             "Menghasilkan Metadata Klip",
             &format!("Membuat judul cerdas untuk {} klip terpilih...", selected_clips.len()),

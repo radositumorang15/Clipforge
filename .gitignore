@@ -3,6 +3,11 @@
 **/*.rs.bk
 *.pdb
 
+# Environment files
+.env
+*.env
+.env.*
+
 # Workspace runtime data & temporary media
 /workspace/
 /logs/

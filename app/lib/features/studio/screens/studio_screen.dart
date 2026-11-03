@@ -145,6 +145,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         _renderProgress = 0.0;
         break;
       case 'analyze':
+      case 'scoring':
         _ingestStatus = CfStatusType.done;
         _ingestProgress = 1.0;
         _transcribeStatus = CfStatusType.done;

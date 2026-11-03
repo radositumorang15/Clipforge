@@ -123,7 +123,7 @@ impl JobQueue {
     }
 
     pub async fn finish_job(pool: &DbPool, job_id: Uuid) -> Result<(), CoreError> {
-        sqlx::query("UPDATE jobs SET state = 'done', locked_at = NULL WHERE id = $1")
+        sqlx::query("UPDATE jobs SET state = 'done', stage = 'done', progress = 1.0, stage_label = 'Selesai', locked_at = NULL WHERE id = $1")
             .bind(job_id)
             .execute(pool)
             .await
@@ -143,6 +143,8 @@ impl JobQueue {
                 r#"
                 UPDATE jobs
                 SET state = 'queued',
+                    stage = 'failed',
+                    stage_label = 'Gagal, menjadwalkan ulang...',
                     locked_at = NULL,
                     last_error = $2,
                     run_at = now() + (interval '30 seconds' * attempts)
@@ -156,7 +158,7 @@ impl JobQueue {
             .map_err(|e| CoreError::ExternalService(format!("Failed to schedule retry: {}", e)))?;
         } else {
             sqlx::query(
-                "UPDATE jobs SET state = 'failed', locked_at = NULL, last_error = $2 WHERE id = $1",
+                "UPDATE jobs SET state = 'failed', stage = 'failed', stage_label = 'Pemrosesan Gagal', locked_at = NULL, last_error = $2 WHERE id = $1",
             )
             .bind(job_id)
             .bind(error_msg)

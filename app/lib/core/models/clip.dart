@@ -137,6 +137,12 @@ class Clip {
     if (json['features'] is Map<String, dynamic>) {
       features = json['features'] as Map<String, dynamic>;
     }
+    final signals = features?['signals'] is Map<String, dynamic>
+        ? features!['signals'] as Map<String, dynamic>
+        : features;
+    final extra = features?['extra'] is Map<String, dynamic>
+        ? features!['extra'] as Map<String, dynamic>
+        : null;
 
     return Clip(
       id: (json['id'] ?? '') as String,
@@ -145,30 +151,39 @@ class Clip {
       endMs: endMs,
       durationMs: durationMs > 0 ? durationMs : 30000,
       compositeScore: scoreVal,
-      hookScore: (features?['text_hook'] ?? json['hook_score'] as num?)
+      hookScore: (signals?['text_hook'] ?? json['hook_score'] as num?)
           ?.toDouble(),
       punchlineScore:
-          (features?['punchline'] ??
-                  features?['audio_energy'] ??
+          (signals?['punchline'] ??
+                  signals?['audio_energy'] ??
                   json['punchline_score'] as num?)
               ?.toDouble(),
       climaxScore:
-          (features?['climax'] ??
-                  features?['scene_motion'] ??
+          (signals?['climax'] ??
+                  signals?['scene_motion'] ??
+                  signals?['energy_spike'] ??
                   json['climax_score'] as num?)
               ?.toDouble(),
       standaloneScore:
-          (features?['standalone'] ??
-                  features?['visual_epic'] ??
+          (signals?['standalone'] ??
+                  signals?['visual_epic'] ??
+                  signals?['speech_density'] ??
                   json['standalone_score'] as num?)
               ?.toDouble(),
       audioEventScore:
-          (features?['audio_event'] ?? json['audio_event_score'] as num?)
+          (signals?['audio_event'] ??
+                  signals?['audio_energy'] ??
+                  json['audio_event_score'] as num?)
               ?.toDouble(),
-      visualScore: (features?['visual_epic'] ?? json['visual_score'] as num?)
+      visualScore: (signals?['visual_epic'] ??
+              signals?['scene_motion'] ??
+              json['visual_score'] as num?)
           ?.toDouble(),
       hookHeadline:
-          (json['hook_headline'] ?? features?['hook_headline'] ?? json['title'])
+          (json['hook_headline'] ??
+                  features?['hook_headline'] ??
+                  extra?['hook_headline'] ??
+                  json['title'])
               as String? ??
           'Kandidat Klip Potensial',
       reason: json['reason'] as String?,

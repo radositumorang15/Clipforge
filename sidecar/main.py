@@ -165,8 +165,10 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
             
             model = loaded_models[model_key]
 
+            # PRD P3: None memicu auto-detect bawaan faster-whisper
+            whisper_lang = None if (not lang or str(lang).lower() in ('auto', 'none', 'null')) else str(lang)
             output_segments = []
-            info_lang = lang
+            info_lang = whisper_lang or 'auto'
             info_dur = 0.0
 
             if start_s is not None and end_s is not None and end_s > start_s:
@@ -197,7 +199,7 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
 
                 if frames:
                     audio_arr = np.concatenate(frames, axis=1).flatten().astype(np.float32) / 32768.0
-                    segs, info = model.transcribe(audio_arr, language=lang, word_timestamps=True)
+                    segs, info = model.transcribe(audio_arr, language=whisper_lang, word_timestamps=True)
                     info_lang = info.language
                     info_dur = end_s - start_s
                     for s in segs:
@@ -239,7 +241,7 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
                     chunk_arr = np.concatenate(samples_list, axis=1).flatten().astype(np.float32) / 32768.0
                     if len(chunk_arr) < 1600:
                         return []
-                    segs, _ = model.transcribe(chunk_arr, language=lang, word_timestamps=True)
+                    segs, _ = model.transcribe(chunk_arr, language=whisper_lang, word_timestamps=True)
                     res = []
                     for s in segs:
                         w_list = []

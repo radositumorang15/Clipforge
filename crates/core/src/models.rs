@@ -24,6 +24,7 @@ pub enum Lang {
     De,
     Ja,
     Zh,
+    Auto,
 }
 
 impl Lang {
@@ -36,12 +37,15 @@ impl Lang {
             Self::De => "de",
             Self::Ja => "ja",
             Self::Zh => "zh",
+            Self::Auto => "auto",
         }
     }
 
     pub fn from_str_loose(s: &str) -> Self {
         let clean = s.trim().to_lowercase();
-        if clean.starts_with("en") {
+        if clean.contains("auto") {
+            Self::Auto
+        } else if clean.starts_with("en") {
             Self::En
         } else if clean.starts_with("es") {
             Self::Es

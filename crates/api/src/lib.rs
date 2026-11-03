@@ -105,7 +105,8 @@ async fn health_check() -> impl IntoResponse {
     Json(serde_json::json!({
         "status": "healthy",
         "service": "clipforge-api",
-        "version": env!("CARGO_PKG_VERSION")
+        "version": env!("CARGO_PKG_VERSION"),
+        "commit": env!("GIT_HASH")
     }))
 }
 

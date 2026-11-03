@@ -176,6 +176,15 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
                         error!("Job {} failed: {}", job_id, e);
                         let _ = JobQueue::fail_job(&pool, job_id, &e.to_string(), job.attempts < 3)
                             .await;
+                        // PRD P8: Bila job gagal, tandai status sources sebagai failed
+                        if let Some(src_id_str) = job.payload.get("source_id").and_then(|v| v.as_str()) {
+                            if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
+                                let _ = sqlx::query("UPDATE sources SET status = 'failed' WHERE id = $1")
+                                    .bind(src_id)
+                                    .execute(&pool)
+                                    .await;
+                            }
+                        }
                     }
                 }
             }
