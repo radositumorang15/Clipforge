@@ -261,9 +261,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4';
     if (_loadedVideoUrl == previewUrl &&
         _loadedClipId == clip.id &&
-        _loadedStartMs == clip.startMs &&
-        _loadedEndMs == clip.endMs &&
         _videoController != null) {
+      final pos = _videoController!.value.position.inMilliseconds;
+      if (pos < clip.startMs || pos >= clip.endMs) {
+        _videoController!.seekTo(Duration(milliseconds: clip.startMs));
+      }
       return;
     }
 
@@ -322,6 +324,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final controller = _videoController;
     final clip = _currentClip;
     if (controller == null || clip == null || !mounted) return;
+
+    final isPlaying = controller.value.isPlaying;
+    if (isPlaying != _isPlaying) {
+      setState(() => _isPlaying = isPlaying);
+    }
 
     final posMs = controller.value.position.inMilliseconds;
     if ((posMs - _currentPlaybackMs).abs() >= 25) {

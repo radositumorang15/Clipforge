@@ -85,6 +85,9 @@ async fn run_serve(config: AppConfig) -> Result<()> {
 
     let orchestrator = PipelineOrchestrator::new(pool.clone(), config.clone());
 
+    // Bersihkan job yatim/stale dari sesi daemon sebelumnya saat boot
+    let _ = JobQueue::cleanup_orphaned_jobs_on_boot(&pool).await;
+
     // Spawn Background Job Worker
     let worker_pool = pool.clone();
     tokio::spawn(async move {
@@ -118,7 +121,7 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
         interval.tick().await;
 
         // 1. Jalankan reaper untuk job running yang kadaluarsa (> 10 menit)
-        let _ = JobQueue::reap_stale_jobs(&pool, Duration::from_secs(1800)).await;
+        let _ = JobQueue::reap_stale_jobs(&pool, Duration::from_secs(120)).await;
 
         // 2. Ambil satu job dengan FOR UPDATE SKIP LOCKED (PRD Bagian 8)
         match JobQueue::claim_job(&pool).await {

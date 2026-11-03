@@ -170,6 +170,34 @@ impl JobQueue {
     }
 
     pub async fn reap_stale_jobs(pool: &DbPool, timeout: Duration) -> Result<u64, CoreError> {
+        // 1. Selesaikan job-job orphan yang sourcenya sudah berstatus 'ready'
+        let _ = sqlx::query(
+            r#"
+            UPDATE jobs j
+            SET state = 'done', stage = 'done', progress = 1.0, stage_label = 'Selesai'
+            FROM sources s
+            WHERE (j.payload->>'source_id')::uuid = s.id
+              AND j.state IN ('queued', 'running')
+              AND s.status = 'ready'
+            "#,
+        )
+        .execute(pool)
+        .await;
+
+        // 2. Gagalkan job-job orphan yang sourcenya sudah 'failed'
+        let _ = sqlx::query(
+            r#"
+            UPDATE jobs j
+            SET state = 'failed', stage = 'failed', last_error = 'Source failed in prior run'
+            FROM sources s
+            WHERE (j.payload->>'source_id')::uuid = s.id
+              AND j.state IN ('queued', 'running')
+              AND s.status = 'failed'
+            "#,
+        )
+        .execute(pool)
+        .await;
+
         let timeout_secs = timeout.as_secs() as i64;
         let res = sqlx::query(
             r#"
@@ -188,6 +216,12 @@ impl JobQueue {
             warn!("Reaped {} stale running jobs back to queued", count);
         }
         Ok(count)
+    }
+
+    /// Membersihkan job tertinggal saat daemon baru pertama kali booting
+    pub async fn cleanup_orphaned_jobs_on_boot(pool: &DbPool) -> Result<(), CoreError> {
+        Self::reap_stale_jobs(pool, Duration::from_secs(60)).await?;
+        Ok(())
     }
 
     /// Memperbarui progres persentase, tahap aktif, label, dan mencatat log langkah ke database

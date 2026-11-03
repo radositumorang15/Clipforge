@@ -156,6 +156,8 @@ python -m venv .venv
 # Linux/macOS:
 # source .venv/bin/activate
 pip install -r requirements.txt
+# Pastikan pustaka NVIDIA CUDA terpasang untuk akselerasi Faster-Whisper GPU:
+pip install nvidia-cublas-cu12 nvidia-cudnn-cu12
 cd ..
 ```
 

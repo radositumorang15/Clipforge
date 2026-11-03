@@ -660,7 +660,10 @@ impl PipelineOrchestrator {
 
                                         "Mentranskripsi Audio AI (Whisper)",
 
-                                        &format!("Faster-Whisper CUDA sedang memproses audio ({:.0}%)...", pct),
+                                        &{
+                                        let dev_str = data.get("device").and_then(|v| v.as_str()).unwrap_or("cuda").to_uppercase();
+                                        format!("Faster-Whisper {} sedang memproses audio ({:.0}%)...", dev_str, pct)
+                                    },
 
                                     ).await;
 
@@ -670,7 +673,8 @@ impl PipelineOrchestrator {
 
                                 if status == "done" {
 
-                                    info!("Transcription job {} finished successfully", job_id);
+                                    let dev_str = data.get("result").and_then(|r| r.get("device")).and_then(|v| v.as_str()).unwrap_or("cuda").to_uppercase();
+                                    info!("Transcription job {} finished successfully on device: {}", job_id, dev_str);
 
 
 

@@ -203,7 +203,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
       final res = await apiClient.get<Map<String, dynamic>>('/jobs/active');
       final data = res.data;
       if (data != null && data['has_active'] == true && mounted) {
-        final jobId = data['job_id'] as String?;
+        final jobId = (data['job_id'] ?? data['id']) as String?;
         final sourceId = data['source_id'] as String?;
         final stage = data['stage'] as String? ?? 'queued';
         final progress = (data['progress'] as num?)?.toDouble() ?? 0.0;
@@ -213,6 +213,19 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
 
         if (sourceId != null) {
           ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
+
+          // Jika klip sudah tersedia di backend untuk source ini, jangan tahan UI dalam loading
+          try {
+            final clipsRes = await apiClient.get<dynamic>('/sources/$sourceId/clips');
+            if (clipsRes.data is List && (clipsRes.data as List).isNotEmpty) {
+              setState(() {
+                _isProcessing = false;
+                _activeJobId = null;
+                _updateStageUI('done', 1.0, 'Pipeline Selesai! Kandidat klip siap direview.');
+              });
+              return;
+            }
+          } catch (_) {}
         }
 
         // Pulihkan konfigurasi opsi jika tersimpan pada job aktif
@@ -466,6 +479,24 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
 
         if (sourceId != null) {
           ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
+
+          // Jika backend sudah menghasilkan klip untuk source ini, selesaikan polling
+          if (jobState == 'running' || jobState == 'queued') {
+            try {
+              final clipsRes = await apiClient.get<dynamic>('/sources/$sourceId/clips');
+              if (clipsRes.data is List && (clipsRes.data as List).isNotEmpty) {
+                isJobFinished = true;
+                setState(() {
+                  _jobLogs = logs;
+                  _updateStageUI('done', 1.0, 'Pipeline Berhasil! Kandidat klip siap direview.');
+                  _isProcessing = false;
+                  _activeJobId = null;
+                });
+                _scrollToBottomLogs();
+                break;
+              }
+            } catch (_) {}
+          }
         }
 
         if (jobState == 'running' || jobState == 'queued') {

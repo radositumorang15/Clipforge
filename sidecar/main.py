@@ -171,6 +171,7 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
             
             # Gunakan CUDA jika tersedia, fallback ke CPU (PRD Bagian 18.1)
             device = "cuda" if (CUDA_AVAILABLE or (TORCH_AVAILABLE and torch and torch.cuda.is_available())) else "cpu"
+            jobs_db[jid]["device"] = device
             model_key = f"whisper_{model_id}_{device}"
             
             if model_key not in loaded_models:
@@ -299,6 +300,7 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
             jobs_db[jid]["status"] = "done"
             jobs_db[jid]["pct"] = 100
             jobs_db[jid]["result"] = {
+                "device": device,
                 "language": info_lang,
                 "language_probability": 0.99,
                 "duration": info_dur,

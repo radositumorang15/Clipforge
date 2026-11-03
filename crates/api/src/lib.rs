@@ -422,6 +422,20 @@ async fn get_source_clips(
 async fn get_active_job(
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, ApiError> {
+    // Sinkronkan job orphan: jika source sudah ready, ubah status job yang tertinggal menjadi done
+    let _ = sqlx::query(
+        r#"
+        UPDATE jobs j
+        SET state = 'done', stage = 'done', progress = 1.0, stage_label = 'Selesai'
+        FROM sources s
+        WHERE (j.payload->>'source_id')::uuid = s.id
+          AND j.state IN ('queued', 'running')
+          AND s.status = 'ready'
+        "#,
+    )
+    .execute(&state.pool)
+    .await;
+
     let row = sqlx::query(
         r#"
         SELECT id, kind, state, stage, progress, stage_label, logs, attempts, last_error, payload, created_at
@@ -452,6 +466,7 @@ async fn get_active_job(
             Ok(Json(serde_json::json!({
                 "has_active": true,
                 "id": id,
+                "job_id": id,
                 "kind": kind,
                 "state": state_str,
                 "stage": stage.unwrap_or_else(|| state_str.clone()),
@@ -489,18 +504,42 @@ async fn get_job_status(
         Some(r) => {
             let id: Uuid = r.get("id");
             let kind: String = r.get("kind");
-            let state_str: String = r.get("state");
-            let stage: Option<String> = r.get("stage");
-            let progress: Option<f32> = r.get("progress");
-            let stage_label: Option<String> = r.get("stage_label");
+            let mut state_str: String = r.get("state");
+            let mut stage: Option<String> = r.get("stage");
+            let mut progress: Option<f32> = r.get("progress");
+            let mut stage_label: Option<String> = r.get("stage_label");
             let logs: Option<serde_json::Value> = r.get("logs");
             let attempts: i32 = r.get("attempts");
             let last_error: Option<String> = r.get("last_error");
             let payload: serde_json::Value = r.get("payload");
             let source_id = payload.get("source_id").and_then(|v| v.as_str());
 
+            // Jika job berstatus running/queued tetapi sourcenya sudah ready, sinkronkan ke done
+            if (state_str == "running" || state_str == "queued") && source_id.is_some() {
+                if let Ok(s_uuid) = Uuid::parse_str(source_id.unwrap()) {
+                    let s_status: Option<String> = sqlx::query_scalar("SELECT status FROM sources WHERE id = $1")
+                        .bind(s_uuid)
+                        .fetch_optional(&state.pool)
+                        .await
+                        .unwrap_or(None);
+
+                    if s_status.as_deref() == Some("ready") {
+                        state_str = "done".to_string();
+                        stage = Some("done".to_string());
+                        progress = Some(1.0);
+                        stage_label = Some("Selesai".to_string());
+
+                        let _ = sqlx::query("UPDATE jobs SET state = 'done', stage = 'done', progress = 1.0, stage_label = 'Selesai' WHERE id = $1")
+                            .bind(id)
+                            .execute(&state.pool)
+                            .await;
+                    }
+                }
+            }
+
             Ok(Json(serde_json::json!({
                 "id": id,
+                "job_id": id,
                 "kind": kind,
                 "state": state_str,
                 "stage": stage.unwrap_or_else(|| state_str.clone()),

@@ -1,68 +1,113 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
+
 import '../models/clip.dart';
 import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
 import '../theme/cf_track_colors.dart';
 
-class _ClipSegment {
-  final String id;
-  String label;
-  int startMs; // Waktu relatif terhadap timeline (0 .. timelineDurationMs)
-  int endMs;
+// =============================================================================
+// Helper & model
+// =============================================================================
 
-  _ClipSegment({
+enum _Track { video, audio, text, effect, caption }
+
+enum _DragMode { move, left, right }
+
+int _ci(int v, int lo, int hi) => v < lo ? lo : (v > hi ? hi : v);
+double _cd(double v, double lo, double hi) => v < lo ? lo : (v > hi ? hi : v);
+
+String _fmt(int ms) {
+  final t = _ci((ms / 1000).floor(), 0, 359999);
+  final h = t ~/ 3600;
+  final m = (t % 3600) ~/ 60;
+  final s = t % 60;
+  final mm = m.toString().padLeft(2, '0');
+  final ss = s.toString().padLeft(2, '0');
+  return h > 0 ? '$h:$mm:$ss' : '$mm:$ss';
+}
+
+/// Segmen pada timeline. Semua waktu = milidetik ABSOLUT video sumber.
+class _Seg {
+  _Seg({
     required this.id,
     required this.label,
-    required this.startMs,
-    required this.endMs,
+    required this.start,
+    required this.end,
   });
 
-  int get durationMs => (endMs - startMs).clamp(0, 36000000);
+  final String id;
+  String label;
+  int start;
+  int end;
 
-  _ClipSegment copy({String? newId, int? startOffsetMs}) => _ClipSegment(
-        id: newId ?? id,
-        label: label,
-        startMs: startOffsetMs ?? startMs,
-        endMs: startOffsetMs != null ? startOffsetMs + durationMs : endMs,
-      );
+  int get dur => end - start;
+
+  _Seg clone() => _Seg(id: id, label: label, start: start, end: end);
 
   Map<String, dynamic> toJson() => {
         'id': id,
         'label': label,
-        'start_ms': startMs,
-        'end_ms': endMs,
+        'start_ms': start,
+        'end_ms': end,
       };
 
-  factory _ClipSegment.fromJson(Map<String, dynamic> json) => _ClipSegment(
-        id: json['id'] as String? ?? 'seg_${DateTime.now().microsecondsSinceEpoch}',
-        label: json['label'] as String? ?? 'Segmen',
-        startMs: (json['start_ms'] as num?)?.toInt() ?? 0,
-        endMs: (json['end_ms'] as num?)?.toInt() ?? 5000,
-      );
+  factory _Seg.fromJson(Map<String, dynamic> j) {
+    final s = math.max(0, (j['start_ms'] as num?)?.toInt() ?? 0);
+    var e = (j['end_ms'] as num?)?.toInt() ?? s + 5000;
+    if (e <= s) e = s + 500;
+    return _Seg(
+      id: j['id'] as String? ?? 'seg_${DateTime.now().microsecondsSinceEpoch}',
+      label: j['label'] as String? ?? 'Segmen',
+      start: s,
+      end: e,
+    );
+  }
 }
 
-class _TimelineSnapshot {
-  final List<_ClipSegment> video;
-  final List<_ClipSegment> audio;
-  final List<_ClipSegment> text;
-  final List<_ClipSegment> effect;
-  final List<_ClipSegment> caption;
+class _Hit {
+  _Hit(this.track, this.seg);
+  final _Track track;
+  final _Seg seg;
+}
+
+class _Snap {
+  _Snap(this.data, this.selectedId);
+  final Map<_Track, List<_Seg>> data;
   final String? selectedId;
-
-  _TimelineSnapshot({
-    required this.video,
-    required this.audio,
-    required this.text,
-    required this.effect,
-    required this.caption,
-    required this.selectedId,
-  });
 }
+
+/// Sesi drag aktif: semua hitungan dari posisi awal + total gerakan (anti drift).
+class _Drag {
+  _Drag({
+    required this.seg,
+    required this.origStart,
+    required this.origEnd,
+    required this.lo,
+    required this.hi,
+    required this.points,
+  });
+
+  final _Seg seg;
+  final int origStart;
+  final int origEnd;
+  final int lo; // batas kiri (akhir segmen tetangga sebelumnya)
+  final int hi; // batas kanan (awal segmen tetangga berikutnya)
+  final List<int> points;
+  double accum = 0;
+  bool pushed = false;
+}
+
+// =============================================================================
+// Widget
+// =============================================================================
 
 class ClipTimeline extends StatefulWidget {
   const ClipTimeline({
@@ -86,10 +131,8 @@ class ClipTimeline extends StatefulWidget {
   final bool showTracks;
   final List<Clip> existingClips;
 
-  /// Callback saat baris track diklik (0: Format, 1: Audio, 2: Text, 3: Effects, 5: Captions)
+  /// 0: Format, 1: Audio, 2: Text, 3: Effects, 5: Captions
   final ValueChanged<int>? onTrackTap;
-
-  /// Callback sinkronisasi real-time ke EditorScreen & ReviewScreen saat komponen ditambah/dihapus
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
 
   @override
@@ -97,589 +140,770 @@ class ClipTimeline extends StatefulWidget {
 }
 
 class _ClipTimelineState extends State<ClipTimeline> {
-  static const double _minScale = 12.0;
-  static const double _maxScale = 140.0;
-  static const int _snapMs = 180;
-  static const int _minClipDurationMs = 500;
+  // --- konstanta layout ---
+  static const double _pad = 24.0;
+  static const double _rulerH = 26.0;
+  static const double _minPps = 6.0;
+  static const double _maxPps = 240.0;
+  static const double _snapPx = 8.0;
+  static const int _minDur = 500;
+  static const int _gapTolMs = 140;
 
-  late final ScrollController _scrollController;
-  final FocusNode _keyboardFocusNode = FocusNode();
-  final ValueNotifier<int> _localPlayheadMs = ValueNotifier<int>(0);
+  double _topOf(_Track t) => switch (t) {
+        _Track.video => 30.0,
+        _Track.audio => 84.0,
+        _Track.text => 124.0,
+        _Track.effect => 164.0,
+        _Track.caption => 204.0,
+      };
+  double _heightOf(_Track t) => t == _Track.video ? 48.0 : 34.0;
+  double get _contentH => widget.showTracks ? 248.0 : 84.0;
 
-  double _pixelsPerSecond = 45.0;
-  int _lastSeekEmitEpochMs = 0;
-  int _lastKnownSourceDurationMs = 0;
+  // --- controller & state ---
+  final ScrollController _scroll = ScrollController();
+  final FocusNode _focus = FocusNode();
+  final ValueNotifier<int> _playhead = ValueNotifier<int>(0);
+  final ValueNotifier<int?> _snapGuide = ValueNotifier<int?>(null);
 
-  bool _isUserScrubbing = false;
-  bool _isProgrammaticScroll = false;
-  String? _selectedSegmentId = 'video_0';
+  final Map<_Track, List<_Seg>> _segs = {
+    for (final t in _Track.values) t: <_Seg>[],
+  };
+  final List<_Snap> _undoStack = [];
+  final List<_Snap> _redoStack = [];
 
-  List<_ClipSegment> _videoSegments = [];
-  List<_ClipSegment> _audioSegments = [];
-  List<_ClipSegment> _textSegments = [];
-  List<_ClipSegment> _effectSegments = [];
-  List<_ClipSegment> _captionSegments = [];
+  double _pps = 45.0;
+  double _viewportW = 600.0;
+  String? _selectedId;
 
-  final List<_TimelineSnapshot> _undoStack = [];
-  final List<_TimelineSnapshot> _redoStack = [];
+  bool _scrubbing = false;
+  bool _dragging = false;
+  bool _committing = false;
+  int _ignoreTickUntil = 0;
+  int _lastSeekEmit = 0;
+  int _idSeq = 0;
+  Timer? _commitTimer;
+  _Drag? _drag;
 
   bool _audioMuted = false;
   bool _textVisible = true;
   bool _effectEnabled = true;
   bool _captionVisible = true;
 
-  int get _sourceVideoDurationMs {
+  // ---------------------------------------------------------------------------
+  // Getter dasar
+  // ---------------------------------------------------------------------------
+
+  int get _srcDur {
     final c = widget.videoController;
-    if (c != null && c.value.isInitialized) {
-      return c.value.duration.inMilliseconds;
-    }
-    return 0;
+    return (c != null && c.value.isInitialized)
+        ? c.value.duration.inMilliseconds
+        : 0;
   }
 
-  int get _timelineDurationMs {
-    final srcDur = _sourceVideoDurationMs;
-    final clipMaxEnd = math.max(widget.clip.endMs, 10000);
-    if (srcDur > 0) {
-      if (widget.clip.endMs > srcDur + 1000) {
-        return srcDur;
-      }
-      return math.max(srcDur, clipMaxEnd);
-    }
-    return clipMaxEnd + 5000;
+  int get _totalMs {
+    final s = _srcDur;
+    return s > 0
+        ? math.max(s, widget.clip.endMs)
+        : widget.clip.endMs + 5000;
   }
 
-  int get _baseOffsetMs {
-    final srcDur = _sourceVideoDurationMs;
-    if (srcDur > 0 && widget.clip.endMs > srcDur + 1000) {
-      return widget.clip.startMs;
-    }
-    return 0;
+  int get _activeStart {
+    final v = _segs[_Track.video]!;
+    return v.isEmpty ? widget.clip.startMs : v.map((e) => e.start).reduce(math.min);
   }
 
-  int _toTimelineMs(int rawMs) {
-    final offset = _baseOffsetMs;
-    final adjusted = rawMs >= offset && offset > 0 ? rawMs - offset : rawMs;
-    return adjusted.clamp(0, _timelineDurationMs);
+  int get _activeEnd {
+    final v = _segs[_Track.video]!;
+    return v.isEmpty ? widget.clip.endMs : v.map((e) => e.end).reduce(math.max);
   }
 
-  int _fromTimelineMs(int timelineMs) {
-    return (timelineMs + _baseOffsetMs).clamp(
-      0,
-      math.max(_timelineDurationMs + _baseOffsetMs, widget.clip.endMs),
-    );
-  }
-
-  int get _activeStartMs => _videoSegments.isNotEmpty
-      ? _videoSegments.map((s) => s.startMs).reduce(math.min)
-      : _toTimelineMs(widget.clip.startMs);
-
-  int get _activeEndMs => _videoSegments.isNotEmpty
-      ? _videoSegments.map((s) => s.endMs).reduce(math.max)
-      : _toTimelineMs(widget.clip.endMs);
+  double _xOf(int ms) => _pad + ms / 1000.0 * _pps;
+  int _msAt(double x) => _ci(((x - _pad) / _pps * 1000).round(), 0, _totalMs);
 
   String get _clipTitle =>
       widget.clip.title ?? widget.clip.hookHeadline ?? 'Klip Video';
 
   String get _hookLabel {
     final h = widget.clip.hookHeadline;
-    if (h != null && h.trim().isNotEmpty) return h;
-    return 'Hook Headline';
+    return (h != null && h.trim().isNotEmpty) ? h : 'Hook Headline';
   }
 
   String get _filterLabel {
     final f = widget.clip.editSpec?['filter'] as String? ?? 'Vibrant';
-    final intensity =
-        (((widget.clip.editSpec?['filter_intensity'] as num?)?.toDouble() ??
-                    0.8) *
-                100)
-            .round();
-    return 'Filter: $f ($intensity%)';
+    final i = (((widget.clip.editSpec?['filter_intensity'] as num?)
+                    ?.toDouble() ??
+                0.8) *
+            100)
+        .round();
+    return 'Filter: $f ($i%)';
   }
 
   String get _captionLabel {
     final cap =
         widget.clip.editSpec?['captions'] as Map<String, dynamic>? ?? {};
-    final preset =
-        cap['preset'] as String? ??
+    final p = cap['preset'] as String? ??
         widget.clip.editSpec?['caption_style'] as String? ??
         'futuristic';
-    return 'Captions: ${preset.toUpperCase()}';
+    return 'Captions: ${p.toUpperCase()}';
   }
 
-  List<List<int>> get _existingClipRanges {
-    return widget.existingClips
-        .where((clip) => clip.id != widget.clip.id)
-        .map((clip) => [_toTimelineMs(clip.startMs), _toTimelineMs(clip.endMs)])
-        .where((range) => range[1] > range[0])
-        .toList(growable: false);
-  }
+  String _defaultLabel(_Track t) => switch (t) {
+        _Track.video => _clipTitle,
+        _Track.audio => 'SFX / BGM',
+        _Track.text => 'Teks Hook Baru',
+        _Track.effect => _filterLabel,
+        _Track.caption => _captionLabel,
+      };
+
+  // ---------------------------------------------------------------------------
+  // Lifecycle
+  // ---------------------------------------------------------------------------
 
   @override
   void initState() {
     super.initState();
-    _syncTrackFlagsFromEditSpec();
-    _initFullTimelineSegments();
-    final initialMs = widget.currentPlaybackMs > 0
-        ? _toTimelineMs(widget.currentPlaybackMs)
-        : _toTimelineMs(widget.clip.startMs);
-    _localPlayheadMs.value = initialMs;
-
-    _scrollController = ScrollController()..addListener(_onUserScroll);
-    widget.videoController?.addListener(_onVideoTick);
-
+    _syncFlags();
+    _loadSegments();
+    _playhead.value = _initialPlayhead();
+    widget.videoController?.addListener(_onTick);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _syncScrollToTime(_activeStartMs);
+      if (mounted) _jumpTo(_xOf(_playhead.value) - _viewportW * 0.25);
     });
   }
 
-  void _syncTrackFlagsFromEditSpec() {
-    final spec = widget.clip.editSpec ?? {};
-    final vol = (spec['volume'] as num?)?.toDouble() ?? 1.0;
-    _audioMuted = vol <= 0.0;
-    _textVisible = spec['show_headline'] as bool? ?? true;
-    final filter = spec['filter'] as String? ?? 'Vibrant';
-    _effectEnabled = filter != 'Normal';
-    _captionVisible = spec['show_captions'] as bool? ?? true;
-  }
-
-  void _saveUndoSnapshot() {
-    _undoStack.add(
-      _TimelineSnapshot(
-        video: _videoSegments.map((e) => e.copy()).toList(),
-        audio: _audioSegments.map((e) => e.copy()).toList(),
-        text: _textSegments.map((e) => e.copy()).toList(),
-        effect: _effectSegments.map((e) => e.copy()).toList(),
-        caption: _captionSegments.map((e) => e.copy()).toList(),
-        selectedId: _selectedSegmentId,
-      ),
-    );
-    if (_undoStack.length > 25) _undoStack.removeAt(0);
-    _redoStack.clear();
-  }
-
-  void _undo() {
-    if (_undoStack.isEmpty) return;
-    _redoStack.add(
-      _TimelineSnapshot(
-        video: _videoSegments.map((e) => e.copy()).toList(),
-        audio: _audioSegments.map((e) => e.copy()).toList(),
-        text: _textSegments.map((e) => e.copy()).toList(),
-        effect: _effectSegments.map((e) => e.copy()).toList(),
-        caption: _captionSegments.map((e) => e.copy()).toList(),
-        selectedId: _selectedSegmentId,
-      ),
-    );
-    final snap = _undoStack.removeLast();
-    setState(() {
-      _videoSegments = snap.video;
-      _audioSegments = snap.audio;
-      _textSegments = snap.text;
-      _effectSegments = snap.effect;
-      _captionSegments = snap.caption;
-      _selectedSegmentId = snap.selectedId;
-    });
-    _emitTimelineSync();
-    _commitVideoTrimBounds();
-  }
-
-  void _redo() {
-    if (_redoStack.isEmpty) return;
-    _undoStack.add(
-      _TimelineSnapshot(
-        video: _videoSegments.map((e) => e.copy()).toList(),
-        audio: _audioSegments.map((e) => e.copy()).toList(),
-        text: _textSegments.map((e) => e.copy()).toList(),
-        effect: _effectSegments.map((e) => e.copy()).toList(),
-        caption: _captionSegments.map((e) => e.copy()).toList(),
-        selectedId: _selectedSegmentId,
-      ),
-    );
-    final snap = _redoStack.removeLast();
-    setState(() {
-      _videoSegments = snap.video;
-      _audioSegments = snap.audio;
-      _textSegments = snap.text;
-      _effectSegments = snap.effect;
-      _captionSegments = snap.caption;
-      _selectedSegmentId = snap.selectedId;
-    });
-    _emitTimelineSync();
-    _commitVideoTrimBounds();
-  }
-
-  /// Memuat segmen dari edit_spec['timeline_segments'] jika sudah pernah diedit,
-  /// atau membuat segmen default sesuai rentang clip.startMs .. clip.endMs.
-  void _initFullTimelineSegments() {
-    final savedTimeline =
-        widget.clip.editSpec?['timeline_segments'] as Map<String, dynamic>?;
-    if (savedTimeline != null) {
-      List<_ClipSegment> parseList(String key) {
-        final raw = savedTimeline[key] as List<dynamic>?;
-        if (raw == null) return [];
-        return raw
-            .whereType<Map<String, dynamic>>()
-            .map(_ClipSegment.fromJson)
-            .toList();
-      }
-
-      _videoSegments = parseList('video');
-      _audioSegments = parseList('audio');
-      _textSegments = parseList('text');
-      _effectSegments = parseList('effect');
-      _captionSegments = parseList('caption');
-      if (_videoSegments.isNotEmpty) {
-        _selectedSegmentId = _videoSegments.first.id;
-        return;
-      }
-    }
-
-    final totalDuration = _timelineDurationMs;
-    var segStart = _toTimelineMs(widget.clip.startMs);
-    var segEnd = _toTimelineMs(widget.clip.endMs);
-    if (segEnd <= segStart) {
-      segStart = 0;
-      segEnd = totalDuration;
-    } else {
-      segStart = segStart.clamp(
-        0,
-        math.max(0, totalDuration - _minClipDurationMs),
-      );
-      segEnd = segEnd.clamp(segStart + _minClipDurationMs, totalDuration);
-    }
-
-    _videoSegments = [
-      _ClipSegment(
-        id: 'video_0',
-        label: _clipTitle,
-        startMs: segStart,
-        endMs: segEnd,
-      ),
-    ];
-    _audioSegments = [
-      _ClipSegment(
-        id: 'audio_0',
-        label: 'Audio Master',
-        startMs: segStart,
-        endMs: segEnd,
-      ),
-    ];
-    _textSegments = _textVisible
-        ? [
-            _ClipSegment(
-              id: 'text_0',
-              label: _hookLabel,
-              startMs: segStart,
-              endMs: segEnd,
-            ),
-          ]
-        : [];
-    _effectSegments = _effectEnabled
-        ? [
-            _ClipSegment(
-              id: 'effect_0',
-              label: _filterLabel,
-              startMs: segStart,
-              endMs: segEnd,
-            ),
-          ]
-        : [];
-    _captionSegments = _captionVisible
-        ? [
-            _ClipSegment(
-              id: 'caption_0',
-              label: _captionLabel,
-              startMs: segStart,
-              endMs: segEnd,
-            ),
-          ]
-        : [];
-    _selectedSegmentId = 'video_0';
-  }
-
-  /// Mengirim perubahan segmen timeline ke parent (EditorScreen / ReviewScreen)
-  /// agar tampilan video preview dan database selalu sinkron.
-  void _emitTimelineSync() {
-    final serialized = {
-      'video': _videoSegments.map((e) => e.toJson()).toList(),
-      'audio': _audioSegments.map((e) => e.toJson()).toList(),
-      'text': _textSegments.map((e) => e.toJson()).toList(),
-      'effect': _effectSegments.map((e) => e.toJson()).toList(),
-      'caption': _captionSegments.map((e) => e.toJson()).toList(),
-    };
-
-    final patch = <String, dynamic>{
-      'timeline_segments': serialized,
-      'show_headline': _textVisible && _textSegments.isNotEmpty,
-      'show_captions': _captionVisible && _captionSegments.isNotEmpty,
-      'volume': (_audioMuted || _audioSegments.isEmpty) ? 0.0 : 1.0,
-    };
-
-    if (_textSegments.isNotEmpty) {
-      patch['hook_headline'] = _textSegments.first.label;
-    }
-    if (!_effectEnabled || _effectSegments.isEmpty) {
-      patch['filter'] = 'Normal';
-    }
-
-    widget.onEditSpecChanged?.call(patch);
+  int _initialPlayhead() {
+    final p = widget.currentPlaybackMs;
+    if (p >= widget.clip.startMs && p <= widget.clip.endMs) return p;
+    return widget.clip.startMs;
   }
 
   @override
   void dispose() {
-    widget.videoController?.removeListener(_onVideoTick);
-    _scrollController
-      ..removeListener(_onUserScroll)
-      ..dispose();
-    _keyboardFocusNode.dispose();
-    _localPlayheadMs.dispose();
+    _commitTimer?.cancel();
+    widget.videoController?.removeListener(_onTick);
+    _scroll.dispose();
+    _focus.dispose();
+    _playhead.dispose();
+    _snapGuide.dispose();
     super.dispose();
   }
 
   @override
-  void didUpdateWidget(covariant ClipTimeline oldWidget) {
-    super.didUpdateWidget(oldWidget);
+  void didUpdateWidget(covariant ClipTimeline old) {
+    super.didUpdateWidget(old);
 
-    if (oldWidget.videoController != widget.videoController) {
-      oldWidget.videoController?.removeListener(_onVideoTick);
-      widget.videoController?.addListener(_onVideoTick);
+    if (old.videoController != widget.videoController) {
+      old.videoController?.removeListener(_onTick);
+      widget.videoController?.addListener(_onTick);
     }
 
-    if (oldWidget.clip.id != widget.clip.id) {
+    if (old.clip.id != widget.clip.id) {
       _undoStack.clear();
       _redoStack.clear();
-      _syncTrackFlagsFromEditSpec();
-      _initFullTimelineSegments();
+      _commitTimer?.cancel();
+      _syncFlags();
+      _loadSegments();
+      _playhead.value = _initialPlayhead();
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _syncScrollToTime(_activeStartMs);
+        if (mounted) _jumpTo(_xOf(_playhead.value) - _viewportW * 0.25);
       });
       return;
     }
 
-    if (!_isUserScrubbing &&
-        oldWidget.currentPlaybackMs != widget.currentPlaybackMs) {
-      final localMs = _toTimelineMs(widget.currentPlaybackMs);
-      _localPlayheadMs.value = localMs;
-      _syncScrollToTime(localMs);
+    // Perubahan rentang dari luar (mis. Trim Awal/Akhir di dialog kata)
+    final c = widget.clip;
+    if ((c.startMs != old.clip.startMs || c.endMs != old.clip.endMs) &&
+        !_dragging &&
+        !_committing &&
+        _commitTimer?.isActive != true &&
+        (c.startMs != _activeStart || c.endMs != _activeEnd)) {
+      final id = _newId('video');
+      _segs[_Track.video] = [
+        _Seg(id: id, label: _clipTitle, start: c.startMs, end: c.endMs),
+      ];
+      _selectedId = id;
+      _playhead.value = _ci(_playhead.value, c.startMs, c.endMs);
+    }
+
+    if (!_scrubbing &&
+        !_dragging &&
+        old.currentPlaybackMs != widget.currentPlaybackMs &&
+        DateTime.now().millisecondsSinceEpoch >= _ignoreTickUntil) {
+      final ms = widget.currentPlaybackMs;
+      if ((ms - _playhead.value).abs() >= 12) _playhead.value = ms;
     }
   }
 
-  void _onVideoTick() {
-    final c = widget.videoController;
-    if (c == null || !c.value.isInitialized || _isUserScrubbing) return;
+  // ---------------------------------------------------------------------------
+  // Data
+  // ---------------------------------------------------------------------------
 
-    final realDur = c.value.duration.inMilliseconds;
-    if (realDur > 1000 && realDur != _lastKnownSourceDurationMs) {
-      _lastKnownSourceDurationMs = realDur;
-      if (_undoStack.isEmpty &&
-          widget.clip.editSpec?['timeline_segments'] == null) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted) {
-            setState(_initFullTimelineSegments);
-            _syncScrollToTime(_activeStartMs);
-          }
-        });
+  String _newId(String prefix) =>
+      '${prefix}_${DateTime.now().microsecondsSinceEpoch}_${_idSeq++}';
+
+  void _syncFlags() {
+    final spec = widget.clip.editSpec ?? {};
+    _audioMuted = ((spec['volume'] as num?)?.toDouble() ?? 1.0) <= 0.0;
+    _textVisible = spec['show_headline'] as bool? ?? true;
+    _effectEnabled = (spec['filter'] as String? ?? 'Vibrant') != 'Normal';
+    _captionVisible = spec['show_captions'] as bool? ?? true;
+  }
+
+  void _loadSegments() {
+    final saved = widget.clip.editSpec?['timeline_segments'];
+    if (saved is Map) {
+      for (final t in _Track.values) {
+        final raw = saved[t.name];
+        _segs[t] = raw is List
+            ? raw
+                .whereType<Map>()
+                .map((m) => _Seg.fromJson(Map<String, dynamic>.from(m)))
+                .toList()
+            : <_Seg>[];
+      }
+      if (_segs[_Track.video]!.isNotEmpty) {
+        _sortAll();
+        _selectedId = _segs[_Track.video]!.first.id;
+        return;
       }
     }
+    _loadDefaults();
+  }
 
-    final posMs = _toTimelineMs(c.value.position.inMilliseconds);
+  void _loadDefaults() {
+    final s = widget.clip.startMs;
+    final e = math.max(widget.clip.endMs, s + _minDur * 2);
+    _Seg mk(String p, String label) =>
+        _Seg(id: '${p}_0', label: label, start: s, end: e);
 
-    if (c.value.isPlaying && _videoSegments.length > 1) {
-      final sorted = List<_ClipSegment>.from(_videoSegments)
-        ..sort((a, b) => a.startMs.compareTo(b.startMs));
-      final inAnySegment = sorted.any(
-        (s) => posMs >= s.startMs && posMs <= s.endMs,
-      );
-      if (!inAnySegment) {
-        final nextSeg = sorted.where((s) => s.startMs > posMs).firstOrNull;
-        final jumpTarget = nextSeg != null
-            ? nextSeg.startMs
-            : sorted.first.startMs;
-        c.seekTo(Duration(milliseconds: _fromTimelineMs(jumpTarget)));
+    _segs[_Track.video] = [mk('video', _clipTitle)];
+    _segs[_Track.audio] = [mk('audio', 'Audio Master')];
+    _segs[_Track.text] = _textVisible ? [mk('text', _hookLabel)] : [];
+    _segs[_Track.effect] = _effectEnabled ? [mk('effect', _filterLabel)] : [];
+    _segs[_Track.caption] =
+        _captionVisible ? [mk('caption', _captionLabel)] : [];
+    _selectedId = 'video_0';
+  }
+
+  void _sortAll() {
+    for (final l in _segs.values) {
+      l.sort((a, b) => a.start.compareTo(b.start));
+    }
+  }
+
+  _Hit? _selected() {
+    for (final t in _Track.values) {
+      for (final s in _segs[t]!) {
+        if (s.id == _selectedId) return _Hit(t, s);
+      }
+    }
+    return null;
+  }
+
+  bool _trackOn(_Track t) => switch (t) {
+        _Track.video => true,
+        _Track.audio => !_audioMuted,
+        _Track.text => _textVisible,
+        _Track.effect => _effectEnabled,
+        _Track.caption => _captionVisible,
+      };
+
+  void _toggleTrack(_Track t) {
+    setState(() {
+      switch (t) {
+        case _Track.audio:
+          _audioMuted = !_audioMuted;
+        case _Track.text:
+          _textVisible = !_textVisible;
+        case _Track.effect:
+          _effectEnabled = !_effectEnabled;
+        case _Track.caption:
+          _captionVisible = !_captionVisible;
+        case _Track.video:
+          break;
+      }
+    });
+    _emitSync();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Undo / Redo
+  // ---------------------------------------------------------------------------
+
+  _Snap _takeSnap() => _Snap({
+        for (final e in _segs.entries) e.key: e.value.map((s) => s.clone()).toList(),
+      }, _selectedId);
+
+  void _push() {
+    _undoStack.add(_takeSnap());
+    if (_undoStack.length > 40) _undoStack.removeAt(0);
+    _redoStack.clear();
+  }
+
+  void _restore(_Snap s) {
+    for (final t in _Track.values) {
+      _segs[t] = s.data[t]!.map((e) => e.clone()).toList();
+    }
+    _selectedId = s.selectedId;
+  }
+
+  void _undo() {
+    if (_undoStack.isEmpty) return;
+    _redoStack.add(_takeSnap());
+    setState(() => _restore(_undoStack.removeLast()));
+    _afterChange(video: true);
+  }
+
+  void _redo() {
+    if (_redoStack.isEmpty) return;
+    _undoStack.add(_takeSnap());
+    setState(() => _restore(_redoStack.removeLast()));
+    _afterChange(video: true);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Sinkronisasi ke parent
+  // ---------------------------------------------------------------------------
+
+  void _afterChange({bool video = false}) {
+    _sortAll();
+    _emitSync();
+    if (video) _scheduleCommit();
+  }
+
+  void _emitSync() {
+    final cb = widget.onEditSpecChanged;
+    if (cb == null) return;
+    final texts = _segs[_Track.text]!;
+    final patch = <String, dynamic>{
+      'timeline_segments': {
+        for (final t in _Track.values)
+          t.name: _segs[t]!.map((e) => e.toJson()).toList(),
+      },
+      'show_headline': _textVisible && texts.isNotEmpty,
+      'show_captions': _captionVisible && _segs[_Track.caption]!.isNotEmpty,
+      'volume': (_audioMuted || _segs[_Track.audio]!.isEmpty) ? 0.0 : 1.0,
+    };
+    if (texts.isNotEmpty) patch['hook_headline'] = texts.first.label;
+    if (!_effectEnabled || _segs[_Track.effect]!.isEmpty) {
+      patch['filter'] = 'Normal';
+    }
+    cb(patch);
+  }
+
+  void _scheduleCommit() {
+    _commitTimer?.cancel();
+    _commitTimer = Timer(const Duration(milliseconds: 150), _commitVideoBounds);
+  }
+
+  Future<void> _commitVideoBounds() async {
+    if (!mounted) return;
+    final v = _segs[_Track.video]!;
+    if (v.isEmpty) return;
+    final s = _activeStart;
+    final e = _activeEnd;
+    if (e - s < 1000) return;
+    if (s == widget.clip.startMs && e == widget.clip.endMs) return;
+    _committing = true;
+    try {
+      await widget.onTrim(s, e);
+    } finally {
+      _committing = false;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Playhead, seek, scroll, zoom
+  // ---------------------------------------------------------------------------
+
+  void _onTick() {
+    final c = widget.videoController;
+    if (c == null || !c.value.isInitialized || _scrubbing || _dragging) return;
+    if (DateTime.now().millisecondsSinceEpoch < _ignoreTickUntil) return;
+
+    final pos = c.value.position.inMilliseconds;
+    final v = _segs[_Track.video]!;
+
+    // Lewati celah antar segmen video & loop di akhir
+    if (c.value.isPlaying && v.isNotEmpty) {
+      final sorted = [...v]..sort((a, b) => a.start.compareTo(b.start));
+      final inside =
+          sorted.any((s) => pos >= s.start - _gapTolMs && pos < s.end);
+      if (!inside) {
+        final next = sorted.where((s) => s.start > pos).firstOrNull;
+        final target = (next ?? sorted.first).start;
+        c.seekTo(Duration(milliseconds: target));
+        _ignoreTickUntil = DateTime.now().millisecondsSinceEpoch + 120;
+        _playhead.value = target;
+        _follow(target);
         return;
       }
     }
 
-    if ((posMs - _localPlayheadMs.value).abs() >= 16) {
-      _localPlayheadMs.value = posMs;
-      _syncScrollToTime(posMs);
+    if ((pos - _playhead.value).abs() >= 12) {
+      _playhead.value = pos;
+      if (c.value.isPlaying) _follow(pos);
     }
   }
 
-  void _throttledSeek(int timelineMs) {
-    _localPlayheadMs.value = timelineMs;
+  void _seek(int ms, {bool force = false}) {
+    final t = _ci(ms, 0, _totalMs);
+    _playhead.value = t;
     final now = DateTime.now().millisecondsSinceEpoch;
-    if (now - _lastSeekEmitEpochMs >= 36) {
-      _lastSeekEmitEpochMs = now;
-      widget.onSeek(_fromTimelineMs(timelineMs));
+    _ignoreTickUntil = now + 150;
+    if (force || now - _lastSeekEmit >= 40) {
+      _lastSeekEmit = now;
+      widget.onSeek(t);
     }
   }
 
-  void _syncScrollToTime(int localMs) {
-    if (!_scrollController.hasClients || _isUserScrubbing) return;
-    final maxExtent = _scrollController.position.maxScrollExtent;
-    final targetOffset = (localMs / 1000.0 * _pixelsPerSecond).clamp(
-      0.0,
-      maxExtent,
-    );
+  void _jumpTo(double offset) {
+    if (!_scroll.hasClients) return;
+    _scroll.jumpTo(_cd(offset, 0.0, _scroll.position.maxScrollExtent));
+  }
 
-    if ((_scrollController.offset - targetOffset).abs() > 0.5) {
-      _isProgrammaticScroll = true;
-      _scrollController.jumpTo(targetOffset);
-      _isProgrammaticScroll = false;
+  /// Auto-follow saat play: hanya menggeser bila playhead keluar viewport.
+  void _follow(int ms) {
+    if (!_scroll.hasClients) return;
+    final vx = _xOf(ms) - _scroll.offset;
+    if (vx < 24 || vx > _viewportW - 48) {
+      _jumpTo(_xOf(ms) - _viewportW * 0.25);
     }
   }
 
-  void _onUserScroll() {
-    if (!_scrollController.hasClients ||
-        _isProgrammaticScroll ||
-        !_isUserScrubbing) {
-      return;
-    }
-    final localMs = (_scrollController.offset / _pixelsPerSecond * 1000)
-        .round()
-        .clamp(0, _timelineDurationMs);
-
-    _throttledSeek(localMs);
+  void _zoomTo(double next, {int? anchorMs}) {
+    final pps = _cd(next, _minPps, _maxPps);
+    final anchor = anchorMs ?? _playhead.value;
+    final vx = _scroll.hasClients
+        ? _xOf(anchor) - _scroll.offset
+        : _viewportW / 2;
+    setState(() => _pps = pps);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _jumpTo(_xOf(anchor) - vx);
+    });
   }
 
-  int _snap(int value, {String? ignoreSegmentId}) {
-    final points = <int>[
-      0,
-      _localPlayheadMs.value,
-      _toTimelineMs(widget.clip.startMs),
-      _toTimelineMs(widget.clip.endMs),
-      _timelineDurationMs,
-    ];
-    for (final list in [
-      _videoSegments,
-      _audioSegments,
-      _textSegments,
-      _effectSegments,
-      _captionSegments,
-    ]) {
-      for (final seg in list) {
-        if (seg.id != ignoreSegmentId) {
-          points.add(seg.startMs);
-          points.add(seg.endMs);
-        }
+  void _fitClip() {
+    final spanSec = math.max((_activeEnd - _activeStart) / 1000.0, 2.0);
+    final pps = _cd(_viewportW * 0.8 / spanSec, _minPps, _maxPps);
+    setState(() => _pps = pps);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _jumpTo(_xOf(_activeStart) - _viewportW * 0.1);
+    });
+  }
+
+  void _beginScrub() {
+    _scrubbing = true;
+    final c = widget.videoController;
+    if (c != null && c.value.isInitialized && c.value.isPlaying) c.pause();
+  }
+
+  void _scrubTo(double contentX) {
+    _seek(_msAt(contentX));
+    if (_scroll.hasClients) {
+      final vx = contentX - _scroll.offset;
+      if (vx < 30) {
+        _jumpTo(_scroll.offset - 14);
+      } else if (vx > _viewportW - 30) {
+        _jumpTo(_scroll.offset + 14);
       }
     }
-    for (final point in points) {
-      if ((value - point).abs() <= _snapMs) return point;
-    }
-    return value;
   }
 
-  // ===========================================================================
-  // FITUR CAPCUT: BEBAS TAMBAH, DUPLIKAT, EDIT, SPLIT, & HAPUS KOMPONEN APAPUN
-  // ===========================================================================
+  void _endScrub() {
+    _scrubbing = false;
+    _seek(_playhead.value, force: true);
+  }
 
-  /// Menambahkan komponen baru secara bebas di posisi Playhead saat ini
-  void _addSegmentAtPlayhead({
-    required String type,
-    String? customLabel,
-    int defaultDurationMs = 6000,
-  }) {
-    _saveUndoSnapshot();
-    final playhead = _localPlayheadMs.value.clamp(
-      0,
-      math.max(0, _timelineDurationMs - 1000),
-    ).toInt();
-    final end = (playhead + defaultDurationMs).clamp(
-      playhead + _minClipDurationMs,
-      _timelineDurationMs,
-    ).toInt();
-    final id = '${type}_${DateTime.now().microsecondsSinceEpoch}';
+  // ---------------------------------------------------------------------------
+  // Snap
+  // ---------------------------------------------------------------------------
+
+  int get _snapThresholdMs => (_snapPx / _pps * 1000).round();
+
+  List<int> _collectSnapPoints(String excludeId) {
+    final pts = <int>[0, _totalMs, _playhead.value];
+    for (final l in _segs.values) {
+      for (final s in l) {
+        if (s.id == excludeId) continue;
+        pts
+          ..add(s.start)
+          ..add(s.end);
+      }
+    }
+    return pts;
+  }
+
+  int _snapEdge(int v, List<int> pts) {
+    final thr = _snapThresholdMs;
+    int? best;
+    int bd = thr + 1;
+    for (final p in pts) {
+      final d = (v - p).abs();
+      if (d < bd) {
+        bd = d;
+        best = p;
+      }
+    }
+    _snapGuide.value = best;
+    return best ?? v;
+  }
+
+  int _snapMove(int start, int dur, List<int> pts) {
+    final thr = _snapThresholdMs;
+    int bd = thr + 1;
+    int result = start;
+    int? guide;
+    for (final p in pts) {
+      final d1 = (start - p).abs();
+      if (d1 < bd) {
+        bd = d1;
+        result = p;
+        guide = p;
+      }
+      final d2 = (start + dur - p).abs();
+      if (d2 < bd) {
+        bd = d2;
+        result = p - dur;
+        guide = p;
+      }
+    }
+    _snapGuide.value = guide;
+    return result;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Drag (move / trim)
+  // ---------------------------------------------------------------------------
+
+  void _dragStart(_Track t, _Seg seg) {
+    _dragging = true;
+    _selectedId = seg.id;
+    int lo = 0;
+    int hi = _totalMs;
+    for (final o in _segs[t]!) {
+      if (o.id == seg.id) continue;
+      if (o.end <= seg.start) lo = math.max(lo, o.end);
+      if (o.start >= seg.end) hi = math.min(hi, o.start);
+    }
+    _drag = _Drag(
+      seg: seg,
+      origStart: seg.start,
+      origEnd: seg.end,
+      lo: lo,
+      hi: hi,
+      points: _collectSnapPoints(seg.id),
+    );
+    setState(() {});
+  }
+
+  void _dragUpdate(_Track t, double dx, _DragMode mode) {
+    final d = _drag;
+    if (d == null) return;
+    if (!d.pushed) {
+      // simpan undo SEBELUM perubahan pertama
+      _undoStack.add(_takeSnapWith(d));
+      if (_undoStack.length > 40) _undoStack.removeAt(0);
+      _redoStack.clear();
+      d.pushed = true;
+    }
+    d.accum += dx;
+    final deltaMs = (d.accum / _pps * 1000).round();
+    final seg = d.seg;
 
     setState(() {
-      switch (type) {
-        case 'video':
-          final seg = _ClipSegment(
-            id: id,
-            label: customLabel ?? _clipTitle,
-            startMs: playhead,
-            endMs: end,
-          );
-          _videoSegments.add(seg);
-          _selectedSegmentId = id;
-          break;
-        case 'audio':
-          _audioMuted = false;
-          final seg = _ClipSegment(
-            id: id,
-            label: customLabel ?? 'Audio / SFX Baru',
-            startMs: playhead,
-            endMs: end,
-          );
-          _audioSegments.add(seg);
-          _selectedSegmentId = id;
-          break;
-        case 'text':
-          _textVisible = true;
-          final seg = _ClipSegment(
-            id: id,
-            label: customLabel ?? 'Teks Hook Baru',
-            startMs: playhead,
-            endMs: end,
-          );
-          _textSegments.add(seg);
-          _selectedSegmentId = id;
-          break;
-        case 'effect':
-          _effectEnabled = true;
-          final seg = _ClipSegment(
-            id: id,
-            label: customLabel ?? _filterLabel,
-            startMs: playhead,
-            endMs: end,
-          );
-          _effectSegments.add(seg);
-          _selectedSegmentId = id;
-          break;
-        case 'caption':
-          _captionVisible = true;
-          final seg = _ClipSegment(
-            id: id,
-            label: customLabel ?? _captionLabel,
-            startMs: playhead,
-            endMs: end,
-          );
-          _captionSegments.add(seg);
-          _selectedSegmentId = id;
-          break;
+      switch (mode) {
+        case _DragMode.move:
+          final dur = d.origEnd - d.origStart;
+          var s = _snapMove(d.origStart + deltaMs, dur, d.points);
+          s = _ci(s, d.lo, math.max(d.lo, d.hi - dur)); // clamp SETELAH snap
+          seg.start = s;
+          seg.end = s + dur;
+        case _DragMode.left:
+          var s = _snapEdge(d.origStart + deltaMs, d.points);
+          s = _ci(s, d.lo, d.origEnd - _minDur); // clamp SETELAH snap
+          seg.start = s;
+        case _DragMode.right:
+          var e = _snapEdge(d.origEnd + deltaMs, d.points);
+          e = _ci(e, d.origStart + _minDur, d.hi); // clamp SETELAH snap
+          seg.end = e;
       }
     });
 
-    _emitTimelineSync();
-    if (type == 'video') _commitVideoTrimBounds();
+    if (t == _Track.video) {
+      _seek(mode == _DragMode.right ? seg.end : seg.start);
+    }
+    _scrollIfNearEdge(mode == _DragMode.right ? seg.end : seg.start);
   }
 
-  /// Dialog tambah komponen kustom (Teks Hook, Audio/SFX, atau Efek Filter)
-  Future<void> _showAddComponentDialog(String type) async {
-    final textCtrl = TextEditingController(
-      text: type == 'text'
-          ? 'Teks Hook Keren!'
-          : type == 'audio'
-              ? 'SFX Whoosh / BGM'
-              : type == 'effect'
-                  ? 'Filter: Vibrant (80%)'
-                  : type == 'caption'
-                      ? _captionLabel
-                      : _clipTitle,
-    );
-    double durationSec = 6.0;
+  /// Snapshot "sebelum drag": pakai nilai awal segmen yang di-drag.
+  _Snap _takeSnapWith(_Drag d) {
+    final snap = _takeSnap();
+    for (final l in snap.data.values) {
+      for (final s in l) {
+        if (s.id == d.seg.id) {
+          s.start = d.origStart;
+          s.end = d.origEnd;
+        }
+      }
+    }
+    return snap;
+  }
 
+  void _scrollIfNearEdge(int ms) {
+    if (!_scroll.hasClients) return;
+    final vx = _xOf(ms) - _scroll.offset;
+    if (vx < 20) {
+      _jumpTo(_scroll.offset - 10);
+    } else if (vx > _viewportW - 20) {
+      _jumpTo(_scroll.offset + 10);
+    }
+  }
+
+  void _dragEnd(_Track t) {
+    final d = _drag;
+    _drag = null;
+    _dragging = false;
+    _snapGuide.value = null;
+    if (d != null && d.pushed) {
+      setState(() {});
+      _afterChange(video: t == _Track.video);
+      if (t == _Track.video) _seek(_playhead.value, force: true);
+    } else {
+      setState(() {});
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Operasi: add / split / delete / duplicate / edit
+  // ---------------------------------------------------------------------------
+
+  int? _freeSlot(_Track t, int from, int dur) {
+    var cand = _ci(from, 0, _totalMs);
+    final list = [..._segs[t]!]..sort((a, b) => a.start.compareTo(b.start));
+    for (final s in list) {
+      if (cand + dur <= s.start) break;
+      if (s.end > cand) cand = s.end;
+    }
+    if (cand + _minDur > _totalMs) return null;
+    return cand;
+  }
+
+  void _add(_Track t, {String? label, int durMs = 6000}) {
+    final start = _freeSlot(t, _playhead.value, durMs);
+    if (start == null) return;
+    final end = math.min(start + durMs, _totalMs);
+    _push();
+    final seg = _Seg(
+      id: _newId(t.name),
+      label: label ?? _defaultLabel(t),
+      start: start,
+      end: end,
+    );
+    setState(() {
+      _segs[t]!.add(seg);
+      _selectedId = seg.id;
+      switch (t) {
+        case _Track.audio:
+          _audioMuted = false;
+        case _Track.text:
+          _textVisible = true;
+        case _Track.effect:
+          _effectEnabled = true;
+        case _Track.caption:
+          _captionVisible = true;
+        case _Track.video:
+          break;
+      }
+    });
+    _afterChange(video: t == _Track.video);
+  }
+
+  void _split() {
+    final t = _playhead.value;
+    bool crosses(_Seg s) => t > s.start + _minDur && t < s.end - _minDur;
+
+    final sel = _selected();
+    final targets = <_Hit>[];
+    if (sel != null && crosses(sel.seg)) {
+      targets.add(sel);
+    } else {
+      for (final tr in _Track.values) {
+        for (final s in _segs[tr]!) {
+          if (crosses(s)) targets.add(_Hit(tr, s));
+        }
+      }
+    }
+    if (targets.isEmpty) return;
+
+    _push();
+    setState(() {
+      for (final h in targets) {
+        final oldEnd = h.seg.end;
+        h.seg.end = t;
+        final right = _Seg(
+          id: _newId(h.track.name),
+          label: h.seg.label,
+          start: t,
+          end: oldEnd,
+        );
+        _segs[h.track]!.add(right);
+        if (h.track == _Track.video || sel?.seg.id == h.seg.id) {
+          _selectedId = right.id;
+        }
+      }
+    });
+    _afterChange(video: targets.any((h) => h.track == _Track.video));
+  }
+
+  void _deleteSelected() {
+    final sel = _selected();
+    if (sel == null) return;
+    _push();
+    setState(() {
+      final list = _segs[sel.track]!;
+      final idx = list.indexWhere((s) => s.id == sel.seg.id);
+      list.removeAt(idx);
+      _selectedId = list.isEmpty
+          ? null
+          : list[_ci(idx, 0, list.length - 1)].id;
+    });
+    _afterChange(video: sel.track == _Track.video);
+  }
+
+  void _duplicateSelected() {
+    final sel = _selected();
+    if (sel == null) return;
+    final start = _freeSlot(sel.track, sel.seg.end, sel.seg.dur);
+    if (start == null) return;
+    _push();
+    final seg = _Seg(
+      id: _newId(sel.track.name),
+      label: '${sel.seg.label} (salinan)',
+      start: start,
+      end: math.min(start + sel.seg.dur, _totalMs),
+    );
+    setState(() {
+      _segs[sel.track]!.add(seg);
+      _selectedId = seg.id;
+    });
+    _afterChange(video: sel.track == _Track.video);
+  }
+
+  Future<void> _showAddDialog(_Track t) async {
+    final ctrl = TextEditingController(text: _defaultLabel(t));
+    double sec = 6.0;
     await showDialog<void>(
       context: context,
       builder: (ctx) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
+        builder: (c, setD) => AlertDialog(
           backgroundColor: CfColors.surface,
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(14),
             side: const BorderSide(color: CfColors.border),
           ),
           title: Text(
-            'Tambah ${type.toUpperCase()} di Playhead (${_formatTimeMs(_fromTimelineMs(_localPlayheadMs.value))})',
+            'Tambah ${t.name.toUpperCase()} di ${_fmt(_playhead.value)}',
             style: const TextStyle(
               color: CfColors.textPrimary,
               fontSize: 15,
@@ -690,34 +914,27 @@ class _ClipTimelineState extends State<ClipTimeline> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Label / Isi Teks Komponen:',
-                style: TextStyle(color: CfColors.textSecondary, fontSize: 12),
-              ),
-              const SizedBox(height: 6),
               TextField(
-                controller: textCtrl,
+                controller: ctrl,
                 autofocus: true,
                 style: const TextStyle(color: Colors.white, fontSize: 13),
-                decoration: const InputDecoration(
-                  hintText: 'Ketik nama atau isi teks...',
-                ),
+                decoration: const InputDecoration(labelText: 'Label / isi teks'),
               ),
               const SizedBox(height: 14),
               Text(
-                'Durasi Komponen: ${durationSec.toStringAsFixed(0)} detik',
+                'Durasi: ${sec.toStringAsFixed(0)} detik',
                 style: const TextStyle(
                   color: CfColors.textSecondary,
                   fontSize: 12,
                 ),
               ),
               Slider(
-                value: durationSec,
-                min: 1.0,
-                max: 30.0,
+                value: sec,
+                min: 1,
+                max: 30,
                 divisions: 29,
                 activeColor: CfColors.brand,
-                onChanged: (v) => setDialogState(() => durationSec = v),
+                onChanged: (v) => setD(() => sec = v),
               ),
             ],
           ),
@@ -732,15 +949,15 @@ class _ClipTimelineState extends State<ClipTimeline> {
                 foregroundColor: Colors.white,
               ),
               onPressed: () {
-                final val = textCtrl.text.trim();
+                final v = ctrl.text.trim();
                 Navigator.pop(ctx);
-                _addSegmentAtPlayhead(
-                  type: type,
-                  customLabel: val.isNotEmpty ? val : null,
-                  defaultDurationMs: (durationSec * 1000).round(),
+                _add(
+                  t,
+                  label: v.isNotEmpty ? v : null,
+                  durMs: (sec * 1000).round(),
                 );
               },
-              child: const Text('Tambahkan ke Timeline'),
+              child: const Text('Tambahkan'),
             ),
           ],
         ),
@@ -748,8 +965,7 @@ class _ClipTimelineState extends State<ClipTimeline> {
     );
   }
 
-  /// Edit / Ubah Nama segmen yang sedang dipilih (Double-tap atau klik tombol Edit)
-  Future<void> _editSegmentDialog(_ClipSegment seg) async {
+  Future<void> _showEditDialog(_Track t, _Seg seg) async {
     final ctrl = TextEditingController(text: seg.label);
     await showDialog<void>(
       context: context,
@@ -771,19 +987,18 @@ class _ClipTimelineState extends State<ClipTimeline> {
           controller: ctrl,
           autofocus: true,
           style: const TextStyle(color: Colors.white, fontSize: 13),
-          decoration: const InputDecoration(
-            labelText: 'Teks / Nama Segmen',
-          ),
+          decoration: const InputDecoration(labelText: 'Teks / Nama Segmen'),
+          onSubmitted: (_) => Navigator.pop(ctx, true),
         ),
         actions: [
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              _selectedSegmentId = seg.id;
-              _deleteSelectedSegment();
+              setState(() => _selectedId = seg.id);
+              _deleteSelected();
             },
             child: const Text(
-              'Hapus Segmen Ini',
+              'Hapus',
               style: TextStyle(color: Colors.redAccent),
             ),
           ),
@@ -793,13 +1008,13 @@ class _ClipTimelineState extends State<ClipTimeline> {
               foregroundColor: Colors.white,
             ),
             onPressed: () {
-              final nextText = ctrl.text.trim();
-              if (nextText.isNotEmpty) {
-                _saveUndoSnapshot();
-                setState(() => seg.label = nextText);
-                _emitTimelineSync();
-              }
+              final v = ctrl.text.trim();
               Navigator.pop(ctx);
+              if (v.isNotEmpty && v != seg.label) {
+                _push();
+                setState(() => seg.label = v);
+                _afterChange();
+              }
             },
             child: const Text('Simpan'),
           ),
@@ -808,716 +1023,103 @@ class _ClipTimelineState extends State<ClipTimeline> {
     );
   }
 
-  /// Duplikat segmen yang sedang dipilih tepat setelah akhir segmen tersebut
-  void _duplicateSelectedSegment() {
-    if (_selectedSegmentId == null) return;
-    for (final list in [
-      _videoSegments,
-      _audioSegments,
-      _textSegments,
-      _effectSegments,
-      _captionSegments,
-    ]) {
-      final idx = list.indexWhere((s) => s.id == _selectedSegmentId);
-      if (idx != -1) {
-        _saveUndoSnapshot();
-        final orig = list[idx];
-        final prefix = orig.id.split('_').first;
-        final newId = '${prefix}_${DateTime.now().microsecondsSinceEpoch}';
-        final newStart = orig.endMs.clamp(
-          0,
-          math.max(0, _timelineDurationMs - _minClipDurationMs),
-        ).toInt();
-        final newEnd = (newStart + orig.durationMs).clamp(
-          newStart + _minClipDurationMs,
-          _timelineDurationMs,
-        ).toInt();
-        setState(() {
-          list.insert(
-            idx + 1,
-            _ClipSegment(
-              id: newId,
-              label: '${orig.label} (Copy)',
-              startMs: newStart,
-              endMs: newEnd,
-            ),
-          );
-          _selectedSegmentId = newId;
-        });
-        _emitTimelineSync();
-        if (list == _videoSegments) _commitVideoTrimBounds();
-        return;
-      }
+  // ---------------------------------------------------------------------------
+  // Keyboard & mouse wheel
+  // ---------------------------------------------------------------------------
+
+  KeyEventResult _onKey(FocusNode node, KeyEvent e) {
+    if (e is! KeyDownEvent && e is! KeyRepeatEvent) return KeyEventResult.ignored;
+    final hw = HardwareKeyboard.instance;
+    final ctrl = hw.isControlPressed || hw.isMetaPressed;
+    final k = e.logicalKey;
+
+    if (k == LogicalKeyboardKey.delete || k == LogicalKeyboardKey.backspace) {
+      _deleteSelected();
+      return KeyEventResult.handled;
     }
-  }
-
-  /// Memotong (Split) segmen yang dipilih atau yang dilewati Playhead
-  void _splitAtPlayhead() {
-    final splitMs = _localPlayheadMs.value;
-    final allLists = <List<_ClipSegment>>[
-      _videoSegments,
-      _audioSegments,
-      _textSegments,
-      _effectSegments,
-      _captionSegments,
-    ];
-
-    // 1. Prioritaskan memotong segmen yang sedang dipilih pengguna
-    for (final list in allLists) {
-      final index = list.indexWhere((s) => s.id == _selectedSegmentId);
-      if (index != -1) {
-        final seg = list[index];
-        if (splitMs > seg.startMs + _minClipDurationMs &&
-            splitMs < seg.endMs - _minClipDurationMs) {
-          _saveUndoSnapshot();
-          _performSplitOnList(list, index, splitMs, selectNew: true);
-          _emitTimelineSync();
-          return;
+    if (ctrl && k == LogicalKeyboardKey.keyZ) {
+      hw.isShiftPressed ? _redo() : _undo();
+      return KeyEventResult.handled;
+    }
+    if (ctrl && k == LogicalKeyboardKey.keyY) {
+      _redo();
+      return KeyEventResult.handled;
+    }
+    if (ctrl && k == LogicalKeyboardKey.keyD) {
+      _duplicateSelected();
+      return KeyEventResult.handled;
+    }
+    if (!ctrl && k == LogicalKeyboardKey.keyS) {
+      _split();
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.space) {
+      final c = widget.videoController;
+      if (c != null && c.value.isInitialized) {
+        if (c.value.isPlaying) {
+          c.pause();
+        } else {
+          final pos = c.value.position.inMilliseconds;
+          if (pos < _activeStart - _gapTolMs || pos >= _activeEnd) {
+            c.seekTo(Duration(milliseconds: _activeStart));
+          }
+          c.play();
         }
       }
+      return KeyEventResult.handled;
     }
-
-    // 2. Jika tidak ada yang cocok, potong semua segmen yang melintasi garis Playhead
-    bool anySplit = false;
-    for (final list in allLists) {
-      final idx = list.indexWhere(
-        (s) =>
-            splitMs > s.startMs + _minClipDurationMs &&
-            splitMs < s.endMs - _minClipDurationMs,
-      );
-      if (idx != -1) {
-        if (!anySplit) {
-          _saveUndoSnapshot();
-          anySplit = true;
-        }
-        _performSplitOnList(
-          list,
-          idx,
-          splitMs,
-          selectNew: list == _videoSegments,
-        );
-      }
+    if (k == LogicalKeyboardKey.arrowLeft || k == LogicalKeyboardKey.arrowRight) {
+      final step = hw.isShiftPressed ? 1000 : 33;
+      final dir = k == LogicalKeyboardKey.arrowLeft ? -1 : 1;
+      _seek(_playhead.value + dir * step, force: true);
+      _follow(_playhead.value);
+      return KeyEventResult.handled;
     }
-    if (anySplit) _emitTimelineSync();
+    if (k == LogicalKeyboardKey.home) {
+      _seek(_activeStart, force: true);
+      _follow(_activeStart);
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.end) {
+      _seek(_activeEnd, force: true);
+      _follow(_activeEnd);
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
-  void _performSplitOnList(
-    List<_ClipSegment> list,
-    int index,
-    int splitMs, {
-    bool selectNew = false,
-  }) {
-    final seg = list[index];
-    final originalEnd = seg.endMs;
-    final prefix = seg.id.split('_').first;
-    final newId =
-        '${prefix}_${DateTime.now().microsecondsSinceEpoch}_${index + 1}';
-    final baseTitle = seg.label.replaceAll(RegExp(r'\s*\(Part \d+\)$'), '');
-
-    setState(() {
-      seg.endMs = splitMs;
-      seg.label = '$baseTitle (Part ${index + 1})';
-      list.insert(
-        index + 1,
-        _ClipSegment(
-          id: newId,
-          label: '$baseTitle (Part ${index + 2})',
-          startMs: splitMs,
-          endMs: originalEnd,
-        ),
-      );
-      if (selectNew) _selectedSegmentId = newId;
+  void _onPointerSignal(PointerSignalEvent e) {
+    if (e is! PointerScrollEvent) return;
+    GestureBinding.instance.pointerSignalResolver.register(e, (ev) {
+      final s = ev as PointerScrollEvent;
+      if (HardwareKeyboard.instance.isControlPressed) {
+        _zoomTo(_pps * (s.scrollDelta.dy > 0 ? 0.88 : 1.14));
+      } else if (_scroll.hasClients) {
+        final d = s.scrollDelta.dx.abs() > s.scrollDelta.dy.abs()
+            ? s.scrollDelta.dx
+            : s.scrollDelta.dy;
+        _jumpTo(_scroll.offset + d);
+      }
     });
   }
 
-  /// Menghapus BEBAS segmen APAPUN yang sedang dipilih tanpa batasan jumlah!
-  void _deleteSelectedSegment() {
-    if (_selectedSegmentId == null) return;
-    _saveUndoSnapshot();
-
-    setState(() {
-      _videoSegments.removeWhere((s) => s.id == _selectedSegmentId);
-      _audioSegments.removeWhere((s) => s.id == _selectedSegmentId);
-      _textSegments.removeWhere((s) => s.id == _selectedSegmentId);
-      _effectSegments.removeWhere((s) => s.id == _selectedSegmentId);
-      _captionSegments.removeWhere((s) => s.id == _selectedSegmentId);
-
-      // Pilih segmen lain yang masih tersisa secara otomatis
-      final remaining = [
-        ..._videoSegments,
-        ..._textSegments,
-        ..._audioSegments,
-        ..._effectSegments,
-        ..._captionSegments,
-      ];
-      _selectedSegmentId = remaining.isNotEmpty ? remaining.first.id : null;
-    });
-
-    _emitTimelineSync();
-    if (_videoSegments.isNotEmpty) {
-      _commitVideoTrimBounds();
-    }
-  }
-
-  void _commitVideoTrimBounds() {
-    if (_videoSegments.isEmpty) return;
-    final minStart = _videoSegments
-        .map((s) => s.startMs)
-        .reduce(math.min)
-        .clamp(0, _timelineDurationMs)
-        .toInt();
-    final maxEnd = _videoSegments
-        .map((s) => s.endMs)
-        .reduce(math.max)
-        .clamp(0, _timelineDurationMs)
-        .toInt();
-
-    final outStart = _fromTimelineMs(minStart);
-    final outEnd = _fromTimelineMs(maxEnd);
-    if (outEnd - outStart >= 1000) {
-      widget.onTrim(outStart, outEnd);
-    }
-  }
+  // ---------------------------------------------------------------------------
+  // UI
+  // ---------------------------------------------------------------------------
 
   @override
   Widget build(BuildContext context) {
-    final timelineWidth = math.max(
-      _timelineDurationMs / 1000.0 * _pixelsPerSecond,
-      120.0,
-    );
-    final totalHeight = widget.showTracks ? 332.0 : 104.0;
-    final dbStartDisp = _fromTimelineMs(_activeStartMs);
-    final dbEndDisp = _fromTimelineMs(_activeEndMs);
-    final clipDurSec = ((dbEndDisp - dbStartDisp) / 1000).round();
-
     return Focus(
-      focusNode: _keyboardFocusNode,
-      onKeyEvent: (node, event) {
-        if (event is KeyDownEvent) {
-          if (event.logicalKey == LogicalKeyboardKey.delete ||
-              event.logicalKey == LogicalKeyboardKey.backspace) {
-            _deleteSelectedSegment();
-            return KeyEventResult.handled;
-          }
-        }
-        return KeyEventResult.ignored;
-      },
+      focusNode: _focus,
+      onKeyEvent: _onKey,
       child: ExcludeSemantics(
         child: Material(
           color: Colors.transparent,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              // 1. Header Toolbar CapCut (Scrollable Horizontal agar bebas overflow & memuat tombol + Tambah Bebas)
-              SizedBox(
-                height: 34,
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  padding: const EdgeInsets.symmetric(horizontal: 6),
-                  child: Row(
-                    children: [
-                      // Badge IN - OUT Klip
-                      InkWell(
-                        onTap: () {
-                          final targetLocal = _activeStartMs;
-                          _localPlayheadMs.value = targetLocal;
-                          _syncScrollToTime(targetLocal);
-                          widget.onSeek(_fromTimelineMs(targetLocal));
-                        },
-                        borderRadius: BorderRadius.circular(6),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: CfColors.selection.withValues(alpha: 0.16),
-                            borderRadius: BorderRadius.circular(6),
-                            border: Border.all(
-                              color: CfColors.selection.withValues(alpha: 0.6),
-                            ),
-                          ),
-                          child: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              const Icon(
-                                Icons.bookmark_rounded,
-                                size: 12,
-                                color: CfColors.selection,
-                              ),
-                              const SizedBox(width: 4),
-                              Text(
-                                'IN ${_formatTimeMs(dbStartDisp)} - OUT ${_formatTimeMs(dbEndDisp)} (${clipDurSec}s)',
-                                style: const TextStyle(
-                                  color: CfColors.selection,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  fontFamily: 'GeistMono',
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-
-                      // Tombol Split
-                      _toolbarActionChip(
-                        icon: Icons.content_cut,
-                        label: 'Split',
-                        iconColor: CfColors.selection,
-                        onTap: _splitAtPlayhead,
-                      ),
-                      const SizedBox(width: 6),
-
-                      // Tombol Hapus Bebas (Aktif untuk SEMUA komponen yang dipilih!)
-                      _toolbarActionChip(
-                        icon: Icons.delete_forever_rounded,
-                        label: 'Hapus',
-                        iconColor: Colors.redAccent,
-                        bgColor: Colors.red.withValues(alpha: 0.16),
-                        borderColor: Colors.redAccent.withValues(alpha: 0.5),
-                        onTap: _selectedSegmentId != null
-                            ? _deleteSelectedSegment
-                            : null,
-                      ),
-                      const SizedBox(width: 6),
-
-                      // Tombol Duplikat
-                      _toolbarActionChip(
-                        icon: Icons.copy_rounded,
-                        label: 'Duplikat',
-                        iconColor: Colors.cyanAccent,
-                        onTap: _selectedSegmentId != null
-                            ? _duplicateSelectedSegment
-                            : null,
-                      ),
-                      const SizedBox(width: 8),
-                      Container(width: 1, height: 18, color: CfColors.border),
-                      const SizedBox(width: 8),
-
-                      // Deretan Tombol "+ Tambah Bebas" ala CapCut
-                      _toolbarActionChip(
-                        icon: Icons.add,
-                        label: 'Teks',
-                        iconColor: const Color(0xFF22B866),
-                        onTap: () => _showAddComponentDialog('text'),
-                      ),
-                      const SizedBox(width: 5),
-                      _toolbarActionChip(
-                        icon: Icons.add,
-                        label: 'Audio',
-                        iconColor: const Color(0xFFA27CF4),
-                        onTap: () => _showAddComponentDialog('audio'),
-                      ),
-                      const SizedBox(width: 5),
-                      _toolbarActionChip(
-                        icon: Icons.add,
-                        label: 'Efek',
-                        iconColor: const Color(0xFFF2456C),
-                        onTap: () => _showAddComponentDialog('effect'),
-                      ),
-                      const SizedBox(width: 5),
-                      _toolbarActionChip(
-                        icon: Icons.add,
-                        label: 'Caption',
-                        iconColor: const Color(0xFF169DDF),
-                        onTap: () => _addSegmentAtPlayhead(type: 'caption'),
-                      ),
-                      const SizedBox(width: 5),
-                      _toolbarActionChip(
-                        icon: Icons.add,
-                        label: 'Video',
-                        iconColor: CfColors.selection,
-                        onTap: () => _addSegmentAtPlayhead(
-                          type: 'video',
-                          defaultDurationMs: 10000,
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Container(width: 1, height: 18, color: CfColors.border),
-                      const SizedBox(width: 6),
-
-                      // Undo & Redo
-                      IconButton(
-                        icon: const Icon(Icons.undo, size: 15),
-                        constraints: const BoxConstraints(),
-                        padding: const EdgeInsets.all(4),
-                        tooltip: 'Undo',
-                        onPressed: _undoStack.isNotEmpty ? _undo : null,
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.redo, size: 15),
-                        constraints: const BoxConstraints(),
-                        padding: const EdgeInsets.all(4),
-                        tooltip: 'Redo',
-                        onPressed: _redoStack.isNotEmpty ? _redo : null,
-                      ),
-                      TextButton(
-                        onPressed: () {
-                          final box = context.findRenderObject() as RenderBox?;
-                          final width = (box?.size.width ?? 600) * 0.65;
-                          final clipSpanSec = math.max(
-                            (_activeEndMs - _activeStartMs) / 1000.0,
-                            5.0,
-                          );
-                          setState(
-                            () => _pixelsPerSecond = (width / clipSpanSec)
-                                .clamp(_minScale, _maxScale),
-                          );
-                          WidgetsBinding.instance.addPostFrameCallback((_) {
-                            _syncScrollToTime(_activeStartMs);
-                          });
-                        },
-                        style: TextButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          minimumSize: const Size(36, 24),
-                        ),
-                        child: const Text(
-                          'Fokus Klip',
-                          style: TextStyle(
-                            fontSize: 10.5,
-                            color: CfColors.brand,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.remove, size: 14),
-                        constraints: const BoxConstraints(),
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        onPressed: () => setState(
-                          () => _pixelsPerSecond = (_pixelsPerSecond - 8).clamp(
-                            _minScale,
-                            _maxScale,
-                          ),
-                        ),
-                      ),
-                      IconButton(
-                        icon: const Icon(Icons.add, size: 14),
-                        constraints: const BoxConstraints(),
-                        padding: const EdgeInsets.symmetric(horizontal: 4),
-                        onPressed: () => setState(
-                          () => _pixelsPerSecond = (_pixelsPerSecond + 8).clamp(
-                            _minScale,
-                            _maxScale,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-
-              // 2. Kanvas Utama Timeline CapCut
-              SizedBox(
-                height: totalHeight,
-                child: LayoutBuilder(
-                  builder: (context, constraints) {
-                    final sidePadding = constraints.maxWidth / 2;
-                    final contentWidth = timelineWidth + sidePadding * 2;
-                    final playheadX = constraints.maxWidth / 2;
-
-                    return Listener(
-                      onPointerDown: (_) {
-                        _keyboardFocusNode.requestFocus();
-                        _isUserScrubbing = true;
-                        if (widget.videoController?.value.isPlaying == true) {
-                          widget.videoController?.pause();
-                        }
-                      },
-                      onPointerUp: (_) => _isUserScrubbing = false,
-                      onPointerCancel: (_) => _isUserScrubbing = false,
-                      onPointerSignal: (event) {
-                        if (event is PointerScrollEvent &&
-                            _scrollController.hasClients) {
-                          _isUserScrubbing = true;
-                          final newOffset =
-                              (_scrollController.offset + event.scrollDelta.dy)
-                                  .clamp(
-                            0.0,
-                            _scrollController.position.maxScrollExtent,
-                          );
-                          _scrollController.jumpTo(newOffset);
-                          _onUserScroll();
-                          _isUserScrubbing = false;
-                        }
-                      },
-                      child: Stack(
-                        children: [
-                          ScrollConfiguration(
-                            behavior: ScrollConfiguration.of(context).copyWith(
-                              dragDevices: {
-                                PointerDeviceKind.touch,
-                                PointerDeviceKind.mouse,
-                                PointerDeviceKind.trackpad,
-                              },
-                            ),
-                            child: NotificationListener<ScrollNotification>(
-                              onNotification: (notification) {
-                                if (notification is ScrollStartNotification &&
-                                    notification.dragDetails != null) {
-                                  _isUserScrubbing = true;
-                                } else if (notification
-                                    is ScrollEndNotification) {
-                                  _isUserScrubbing = false;
-                                }
-                                return false;
-                              },
-                              child: SingleChildScrollView(
-                                controller: _scrollController,
-                                scrollDirection: Axis.horizontal,
-                                physics: const ClampingScrollPhysics(),
-                                child: RepaintBoundary(
-                                  child: SizedBox(
-                                    width: contentWidth,
-                                    height: totalHeight,
-                                    child: Stack(
-                                      children: [
-                                        // A. Penggaris Waktu
-                                        Positioned.fill(
-                                          child: CustomPaint(
-                                            painter: _CapCutRulerPainter(
-                                              durationMs: _timelineDurationMs,
-                                              pixelsPerSecond: _pixelsPerSecond,
-                                              timelineOffset: sidePadding,
-                                              activeStartMs: _activeStartMs,
-                                              activeEndMs: _activeEndMs,
-                                              displayOffsetMs: _baseOffsetMs,
-                                              existingClipRanges:
-                                                  _existingClipRanges,
-                                            ),
-                                          ),
-                                        ),
-
-                                        // B. Baris Filmstrip Video
-                                        _buildFilmstripSegmentsRow(
-                                          sidePadding: sidePadding,
-                                          timelineWidth: timelineWidth,
-                                        ),
-
-                                        // C. Kelima Baris Track Multi-Klip (Dilengkapi Slot Tambah Saat Kosong)
-                                        if (widget.showTracks) ...[
-                                          // Track 1: Video Utama
-                                          _buildSegmentTrackRow(
-                                            top: 84,
-                                            height: 40,
-                                            trackType: 'video',
-                                            emptyPrompt:
-                                                '+ Klik untuk tambah Klip Video di Playhead',
-                                            segments: _videoSegments,
-                                            sidePadding: sidePadding,
-                                            trackColor: CfColors.surfaceHigh,
-                                            borderColor: CfColors.selection,
-                                            textColor: Colors.white,
-                                            leadingIcon:
-                                                Icons.movie_creation_outlined,
-                                            isPrimaryVideoTrack: true,
-                                            tabIndexOnTap: 0,
-                                            onChanged: () {
-                                              _emitTimelineSync();
-                                              _commitVideoTrimBounds();
-                                            },
-                                          ),
-
-                                          // Track 2: Audio Master / BGM
-                                          _buildSegmentTrackRow(
-                                            top: 132,
-                                            height: 36,
-                                            trackType: 'audio',
-                                            emptyPrompt:
-                                                '+ Klik untuk tambah Audio / BGM di Playhead',
-                                            segments: _audioSegments,
-                                            sidePadding: sidePadding,
-                                            trackColor: _audioMuted
-                                                ? CfTrackColors.standard.audio
-                                                    .withValues(alpha: 0.35)
-                                                : CfTrackColors.standard.audio,
-                                            borderColor: Colors.white24,
-                                            textColor: CfColors.onAccent,
-                                            leadingIcon: Icons.music_note,
-                                            trailingIcon: _audioMuted
-                                                ? Icons.volume_off
-                                                : Icons.volume_up,
-                                            tabIndexOnTap: 1,
-                                            onTrailingTap: () {
-                                              setState(
-                                                () =>
-                                                    _audioMuted = !_audioMuted,
-                                              );
-                                              _emitTimelineSync();
-                                            },
-                                            onChanged: _emitTimelineSync,
-                                          ),
-
-                                          // Track 3: Hook Headline / Teks
-                                          _buildSegmentTrackRow(
-                                            top: 176,
-                                            height: 36,
-                                            trackType: 'text',
-                                            emptyPrompt:
-                                                '+ Klik untuk tambah Teks / Hook di Playhead',
-                                            segments: _textSegments,
-                                            sidePadding: sidePadding,
-                                            trackColor: _textVisible
-                                                ? CfTrackColors.standard.text
-                                                : CfTrackColors.standard.text
-                                                    .withValues(alpha: 0.35),
-                                            borderColor: Colors.white,
-                                            textColor: CfColors.onAccent,
-                                            leadingIcon: Icons.text_fields,
-                                            trailingIcon: _textVisible
-                                                ? Icons.visibility_outlined
-                                                : Icons.visibility_off_outlined,
-                                            tabIndexOnTap: 2,
-                                            onTrailingTap: () {
-                                              setState(
-                                                () => _textVisible =
-                                                    !_textVisible,
-                                              );
-                                              _emitTimelineSync();
-                                            },
-                                            onChanged: _emitTimelineSync,
-                                          ),
-
-                                          // Track 4: Filter & Efek
-                                          _buildSegmentTrackRow(
-                                            top: 220,
-                                            height: 36,
-                                            trackType: 'effect',
-                                            emptyPrompt:
-                                                '+ Klik untuk tambah Efek Filter di Playhead',
-                                            segments: _effectSegments,
-                                            sidePadding: sidePadding,
-                                            trackColor: _effectEnabled
-                                                ? CfTrackColors.standard.effect
-                                                : CfTrackColors.standard.effect
-                                                    .withValues(alpha: 0.35),
-                                            borderColor: Colors.white24,
-                                            textColor: CfColors.onAccent,
-                                            leadingIcon: Icons.auto_fix_high,
-                                            trailingIcon: _effectEnabled
-                                                ? Icons.visibility_outlined
-                                                : Icons.visibility_off_outlined,
-                                            tabIndexOnTap: 3,
-                                            onTrailingTap: () {
-                                              setState(
-                                                () => _effectEnabled =
-                                                    !_effectEnabled,
-                                              );
-                                              _emitTimelineSync();
-                                            },
-                                            onChanged: _emitTimelineSync,
-                                          ),
-
-                                          // Track 5: Captions CapCut
-                                          _buildSegmentTrackRow(
-                                            top: 264,
-                                            height: 36,
-                                            trackType: 'caption',
-                                            emptyPrompt:
-                                                '+ Klik untuk tambah Auto-Captions di Playhead',
-                                            segments: _captionSegments,
-                                            sidePadding: sidePadding,
-                                            trackColor: _captionVisible
-                                                ? CfTrackColors.standard.caption
-                                                : CfTrackColors.standard.caption
-                                                    .withValues(alpha: 0.35),
-                                            borderColor: Colors.white24,
-                                            textColor: CfColors.onAccent,
-                                            leadingIcon:
-                                                Icons.closed_caption_outlined,
-                                            trailingIcon: _captionVisible
-                                                ? Icons.visibility_outlined
-                                                : Icons.visibility_off_outlined,
-                                            tabIndexOnTap: 5,
-                                            onTrailingTap: () {
-                                              setState(
-                                                () => _captionVisible =
-                                                    !_captionVisible,
-                                              );
-                                              _emitTimelineSync();
-                                            },
-                                            onChanged: _emitTimelineSync,
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-
-                          // D. Garis Playhead Tengah Statis
-                          Positioned(
-                            left: playheadX - 1,
-                            top: 0,
-                            bottom: 0,
-                            child: IgnorePointer(
-                              child: Container(width: 2, color: Colors.white),
-                            ),
-                          ),
-                          Positioned(
-                            left: playheadX - 9,
-                            top: 6,
-                            child: IgnorePointer(
-                              child: Container(
-                                width: 18,
-                                height: 46,
-                                decoration: BoxDecoration(
-                                  color: CfColors.selection.withValues(
-                                    alpha: 0.88,
-                                  ),
-                                  borderRadius: BorderRadius.circular(4),
-                                ),
-                                child: Center(
-                                  child: Container(
-                                    width: 2,
-                                    height: 34,
-                                    color: Colors.black87,
-                                  ),
-                                ),
-                              ),
-                            ),
-                          ),
-                          Positioned(
-                            left: playheadX - 24,
-                            top: 56,
-                            child: IgnorePointer(
-                              child: ValueListenableBuilder<int>(
-                                valueListenable: _localPlayheadMs,
-                                builder: (context, currentLocalMs, _) {
-                                  return Container(
-                                    width: 48,
-                                    height: 18,
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      _formatTimeMs(
-                                        _fromTimelineMs(currentLocalMs),
-                                      ),
-                                      style: const TextStyle(
-                                        color: Colors.black,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w800,
-                                        fontFamily: 'GeistMono',
-                                      ),
-                                    ),
-                                  );
-                                },
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
-              ),
+              _buildToolbar(),
+              SizedBox(height: _contentH, child: _buildCanvas()),
             ],
           ),
         ),
@@ -1525,26 +1127,175 @@ class _ClipTimelineState extends State<ClipTimeline> {
     );
   }
 
-  Widget _toolbarActionChip({
-    required IconData icon,
-    required String label,
-    required Color iconColor,
-    Color? bgColor,
-    Color? borderColor,
-    VoidCallback? onTap,
+  Widget _buildToolbar() {
+    final span = _activeEnd - _activeStart;
+    return SizedBox(
+      height: 36,
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        child: Row(
+          children: [
+            InkWell(
+              onTap: () {
+                _seek(_activeStart, force: true);
+                _jumpTo(_xOf(_activeStart) - _viewportW * 0.25);
+              },
+              borderRadius: BorderRadius.circular(6),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: CfColors.selection.withValues(alpha: 0.16),
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(
+                    color: CfColors.selection.withValues(alpha: 0.6),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(
+                      Icons.bookmark_rounded,
+                      size: 12,
+                      color: CfColors.selection,
+                    ),
+                    const SizedBox(width: 4),
+                    Text(
+                      'IN ${_fmt(_activeStart)} - OUT ${_fmt(_activeEnd)} (${(span / 1000).round()}s)',
+                      style: const TextStyle(
+                        color: CfColors.selection,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'GeistMono',
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+            const SizedBox(width: 6),
+            _chip(Icons.content_cut, 'Split', CfColors.selection, _split),
+            const SizedBox(width: 6),
+            _chip(
+              Icons.delete_forever_rounded,
+              'Hapus',
+              Colors.redAccent,
+              _selectedId != null ? _deleteSelected : null,
+              bg: Colors.red.withValues(alpha: 0.16),
+              border: Colors.redAccent.withValues(alpha: 0.5),
+            ),
+            const SizedBox(width: 6),
+            _chip(
+              Icons.copy_rounded,
+              'Duplikat',
+              Colors.cyanAccent,
+              _selectedId != null ? _duplicateSelected : null,
+            ),
+            const SizedBox(width: 8),
+            Container(width: 1, height: 18, color: CfColors.border),
+            const SizedBox(width: 8),
+            _chip(Icons.add, 'Teks', const Color(0xFF22B866),
+                () => _showAddDialog(_Track.text)),
+            const SizedBox(width: 5),
+            _chip(Icons.add, 'Audio', const Color(0xFFA27CF4),
+                () => _showAddDialog(_Track.audio)),
+            const SizedBox(width: 5),
+            _chip(Icons.add, 'Efek', const Color(0xFFF2456C),
+                () => _showAddDialog(_Track.effect)),
+            const SizedBox(width: 5),
+            _chip(Icons.add, 'Caption', const Color(0xFF169DDF),
+                () => _add(_Track.caption)),
+            const SizedBox(width: 5),
+            _chip(Icons.add, 'Video', CfColors.selection,
+                () => _add(_Track.video, durMs: 10000)),
+            const SizedBox(width: 8),
+            Container(width: 1, height: 18, color: CfColors.border),
+            const SizedBox(width: 4),
+            IconButton(
+              icon: const Icon(Icons.undo, size: 15),
+              constraints: const BoxConstraints(),
+              padding: const EdgeInsets.all(4),
+              tooltip: 'Undo (Ctrl+Z)',
+              onPressed: _undoStack.isNotEmpty ? _undo : null,
+            ),
+            IconButton(
+              icon: const Icon(Icons.redo, size: 15),
+              constraints: const BoxConstraints(),
+              padding: const EdgeInsets.all(4),
+              tooltip: 'Redo (Ctrl+Y)',
+              onPressed: _redoStack.isNotEmpty ? _redo : null,
+            ),
+            TextButton(
+              onPressed: _fitClip,
+              style: TextButton.styleFrom(
+                padding: const EdgeInsets.symmetric(horizontal: 6),
+                minimumSize: const Size(36, 24),
+              ),
+              child: const Text(
+                'Fokus Klip',
+                style: TextStyle(
+                  fontSize: 10.5,
+                  color: CfColors.brand,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.remove, size: 14),
+              constraints: const BoxConstraints(),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              onPressed: () => _zoomTo(_pps * 0.8),
+            ),
+            SizedBox(
+              width: 90,
+              child: SliderTheme(
+                data: SliderTheme.of(context).copyWith(
+                  trackHeight: 2,
+                  thumbShape: const RoundSliderThumbShape(
+                    enabledThumbRadius: 6,
+                  ),
+                  overlayShape: SliderComponentShape.noOverlay,
+                ),
+                child: Slider(
+                  value: _cd(_pps, _minPps, _maxPps),
+                  min: _minPps,
+                  max: _maxPps,
+                  activeColor: CfColors.brand,
+                  onChanged: (v) => _zoomTo(v),
+                ),
+              ),
+            ),
+            IconButton(
+              icon: const Icon(Icons.add, size: 14),
+              constraints: const BoxConstraints(),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              onPressed: () => _zoomTo(_pps * 1.25),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _chip(
+    IconData icon,
+    String label,
+    Color iconColor,
+    VoidCallback? onTap, {
+    Color? bg,
+    Color? border,
   }) {
-    final enabled = onTap != null;
     return InkWell(
       onTap: onTap,
       borderRadius: BorderRadius.circular(6),
       child: Opacity(
-        opacity: enabled ? 1.0 : 0.35,
+        opacity: onTap != null ? 1.0 : 0.35,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 4),
           decoration: BoxDecoration(
-            color: bgColor ?? CfColors.surfaceHigh,
+            color: bg ?? CfColors.surfaceHigh,
             borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: borderColor ?? CfColors.border),
+            border: Border.all(color: border ?? CfColors.border),
           ),
           child: Row(
             mainAxisSize: MainAxisSize.min,
@@ -1566,136 +1317,184 @@ class _ClipTimelineState extends State<ClipTimeline> {
     );
   }
 
-  Widget _buildFilmstripSegmentsRow({
-    required double sidePadding,
-    required double timelineWidth,
-  }) {
-    final controller = widget.videoController;
-    final hasVideo = controller != null && controller.value.isInitialized;
+  Widget _buildCanvas() {
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        _viewportW = constraints.maxWidth;
+        final contentW =
+            _pad + _totalMs / 1000.0 * _pps + _viewportW * 0.5;
+        final tracks = widget.showTracks ? _Track.values : [_Track.video];
+        final others = <int>[];
+        for (final c in widget.existingClips) {
+          if (c.id == widget.clip.id) continue;
+          others
+            ..add(c.startMs)
+            ..add(c.endMs);
+        }
 
-    return Stack(
-      children: [
-        Positioned(
-          left: sidePadding,
-          top: 6,
-          width: timelineWidth,
-          height: 46,
-          child: Container(
-            decoration: BoxDecoration(
-              color: const Color(0xFF121215),
-              borderRadius: BorderRadius.all(CfRadius.sm),
-              border: Border.all(color: Colors.white12),
+        return Listener(
+          onPointerDown: (_) => _focus.requestFocus(),
+          onPointerSignal: _onPointerSignal,
+          child: ScrollConfiguration(
+            behavior: ScrollConfiguration.of(context).copyWith(
+              dragDevices: {
+                PointerDeviceKind.touch,
+                PointerDeviceKind.mouse,
+                PointerDeviceKind.trackpad,
+              },
             ),
-          ),
-        ),
-        ..._videoSegments.map((seg) {
-          final isSelected = seg.id == _selectedSegmentId;
-          final leftPx = sidePadding + seg.startMs / 1000.0 * _pixelsPerSecond;
-          final widthPx = math.max(
-            seg.durationMs / 1000.0 * _pixelsPerSecond,
-            28.0,
-          );
-          final int markerCount = math.min((widthPx / 54).ceil(), 12);
-
-          return Positioned(
-            left: leftPx,
-            top: 6,
-            width: widthPx,
-            height: 46,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                _keyboardFocusNode.requestFocus();
-                setState(() => _selectedSegmentId = seg.id);
-                widget.onTrackTap?.call(0);
-              },
-              onDoubleTap: () => _editSegmentDialog(seg),
-              onHorizontalDragStart: (_) {
-                _isUserScrubbing = true;
-                _saveUndoSnapshot();
-                setState(() => _selectedSegmentId = seg.id);
-              },
-              onHorizontalDragUpdate: (details) {
-                final deltaMs = (details.delta.dx / _pixelsPerSecond * 1000)
-                    .round();
-                final dur = seg.durationMs;
-                final newStart = _snap(
-                  (seg.startMs + deltaMs).clamp(0, _timelineDurationMs - dur).toInt(),
-                  ignoreSegmentId: seg.id,
-                );
-                setState(() {
-                  seg.startMs = newStart;
-                  seg.endMs = newStart + dur;
-                });
-                _throttledSeek(newStart);
-              },
-              onHorizontalDragEnd: (_) {
-                _isUserScrubbing = false;
-                _emitTimelineSync();
-                _commitVideoTrimBounds();
-              },
-              child: Container(
-                decoration: BoxDecoration(
-                  color: const Color(0xFF18181B),
-                  borderRadius: BorderRadius.all(CfRadius.sm),
-                  border: Border.all(
-                    color: isSelected ? CfColors.selection : Colors.white54,
-                    width: isSelected ? 2.2 : 1.2,
-                  ),
-                ),
-                clipBehavior: ui.Clip.antiAlias,
+            child: SingleChildScrollView(
+              controller: _scroll,
+              scrollDirection: Axis.horizontal,
+              physics: const ClampingScrollPhysics(),
+              child: SizedBox(
+                width: contentW,
+                height: _contentH,
                 child: Stack(
-                  fit: StackFit.expand,
                   children: [
-                    if (hasVideo)
-                      IgnorePointer(
-                        child: FittedBox(
-                          fit: BoxFit.cover,
-                          clipBehavior: ui.Clip.hardEdge,
-                          child: SizedBox(
-                            width: controller.value.size.width,
-                            height: controller.value.size.height,
-                            child: VideoPlayer(controller),
-                          ),
+                    // Latar: klik area kosong = batalkan pilihan
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapDown: (_) {
+                          if (_selectedId != null) {
+                            setState(() => _selectedId = null);
+                          }
+                        },
+                      ),
+                    ),
+
+                    // Penggaris (hanya menggambar tick yang terlihat)
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: AnimatedBuilder(
+                          animation: _scroll,
+                          builder: (context, _) {
+                            final off = _scroll.hasClients ? _scroll.offset : 0.0;
+                            return CustomPaint(
+                              painter: _RulerPainter(
+                                totalMs: _totalMs,
+                                pps: _pps,
+                                pad: _pad,
+                                rulerH: _rulerH,
+                                viewStart: off,
+                                viewEnd: off + _viewportW,
+                              ),
+                            );
+                          },
                         ),
                       ),
-                    Row(
-                      children: List.generate(
-                        markerCount,
-                        (_) => Expanded(
-                          child: Container(
-                            decoration: BoxDecoration(
-                              border: Border(
-                                right: BorderSide(
-                                  color: Colors.black.withValues(alpha: 0.45),
-                                  width: 1.5,
-                                ),
-                              ),
-                            ),
+                    ),
+
+                    // Area aktif IN/OUT + klip lain
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: CustomPaint(
+                          painter: _ShadePainter(
+                            activeStart: _activeStart,
+                            activeEnd: _activeEnd,
+                            pps: _pps,
+                            pad: _pad,
+                            rulerH: _rulerH,
+                            others: others,
                           ),
                         ),
                       ),
                     ),
+
+                    // Track
+                    for (final t in tracks) ...[
+                      if (_segs[t]!.isEmpty)
+                        _emptySlot(t)
+                      else
+                        ..._orderedSegs(t).map((s) => _segWidget(t, s)),
+                    ],
+
+                    // Ruler: tap / drag untuk scrub
                     Positioned(
-                      left: 16,
-                      bottom: 2,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 1,
+                      left: 0,
+                      right: 0,
+                      top: 0,
+                      height: _rulerH,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapDown: (d) => _seek(_msAt(d.localPosition.dx), force: true),
+                        onHorizontalDragStart: (d) {
+                          _beginScrub();
+                          _scrubTo(d.localPosition.dx);
+                        },
+                        onHorizontalDragUpdate: (d) => _scrubTo(d.localPosition.dx),
+                        onHorizontalDragEnd: (_) => _endScrub(),
+                        onHorizontalDragCancel: _endScrub,
+                      ),
+                    ),
+
+                    // Garis snap
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ValueListenableBuilder<int?>(
+                          valueListenable: _snapGuide,
+                          builder: (context, ms, _) {
+                            if (ms == null) return const SizedBox.shrink();
+                            return Stack(
+                              children: [
+                                Positioned(
+                                  left: _xOf(ms) - 0.5,
+                                  top: _rulerH,
+                                  bottom: 0,
+                                  width: 1,
+                                  child: const ColoredBox(
+                                    color: CfColors.selection,
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
                         ),
-                        decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.72),
-                          borderRadius: BorderRadius.circular(3),
-                        ),
-                        child: Text(
-                          'IN ${_formatTimeMs(_fromTimelineMs(seg.startMs))}',
-                          style: const TextStyle(
-                            color: CfColors.selection,
-                            fontSize: 8,
-                            fontWeight: FontWeight.bold,
-                            fontFamily: 'GeistMono',
-                          ),
+                      ),
+                    ),
+
+                    // Playhead
+                    Positioned.fill(
+                      child: IgnorePointer(
+                        child: ValueListenableBuilder<int>(
+                          valueListenable: _playhead,
+                          builder: (context, ms, _) {
+                            final x = _xOf(ms);
+                            return Stack(
+                              children: [
+                                Positioned(
+                                  left: x - 1,
+                                  top: 0,
+                                  bottom: 0,
+                                  width: 2,
+                                  child: const ColoredBox(color: Colors.white),
+                                ),
+                                Positioned(
+                                  left: x - 25,
+                                  top: 3,
+                                  width: 50,
+                                  height: 18,
+                                  child: Container(
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: Colors.white,
+                                      borderRadius: BorderRadius.circular(4),
+                                    ),
+                                    child: Text(
+                                      _fmt(ms),
+                                      style: const TextStyle(
+                                        color: Colors.black,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800,
+                                        fontFamily: 'GeistMono',
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -1703,445 +1502,485 @@ class _ClipTimelineState extends State<ClipTimeline> {
                 ),
               ),
             ),
-          );
-        }),
-      ],
+          ),
+        );
+      },
     );
   }
 
-  Widget _buildSegmentTrackRow({
-    required double top,
-    required double height,
-    required String trackType,
-    required String emptyPrompt,
-    required List<_ClipSegment> segments,
-    required double sidePadding,
-    required Color trackColor,
-    required Color borderColor,
-    required Color textColor,
-    required IconData leadingIcon,
-    IconData? trailingIcon,
-    VoidCallback? onTrailingTap,
-    bool isPrimaryVideoTrack = false,
-    int? tabIndexOnTap,
-    VoidCallback? onChanged,
-  }) {
-    // Jika semua segmen pada track ini telah dihapus, tampilkan tombol "+ Tambah" di jalur track
-    if (segments.isEmpty) {
-      final slotStartPx =
-          sidePadding + (_activeStartMs / 1000.0 * _pixelsPerSecond);
-      final slotWidthPx = math.max(
-        (_activeEndMs - _activeStartMs) / 1000.0 * _pixelsPerSecond,
-        180.0,
-      );
-      return Positioned(
-        left: slotStartPx,
-        top: top,
-        width: slotWidthPx,
-        height: height,
-        child: InkWell(
-          onTap: () => trackType == 'text' ||
-                  trackType == 'audio' ||
-                  trackType == 'effect'
-              ? _showAddComponentDialog(trackType)
-              : _addSegmentAtPlayhead(type: trackType),
-          borderRadius: BorderRadius.all(CfRadius.sm),
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.04),
-              borderRadius: BorderRadius.all(CfRadius.sm),
-              border: Border.all(
-                color: Colors.white24,
-                style: BorderStyle.solid,
-              ),
-            ),
-            child: Center(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(leadingIcon, size: 13, color: CfColors.textTertiary),
-                  const SizedBox(width: 6),
-                  Flexible(
-                    child: Text(
-                      emptyPrompt,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        color: CfColors.textTertiary,
-                        fontSize: 10.5,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                  ),
-                ],
+  List<_Seg> _orderedSegs(_Track t) {
+    final l = [..._segs[t]!];
+    l.sort((a, b) =>
+        (a.id == _selectedId ? 1 : 0) - (b.id == _selectedId ? 1 : 0));
+    return l;
+  }
+
+  Widget _emptySlot(_Track t) {
+    final prompt = switch (t) {
+      _Track.video => '+ Tambah klip video di playhead',
+      _Track.audio => '+ Tambah audio / BGM di playhead',
+      _Track.text => '+ Tambah teks / hook di playhead',
+      _Track.effect => '+ Tambah efek filter di playhead',
+      _Track.caption => '+ Tambah auto-captions di playhead',
+    };
+    return Positioned(
+      left: _xOf(_activeStart),
+      top: _topOf(t),
+      width: math.max((_activeEnd - _activeStart) / 1000.0 * _pps, 200.0),
+      height: _heightOf(t),
+      child: InkWell(
+        onTap: () => (t == _Track.text || t == _Track.audio || t == _Track.effect)
+            ? _showAddDialog(t)
+            : _add(t, durMs: t == _Track.video ? 10000 : 6000),
+        borderRadius: BorderRadius.all(CfRadius.sm),
+        child: Container(
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.04),
+            borderRadius: BorderRadius.all(CfRadius.sm),
+            border: Border.all(color: Colors.white24),
+          ),
+          child: Center(
+            child: Text(
+              prompt,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: CfColors.textTertiary,
+                fontSize: 10.5,
+                fontWeight: FontWeight.w600,
               ),
             ),
           ),
         ),
-      );
-    }
-
-    return Stack(
-      children: segments.map((seg) {
-        final isSelected = seg.id == _selectedSegmentId;
-        final leftPx = sidePadding + seg.startMs / 1000.0 * _pixelsPerSecond;
-        final widthPx = math.max(
-          seg.durationMs / 1000.0 * _pixelsPerSecond,
-          36.0,
-        );
-
-        return Positioned(
-          left: leftPx,
-          top: top,
-          width: widthPx,
-          height: height,
-          child: GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: () {
-              _keyboardFocusNode.requestFocus();
-              setState(() => _selectedSegmentId = seg.id);
-              if (tabIndexOnTap != null) {
-                widget.onTrackTap?.call(tabIndexOnTap);
-              }
-            },
-            onDoubleTap: () => _editSegmentDialog(seg),
-            onHorizontalDragStart: (_) {
-              _isUserScrubbing = true;
-              _saveUndoSnapshot();
-              setState(() => _selectedSegmentId = seg.id);
-            },
-            onHorizontalDragUpdate: (details) {
-              final deltaMs = (details.delta.dx / _pixelsPerSecond * 1000)
-                  .round();
-              final duration = seg.durationMs;
-              final newStart = _snap(
-                (seg.startMs + deltaMs).clamp(
-                  0,
-                  _timelineDurationMs - duration,
-                ).toInt(),
-                ignoreSegmentId: seg.id,
-              );
-              setState(() {
-                seg.startMs = newStart;
-                seg.endMs = newStart + duration;
-              });
-              if (isPrimaryVideoTrack) _throttledSeek(newStart);
-            },
-            onHorizontalDragEnd: (_) {
-              _isUserScrubbing = false;
-              onChanged?.call();
-            },
-            child: Container(
-              decoration: BoxDecoration(
-                color: trackColor,
-                borderRadius: BorderRadius.all(CfRadius.sm),
-                border: Border.all(
-                  color: isSelected ? CfColors.selection : borderColor,
-                  width: isSelected ? 2.0 : 1.0,
-                ),
-              ),
-              child: Stack(
-                children: [
-                  Padding(
-                    padding: EdgeInsets.symmetric(
-                      horizontal: isSelected ? 18.0 : 10.0,
-                    ),
-                    child: Center(
-                      child: Row(
-                        children: [
-                          Icon(
-                            leadingIcon,
-                            size: 13,
-                            color: isPrimaryVideoTrack
-                                ? CfColors.selection
-                                : textColor,
-                          ),
-                          const SizedBox(width: 5),
-                          Expanded(
-                            child: Text(
-                              seg.label,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: textColor,
-                                fontSize: 11,
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          // Tombol Edit Cepat (Pensil)
-                          if (isSelected && widthPx > 95)
-                            GestureDetector(
-                              onTap: () => _editSegmentDialog(seg),
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 3,
-                                ),
-                                child: Icon(
-                                  Icons.edit_outlined,
-                                  size: 13,
-                                  color: textColor,
-                                ),
-                              ),
-                            ),
-                          // Tombol Visibility / Mute
-                          if (trailingIcon != null && widthPx > 115)
-                            GestureDetector(
-                              onTap: onTrailingTap,
-                              child: Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 3,
-                                ),
-                                child: Icon(
-                                  trailingIcon,
-                                  size: 13,
-                                  color: textColor,
-                                ),
-                              ),
-                            ),
-                          // Tombol Hapus Langsung (X) pada Segmen Apapun!
-                          if (widthPx > 65)
-                            GestureDetector(
-                              onTap: () {
-                                _selectedSegmentId = seg.id;
-                                _deleteSelectedSegment();
-                              },
-                              child: Container(
-                                margin: const EdgeInsets.only(left: 3),
-                                padding: const EdgeInsets.all(2),
-                                decoration: BoxDecoration(
-                                  color: Colors.black.withValues(alpha: 0.35),
-                                  shape: BoxShape.circle,
-                                ),
-                                child: const Icon(
-                                  Icons.close,
-                                  size: 11,
-                                  color: Colors.white,
-                                ),
-                              ),
-                            ),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                  // Handle Trim Kiri (<)
-                  if (isSelected)
-                    Positioned(
-                      left: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: 14,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onHorizontalDragStart: (_) {
-                          _isUserScrubbing = true;
-                          _saveUndoSnapshot();
-                        },
-                        onHorizontalDragUpdate: (details) {
-                          final deltaMs =
-                              (details.delta.dx / _pixelsPerSecond * 1000)
-                                  .round();
-                          final newStart = _snap(
-                            (seg.startMs + deltaMs).clamp(
-                              0,
-                              seg.endMs - _minClipDurationMs,
-                            ).toInt(),
-                            ignoreSegmentId: seg.id,
-                          );
-                          setState(() => seg.startMs = newStart);
-                          if (isPrimaryVideoTrack) _throttledSeek(newStart);
-                        },
-                        onHorizontalDragEnd: (_) {
-                          _isUserScrubbing = false;
-                          onChanged?.call();
-                        },
-                        child: Container(
-                          decoration: const BoxDecoration(
-                            color: CfColors.selection,
-                            borderRadius: BorderRadius.horizontal(
-                              left: Radius.circular(5),
-                            ),
-                          ),
-                          child: const Icon(
-                            Icons.chevron_left,
-                            size: 12,
-                            color: CfColors.onAccent,
-                          ),
-                        ),
-                      ),
-                    ),
-
-                  // Handle Trim Kanan (>)
-                  if (isSelected)
-                    Positioned(
-                      right: 0,
-                      top: 0,
-                      bottom: 0,
-                      width: 14,
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onHorizontalDragStart: (_) {
-                          _isUserScrubbing = true;
-                          _saveUndoSnapshot();
-                        },
-                        onHorizontalDragUpdate: (details) {
-                          final deltaMs =
-                              (details.delta.dx / _pixelsPerSecond * 1000)
-                                  .round();
-                          final newEnd = _snap(
-                            (seg.endMs + deltaMs).clamp(
-                              seg.startMs + _minClipDurationMs,
-                              _timelineDurationMs,
-                            ).toInt(),
-                            ignoreSegmentId: seg.id,
-                          );
-                          setState(() => seg.endMs = newEnd);
-                          if (isPrimaryVideoTrack) _throttledSeek(newEnd);
-                        },
-                        onHorizontalDragEnd: (_) {
-                          _isUserScrubbing = false;
-                          onChanged?.call();
-                        },
-                        child: Container(
-                          decoration: const BoxDecoration(
-                            color: CfColors.selection,
-                            borderRadius: BorderRadius.horizontal(
-                              right: Radius.circular(5),
-                            ),
-                          ),
-                          child: const Icon(
-                            Icons.chevron_right,
-                            size: 12,
-                            color: CfColors.onAccent,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-            ),
-          ),
-        );
-      }).toList(),
+      ),
     );
   }
 
-  String _formatTimeMs(int milliseconds) {
-    final totalSeconds = (milliseconds / 1000).floor().clamp(0, 360000);
-    final minutes = (totalSeconds ~/ 60).toString().padLeft(2, '0');
-    final remainder = (totalSeconds % 60).toString().padLeft(2, '0');
-    return '$minutes:$remainder';
+  Color _trackColor(_Track t) => switch (t) {
+        _Track.video => CfColors.surfaceHigh,
+        _Track.audio => CfTrackColors.standard.audio,
+        _Track.text => CfTrackColors.standard.text,
+        _Track.effect => CfTrackColors.standard.effect,
+        _Track.caption => CfTrackColors.standard.caption,
+      };
+
+  IconData _trackIcon(_Track t) => switch (t) {
+        _Track.video => Icons.movie_creation_outlined,
+        _Track.audio => Icons.music_note,
+        _Track.text => Icons.text_fields,
+        _Track.effect => Icons.auto_fix_high,
+        _Track.caption => Icons.closed_caption_outlined,
+      };
+
+  IconData? _trailingIcon(_Track t) {
+    final on = _trackOn(t);
+    return switch (t) {
+      _Track.video => null,
+      _Track.audio => on ? Icons.volume_up : Icons.volume_off,
+      _ => on ? Icons.visibility_outlined : Icons.visibility_off_outlined,
+    };
+  }
+
+  int? _tabOf(_Track t) => switch (t) {
+        _Track.video => 0,
+        _Track.audio => 1,
+        _Track.text => 2,
+        _Track.effect => 3,
+        _Track.caption => 5,
+      };
+
+  Widget _segWidget(_Track t, _Seg seg) {
+    final sel = seg.id == _selectedId;
+    final isVideo = t == _Track.video;
+    final on = _trackOn(t);
+    final w = math.max(seg.dur / 1000.0 * _pps, 24.0);
+    final hw = math.min(14.0, w / 3);
+    final base = _trackColor(t);
+    final textColor = isVideo ? Colors.white : CfColors.onAccent;
+    final trailing = _trailingIcon(t);
+
+    return Positioned(
+      key: ValueKey(seg.id),
+      left: _xOf(seg.start),
+      top: _topOf(t),
+      width: w,
+      height: _heightOf(t),
+      child: Stack(
+        children: [
+          Positioned.fill(
+            child: MouseRegion(
+              cursor: SystemMouseCursors.click,
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTapDown: (_) {
+                  _focus.requestFocus();
+                  if (_selectedId != seg.id) {
+                    setState(() => _selectedId = seg.id);
+                  }
+                },
+                onTap: () {
+                  final tab = _tabOf(t);
+                  if (tab != null) widget.onTrackTap?.call(tab);
+                },
+                onDoubleTap: () => _showEditDialog(t, seg),
+                onHorizontalDragStart: (_) => _dragStart(t, seg),
+                onHorizontalDragUpdate: (d) =>
+                    _dragUpdate(t, d.delta.dx, _DragMode.move),
+                onHorizontalDragEnd: (_) => _dragEnd(t),
+                onHorizontalDragCancel: () => _dragEnd(t),
+                child: Container(
+                  clipBehavior: ui.Clip.antiAlias,
+                  decoration: BoxDecoration(
+                    color: on ? base : base.withValues(alpha: 0.35),
+                    borderRadius: BorderRadius.all(CfRadius.sm),
+                    border: Border.all(
+                      color: sel
+                          ? CfColors.selection
+                          : (isVideo ? Colors.white54 : Colors.white24),
+                      width: sel ? 2.0 : 1.0,
+                    ),
+                  ),
+                  child: Stack(
+                    children: [
+                      if (isVideo)
+                        const Positioned.fill(
+                          child: IgnorePointer(
+                            child: CustomPaint(painter: _FilmPainter()),
+                          ),
+                        ),
+                      if (w >= 44)
+                        Padding(
+                          padding: EdgeInsets.symmetric(
+                            horizontal: sel ? hw + 4 : 8,
+                          ),
+                          child: Row(
+                            children: [
+                              if (w > 70) ...[
+                                Icon(
+                                  _trackIcon(t),
+                                  size: 13,
+                                  color: isVideo
+                                      ? CfColors.selection
+                                      : textColor,
+                                ),
+                                const SizedBox(width: 5),
+                              ],
+                              Expanded(
+                                child: isVideo
+                                    ? Column(
+                                        mainAxisAlignment:
+                                            MainAxisAlignment.center,
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Text(
+                                            seg.label,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              color: textColor,
+                                              fontSize: 11,
+                                              fontWeight: FontWeight.w700,
+                                              shadows: const [
+                                                Shadow(
+                                                  blurRadius: 3,
+                                                  color: Colors.black,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          Text(
+                                            '${_fmt(seg.start)} – ${_fmt(seg.end)} · ${(seg.dur / 1000).round()}s',
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: const TextStyle(
+                                              color: CfColors.selection,
+                                              fontSize: 9,
+                                              fontWeight: FontWeight.bold,
+                                              fontFamily: 'GeistMono',
+                                              shadows: [
+                                                Shadow(
+                                                  blurRadius: 3,
+                                                  color: Colors.black,
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      )
+                                    : Text(
+                                        seg.label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: TextStyle(
+                                          color: textColor,
+                                          fontSize: 11,
+                                          fontWeight: FontWeight.w700,
+                                        ),
+                                      ),
+                              ),
+                              if (sel && w > 150)
+                                GestureDetector(
+                                  onTap: () => _showEditDialog(t, seg),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 3,
+                                    ),
+                                    child: Icon(
+                                      Icons.edit_outlined,
+                                      size: 13,
+                                      color: textColor,
+                                    ),
+                                  ),
+                                ),
+                              if (trailing != null && w > 130)
+                                GestureDetector(
+                                  onTap: () => _toggleTrack(t),
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 3,
+                                    ),
+                                    child: Icon(
+                                      trailing,
+                                      size: 13,
+                                      color: textColor,
+                                    ),
+                                  ),
+                                ),
+                              if (sel && w > 90)
+                                GestureDetector(
+                                  onTap: _deleteSelected,
+                                  child: Container(
+                                    margin: const EdgeInsets.only(left: 3),
+                                    padding: const EdgeInsets.all(2),
+                                    decoration: BoxDecoration(
+                                      color: Colors.black.withValues(alpha: 0.4),
+                                      shape: BoxShape.circle,
+                                    ),
+                                    child: const Icon(
+                                      Icons.close,
+                                      size: 11,
+                                      color: Colors.white,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+          if (sel) _handle(t, seg, left: true, w: hw),
+          if (sel) _handle(t, seg, left: false, w: hw),
+        ],
+      ),
+    );
+  }
+
+  Widget _handle(_Track t, _Seg seg, {required bool left, required double w}) {
+    return Positioned(
+      left: left ? 0 : null,
+      right: left ? null : 0,
+      top: 0,
+      bottom: 0,
+      width: w,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeLeftRight,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (_) => _dragStart(t, seg),
+          onHorizontalDragUpdate: (d) => _dragUpdate(
+            t,
+            d.delta.dx,
+            left ? _DragMode.left : _DragMode.right,
+          ),
+          onHorizontalDragEnd: (_) => _dragEnd(t),
+          onHorizontalDragCancel: () => _dragEnd(t),
+          child: Container(
+            decoration: BoxDecoration(
+              color: CfColors.selection,
+              borderRadius: BorderRadius.horizontal(
+                left: left ? const Radius.circular(5) : Radius.zero,
+                right: left ? Radius.zero : const Radius.circular(5),
+              ),
+            ),
+            child: Center(
+              child: Container(
+                width: 2,
+                height: 14,
+                decoration: BoxDecoration(
+                  color: Colors.black87,
+                  borderRadius: BorderRadius.circular(1),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 
-class _CapCutRulerPainter extends CustomPainter {
-  const _CapCutRulerPainter({
-    required this.durationMs,
-    required this.pixelsPerSecond,
-    required this.timelineOffset,
-    required this.activeStartMs,
-    required this.activeEndMs,
-    this.displayOffsetMs = 0,
-    required this.existingClipRanges,
+// =============================================================================
+// Painters
+// =============================================================================
+
+class _RulerPainter extends CustomPainter {
+  const _RulerPainter({
+    required this.totalMs,
+    required this.pps,
+    required this.pad,
+    required this.rulerH,
+    required this.viewStart,
+    required this.viewEnd,
   });
 
-  final int durationMs;
-  final double pixelsPerSecond;
-  final double timelineOffset;
-  final int activeStartMs;
-  final int activeEndMs;
-  final int displayOffsetMs;
-  final List<List<int>> existingClipRanges;
+  final int totalMs;
+  final double pps;
+  final double pad;
+  final double rulerH;
+  final double viewStart;
+  final double viewEnd;
+
+  int _niceStep() {
+    for (final s in const [1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 1800]) {
+      if (s * pps >= 80) return s;
+    }
+    return 3600;
+  }
 
   @override
   void paint(Canvas canvas, Size size) {
-    final tickPaint = Paint()..color = CfColors.borderStrong;
-    final subtleGridPaint = Paint()
-      ..color = CfColors.border.withValues(alpha: 0.22);
-    final activeStartX =
-        timelineOffset + activeStartMs / 1000.0 * pixelsPerSecond;
-    final activeEndX = timelineOffset + activeEndMs / 1000.0 * pixelsPerSecond;
+    final step = _niceStep();
+    final stepPx = step * pps;
+    final totalSec = totalMs / 1000.0;
 
-    canvas.drawRect(
-      Rect.fromLTRB(timelineOffset, 54, activeStartX, size.height),
-      Paint()..color = Colors.black.withValues(alpha: 0.28),
-    );
-    canvas.drawRect(
-      Rect.fromLTRB(activeEndX, 54, timelineOffset + size.width, size.height),
-      Paint()..color = Colors.black.withValues(alpha: 0.28),
-    );
-    canvas.drawRect(
-      Rect.fromLTRB(activeStartX, 54, activeEndX, size.height),
-      Paint()
-        ..color = CfColors.selection.withValues(alpha: 0.16)
-        ..style = PaintingStyle.fill,
-    );
+    final major = Paint()
+      ..color = CfColors.borderStrong
+      ..strokeWidth = 1;
+    final minor = Paint()
+      ..color = CfColors.borderStrong.withValues(alpha: 0.55)
+      ..strokeWidth = 1;
+    final grid = Paint()
+      ..color = CfColors.border.withValues(alpha: 0.22)
+      ..strokeWidth = 1;
 
-    final boundaryPaint = Paint()
-      ..color = CfColors.selection
-      ..strokeWidth = 1.5;
     canvas.drawLine(
-      Offset(activeStartX, 0),
-      Offset(activeStartX, size.height),
-      boundaryPaint,
-    );
-    canvas.drawLine(
-      Offset(activeEndX, 0),
-      Offset(activeEndX, size.height),
-      boundaryPaint,
+      Offset(0, rulerH),
+      Offset(size.width, rulerH),
+      Paint()..color = CfColors.border,
     );
 
-    final otherClipPaint = Paint()
-      ..color = CfColors.brand.withValues(alpha: 0.45)
-      ..strokeWidth = 2;
-    for (final range in existingClipRanges) {
-      final startX = timelineOffset + range[0] / 1000.0 * pixelsPerSecond;
-      final endX = timelineOffset + range[1] / 1000.0 * pixelsPerSecond;
-      canvas.drawLine(Offset(startX, 54), Offset(startX, 78), otherClipPaint);
-      canvas.drawLine(Offset(endX, 54), Offset(endX, 78), otherClipPaint);
-    }
+    final first = math.max(0, ((viewStart - pad) / stepPx).floor() - 1);
+    final last = math.min(
+      (totalSec / step).ceil(),
+      ((viewEnd - pad) / stepPx).ceil() + 1,
+    );
 
-    final int totalSecs = (durationMs / 1000).ceil();
-    final int labelStep = pixelsPerSecond < 20
-        ? 15
-        : (pixelsPerSecond < 35 ? 10 : (pixelsPerSecond < 60 ? 5 : 2));
+    for (var i = first; i <= last; i++) {
+      final x = pad + i * stepPx;
+      canvas.drawLine(Offset(x, rulerH - 9), Offset(x, rulerH), major);
+      canvas.drawLine(Offset(x, rulerH), Offset(x, size.height), grid);
 
-    for (var second = 0; second <= totalSecs; second++) {
-      final x = timelineOffset + second * pixelsPerSecond;
-      canvas.drawLine(Offset(x, 78), Offset(x, size.height), subtleGridPaint);
-
-      if (second % labelStep == 0 || second == totalSecs) {
-        canvas.drawLine(Offset(x, 56), Offset(x, 62), tickPaint);
-        final displaySec = second + (displayOffsetMs ~/ 1000);
-        final text = TextPainter(
-          text: TextSpan(
-            text: _formatTime(displaySec),
-            style: const TextStyle(
-              color: CfColors.textTertiary,
-              fontSize: 10,
-              fontFamily: 'GeistMono',
-            ),
-          ),
-          textDirection: TextDirection.ltr,
-        )..layout();
-        text.paint(canvas, Offset(x - (text.width / 2), 62));
+      for (var j = 1; j < 4; j++) {
+        final mx = x + stepPx * j / 4;
+        if (mx > pad + totalSec * pps) break;
+        canvas.drawLine(Offset(mx, rulerH - 4), Offset(mx, rulerH), minor);
       }
-    }
-  }
 
-  String _formatTime(int seconds) {
-    final minutes = (seconds ~/ 60).toString().padLeft(2, '0');
-    final remainder = (seconds % 60).toString().padLeft(2, '0');
-    return '$minutes:$remainder';
+      final tp = TextPainter(
+        text: TextSpan(
+          text: _fmt(i * step * 1000),
+          style: const TextStyle(
+            color: CfColors.textTertiary,
+            fontSize: 10,
+            fontFamily: 'GeistMono',
+          ),
+        ),
+        textDirection: TextDirection.ltr,
+      )..layout();
+      tp.paint(canvas, Offset(x + 3, 3));
+    }
   }
 
   @override
-  bool shouldRepaint(covariant _CapCutRulerPainter oldDelegate) =>
-      durationMs != oldDelegate.durationMs ||
-      pixelsPerSecond != oldDelegate.pixelsPerSecond ||
-      timelineOffset != oldDelegate.timelineOffset ||
-      activeStartMs != oldDelegate.activeStartMs ||
-      activeEndMs != oldDelegate.activeEndMs ||
-      existingClipRanges != oldDelegate.existingClipRanges;
+  bool shouldRepaint(covariant _RulerPainter o) =>
+      totalMs != o.totalMs ||
+      pps != o.pps ||
+      viewStart != o.viewStart ||
+      viewEnd != o.viewEnd;
+}
+
+class _ShadePainter extends CustomPainter {
+  const _ShadePainter({
+    required this.activeStart,
+    required this.activeEnd,
+    required this.pps,
+    required this.pad,
+    required this.rulerH,
+    required this.others,
+  });
+
+  final int activeStart;
+  final int activeEnd;
+  final double pps;
+  final double pad;
+  final double rulerH;
+  final List<int> others; // [start0,end0,start1,end1,...]
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final sx = pad + activeStart / 1000.0 * pps;
+    final ex = pad + activeEnd / 1000.0 * pps;
+    final dim = Paint()..color = Colors.black.withValues(alpha: 0.28);
+
+    canvas.drawRect(Rect.fromLTRB(0, rulerH, sx, size.height), dim);
+    canvas.drawRect(Rect.fromLTRB(ex, rulerH, size.width, size.height), dim);
+    canvas.drawRect(
+      Rect.fromLTRB(sx, rulerH - 3, ex, rulerH),
+      Paint()..color = CfColors.selection,
+    );
+
+    for (var i = 0; i + 1 < others.length; i += 2) {
+      final a = pad + others[i] / 1000.0 * pps;
+      final b = pad + others[i + 1] / 1000.0 * pps;
+      canvas.drawRect(
+        Rect.fromLTRB(a, rulerH - 3, b, rulerH),
+        Paint()..color = CfColors.brand.withValues(alpha: 0.5),
+      );
+    }
+
+    final line = Paint()
+      ..color = CfColors.selection.withValues(alpha: 0.8)
+      ..strokeWidth = 1.2;
+    canvas.drawLine(Offset(sx, rulerH), Offset(sx, size.height), line);
+    canvas.drawLine(Offset(ex, rulerH), Offset(ex, size.height), line);
+  }
+
+  @override
+  bool shouldRepaint(covariant _ShadePainter o) =>
+      activeStart != o.activeStart ||
+      activeEnd != o.activeEnd ||
+      pps != o.pps ||
+      !listEquals(others, o.others);
+}
+
+class _FilmPainter extends CustomPainter {
+  const _FilmPainter();
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final p = Paint()
+      ..color = Colors.white.withValues(alpha: 0.07)
+      ..strokeWidth = 1.5;
+    for (double x = 40; x < size.width; x += 40) {
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), p);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _FilmPainter old) => false;
 }

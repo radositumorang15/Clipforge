@@ -44,6 +44,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   bool _showProjectsOverview = false;
   bool _isTrimming = false;
   final Map<String, Clip> _trimOverrides = {};
+  Clip? _boundsClip;
 
   @override
   void dispose() {
@@ -52,6 +53,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   }
 
   Future<void> _setupVideoForClip(Clip clip, {bool forceReload = false}) async {
+    _boundsClip = clip;
     if (!forceReload && _loadedClipId == clip.id && _videoController != null) {
       return;
     }
@@ -102,9 +104,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
       newController.addListener(() {
         if (!mounted || _videoController != newController) return;
+        final c = _boundsClip ?? clip;
         final pos = newController.value.position;
-        final start = Duration(milliseconds: clip.startMs);
-        final end = Duration(milliseconds: clip.endMs);
+        final start = Duration(milliseconds: c.startMs);
+        final end = Duration(milliseconds: c.endMs);
 
         // Ulang otomatis (looping) hanya di dalam rentang klip [startMs .. endMs]
         if (pos >= end) {
@@ -215,6 +218,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           endMs: newEnd,
           durationMs: newEnd - newStart,
         );
+        _boundsClip = updated;
         setState(() {
           _trimOverrides[clip.id] = updated;
           _currentPlaybackMs = newStart;
@@ -284,6 +288,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     final clipsAsync = ref.watch(clipsProvider(activeId));
 
     return clipsAsync.when(
+      skipLoadingOnReload: true,
+      skipLoadingOnRefresh: true,
       loading: () => const Scaffold(
         backgroundColor: CfColors.bg,
         body: Center(
