@@ -187,4 +187,64 @@ impl JobQueue {
         }
         Ok(count)
     }
+
+    /// Memperbarui progres persentase, tahap aktif, label, dan mencatat log langkah ke database
+    pub async fn update_progress(
+        pool: &DbPool,
+        job_id: Uuid,
+        stage: &str,
+        progress: f32,
+        stage_label: &str,
+        log_message: Option<&str>,
+    ) -> Result<(), CoreError> {
+        let now_str = chrono::Utc::now().format("%H:%M:%S").to_string();
+        let log_entry = log_message.map(|msg| {
+            serde_json::json!({
+                "time": now_str,
+                "stage": stage,
+                "message": msg
+            })
+        });
+
+        if let Some(entry) = log_entry {
+            sqlx::query(
+                r#"
+                UPDATE jobs
+                SET stage = $2,
+                    progress = $3,
+                    stage_label = $4,
+                    locked_at = now(),
+                    logs = logs || $5::jsonb
+                WHERE id = $1
+                "#,
+            )
+            .bind(job_id)
+            .bind(stage)
+            .bind(progress)
+            .bind(stage_label)
+            .bind(serde_json::json!([entry]))
+            .execute(pool)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to update job progress: {}", e)))?;
+        } else {
+            sqlx::query(
+                r#"
+                UPDATE jobs
+                SET stage = $2,
+                    progress = $3,
+                    stage_label = $4,
+                    locked_at = now()
+                WHERE id = $1
+                "#,
+            )
+            .bind(job_id)
+            .bind(stage)
+            .bind(progress)
+            .bind(stage_label)
+            .execute(pool)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to update job progress: {}", e)))?;
+        }
+        Ok(())
+    }
 }

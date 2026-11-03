@@ -118,7 +118,7 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
         interval.tick().await;
 
         // 1. Jalankan reaper untuk job running yang kadaluarsa (> 10 menit)
-        let _ = JobQueue::reap_stale_jobs(&pool, Duration::from_secs(600)).await;
+        let _ = JobQueue::reap_stale_jobs(&pool, Duration::from_secs(1800)).await;
 
         // 2. Ambil satu job dengan FOR UPDATE SKIP LOCKED (PRD Bagian 8)
         match JobQueue::claim_job(&pool).await {
@@ -132,7 +132,7 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
                             job.payload.get("source_id").and_then(|v| v.as_str())
                         {
                             if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
-                                orchestrator.process_ingest(src_id).await
+                                orchestrator.process_ingest(src_id, Some(job_id)).await
                             } else {
                                 Err(clipforge_core::CoreError::Validation(
                                     "Invalid source_id in payload".into(),

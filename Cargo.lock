@@ -418,6 +418,7 @@ dependencies = [
  "clipforge-db",
  "clipforge-llm",
  "clipforge-media",
+ "clipforge-queue",
  "clipforge-scoring",
  "reqwest",
  "serde",

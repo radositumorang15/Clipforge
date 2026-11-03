@@ -11,6 +11,7 @@ clipforge-db = { workspace = true }
 clipforge-media = { workspace = true }
 clipforge-scoring = { workspace = true }
 clipforge-llm = { workspace = true }
+clipforge-queue = { workspace = true }
 tokio = { workspace = true }
 thiserror = { workspace = true }
 tracing = { workspace = true }

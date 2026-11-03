@@ -89,6 +89,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/style-presets", get(get_style_presets_handler))
         .route("/api/v1/clips/{id}/approve", post(approve_clip))
         .route("/api/v1/clips/{id}/reject", post(reject_clip))
+        .route("/api/v1/jobs/active", get(get_active_job))
         .route("/api/v1/jobs/{id}", get(get_job_status))
         .route("/api/v1/settings", get(get_settings).put(update_settings))
         .route("/api/v1/analytics", get(get_analytics))
@@ -413,12 +414,66 @@ async fn get_source_clips(
     Ok(Json(items))
 }
 
+async fn get_active_job(
+    State(state): State<Arc<AppState>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let row = sqlx::query(
+        r#"
+        SELECT id, kind, state, stage, progress, stage_label, logs, attempts, last_error, payload, created_at
+        FROM jobs
+        WHERE state IN ('queued', 'running')
+        ORDER BY created_at DESC
+        LIMIT 1
+        "#,
+    )
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| CoreError::ExternalService(e.to_string()))?;
+
+    match row {
+        Some(r) => {
+            let id: Uuid = r.get("id");
+            let kind: String = r.get("kind");
+            let state_str: String = r.get("state");
+            let stage: Option<String> = r.get("stage");
+            let progress: Option<f32> = r.get("progress");
+            let stage_label: Option<String> = r.get("stage_label");
+            let logs: Option<serde_json::Value> = r.get("logs");
+            let attempts: i32 = r.get("attempts");
+            let last_error: Option<String> = r.get("last_error");
+            let payload: serde_json::Value = r.get("payload");
+            let source_id = payload.get("source_id").and_then(|v| v.as_str());
+
+            Ok(Json(serde_json::json!({
+                "has_active": true,
+                "id": id,
+                "kind": kind,
+                "state": state_str,
+                "stage": stage.unwrap_or_else(|| state_str.clone()),
+                "progress": progress.unwrap_or(0.0),
+                "stage_label": stage_label.unwrap_or_else(|| "Memproses...".to_string()),
+                "logs": logs.unwrap_or_else(|| serde_json::json!([])),
+                "source_id": source_id,
+                "attempts": attempts,
+                "last_error": last_error,
+            })))
+        }
+        None => Ok(Json(serde_json::json!({
+            "has_active": false
+        }))),
+    }
+}
+
 async fn get_job_status(
     State(state): State<Arc<AppState>>,
     Path(job_id): Path<Uuid>,
 ) -> Result<impl IntoResponse, ApiError> {
     let row = sqlx::query(
-        "SELECT id, kind, state, attempts, last_error, created_at FROM jobs WHERE id = $1",
+        r#"
+        SELECT id, kind, state, stage, progress, stage_label, logs, attempts, last_error, payload, created_at
+        FROM jobs
+        WHERE id = $1
+        "#,
     )
     .bind(job_id)
     .fetch_optional(&state.pool)
@@ -430,15 +485,26 @@ async fn get_job_status(
             let id: Uuid = r.get("id");
             let kind: String = r.get("kind");
             let state_str: String = r.get("state");
+            let stage: Option<String> = r.get("stage");
+            let progress: Option<f32> = r.get("progress");
+            let stage_label: Option<String> = r.get("stage_label");
+            let logs: Option<serde_json::Value> = r.get("logs");
             let attempts: i32 = r.get("attempts");
             let last_error: Option<String> = r.get("last_error");
+            let payload: serde_json::Value = r.get("payload");
+            let source_id = payload.get("source_id").and_then(|v| v.as_str());
 
             Ok(Json(serde_json::json!({
                 "id": id,
                 "kind": kind,
                 "state": state_str,
+                "stage": stage.unwrap_or_else(|| state_str.clone()),
+                "progress": progress.unwrap_or(0.0),
+                "stage_label": stage_label.unwrap_or_else(|| "Memproses...".to_string()),
+                "logs": logs.unwrap_or_else(|| serde_json::json!([])),
                 "attempts": attempts,
                 "last_error": last_error,
+                "source_id": source_id,
             })))
         }
         None => Err(CoreError::NotFound(format!("Job {} not found", job_id)).into()),

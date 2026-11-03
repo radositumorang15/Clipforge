@@ -72,6 +72,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
 
   bool _isProcessing = false;
   String? _statusMessage;
+  String? _activeJobId;
+  List<Map<String, dynamic>> _jobLogs = [];
+  bool _showTerminalLogs = true;
+  final ScrollController _logScrollController = ScrollController();
 
   // Status kartu tahapan pipeline
   CfStatusType _ingestStatus = CfStatusType.queued;
@@ -87,12 +91,186 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   double _renderProgress = 0.0;
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _checkForActiveJob();
+    });
+  }
+
+  @override
   void dispose() {
     _urlController.dispose();
     _localPathController.dispose();
     _audienceController.dispose();
     _customPromptController.dispose();
+    _logScrollController.dispose();
     super.dispose();
+  }
+
+  void _scrollToBottomLogs() {
+    if (!_logScrollController.hasClients) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_logScrollController.hasClients) {
+        _logScrollController.animateTo(
+          _logScrollController.position.maxScrollExtent,
+          duration: const Duration(milliseconds: 200),
+          curve: Curves.easeOut,
+        );
+      }
+    });
+  }
+
+  /// Memperbarui visualisasi kartu 4 tahap pipeline berdasarkan stage & progress backend
+  void _updateStageUI(String stage, double progress, String? stageLabel) {
+    switch (stage) {
+      case 'ingest':
+        _ingestStatus = CfStatusType.running;
+        _ingestProgress = progress > 0.0 ? progress : 0.35;
+        _transcribeStatus = CfStatusType.queued;
+        _transcribeProgress = 0.0;
+        _analyzeStatus = CfStatusType.queued;
+        _analyzeProgress = 0.0;
+        _renderStatus = CfStatusType.queued;
+        _renderProgress = 0.0;
+        break;
+      case 'transcribe':
+        _ingestStatus = CfStatusType.done;
+        _ingestProgress = 1.0;
+        _transcribeStatus = CfStatusType.running;
+        _transcribeProgress = progress > 0.0 ? progress : 0.45;
+        _analyzeStatus = CfStatusType.queued;
+        _analyzeProgress = 0.0;
+        _renderStatus = CfStatusType.queued;
+        _renderProgress = 0.0;
+        break;
+      case 'analyze':
+        _ingestStatus = CfStatusType.done;
+        _ingestProgress = 1.0;
+        _transcribeStatus = CfStatusType.done;
+        _transcribeProgress = 1.0;
+        _analyzeStatus = CfStatusType.running;
+        _analyzeProgress = progress > 0.0 ? progress : 0.55;
+        _renderStatus = CfStatusType.queued;
+        _renderProgress = 0.0;
+        break;
+      case 'render':
+        _ingestStatus = CfStatusType.done;
+        _ingestProgress = 1.0;
+        _transcribeStatus = CfStatusType.done;
+        _transcribeProgress = 1.0;
+        _analyzeStatus = CfStatusType.done;
+        _analyzeProgress = 1.0;
+        _renderStatus = CfStatusType.running;
+        _renderProgress = progress > 0.0 ? progress : 0.5;
+        break;
+      case 'done':
+        _ingestStatus = CfStatusType.done;
+        _ingestProgress = 1.0;
+        _transcribeStatus = CfStatusType.done;
+        _transcribeProgress = 1.0;
+        _analyzeStatus = CfStatusType.done;
+        _analyzeProgress = 1.0;
+        _renderStatus = CfStatusType.done;
+        _renderProgress = 1.0;
+        break;
+      case 'failed':
+        if (_renderStatus == CfStatusType.running) {
+          _renderStatus = CfStatusType.failed;
+        } else if (_analyzeStatus == CfStatusType.running) {
+          _analyzeStatus = CfStatusType.failed;
+        } else if (_transcribeStatus == CfStatusType.running) {
+          _transcribeStatus = CfStatusType.failed;
+        } else {
+          _ingestStatus = CfStatusType.failed;
+        }
+        break;
+      default:
+        _ingestStatus = CfStatusType.running;
+        _ingestProgress = progress > 0.0 ? progress : 0.2;
+    }
+    if (stageLabel != null && stageLabel.isNotEmpty) {
+      _statusMessage = stageLabel;
+    }
+  }
+
+  /// Memeriksa ke backend apakah ada background job yang sedang berjalan
+  /// Jika ada, form input dikunci dan status pemrosesan dilanjutkan otomatis
+  Future<void> _checkForActiveJob() async {
+    try {
+      final apiClient = ref.read(apiClientProvider);
+      final res = await apiClient.get<Map<String, dynamic>>('/jobs/active');
+      final data = res.data;
+      if (data != null && data['has_active'] == true && mounted) {
+        final jobId = data['job_id'] as String?;
+        final sourceId = data['source_id'] as String?;
+        final stage = data['stage'] as String? ?? 'queued';
+        final progress = (data['progress'] as num?)?.toDouble() ?? 0.0;
+        final stageLabel = data['stage_label'] as String? ?? 'Pipeline sedang berjalan di background server...';
+        final logsRaw = data['logs'] as List<dynamic>? ?? [];
+        final options = data['options'] as Map<String, dynamic>?;
+
+        if (sourceId != null) {
+          ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
+        }
+
+        // Pulihkan konfigurasi opsi jika tersimpan pada job aktif
+        if (options != null) {
+          final lang = options['language'] as String?;
+          if (lang != null) {
+            _selectedLanguage = lang == 'id' ? 'id (Indonesia)' : 'en (English)';
+          }
+          final ar = options['aspect_ratio'] as String?;
+          if (ar != null) {
+            _selectedAspectRatio = ar == '9:16'
+                ? '9:16 (Vertical Shorts)'
+                : ar == '1:1'
+                    ? '1:1 (Square)'
+                    : '16:9 (Landscape)';
+          }
+          final crop = options['crop_mode'] as String?;
+          if (crop != null) {
+            _selectedCropMode = crop == 'blur_fill'
+                ? 'Blur Fill'
+                : crop == 'center_crop'
+                    ? 'Center Crop'
+                    : 'Face Tracking';
+          }
+          final count = options['clip_count'] as int?;
+          if (count != null) _clipCount = count;
+          final dur = options['target_duration'] as String?;
+          if (dur != null) _targetClipDuration = dur;
+          final niche = options['niche'] as String?;
+          if (niche != null) _selectedNiche = niche;
+          final goal = options['video_goal'] as String?;
+          if (goal != null) _selectedVideoGoal = goal;
+          final aud = options['target_audience'] as String?;
+          if (aud != null && aud.isNotEmpty) _audienceController.text = aud;
+          final pr = options['custom_prompt'] as String?;
+          if (pr != null && pr.isNotEmpty) _customPromptController.text = pr;
+        }
+
+        final logs = logsRaw.map((e) {
+          if (e is Map<String, dynamic>) return e;
+          return <String, dynamic>{'message': e.toString()};
+        }).toList();
+
+        setState(() {
+          _isProcessing = true;
+          _activeJobId = jobId;
+          _jobLogs = logs;
+          _updateStageUI(stage, progress, stageLabel);
+        });
+
+        _scrollToBottomLogs();
+
+        if (jobId != null) {
+          _pollJob(jobId);
+        }
+      }
+    } catch (_) {
+      // Abaikan bila backend belum merespons saat inisialisasi awal
+    }
   }
 
   String _detectPlatform(String url) {
@@ -156,10 +334,17 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
       _isProcessing = true;
       _statusMessage = 'Menghubungi backend ClipForge...';
       _ingestStatus = CfStatusType.running;
-      _ingestProgress = 0.25;
+      _ingestProgress = 0.2;
       _transcribeStatus = CfStatusType.queued;
       _analyzeStatus = CfStatusType.queued;
       _renderStatus = CfStatusType.queued;
+      _jobLogs = [
+        {
+          'timestamp': DateTime.now().toIso8601String(),
+          'stage': 'INGEST',
+          'message': 'Mendaftarkan job ke backend ClipForge...',
+        }
+      ];
     });
 
     try {
@@ -200,151 +385,37 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
       }
 
-      setState(() {
-        _statusMessage =
-            'Job terdaftar di antrean PostgreSQL (ID: ${jobId?.substring(0, 8) ?? ""})...';
-        _ingestStatus = CfStatusType.running;
-        _ingestProgress = 0.3;
-      });
-
       if (jobId != null) {
-        bool isJobFinished = false;
-        int checkCount = 0;
-
-        while (!isJobFinished && checkCount < 240) {
-          checkCount++;
-          await Future<void>.delayed(const Duration(seconds: 2));
-          if (!mounted) return;
-
-          try {
-            final jobRes = await apiClient.get<Map<String, dynamic>>(
-              '/jobs/$jobId',
-            );
-            final jobData = jobRes.data;
-            final jobState = jobData?['state'] as String?;
-
-            if (jobState == 'running') {
-              setState(() {
-                if (checkCount <= 8) {
-                  _ingestStatus = CfStatusType.running;
-                  _ingestProgress = (0.2 + (checkCount * 0.1)).clamp(0.2, 0.95);
-                  _statusMessage =
-                      'Sedang memproses video dan membuat proxy 1080p...';
-                } else if (checkCount <= 25) {
-                  _ingestStatus = CfStatusType.done;
-                  _ingestProgress = 1.0;
-                  _transcribeStatus = CfStatusType.running;
-                  _transcribeProgress = ((checkCount - 8) * 0.05).clamp(
-                    0.1,
-                    0.95,
-                  );
-                  _statusMessage =
-                      'Faster-Whisper sedang mentranskripsi audio & kata...';
-                } else {
-                  _ingestStatus = CfStatusType.done;
-                  _transcribeStatus = CfStatusType.done;
-                  _analyzeStatus = CfStatusType.running;
-                  _analyzeProgress = ((checkCount - 25) * 0.03).clamp(
-                    0.1,
-                    0.95,
-                  );
-                  _statusMessage =
-                      'Ollama Qwen 2.5 sedang mengevaluasi skor hook ($_selectedNiche · $_selectedVideoGoal)...';
-                }
-              });
-            } else if (jobState == 'done') {
-              isJobFinished = true;
-              break;
-            } else if (jobState == 'failed') {
-              final lastErr =
-                  jobData?['last_error'] ?? 'Job pemrosesan pipeline gagal';
-              throw Exception('Job gagal: $lastErr');
-            }
-          } catch (pollingErr) {
-            if (pollingErr is Exception &&
-                pollingErr.toString().contains('gagal')) {
-              rethrow;
-            }
-          }
-        }
-
-        if (!mounted) return;
-
-        if (isJobFinished) {
-          setState(() {
-            _ingestStatus = CfStatusType.done;
-            _ingestProgress = 1.0;
-            _transcribeStatus = CfStatusType.done;
-            _transcribeProgress = 1.0;
-            _analyzeStatus = CfStatusType.done;
-            _analyzeProgress = 1.0;
-            _renderStatus = CfStatusType.done;
-            _renderProgress = 1.0;
-            _isProcessing = false;
-            _statusMessage = 'Pipeline Berhasil! Kandidat klip siap direview.';
+        final currentJobId = jobId;
+        setState(() {
+          _activeJobId = currentJobId;
+          _statusMessage =
+              'Job terdaftar di antrean PostgreSQL (ID: ${currentJobId.length >= 8 ? currentJobId.substring(0, 8) : currentJobId})...';
+          _jobLogs.add({
+            'timestamp': DateTime.now().toIso8601String(),
+            'stage': 'QUEUE',
+            'message': 'Job berhasil didaftarkan di antrean PostgreSQL (ID: $currentJobId). Memulai pemantauan...',
           });
-
-          ref.invalidate(sourcesProvider);
-          if (sourceId != null) {
-            ref.invalidate(clipsProvider(sourceId));
-          }
-
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: CfColors.brand,
-              content: Text(
-                '$_clipCount kandidat klip berhasil dibuat! Buka Layar Review.',
-                style: const TextStyle(
-                  color: Colors.black,
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              action: SnackBarAction(
-                label: 'Buka Review',
-                textColor: Colors.black,
-                onPressed: () => context.go('/review'),
-              ),
-              duration: const Duration(seconds: 6),
-            ),
-          );
-        } else {
-          setState(() {
-            _isProcessing = false;
-            _statusMessage =
-                'AI masih menganalisis di server. Anda bisa memantau atau menyegarkan di Layar Review.';
-          });
-          ref.invalidate(sourcesProvider);
-          if (sourceId != null) {
-            ref.invalidate(clipsProvider(sourceId));
-          }
-          if (!mounted) return;
-          ScaffoldMessenger.of(context).showSnackBar(
-            SnackBar(
-              backgroundColor: CfColors.surfaceRaised,
-              content: const Text(
-                'Video sedang diproses AI di latar belakang. Silakan buka Layar Review.',
-                style: TextStyle(color: CfColors.textPrimary),
-              ),
-              action: SnackBarAction(
-                label: 'Buka Review',
-                textColor: CfColors.brand,
-                onPressed: () => context.go('/review'),
-              ),
-              duration: const Duration(seconds: 6),
-            ),
-          );
-        }
+        });
+        _scrollToBottomLogs();
+        await _pollJob(currentJobId);
       }
     } catch (e) {
       final errText = e is ApiException ? e.message : e.toString();
       setState(() {
         _isProcessing = false;
+        _activeJobId = null;
         _ingestStatus = CfStatusType.failed;
         _transcribeStatus = CfStatusType.queued;
         _analyzeStatus = CfStatusType.queued;
         _statusMessage = 'Error: $errText';
+        _jobLogs.add({
+          'timestamp': DateTime.now().toIso8601String(),
+          'stage': 'ERROR',
+          'message': 'Gagal memulai pipeline: $errText',
+        });
       });
+      _scrollToBottomLogs();
 
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
@@ -353,6 +424,104 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           content: Text(
             'Gagal memulai pipeline: $errText',
             style: const TextStyle(color: CfColors.textPrimary),
+          ),
+          duration: const Duration(seconds: 6),
+        ),
+      );
+    }
+  }
+
+  /// Melakukan polling status, stage, progress, dan log dari backend PostgreSQL
+  Future<void> _pollJob(String jobId) async {
+    bool isJobFinished = false;
+    int checkCount = 0;
+    final apiClient = ref.read(apiClientProvider);
+
+    while (!isJobFinished && checkCount < 1800) {
+      checkCount++;
+      await Future<void>.delayed(const Duration(seconds: 2));
+      if (!mounted) return;
+
+      try {
+        final jobRes = await apiClient.get<Map<String, dynamic>>('/jobs/$jobId');
+        final jobData = jobRes.data;
+        if (jobData == null) continue;
+
+        final jobState = jobData['state'] as String?;
+        final stage = jobData['stage'] as String? ?? 'running';
+        final progress = (jobData['progress'] as num?)?.toDouble() ?? 0.0;
+        final stageLabel = jobData['stage_label'] as String?;
+        final sourceId = jobData['source_id'] as String?;
+        final logsRaw = jobData['logs'] as List<dynamic>? ?? [];
+
+        final logs = logsRaw.map((e) {
+          if (e is Map<String, dynamic>) return e;
+          return <String, dynamic>{'message': e.toString()};
+        }).toList();
+
+        if (sourceId != null) {
+          ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
+        }
+
+        if (jobState == 'running' || jobState == 'queued') {
+          setState(() {
+            _activeJobId = jobId;
+            _jobLogs = logs;
+            _updateStageUI(stage, progress, stageLabel);
+          });
+          _scrollToBottomLogs();
+        } else if (jobState == 'done') {
+          isJobFinished = true;
+          setState(() {
+            _jobLogs = logs;
+            _updateStageUI('done', 1.0, 'Pipeline Berhasil! Kandidat klip siap direview.');
+            _isProcessing = false;
+            _activeJobId = null;
+          });
+          _scrollToBottomLogs();
+          break;
+        } else if (jobState == 'failed') {
+          final lastErr = jobData['last_error'] ?? 'Job pemrosesan pipeline gagal';
+          setState(() {
+            _jobLogs = logs;
+            _updateStageUI('failed', progress, 'Job gagal: $lastErr');
+            _isProcessing = false;
+            _activeJobId = null;
+          });
+          _scrollToBottomLogs();
+          throw Exception('Job gagal: $lastErr');
+        }
+      } catch (pollingErr) {
+        if (pollingErr is Exception && pollingErr.toString().contains('gagal')) {
+          rethrow;
+        }
+        // Glitch koneksi sementara: lanjutkan iterasi polling
+      }
+    }
+
+    if (!mounted) return;
+
+    if (isJobFinished) {
+      ref.invalidate(sourcesProvider);
+      final activeSourceId = ref.read(activeSourceIdProvider);
+      if (activeSourceId != null) {
+        ref.invalidate(clipsProvider(activeSourceId));
+      }
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          backgroundColor: CfColors.brand,
+          content: Text(
+            '$_clipCount kandidat klip berhasil dibuat! Buka Layar Review.',
+            style: const TextStyle(
+              color: Colors.black,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          action: SnackBarAction(
+            label: 'Buka Review',
+            textColor: Colors.black,
+            onPressed: () => context.go('/review'),
           ),
           duration: const Duration(seconds: 6),
         ),
@@ -461,7 +630,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   }
 
   /// Komponen form Pre-Export Settings (Target Clip Count, Duration, Niche, Goal, Audience, Prompt)
-  Widget _buildPreExportFields({required VoidCallback onStateChanged}) {
+  Widget _buildPreExportFields({required VoidCallback onStateChanged, bool enabled = true}) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -487,14 +656,16 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               selectedColor: const Color(0xFF2563EB),
               backgroundColor: CfColors.surfaceRaised,
               labelStyle: TextStyle(
-                color: active ? Colors.white : CfColors.textPrimary,
+                color: active ? Colors.white : (enabled ? CfColors.textPrimary : CfColors.textTertiary),
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
               ),
-              onSelected: (_) {
-                _clipCount = c;
-                onStateChanged();
-              },
+              onSelected: enabled
+                  ? (_) {
+                      _clipCount = c;
+                      onStateChanged();
+                    }
+                  : null,
             );
           }).toList(),
         ),
@@ -517,10 +688,12 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           children: _durationOptions.map((d) {
             final active = _targetClipDuration == d['id'];
             return InkWell(
-              onTap: () {
-                _targetClipDuration = d['id']!;
-                onStateChanged();
-              },
+              onTap: enabled
+                  ? () {
+                      _targetClipDuration = d['id']!;
+                      onStateChanged();
+                    }
+                  : null,
               borderRadius: BorderRadius.circular(10),
               child: Container(
                 padding: const EdgeInsets.symmetric(
@@ -543,8 +716,8 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                   children: [
                     Text(
                       d['id']!,
-                      style: const TextStyle(
-                        color: CfColors.textPrimary,
+                      style: TextStyle(
+                        color: enabled ? CfColors.textPrimary : CfColors.textTertiary,
                         fontSize: 12,
                         fontWeight: FontWeight.bold,
                       ),
@@ -579,13 +752,18 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               ),
             ),
             TextButton(
-              onPressed: () {
-                _selectedNiche = 'Action & Highlight';
-                onStateChanged();
-              },
-              child: const Text(
+              onPressed: enabled
+                  ? () {
+                      _selectedNiche = 'Action & Highlight';
+                      onStateChanged();
+                    }
+                  : null,
+              child: Text(
                 'Reset',
-                style: TextStyle(color: Color(0xFF22D3EE), fontSize: 11),
+                style: TextStyle(
+                  color: enabled ? const Color(0xFF22D3EE) : CfColors.textTertiary,
+                  fontSize: 11,
+                ),
               ),
             ),
           ],
@@ -601,14 +779,16 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               selectedColor: const Color(0xFF2563EB),
               backgroundColor: CfColors.surfaceRaised,
               labelStyle: TextStyle(
-                color: active ? Colors.white : CfColors.textPrimary,
+                color: active ? Colors.white : (enabled ? CfColors.textPrimary : CfColors.textTertiary),
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
-              onSelected: (_) {
-                _selectedNiche = n;
-                onStateChanged();
-              },
+              onSelected: enabled
+                  ? (_) {
+                      _selectedNiche = n;
+                      onStateChanged();
+                    }
+                  : null,
             );
           }).toList(),
         ),
@@ -628,13 +808,18 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               ),
             ),
             TextButton(
-              onPressed: () {
-                _selectedVideoGoal = 'Viral / FYP';
-                onStateChanged();
-              },
-              child: const Text(
+              onPressed: enabled
+                  ? () {
+                      _selectedVideoGoal = 'Viral / FYP';
+                      onStateChanged();
+                    }
+                  : null,
+              child: Text(
                 'Reset',
-                style: TextStyle(color: Color(0xFF22D3EE), fontSize: 11),
+                style: TextStyle(
+                  color: enabled ? const Color(0xFF22D3EE) : CfColors.textTertiary,
+                  fontSize: 11,
+                ),
               ),
             ),
           ],
@@ -650,14 +835,16 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               selectedColor: const Color(0xFF2563EB),
               backgroundColor: CfColors.surfaceRaised,
               labelStyle: TextStyle(
-                color: active ? Colors.white : CfColors.textPrimary,
+                color: active ? Colors.white : (enabled ? CfColors.textPrimary : CfColors.textTertiary),
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
-              onSelected: (_) {
-                _selectedVideoGoal = g;
-                onStateChanged();
-              },
+              onSelected: enabled
+                  ? (_) {
+                      _selectedVideoGoal = g;
+                      onStateChanged();
+                    }
+                  : null,
             );
           }).toList(),
         ),
@@ -675,7 +862,11 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         const SizedBox(height: 6),
         TextField(
           controller: _audienceController,
-          style: const TextStyle(color: CfColors.textPrimary, fontSize: 13),
+          readOnly: !enabled,
+          style: TextStyle(
+            color: enabled ? CfColors.textPrimary : CfColors.textSecondary,
+            fontSize: 13,
+          ),
           decoration: InputDecoration(
             hintText: 'Type target audience (e.g. Gen Z Gamers, TikTok)',
             hintStyle: const TextStyle(
@@ -683,7 +874,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               fontSize: 12,
             ),
             filled: true,
-            fillColor: CfColors.surfaceRaised,
+            fillColor: enabled ? CfColors.surfaceRaised : CfColors.surfaceRaised.withValues(alpha: 0.5),
             border: OutlineInputBorder(
               borderRadius: CfRadius.bMd,
               borderSide: const BorderSide(color: CfColors.border),
@@ -704,8 +895,12 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         const SizedBox(height: 6),
         TextField(
           controller: _customPromptController,
+          readOnly: !enabled,
           maxLines: 2,
-          style: const TextStyle(color: CfColors.textPrimary, fontSize: 13),
+          style: TextStyle(
+            color: enabled ? CfColors.textPrimary : CfColors.textSecondary,
+            fontSize: 13,
+          ),
           decoration: InputDecoration(
             hintText: 'Instruksi khusus pemotongan & render AI...',
             hintStyle: const TextStyle(
@@ -713,7 +908,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               fontSize: 12,
             ),
             filled: true,
-            fillColor: CfColors.surfaceRaised,
+            fillColor: enabled ? CfColors.surfaceRaised : CfColors.surfaceRaised.withValues(alpha: 0.5),
             border: OutlineInputBorder(
               borderRadius: CfRadius.bMd,
               borderSide: const BorderSide(color: CfColors.border),
@@ -758,6 +953,90 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         child: ListView(
           padding: const EdgeInsets.all(CfSpace.s4),
           children: [
+            // Banner Peringatan & Kunci Input saat Pipeline Sedang Berjalan
+            if (_isProcessing) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: CfSpace.s4),
+                padding: const EdgeInsets.all(CfSpace.s3),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                  borderRadius: CfRadius.bLg,
+                  border: Border.all(
+                    color: const Color(0xFFF59E0B).withValues(alpha: 0.6),
+                    width: 1.5,
+                  ),
+                ),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFF59E0B).withValues(alpha: 0.2),
+                        shape: BoxShape.circle,
+                      ),
+                      child: const Icon(
+                        LucideIcons.lock,
+                        color: Color(0xFFF59E0B),
+                        size: 18,
+                      ),
+                    ),
+                    const SizedBox(width: CfSpace.s3),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Text(
+                                'Pipeline Sedang Berjalan',
+                                style: TextStyle(
+                                  color: Color(0xFFF59E0B),
+                                  fontSize: 13,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                              if (_activeJobId != null) ...[
+                                const SizedBox(width: 8),
+                                Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 2,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: Colors.black.withValues(alpha: 0.35),
+                                    borderRadius: CfRadius.bPill,
+                                  ),
+                                  child: Text(
+                                    'Job: ${_activeJobId!.length >= 8 ? _activeJobId!.substring(0, 8) : _activeJobId}',
+                                    style: const TextStyle(
+                                      color: Color(0xFFFCD34D),
+                                      fontSize: 10,
+                                      fontFamily: 'GeistMono',
+                                      fontWeight: FontWeight.w600,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ],
+                          ),
+                          const SizedBox(height: 3),
+                          const Text(
+                            'Form input dikunci agar tautan aktif dan parameter AI tidak tertimpa sampai proses selesai. Pantau progres tahapan dan terminal log di bawah.',
+                            style: TextStyle(
+                              color: CfColors.textSecondary,
+                              fontSize: 11.5,
+                              height: 1.3,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+
             // 1. Selector Mode Input: Tempel Tautan Online vs File Lokal
             Container(
               decoration: BoxDecoration(
@@ -770,7 +1049,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                 children: [
                   Expanded(
                     child: GestureDetector(
-                      onTap: () => setState(() => _inputMode = _InputMode.url),
+                      onTap: _isProcessing
+                          ? null
+                          : () => setState(() => _inputMode = _InputMode.url),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           vertical: CfSpace.s2,
@@ -815,8 +1096,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                   const SizedBox(width: CfSpace.s2),
                   Expanded(
                     child: GestureDetector(
-                      onTap: () =>
-                          setState(() => _inputMode = _InputMode.localFile),
+                      onTap: _isProcessing
+                          ? null
+                          : () =>
+                              setState(() => _inputMode = _InputMode.localFile),
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           vertical: CfSpace.s2,
@@ -917,8 +1200,11 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     const SizedBox(height: CfSpace.s3),
                     TextField(
                       controller: _urlController,
-                      style: const TextStyle(
-                        color: CfColors.textPrimary,
+                      readOnly: _isProcessing,
+                      style: TextStyle(
+                        color: _isProcessing
+                            ? CfColors.textSecondary
+                            : CfColors.textPrimary,
                         fontSize: 13,
                         fontFamily: 'GeistMono',
                       ),
@@ -941,10 +1227,12 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                             color: CfColors.textSecondary,
                           ),
                           tooltip: 'Tempel dari Clipboard',
-                          onPressed: _pasteFromClipboard,
+                          onPressed: _isProcessing ? null : _pasteFromClipboard,
                         ),
                         filled: true,
-                        fillColor: CfColors.surfaceRaised,
+                        fillColor: _isProcessing
+                            ? CfColors.surfaceRaised.withValues(alpha: 0.5)
+                            : CfColors.surfaceRaised,
                         border: OutlineInputBorder(
                           borderRadius: CfRadius.bMd,
                           borderSide: BorderSide.none,
@@ -977,8 +1265,11 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     const SizedBox(height: CfSpace.s3),
                     TextField(
                       controller: _localPathController,
-                      style: const TextStyle(
-                        color: CfColors.textPrimary,
+                      readOnly: _isProcessing,
+                      style: TextStyle(
+                        color: _isProcessing
+                            ? CfColors.textSecondary
+                            : CfColors.textPrimary,
                         fontSize: 13,
                         fontFamily: 'GeistMono',
                       ),
@@ -1000,10 +1291,12 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                             color: CfColors.textSecondary,
                           ),
                           tooltip: 'Tempel path',
-                          onPressed: _pasteFromClipboard,
+                          onPressed: _isProcessing ? null : _pasteFromClipboard,
                         ),
                         filled: true,
-                        fillColor: CfColors.surfaceRaised,
+                        fillColor: _isProcessing
+                            ? CfColors.surfaceRaised.withValues(alpha: 0.5)
+                            : CfColors.surfaceRaised,
                         border: OutlineInputBorder(
                           borderRadius: CfRadius.bMd,
                           borderSide: BorderSide.none,
@@ -1037,8 +1330,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     value: _confirmRights,
                     activeColor: CfColors.brand,
                     checkColor: Colors.black,
-                    onChanged: (val) =>
-                        setState(() => _confirmRights = val ?? false),
+                    onChanged: _isProcessing
+                        ? null
+                        : (val) => setState(() => _confirmRights = val ?? false),
                   ),
                   const Expanded(
                     child: Text(
@@ -1088,6 +1382,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     _selectedLanguage,
                     ['id (Indonesia)', 'en (English)', 'Auto-detect'],
                     (v) => setState(() => _selectedLanguage = v!),
+                    enabled: !_isProcessing,
                   ),
                   const SizedBox(height: CfSpace.s3),
                   _buildDropdownRow(
@@ -1099,6 +1394,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                       '16:9 (Landscape)',
                     ],
                     (v) => setState(() => _selectedAspectRatio = v!),
+                    enabled: !_isProcessing,
                   ),
                   const SizedBox(height: CfSpace.s3),
                   _buildDropdownRow(
@@ -1106,12 +1402,16 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     _selectedCropMode,
                     ['Blur Fill', 'Center Crop', 'Face Tracking'],
                     (v) => setState(() => _selectedCropMode = v!),
+                    enabled: !_isProcessing,
                   ),
                   const Padding(
                     padding: EdgeInsets.symmetric(vertical: 14),
                     child: Divider(color: CfColors.border, height: 1),
                   ),
-                  _buildPreExportFields(onStateChanged: () => setState(() {})),
+                  _buildPreExportFields(
+                    onStateChanged: () => setState(() {}),
+                    enabled: !_isProcessing,
+                  ),
                 ],
               ),
             ),
@@ -1198,6 +1498,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               status: _renderStatus,
               progress: _renderProgress,
             ),
+            const SizedBox(height: CfSpace.s4),
+
+            // 7. Live Terminal & Backend Logs
+            _buildTerminalLogConsole(),
             const SizedBox(height: CfSpace.s5),
 
             CfButton.secondary(
@@ -1212,40 +1516,239 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     );
   }
 
+  Widget _buildTerminalLogConsole() {
+    return Container(
+      decoration: BoxDecoration(
+        color: const Color(0xFF0D1117),
+        borderRadius: CfRadius.bLg,
+        border: Border.all(color: CfColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Container(
+            padding: const EdgeInsets.symmetric(
+              horizontal: CfSpace.s3,
+              vertical: CfSpace.s2,
+            ),
+            decoration: BoxDecoration(
+              color: const Color(0xFF161B22),
+              borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+              border: Border(
+                bottom: BorderSide(color: CfColors.border.withValues(alpha: 0.5)),
+              ),
+            ),
+            child: Row(
+              children: [
+                const Icon(LucideIcons.terminal, size: 16, color: CfColors.brand),
+                const SizedBox(width: 8),
+                const Text(
+                  'Live Backend & Pipeline Logs',
+                  style: TextStyle(
+                    color: CfColors.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+                const SizedBox(width: 8),
+                if (_isProcessing)
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: CfColors.brand.withValues(alpha: 0.15),
+                      borderRadius: CfRadius.bPill,
+                      border: Border.all(color: CfColors.brand.withValues(alpha: 0.5)),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        SizedBox(
+                          width: 6,
+                          height: 6,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 1.5,
+                            color: CfColors.brand,
+                          ),
+                        ),
+                        SizedBox(width: 5),
+                        Text(
+                          'LIVE',
+                          style: TextStyle(
+                            color: CfColors.brand,
+                            fontSize: 9,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                const Spacer(),
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.05),
+                    borderRadius: CfRadius.bPill,
+                  ),
+                  child: Text(
+                    '${_jobLogs.length} entri',
+                    style: const TextStyle(
+                      color: CfColors.textTertiary,
+                      fontSize: 10,
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                IconButton(
+                  icon: Icon(
+                    _showTerminalLogs ? LucideIcons.chevronUp : LucideIcons.chevronDown,
+                    size: 16,
+                    color: CfColors.textSecondary,
+                  ),
+                  tooltip: _showTerminalLogs ? 'Sembunyikan Log' : 'Tampilkan Log',
+                  onPressed: () => setState(() => _showTerminalLogs = !_showTerminalLogs),
+                  visualDensity: VisualDensity.compact,
+                  padding: EdgeInsets.zero,
+                  constraints: const BoxConstraints(),
+                ),
+              ],
+            ),
+          ),
+          if (_showTerminalLogs)
+            Container(
+              height: 190,
+              padding: const EdgeInsets.all(CfSpace.s3),
+              child: _jobLogs.isEmpty
+                  ? Center(
+                      child: Text(
+                        _isProcessing
+                            ? 'Menunggu entri log pertama dari pipeline worker...'
+                            : 'Belum ada log aktif. Mulai pipeline untuk melihat eksekusi real-time.',
+                        style: const TextStyle(
+                          color: CfColors.textTertiary,
+                          fontSize: 11,
+                          fontFamily: 'GeistMono',
+                        ),
+                      ),
+                    )
+                  : ListView.builder(
+                      controller: _logScrollController,
+                      itemCount: _jobLogs.length,
+                      itemBuilder: (ctx, idx) {
+                        final entry = _jobLogs[idx];
+                        final ts = entry['timestamp'] as String? ?? '';
+                        final timeOnly = ts.length >= 19 ? ts.substring(11, 19) : ts;
+                        final stage = (entry['stage'] as String? ?? 'info').toUpperCase();
+                        final msg = entry['message'] as String? ?? '';
+
+                        Color stageColor = CfColors.brand;
+                        if (stage.contains('ERROR') || stage.contains('FAIL')) {
+                          stageColor = CfColors.error;
+                        } else if (stage.contains('TRANSCRIBE')) {
+                          stageColor = const Color(0xFFA855F7);
+                        } else if (stage.contains('ANALYZE')) {
+                          stageColor = const Color(0xFF38BDF8);
+                        } else if (stage.contains('RENDER')) {
+                          stageColor = const Color(0xFFF59E0B);
+                        }
+
+                        return Padding(
+                          padding: const EdgeInsets.only(bottom: 6),
+                          child: Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              if (timeOnly.isNotEmpty) ...[
+                                Text(
+                                  '[$timeOnly]',
+                                  style: const TextStyle(
+                                    color: Color(0xFF6B7280),
+                                    fontSize: 11,
+                                    fontFamily: 'GeistMono',
+                                  ),
+                                ),
+                                const SizedBox(width: 6),
+                              ],
+                              Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                decoration: BoxDecoration(
+                                  color: stageColor.withValues(alpha: 0.15),
+                                  borderRadius: BorderRadius.circular(4),
+                                ),
+                                child: Text(
+                                  stage,
+                                  style: TextStyle(
+                                    color: stageColor,
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.bold,
+                                    fontFamily: 'GeistMono',
+                                  ),
+                                ),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: SelectableText(
+                                  msg,
+                                  style: const TextStyle(
+                                    color: Color(0xFFE5E7EB),
+                                    fontSize: 11.5,
+                                    fontFamily: 'GeistMono',
+                                    height: 1.3,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+            ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildDropdownRow(
     String label,
     String value,
     List<String> options,
-    ValueChanged<String?> onChanged,
-  ) {
+    ValueChanged<String?> onChanged, {
+    bool enabled = true,
+  }) {
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Text(
           label,
-          style: const TextStyle(color: CfColors.textSecondary, fontSize: 13),
+          style: TextStyle(
+            color: enabled ? CfColors.textSecondary : CfColors.textTertiary,
+            fontSize: 13,
+          ),
         ),
         Container(
           height: 38,
           padding: const EdgeInsets.symmetric(horizontal: CfSpace.s3),
           decoration: BoxDecoration(
-            color: CfColors.surfaceRaised,
+            color: enabled
+                ? CfColors.surfaceRaised
+                : CfColors.surfaceRaised.withValues(alpha: 0.5),
             borderRadius: CfRadius.bMd,
           ),
           child: DropdownButtonHideUnderline(
             child: DropdownButton<String>(
               value: value,
               dropdownColor: CfColors.surfaceRaised,
-              style: const TextStyle(color: CfColors.textPrimary, fontSize: 13),
-              icon: const Icon(
+              style: TextStyle(
+                color: enabled ? CfColors.textPrimary : CfColors.textSecondary,
+                fontSize: 13,
+              ),
+              icon: Icon(
                 LucideIcons.chevronDown,
                 size: 16,
-                color: CfColors.textSecondary,
+                color: enabled ? CfColors.textSecondary : CfColors.textTertiary,
               ),
               items: options
                   .map((e) => DropdownMenuItem(value: e, child: Text(e)))
                   .toList(),
-              onChanged: onChanged,
+              onChanged: enabled ? onChanged : null,
             ),
           ),
         ),

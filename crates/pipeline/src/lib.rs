@@ -1,3 +1,4 @@
+use clipforge_queue::JobQueue;
 use clipforge_core::{AppConfig, ClipSignals, CoreError};
 use clipforge_db::DbPool;
 use clipforge_llm::{Llm, OllamaLlm};
@@ -25,8 +26,30 @@ impl PipelineOrchestrator {
         Self { pool, config }
     }
 
+    pub async fn log_step(
+        &self,
+        job_id: Option<Uuid>,
+        stage: &str,
+        progress: f32,
+        stage_label: &str,
+        log_message: &str,
+    ) {
+        info!("[{}] {} ({:.0}%): {}", stage, stage_label, progress * 100.0, log_message);
+        if let Some(jid) = job_id {
+            let _ = JobQueue::update_progress(
+                &self.pool,
+                jid,
+                stage,
+                progress,
+                stage_label,
+                Some(log_message),
+            )
+            .await;
+        }
+    }
+
     /// Tahap 1: Ingest (FR-01, FR-02, FR-03, FR-41)
-    pub async fn process_ingest(&self, source_id: Uuid) -> Result<(), CoreError> {
+    pub async fn process_ingest(&self, source_id: Uuid, job_id: Option<Uuid>) -> Result<(), CoreError> {
         info!("Starting ingest for source {}", source_id);
 
         let row = sqlx::query("SELECT path, options FROM sources WHERE id = $1")
@@ -40,6 +63,18 @@ impl PipelineOrchestrator {
 
         let downloads_dir = self.config.work_dir.join("downloads");
         tokio::fs::create_dir_all(&downloads_dir).await?;
+
+                self.log_step(
+            job_id,
+            "ingest",
+            0.05,
+            "Memulai Proses Video",
+            if is_url {
+                "Memeriksa tautan dan mengunduh video via yt-dlp..."
+            } else {
+                "Memuat file video lokal dari disk..."
+            },
+        ).await;
 
         let input_path = if is_url {
             info!(
@@ -112,8 +147,24 @@ impl PipelineOrchestrator {
         // 1. Buat proxy audio 16 kHz
         FfmpegMedia::generate_proxy_audio(&input_path, &audio_proxy).await?;
 
+                self.log_step(
+            job_id,
+            "ingest",
+            0.30,
+            "Ekstraksi Audio 16kHz Selesai",
+            "Audio proxy mono 16kHz siap untuk Whisper. Memulai render proxy video 1080p...",
+        ).await;
+
         // 2. Buat proxy video 1080p
         FfmpegMedia::generate_proxy_video(&input_path, &video_proxy).await?;
+
+                self.log_step(
+            job_id,
+            "ingest",
+            0.50,
+            "Proxy Video 1080p Selesai",
+            "Proxy video 1080p berhasil dibuat. Memperbarui status database...",
+        ).await;
 
         // 3. Probe durasi video nyata via ffprobe
         let probed_duration = FfmpegMedia::probe_duration(&input_path)
@@ -146,22 +197,24 @@ impl PipelineOrchestrator {
         info!("Ingest completed for source {}", source_id);
 
         // Lanjut ke tahap transkripsi & scoring AI
-        self.process_transcribe_and_analyze(source_id, &audio_proxy)
-            .await?;
+        self.process_transcribe_and_analyze(source_id, &audio_proxy, job_id).await?;
 
         Ok(())
     }
 
     /// Tahap 2: Transkripsi Whisper & Evaluasi Hook AI (FR-04, FR-08, FR-09, FR-10)
-    pub async fn process_transcribe_and_analyze(
-        &self,
-        source_id: Uuid,
-        audio_proxy: &std::path::Path,
-    ) -> Result<(), CoreError> {
+    pub async fn process_transcribe_and_analyze(&self, source_id: Uuid, audio_proxy: &std::path::Path, main_job_id: Option<Uuid>) -> Result<(), CoreError> {
         info!("Starting AI analysis for source {}", source_id);
 
         let client = reqwest::Client::new();
-        let sidecar_url = format!("{}/v1/transcribe", self.config.sidecar_url);
+                let sidecar_url = format!("{}/v1/transcribe", self.config.sidecar_url);
+        self.log_step(
+            main_job_id,
+            "transcribe",
+            0.60,
+            "Mentranskripsi Audio AI (Whisper)",
+            "Faster-Whisper CUDA sedang mentranskripsi kata demi kata dari rekaman audio...",
+        ).await;
 
         // Panggil sidecar Whisper
         let transcribe_res = client
@@ -402,6 +455,15 @@ impl PipelineOrchestrator {
             .bind(source_id)
             .execute(&self.pool)
             .await;
+
+                self.log_step(
+            main_job_id,
+            "done",
+            1.0,
+            "Pipeline Selesai",
+            &format!("Berhasil membuat {} kandidat klip Shorts siap review!", selected_clips.len()),
+        )
+        .await;
 
         info!("AI analysis completed for source {}", source_id);
         Ok(())
