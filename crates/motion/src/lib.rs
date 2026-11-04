@@ -7,7 +7,10 @@ pub mod director;
 pub mod spec;
 pub mod validator;
 
-pub use director::{CreativeConceptPitch, CreativeDirector, SemanticMotionPlan};
+pub use director::{
+    CreativeConceptPitch, CreativeDirector, GeminiDirector, HookTextResult, OllamaDirector,
+    RuleBasedDirector, SemanticMotionPlan,
+};
 pub use spec::{
     AudioSFXLayer, CURRENT_PROMPT_VERSION, CURRENT_SCHEMA_VERSION, CameraAndLayout, CanvasTheme,
     MotionBeat, MotionPrimitive, TypographyChoreography,
