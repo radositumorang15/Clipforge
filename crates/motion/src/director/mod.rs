@@ -1,14 +1,20 @@
+pub mod cache;
 pub mod capabilities;
 pub mod gemini;
 pub mod registry;
+pub mod router;
 
+pub use cache::ResponseCache;
 pub use capabilities::{Capabilities, ThinkingLevel};
 pub use gemini::{
-    GeminiClient, GeminiError, GeminiFamilyAdapter, GeminiResponse, GemmaFamilyAdapter,
-    GenerateContentRequest, ModelFamilyAdapter,
+    CircuitState, GeminiClient, GeminiError, GeminiFamilyAdapter, GeminiResponse,
+    GemmaFamilyAdapter, GenerateContentRequest, ModelFamilyAdapter, RateLimiter,
 };
 pub use registry::{
     Candidate, DefaultsDef, ModelDef, ModelProbeClient, ModelRegistry, ModelsConfig, Role, RoleDef,
+};
+pub use router::{
+    DirectorExecutionRequest, DirectorExecutionResult, DirectorRouter, LocalFallbackHandler,
 };
 
 use async_trait::async_trait;

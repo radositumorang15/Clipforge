@@ -428,6 +428,7 @@ dependencies = [
  "clipforge-core",
  "insta",
  "keyring",
+ "rand 0.8.8",
  "reqwest",
  "schemars",
  "serde",
