@@ -25,4 +25,4 @@ sqlx = { workspace = true }
 reqwest = { workspace = true }
 
 clipforge-motion = { workspace = true }
-keyring = "3"
+keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native-sync-persistent"] }

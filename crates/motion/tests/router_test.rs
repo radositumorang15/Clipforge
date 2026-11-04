@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use clipforge_core::CoreError;
+use clipforge_motion::CreativeDirector;
 use clipforge_motion::director::{
     DirectorExecutionRequest, DirectorRouter, GeminiClient, LocalFallbackHandler, ModelRegistry,
     RateLimiter, ResponseCache, Role,
@@ -263,4 +264,76 @@ async fn test_router_cache_hit_and_single_flight() {
         .unwrap();
     assert!(res2.from_cache);
     assert_eq!(res2.content, "{\"cached\": \"response\"}");
+}
+
+#[tokio::test]
+async fn test_billing_tier_free_without_consent_makes_zero_http_requests() {
+    let server = MockServer::start().await;
+
+    // Harap WireMock menerima TEPAT 0 request keluar
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let base_toml = r#"
+    schema = 1
+    [defaults]
+    billing_tier = "free"
+    allow_paid_models = false
+    request_timeout_s = 5
+    max_retries = 0
+    registry_cache_ttl_h = 24
+
+    [roles.director_primary]
+    chain = ["cloud-model-test", "rule_based"]
+
+    [models."cloud-model-test"]
+    family = "gemini3"
+    "#;
+
+    let registry = Arc::new(Mutex::new(ModelRegistry::load_from_str(base_toml).unwrap()));
+    let client = Arc::new(GeminiClient::new(
+        Some(&server.uri()),
+        Some(Duration::from_secs(5)),
+    ));
+    let limiter = RateLimiter::new();
+    let cache = ResponseCache::default();
+    let router = Arc::new(DirectorRouter::new(registry, client, limiter, cache));
+
+    let fallback = Arc::new(clipforge_motion::director::ollama::OllamaDirector::default_local());
+
+    // Simulasi key_provider backend: billing_tier == "free" dan consent == false -> None
+    let billing_tier = "free";
+    let consent_free_tier = false;
+    let key_provider: clipforge_motion::director::gemini::director::ApiKeyProvider =
+        Arc::new(move || {
+            if billing_tier == "free" && !consent_free_tier {
+                return None;
+            }
+            Some("fake-secret-api-key-test".to_string())
+        });
+
+    let director = clipforge_motion::director::gemini::director::GeminiDirector::new(
+        router,
+        fallback,
+        key_provider,
+    );
+
+    let plan = director
+        .generate_motion_plan("Klip edukasi bebas bocor", None)
+        .await
+        .unwrap();
+
+    // 1. Plan tetap berhasil dibuat via rule-based / fallback lokal
+    assert!(!plan.beats.is_empty());
+
+    // 2. Wiremock memverifikasi bahwa 0 request HTTP dikirim ke cloud
+    let received_requests = server.received_requests().await.unwrap();
+    assert_eq!(
+        received_requests.len(),
+        0,
+        "Wiremock harus menerima 0 HTTP requests saat consent belum diberikan!"
+    );
 }

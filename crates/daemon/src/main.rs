@@ -100,7 +100,7 @@ async fn run_serve(config: AppConfig) -> Result<()> {
     let host_ip: std::net::IpAddr = config
         .host
         .parse()
-        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::new(0, 0, 0, 0)));
+        .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::new(127, 0, 0, 1)));
     let addr = SocketAddr::new(host_ip, config.port);
 
     info!("API server listening on http://{}", addr);

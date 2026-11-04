@@ -243,3 +243,75 @@ async fn test_gemini_client_safety_and_max_tokens() {
         .unwrap_err();
     assert!(matches!(err_safe, GeminiError::BlockedBySafety(_)));
 }
+
+#[tokio::test]
+async fn test_api_key_not_in_logs_debug_or_errors() {
+    let server = MockServer::start().await;
+    let secret_key = "super-secret-api-key-xyz-987654321";
+
+    // 401 Unauthorized dari Google
+    Mock::given(method("POST"))
+        .and(path("/v1beta/models/m-auth-test:generateContent"))
+        .and(header("x-goog-api-key", secret_key))
+        .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+            "error": {
+                "code": 401,
+                "message": "API key not valid. Please pass a valid API key.",
+                "status": "UNAUTHENTICATED"
+            }
+        })))
+        .mount(&server)
+        .await;
+
+    let client = GeminiClient::new(Some(&server.uri()), Some(Duration::from_secs(5)));
+    let adapter = GeminiFamilyAdapter;
+    let req = GenerateContentRequest {
+        system_instruction: None,
+        user_prompt: "secret leak audit test".to_string(),
+        response_schema: None,
+        max_output_tokens: 1024,
+        thinking_level: None,
+        sampling_params_allowed: false,
+        supports_response_schema: false,
+    };
+
+    let err = client
+        .generate_content("m-auth-test", secret_key, &req, &adapter)
+        .await
+        .unwrap_err();
+
+    // 1. Error Display (to_string) tidak memuat secret key
+    let display_err = format!("{}", err);
+    assert!(
+        !display_err.contains(secret_key),
+        "API key bocor di Error Display: {}",
+        display_err
+    );
+
+    // 2. Error Debug representation tidak memuat secret key
+    let debug_err = format!("{:?}", err);
+    assert!(
+        !debug_err.contains(secret_key),
+        "API key bocor di Error Debug: {}",
+        debug_err
+    );
+
+    // 3. Verifikasi error enum lainnya tidak memuat key
+    let simulated_errors = vec![
+        GeminiError::InvalidArgument("invalid arg".into()),
+        GeminiError::AuthError("unauthorized".into()),
+        GeminiError::RateLimited {
+            retry_after_s: Some(30),
+            message: "too many requests".into(),
+        },
+        GeminiError::ServerUnavailable("server error".into()),
+        GeminiError::Network("connection reset".into()),
+        GeminiError::BlockedBySafety("HARM".into()),
+        GeminiError::InvalidJson("parse error".into()),
+    ];
+
+    for e in simulated_errors {
+        assert!(!format!("{}", e).contains(secret_key));
+        assert!(!format!("{:?}", e).contains(secret_key));
+    }
+}

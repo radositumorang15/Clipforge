@@ -174,15 +174,29 @@ async fn test_model_probe_and_prefix_resolution() {
 
 #[test]
 fn test_no_gemini_model_names_in_src_code() {
-    // Sesuai Aturan 0.1 #2 & Acceptance Criteria G1:
-    // Tidak boleh ada string "gemini-" di dalam crates/motion/src/
-    let src_dir = Path::new("src");
-    let fallback_src = Path::new("crates/motion/src");
-    let target_dir = if src_dir.exists() {
-        src_dir
-    } else {
-        fallback_src
-    };
+    // Sesuai Aturan 0.1 #2, Acceptance Criteria G1, & Audit Keamanan Poin 5:
+    // Tidak boleh ada string "gemini-" di dalam crates/motion/src, crates/api/src, crates/daemon/src, dan app/lib
+    let mut check_dirs = Vec::new();
+
+    // Jalur relatif dari crates/motion atau dari root repo
+    let candidate_dirs = [
+        ("crates/motion/src", "src"),
+        ("crates/api/src", "../../crates/api/src"),
+        ("crates/daemon/src", "../../crates/daemon/src"),
+        ("app/lib", "../../app/lib"),
+    ];
+
+    for (from_root, from_crate) in candidate_dirs {
+        let p_root = Path::new(from_root);
+        let p_crate = Path::new(from_crate);
+        if p_root.exists() {
+            check_dirs.push(p_root.to_path_buf());
+        } else if p_crate.exists() {
+            check_dirs.push(p_crate.to_path_buf());
+        }
+    }
+
+    assert!(!check_dirs.is_empty(), "Direktori target harus ditemukan");
 
     let mut found_violations = Vec::new();
 
@@ -192,20 +206,25 @@ fn test_no_gemini_model_names_in_src_code() {
                 let path = entry.path();
                 if path.is_dir() {
                     check_dir(&path, violations);
-                } else if path.extension().and_then(|s| s.to_str()) == Some("rs") {
-                    let content = std::fs::read_to_string(&path).unwrap_or_default();
-                    if content.contains("gemini-") {
-                        violations.push(path.display().to_string());
+                } else if let Some(ext) = path.extension().and_then(|s| s.to_str()) {
+                    if ext == "rs" || ext == "dart" {
+                        let content = std::fs::read_to_string(&path).unwrap_or_default();
+                        if content.contains("gemini-") {
+                            violations.push(path.display().to_string());
+                        }
                     }
                 }
             }
         }
     }
 
-    check_dir(target_dir, &mut found_violations);
+    for dir in &check_dirs {
+        check_dir(dir, &mut found_violations);
+    }
+
     assert!(
         found_violations.is_empty(),
-        "Pelanggaran Aturan 0.1 #2: Ditemukan nama model 'gemini-' di dalam kode sumber: {:?}",
+        "Pelanggaran Aturan 0.1 #2 / Audit 5: Ditemukan nama model 'gemini-' di dalam kode sumber: {:?}",
         found_violations
     );
 }

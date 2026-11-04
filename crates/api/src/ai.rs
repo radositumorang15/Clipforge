@@ -541,7 +541,7 @@ mod tests {
 
         service.record_usage(
             "generate_hook_text",
-            "gemini-3.8-flash",
+            "cloud-director-test-model",
             "cloud_primary",
             &UsageMetrics {
                 prompt_tokens: 100,
@@ -576,7 +576,7 @@ mod tests {
                 return None;
             }
             if has_raw_key {
-                Some("AIzaSyFakeKeyTest123456789".to_string())
+                Some("test-secret-mock-key-123456789".to_string())
             } else {
                 None
             }
@@ -589,7 +589,7 @@ mod tests {
         settings.lock().unwrap().consent_free_tier = true;
         assert_eq!(
             check_key(true),
-            Some("AIzaSyFakeKeyTest123456789".to_string())
+            Some("test-secret-mock-key-123456789".to_string())
         );
 
         // 3. Paid tier -> Consent tidak diwajibkan
@@ -597,8 +597,30 @@ mod tests {
         settings.lock().unwrap().billing_tier = "paid".to_string();
         assert_eq!(
             check_key(true),
-            Some("AIzaSyFakeKeyTest123456789".to_string())
+            Some("test-secret-mock-key-123456789".to_string())
         );
+    }
+
+    #[test]
+    fn test_keyring_persistence_across_instances() {
+        let service = "clipforge_audit_test";
+        let user = "test_persistence_key";
+        let secret_val = "test_secret_persistent_val_998877";
+
+        let entry1 = Entry::new(service, user).expect("Failed to create entry1");
+        entry1
+            .set_password(secret_val)
+            .expect("Failed to set credential");
+        drop(entry1);
+
+        // Instance kedua mensimulasikan restart proses atau pembuatan entry baru
+        let entry2 = Entry::new(service, user).expect("Failed to create entry2");
+        let retrieved = entry2
+            .get_password()
+            .expect("Failed to retrieve credential");
+        assert_eq!(retrieved, secret_val);
+
+        let _ = entry2.delete_credential();
     }
 }
 

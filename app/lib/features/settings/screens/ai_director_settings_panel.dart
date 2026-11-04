@@ -414,7 +414,7 @@ class _AiDirectorSettingsPanelState
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             dense: true,
-            title: const Text('Izinkan Model Berbayar (mis. Gemini 4 Argon)', style: TextStyle(color: CfColors.textPrimary, fontSize: 12)),
+            title: const Text('Izinkan Model Berbayar (Tier Premium)', style: TextStyle(color: CfColors.textPrimary, fontSize: 12)),
             subtitle: const Text('Hanya aktif bila akun Google AI Anda telah dipasang kartu kredit', style: TextStyle(color: CfColors.textTertiary, fontSize: 11)),
             value: allowPaid,
             activeThumbColor: CfColors.brand,
@@ -438,8 +438,8 @@ class _AiDirectorSettingsPanelState
           const Text('Rantai Fallback Cerdas (Otomatis):', style: TextStyle(color: CfColors.textPrimary, fontSize: 12, fontWeight: FontWeight.bold)),
           const SizedBox(height: 6),
           const Text(
-            '• Sutradara Utama: Gemini 3.8 Flash ➔ 3.6 Flash ➔ 3.5 Flash-Lite ➔ Gemma 4 ➔ Qwen Lokal ➔ Rule-Based\n'
-            '• Sutradara Cepat: Gemini 3.5 Flash-Lite ➔ 3.1 Flash-Lite ➔ Qwen Lokal ➔ Rule-Based',
+            '• Sutradara Utama: Cloud Primary ➔ Cloud Fallback ➔ Lite / Gemma ➔ Qwen Lokal ➔ Rule-Based\n'
+            '• Sutradara Cepat: Cloud Fast ➔ Cloud Fallback ➔ Qwen Lokal ➔ Rule-Based',
             style: TextStyle(color: CfColors.textTertiary, fontSize: 11, height: 1.4),
           ),
         ],
