@@ -1,0 +1,106 @@
+# config/models.toml — snapshot 2026-11-04
+schema = 1
+
+[defaults]
+billing_tier = "free"          # "free" | "paid"  (tidak bisa dideteksi API; diisi pengguna)
+allow_paid_models = false      # jika false, model dengan paid_only=true tidak pernah dipanggil
+request_timeout_s = 30
+max_retries = 2
+registry_cache_ttl_h = 24
+
+[roles.director_primary]
+chain = ["gemini-3.8-flash", "gemini-3.6-flash", "gemini-3.5-flash-lite", "gemma-4", "local:qwen", "rule_based"]
+default_thinking = "medium"
+max_output_tokens = 12288      # mencakup token berpikir + keluaran (lihat §6.5)
+
+[roles.director_fast]
+chain = ["gemini-3.5-flash-lite", "gemini-3.1-flash-lite", "local:qwen", "rule_based"]
+default_thinking = "low"
+max_output_tokens = 4096
+
+[roles.director_premium]       # nonaktif default
+chain = ["gemini-4-argon", "gemini-3.8-flash"]
+default_thinking = "high"
+max_output_tokens = 16384
+requires_paid = true
+
+# ---- Definisi model ----
+[models."gemini-3.8-flash"]
+family = "gemini3"
+paid_only = false
+status = "active"                       # active | deprecated | removed
+thinking_levels = ["low", "medium", "high"]   # "minimal" TIDAK didukung
+supports_response_schema = true
+sampling_params_allowed = false         # jangan kirim temperature/top_p/top_k
+context_tokens = 1048576
+max_output_tokens = 65536
+price_in_per_m  = 0.75                  # USD, promo s.d. 2026-12-31
+price_out_per_m = 3.75
+price_valid_until = "2026-12-31"
+price_next_in_per_m  = 1.50
+price_next_out_per_m = 7.50
+# ASSUMPTION(prd-v3): angka kuota di bawah konservatif; ganti sesuai AI Studio proyek Anda
+rpm = 10
+rpd = 250
+
+[models."gemini-3.6-flash"]
+family = "gemini3"
+paid_only = false
+status = "active"
+thinking_levels = ["low", "medium", "high"]   # ASSUMPTION: probe saat startup
+supports_response_schema = true
+sampling_params_allowed = false
+price_in_per_m = 0.75
+price_out_per_m = 3.75
+price_valid_until = "2026-12-31"
+price_next_in_per_m = 1.50
+price_next_out_per_m = 7.50
+rpm = 10
+rpd = 250
+
+[models."gemini-3.5-flash-lite"]
+family = "gemini3"
+paid_only = false
+status = "active"
+supports_response_schema = true
+sampling_params_allowed = false
+price_in_per_m = 0.30
+price_out_per_m = 2.50
+rpm = 15
+rpd = 500
+
+[models."gemini-3.1-flash-lite"]
+family = "gemini3"
+paid_only = false
+status = "active"
+supports_response_schema = true
+sampling_params_allowed = false
+price_in_per_m = 0.25
+price_out_per_m = 1.50
+rpm = 15
+rpd = 500
+
+[models."gemma-4"]
+family = "gemma"
+paid_only = false
+free_only = true
+resolve_by_prefix = "gemma-4"    # ID asli ditemukan via models.list (jangan ditebak)
+supports_response_schema = false # ASSUMPTION: probe saat startup
+sampling_params_allowed = true   # ASSUMPTION: probe saat startup
+rpm = 10
+rpd = 250
+
+[models."gemini-4-argon"]
+family = "gemini3"               # ASSUMPTION: aturan parameter sama dengan Gemini 3+; probe
+paid_only = true
+status = "active"
+price_in_per_m = 2.00            # promo s.d. 2026-11-30
+price_out_per_m = 10.00
+price_valid_until = "2026-11-30"
+price_next_in_per_m = 4.00
+price_next_out_per_m = 20.00
+
+[models."local:qwen"]
+family = "ollama"
+endpoint = "http://127.0.0.1:11434"
+model = "qwen"                   # sesuaikan dengan tag yang terpasang

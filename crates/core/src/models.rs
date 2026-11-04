@@ -13,7 +13,6 @@ use crate::CoreError;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 
 #[serde(rename_all = "snake_case")]
-
 pub enum SourceStatus {
 
     New,
@@ -31,7 +30,6 @@ pub enum SourceStatus {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 
 #[serde(rename_all = "snake_case")]
-
 pub enum Lang {
 
     #[default]
@@ -131,7 +129,6 @@ impl Lang {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 
 #[serde(rename_all = "snake_case")]
-
 pub enum Aspect {
 
     #[default]
@@ -197,7 +194,6 @@ impl Aspect {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 
 #[serde(rename_all = "snake_case")]
-
 pub enum CropMode {
 
     #[default]
@@ -281,7 +277,6 @@ impl CropMode {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 
 #[serde(rename_all = "snake_case")]
-
 pub enum DurationPreset {
 
     #[default]
@@ -385,7 +380,6 @@ impl DurationPreset {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 
 #[serde(rename_all = "snake_case")]
-
 pub enum Niche {
 
     #[default]
@@ -477,7 +471,6 @@ impl Niche {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 
 #[serde(rename_all = "snake_case")]
-
 pub enum Goal {
 
     #[default]
@@ -678,7 +671,7 @@ impl Brief {
 
         {
 
-            if cnt < 1 || cnt > 50 {
+            if !(1..=50).contains(&cnt) {
 
                 return Err(CoreError::BriefValidation("clip_count harus di antara 1 dan 50".to_string()));
 
@@ -1069,7 +1062,6 @@ pub struct TranscriptWord {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 
 #[serde(rename_all = "snake_case")]
-
 pub enum ClipState {
 
     Candidate,
@@ -1183,7 +1175,6 @@ pub struct Clip {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 
 #[serde(rename_all = "snake_case")]
-
 pub enum JobKind {
 
     Ingest,
@@ -1205,7 +1196,6 @@ pub enum JobKind {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 
 #[serde(rename_all = "snake_case")]
-
 pub enum JobState {
 
     Queued,

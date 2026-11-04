@@ -1,0 +1,24 @@
+[package]
+name = "clipforge-motion"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+
+[dependencies]
+clipforge-core = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
+async-trait = { workspace = true }
+thiserror = { workspace = true }
+tracing = { workspace = true }
+toml = "0.8"
+schemars = { version = "0.8", features = ["derive"] }
+sha2 = "0.10"
+keyring = "3"
+
+[dev-dependencies]
+wiremock = "0.6"
+insta = { version = "1.42", features = ["json"] }
