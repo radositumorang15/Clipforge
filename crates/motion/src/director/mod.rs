@@ -1,7 +1,12 @@
 pub mod capabilities;
+pub mod gemini;
 pub mod registry;
 
 pub use capabilities::{Capabilities, ThinkingLevel};
+pub use gemini::{
+    GeminiClient, GeminiError, GeminiFamilyAdapter, GeminiResponse, GemmaFamilyAdapter,
+    GenerateContentRequest, ModelFamilyAdapter,
+};
 pub use registry::{
     Candidate, DefaultsDef, ModelDef, ModelProbeClient, ModelRegistry, ModelsConfig, Role, RoleDef,
 };
