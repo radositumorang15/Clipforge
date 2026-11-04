@@ -30,7 +30,7 @@ pub struct GeminiClient {
 
 impl GeminiClient {
     pub fn new(base_url: Option<&str>, timeout: Option<Duration>) -> Self {
-        let to = timeout.unwrap_or(Duration::from_secs(30));
+        let to = timeout.unwrap_or(Duration::from_secs(90));
         let client = Client::builder()
             .timeout(to)
             .build()

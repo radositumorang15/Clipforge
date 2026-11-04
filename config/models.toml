@@ -4,7 +4,7 @@ schema = 1
 [defaults]
 billing_tier = "free"          # "free" | "paid"  (tidak bisa dideteksi API; diisi pengguna)
 allow_paid_models = false      # jika false, model dengan paid_only=true tidak pernah dipanggil
-request_timeout_s = 30
+request_timeout_s = 90
 max_retries = 2
 registry_cache_ttl_h = 24
 
@@ -103,5 +103,4 @@ price_next_out_per_m = 20.00
 [models."local:qwen"]
 family = "ollama"
 endpoint = "http://127.0.0.1:11434"
-model = "qwen"                   # sesuaikan dengan tag yang terpasang
-
+model = "qwen2.5:1.5b"

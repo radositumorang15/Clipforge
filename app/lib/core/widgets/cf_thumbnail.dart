@@ -19,6 +19,7 @@ class CfThumbnail extends ConsumerWidget {
     this.durationLabel,
     this.showPlayIcon = true,
     this.fit = BoxFit.cover,
+    this.isMotion = false,
   }) : assert(clipId != null || sourceId != null, 'Harus menyediakan clipId atau sourceId');
 
   final String? clipId;
@@ -29,6 +30,7 @@ class CfThumbnail extends ConsumerWidget {
   final String? durationLabel;
   final bool showPlayIcon;
   final BoxFit fit;
+  final bool isMotion;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -146,6 +148,43 @@ class CfThumbnail extends ConsumerWidget {
                     ),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            // Badge Motion di pojok atas
+            if (isMotion)
+              Positioned(
+                top: 4,
+                left: 4,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1.5),
+                  decoration: BoxDecoration(
+                    color: Colors.black.withValues(alpha: 0.85),
+                    borderRadius: CfRadius.bXs,
+                    border: Border.all(
+                      color: Colors.cyanAccent.withValues(alpha: 0.8),
+                      width: 0.8,
+                    ),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        LucideIcons.clapperboard,
+                        size: 8,
+                        color: Colors.cyanAccent,
+                      ),
+                      SizedBox(width: 2),
+                      Text(
+                        'MOTION',
+                        style: TextStyle(
+                          color: Colors.cyanAccent,
+                          fontSize: 8,
+                          fontWeight: FontWeight.bold,
+                          fontFamily: 'GeistMono',
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),

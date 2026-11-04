@@ -33,7 +33,7 @@ async fn test_rule_based_director_methods() {
     assert_eq!(plan.director_engine, "rule_based");
     assert_eq!(plan.director_tier, "rule_based");
     assert_eq!(plan.canvas_theme, CanvasTheme::ThemeCleanStudio);
-    assert_eq!(plan.beats.len(), 1);
+    assert_eq!(plan.beats.len(), 6);
 
     // 3. Revise beat
     let revised = director

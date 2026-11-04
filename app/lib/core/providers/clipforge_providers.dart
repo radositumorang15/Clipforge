@@ -348,6 +348,84 @@ Future<Map<String, dynamic>?> generateClipText(
   }
 }
 
+/// Meminta AI Creative Director untuk generate SemanticMotionPlan v2 (PRD v3.0 §11 & §12.2)
+Future<Map<String, dynamic>?> generateClipMotionPlan(
+  WidgetRef ref,
+  String clipId, {
+  String? conceptId,
+}) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>(
+      '/clips/$clipId/motion/plan',
+      data: {'concept_id': conceptId},
+    );
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    return res.data;
+  } catch (e) {
+    debugPrint('Error generating motion plan for clip $clipId: $e');
+    return null;
+  }
+}
+
+Future<String?> renderMotionPreview(
+  WidgetRef ref,
+  String clipId,
+) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>(
+      '/clips/$clipId/preview-render',
+      data: {'with_captions': true},
+    );
+    return res.data?['preview_url'] as String?;
+  } catch (e) {
+    debugPrint('Error rendering motion preview for clip $clipId: $e');
+    return null;
+  }
+}
+
+/// Menyarankan konsep kreatif visual (PRD v3.0 §11)
+Future<List<Map<String, dynamic>>?> suggestClipMotionConcepts(
+  WidgetRef ref,
+  String clipId,
+) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>(
+      '/clips/$clipId/motion/concepts',
+    );
+    final list = res.data?['concepts'] as List<dynamic>?;
+    return list?.cast<Map<String, dynamic>>();
+  } catch (e) {
+    debugPrint('Error suggesting concepts for clip $clipId: $e');
+    return null;
+  }
+}
+
+/// Merevisi beat tertentu pada motion plan (PRD v3.0 §11 & §12.2)
+Future<Map<String, dynamic>?> reviseClipBeat(
+  WidgetRef ref,
+  String clipId,
+  String beatId,
+  String instruction,
+) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>(
+      '/clips/$clipId/motion/beats/$beatId/revise',
+      data: {'instruction': instruction},
+    );
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    return res.data;
+  } catch (e) {
+    debugPrint('Error revising beat $beatId: $e');
+    return null;
+  }
+}
+
 /// Update data klip (judul, deskripsi, edit_spec, status, hook_headline, start_ms, end_ms) ke backend PostgreSQL.
 Future<bool> updateClipData(
   WidgetRef ref,

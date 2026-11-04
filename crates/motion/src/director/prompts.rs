@@ -72,7 +72,21 @@ impl PromptManager {
             "transcript_words": transcript,
             "brief": brief_val,
             "manifest": manifest_val,
+            "requirements": [
+                "WAJIB merancang minimal 3 hingga 10 beats berkesinambungan yang mencakup seluruh rentang transkrip dari awal (0ms) sampai akhir video (end_ms beat terakhir = total durasi video).",
+                "Array 'beats' DILARANG KOSONG.",
+                "DILARANG KERAS mengulang template statis 4-beat yang sama untuk setiap video. Analisis makna, tensi, dan emosi tiap kalimat secara mendalam untuk menentukan kamera dan tipografi yang tepat:",
+                "- HOOK AWAL / PERNYATAAN MENGEJUTKAN: Gunakan MOTION_11_PUNCH_IN_CHIN_FOCUS atau MOTION_14_IMPACT_EARTHQUAKE_SHAKE dengan TYPO_02_STAIRCASE_2WORD_CONTRAST atau TYPO_09_KINETIC_SPRING_SLAM (SFX_WHOOSH_SOFT / SFX_IMPACT_PUNCH).",
+                "- ANGKA, PERSENTASE, NOMINAL UANG, BIAYA: Gunakan MOTION_14_IMPACT_EARTHQUAKE_SHAKE atau MOTION_11_PUNCH_IN_CHIN_FOCUS dengan TYPO_13_SLOT_MACHINE_NUMBER_ROLL atau TYPO_08_GIANT_NUMBER_SERIES_HEADER (SFX_CASH_CHIME / SFX_IMPACT_LOW).",
+                "- PERTANYAAN, KERAGUAN, SINDIRAN/MITOS: Gunakan MOTION_15_DUTCH_TILT_SARCASM atau MOTION_12_CREEPING_TENSION_PUSH dengan TYPO_16_SPLIT_LEFT_RIGHT_ANTITHESIS atau TYPO_05_ITALIC_TOP_BOLD_BOTTOM (SFX_RECORD_SCRATCH).",
+                "- DAFTAR POIN, TIPS, LANGKAH-LANGKAH, RINCIAN: Gunakan MOTION_04_SPLIT_LEFT_PILL_CASCADE_RIGHT atau MOTION_18_BENTO_3GRID_DASHBOARD dengan TYPO_10_PILL_BOX_SLIDE_TRACKER atau TYPO_14_MARKER_HIGHLIGHT_SWIPE (SFX_POP_BUBBLE).",
+                "- JEDA DRAMATIS, BABAK BARU, POLA INTERUPSI: Gunakan MOTION_06_INTERLUDE_BLACKOUT_FOCUS atau MOTION_07_INTERLUDE_WHITE_STUDIO dengan TYPO_07_BLACKOUT_SINGLE_SERIF_FLASH (SFX_CLICK_MECHANICAL).",
+                "- PENJELASAN SANTAI / NARASI NORMAL: Gunakan MOTION_01_FLOATING_SILVER_CARD, MOTION_02_FLOATING_DARK_BOKEH_3D, atau MOTION_30_BREATHING_MINIMAL_FRAME dengan TYPO_01_ERGONOMIC_CHIN_KARAOKE.",
+                "- KLIMAKS / PENUTUP: Gunakan MOTION_29_DOUBLE_PUNCH_COMBO atau MOTION_28_SHRINK_TO_END_CARD dengan TYPO_21_NEON_GLOW_PULSE_KEYWORD atau TYPO_03_STAIRCASE_3WORD_SERIF_CLIMAX.",
+                "Pilihlah ID kamera dan tipografi yang berbeda antar-beat berturutan agar video selalu dinamis dan tidak membosankan."
+            ],
             "constraints": {
+                "min_beats": 3,
                 "max_beats": 12,
                 "max_primitives_per_beat": 20
             }

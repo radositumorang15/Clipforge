@@ -1,24 +1,185 @@
 {
-  "definitions": {
-    "AudioSFXLayer": {
-      "enum": [
-        "SFX_WHOOSH_SOFT",
-        "SFX_CLICK_MECHANICAL",
-        "SFX_POP_BUBBLE",
-        "SFX_IMPACT_LOW"
-      ],
+  "properties": {
+    "archetype": {
       "type": "string"
     },
-    "CameraAndLayout": {
-      "enum": [
-        "CAM_STATIC_FULL",
-        "CAM_PUNCH_IN_SPEAKER",
-        "CAM_SPLIT_SCREEN",
-        "CAM_PAN_DOCUMENT"
-      ],
-      "type": "string"
+    "beats": {
+      "items": {
+        "properties": {
+          "audio_sfx": {
+            "enum": [
+              "SFX_WHOOSH_SOFT",
+              "SFX_CLICK_MECHANICAL",
+              "SFX_POP_BUBBLE",
+              "SFX_IMPACT_LOW",
+              "SFX_WHOOSH_TRANSITION",
+              "SFX_SUB_BASS_DROP",
+              "SFX_IMPACT_PUNCH",
+              "SFX_CASH_CHIME",
+              "SFX_CLOCK_TICK_FAST",
+              "SFX_KEYBOARD_CLACK",
+              "SFX_PAPER_FLIP_RAPID",
+              "SFX_MULTI_POP_CASCADE",
+              "SFX_RECORD_SCRATCH",
+              "SFX_BUZZER_WRONG",
+              "SFX_DING_CORRECT",
+              "SFX_MOUSE_CLICK",
+              "SFX_DIGITAL_TICK",
+              "SFX_POWER_UP_RISER",
+              "SFX_LASER_SWEEP",
+              "SFX_UI_SCROLL_TICK",
+              "SFX_MARKER_SWIPE",
+              "SFX_POP_CLICK",
+              "SFX_WHOOSH_CHIME",
+              "SFX_MESSAGE_POP",
+              "SFX_PLUCK_HUH"
+            ],
+            "type": "string"
+          },
+          "beat_id": {
+            "type": "string"
+          },
+          "camera": {
+            "enum": [
+              "CAM_STATIC_FULL",
+              "CAM_PUNCH_IN_SPEAKER",
+              "CAM_SPLIT_SCREEN",
+              "CAM_PAN_DOCUMENT",
+              "MOTION01_FLOATING_SILVER_CARD",
+              "MOTION02_FLOATING_DARK_BOKEH3D",
+              "MOTION03_PODCAST_PHONE_FRAME",
+              "MOTION04_SPLIT_LEFT_PILL_CASCADE_RIGHT",
+              "MOTION05_SPLIT_RIGHT_PILL_CASCADE_LEFT",
+              "MOTION06_INTERLUDE_BLACKOUT_FOCUS",
+              "MOTION07_INTERLUDE_WHITE_STUDIO",
+              "MOTION08_UI3D_PERSPECTIVE_PAN",
+              "MOTION09_UI_MACRO_TIMELINE_SWEEP",
+              "MOTION10_SIDE_BY_SIDE_BEFORE_AFTER",
+              "MOTION11_PUNCH_IN_CHIN_FOCUS",
+              "MOTION12_CREEPING_TENSION_PUSH",
+              "MOTION13_RELIEF_PULL_BACK",
+              "MOTION14_IMPACT_EARTHQUAKE_SHAKE",
+              "MOTION15_DUTCH_TILT_SARCASM",
+              "MOTION16_PENDULUM_SWAY_FLOAT",
+              "MOTION17_SPOTLIGHT_DIM_SURROUND",
+              "MOTION18_BENTO3GRID_DASHBOARD",
+              "MOTION19_PIP_CIRCLE_CORNER_FLOAT",
+              "MOTION20_WHIP_PAN_TRANSITION_LEFT",
+              "MOTION21_WHIP_ZOOM_THROUGH_PORTAL",
+              "MOTION22_PARALLAX_FOREGROUND_SLIDE",
+              "MOTION23_COLOR_DESATURATE_WASTED",
+              "MOTION24_CARD_STACK_SHUFFLE",
+              "MOTION25_FLOATING_POLAROID_TILT",
+              "MOTION26_GLITCH_RGB_INTERRUPT",
+              "MOTION27_VERTICAL_SPLIT_TOP_BOTTOM",
+              "MOTION28_SHRINK_TO_END_CARD",
+              "MOTION29_DOUBLE_PUNCH_COMBO",
+              "MOTION30_BREATHING_MINIMAL_FRAME"
+            ],
+            "type": "string"
+          },
+          "end_ms": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "energy_level": {
+            "format": "uint8",
+            "type": "integer"
+          },
+          "overlay_widget": {},
+          "primitives": {
+            "items": {
+              "properties": {
+                "asset_file": {
+                  "type": "string"
+                },
+                "height": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "op": {
+                  "type": "string"
+                },
+                "safe_zone_clamped": {
+                  "type": "boolean"
+                },
+                "target_engine": {
+                  "type": "string"
+                },
+                "width": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "x": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "y": {
+                  "format": "float",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "target_engine"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "semantic_intent": {
+            "type": "string"
+          },
+          "start_ms": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "typography": {
+            "enum": [
+              "TYPO_PILL_KARAOKE",
+              "TYPO_KINETIC_SLAM",
+              "TYPO_HIGHLIGHT_BOX",
+              "TYPO_STICKER_WORD",
+              "TYPO01_ERGONOMIC_CHIN_KARAOKE",
+              "TYPO02_STAIRCASE2WORD_CONTRAST",
+              "TYPO03_STAIRCASE3WORD_SERIF_CLIMAX",
+              "TYPO04_HERO_TOP_SUB_BOTTOM_LEFT",
+              "TYPO05_ITALIC_TOP_BOLD_BOTTOM",
+              "TYPO066WORD_DYNAMIC_POSTER_STACK",
+              "TYPO07_BLACKOUT_SINGLE_SERIF_FLASH",
+              "TYPO08_GIANT_NUMBER_SERIES_HEADER",
+              "TYPO09_KINETIC_SPRING_SLAM",
+              "TYPO10_PILL_BOX_SLIDE_TRACKER",
+              "TYPO11_DARK_ROUNDED_BADGE_CAPTION",
+              "TYPO12_STRIKETHROUGH_CORRECTION",
+              "TYPO13_SLOT_MACHINE_NUMBER_ROLL",
+              "TYPO14_MARKER_HIGHLIGHT_SWIPE",
+              "TYPO15_OUTLINE_TO_SOLID_FILL",
+              "TYPO16_SPLIT_LEFT_RIGHT_ANTITHESIS",
+              "TYPO17_TYPEWRITER_TERMINAL_CURSOR",
+              "TYPO18_BOUNDING_BOX_EDITOR_HANDLE",
+              "TYPO19_WHISPER_TRACKING_EXPAND",
+              "TYPO20_MASK_REVEAL_FROM_CHIN_LINE",
+              "TYPO21_NEON_GLOW_PULSE_KEYWORD",
+              "TYPO22_ROTATED90DEG_SIDE_PILLAR",
+              "TYPO23_BLUR_TO_SHARP_FOCUS",
+              "TYPO24_DROP_GRAVITY_STACK",
+              "TYPO25_BORING_BAD_EXAMPLE_MOCK"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "beat_id",
+          "start_ms",
+          "end_ms",
+          "camera",
+          "typography"
+        ],
+        "type": "object"
+      },
+      "type": "array"
     },
-    "CanvasTheme": {
+    "canvas_theme": {
       "enum": [
         "THEME_PAPER_DOC",
         "THEME_NEON_CYBER",
@@ -28,233 +189,22 @@
       ],
       "type": "string"
     },
-    "FallbackTraceEntry": {
-      "properties": {
-        "model": {
-          "type": "string"
-        },
-        "outcome": {
-          "type": "string"
-        }
-      },
-      "required": [
-        "model",
-        "outcome"
-      ],
-      "type": "object"
-    },
-    "MotionBeat": {
-      "properties": {
-        "audio_sfx": {
-          "anyOf": [
-            {
-              "$ref": "#/definitions/AudioSFXLayer"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "default": null
-        },
-        "beat_id": {
-          "type": "string"
-        },
-        "camera": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/CameraAndLayout"
-            }
-          ],
-          "default": "CAM_STATIC_FULL"
-        },
-        "end_ms": {
-          "format": "uint32",
-          "minimum": 0.0,
-          "type": "integer"
-        },
-        "primitives": {
-          "default": [],
-          "items": {
-            "$ref": "#/definitions/MotionPrimitive"
-          },
-          "type": "array"
-        },
-        "repairs_applied": {
-          "default": [],
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
-        },
-        "start_ms": {
-          "format": "uint32",
-          "minimum": 0.0,
-          "type": "integer"
-        },
-        "typography": {
-          "allOf": [
-            {
-              "$ref": "#/definitions/TypographyChoreography"
-            }
-          ],
-          "default": "TYPO_PILL_KARAOKE"
-        }
-      },
-      "required": [
-        "beat_id",
-        "end_ms",
-        "start_ms"
-      ],
-      "type": "object"
-    },
-    "MotionPrimitive": {
-      "properties": {
-        "asset_file": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "height": {
-          "default": 0.0,
-          "format": "float",
-          "type": "number"
-        },
-        "op": {
-          "default": null,
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "safe_zone_clamped": {
-          "default": false,
-          "type": "boolean"
-        },
-        "target_engine": {
-          "type": "string"
-        },
-        "width": {
-          "default": 0.0,
-          "format": "float",
-          "type": "number"
-        },
-        "x": {
-          "default": 0.0,
-          "format": "float",
-          "type": "number"
-        },
-        "y": {
-          "default": 0.0,
-          "format": "float",
-          "type": "number"
-        }
-      },
-      "required": [
-        "target_engine"
-      ],
-      "type": "object"
-    },
-    "TypographyChoreography": {
-      "enum": [
-        "TYPO_PILL_KARAOKE",
-        "TYPO_KINETIC_SLAM",
-        "TYPO_HIGHLIGHT_BOX",
-        "TYPO_STICKER_WORD"
-      ],
+    "primary_font": {
       "type": "string"
-    },
-    "UsageMetrics": {
-      "properties": {
-        "est_cost_usd": {
-          "format": "double",
-          "type": "number"
-        },
-        "latency_ms": {
-          "format": "uint64",
-          "minimum": 0.0,
-          "type": "integer"
-        },
-        "output_tokens": {
-          "format": "uint32",
-          "minimum": 0.0,
-          "type": "integer"
-        },
-        "prompt_tokens": {
-          "format": "uint32",
-          "minimum": 0.0,
-          "type": "integer"
-        },
-        "thought_tokens": {
-          "format": "uint32",
-          "minimum": 0.0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "est_cost_usd",
-        "latency_ms",
-        "output_tokens",
-        "prompt_tokens",
-        "thought_tokens"
-      ],
-      "type": "object"
-    }
-  },
-  "properties": {
-    "beats": {
-      "default": [],
-      "items": {
-        "$ref": "#/definitions/MotionBeat"
-      },
-      "type": "array"
-    },
-    "canvas_theme": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/CanvasTheme"
-        }
-      ],
-      "default": "THEME_CLEAN_STUDIO"
-    },
-    "director_engine": {
-      "default": "",
-      "type": "string"
-    },
-    "director_tier": {
-      "default": "",
-      "type": "string"
-    },
-    "fallback_trace": {
-      "default": [],
-      "items": {
-        "$ref": "#/definitions/FallbackTraceEntry"
-      },
-      "type": "array"
     },
     "prompt_version": {
-      "default": "director/v3",
       "type": "string"
     },
     "schema_version": {
-      "default": "motion_plan/2",
       "type": "string"
     },
-    "usage": {
-      "allOf": [
-        {
-          "$ref": "#/definitions/UsageMetrics"
-        }
-      ],
-      "default": {
-        "est_cost_usd": 0.0,
-        "latency_ms": 0,
-        "output_tokens": 0,
-        "prompt_tokens": 0,
-        "thought_tokens": 0
-      }
+    "secondary_font": {
+      "type": "string"
     }
   },
+  "required": [
+    "canvas_theme",
+    "beats"
+  ],
   "type": "object"
 }

@@ -52,6 +52,8 @@ class Clip {
     required this.status,
     this.cropMode,
     this.editSpec,
+    this.motionSpec,
+    this.motionSchemaVersion,
     required this.createdAt,
   });
 
@@ -114,6 +116,12 @@ class Clip {
 
   /// Spesifikasi edit klip (format, audio, captions, effects, overlay) - PRD Bagian 16 & 17.
   final Map<String, dynamic>? editSpec;
+
+  /// Spesifikasi motion AI (SemanticMotionPlan v2) - PRD v3.0 Bagian 8 & 11.
+  final Map<String, dynamic>? motionSpec;
+
+  /// Versi skema motion (misal 'motion_plan/2').
+  final String? motionSchemaVersion;
 
   /// Waktu pembuatan record.
   final DateTime createdAt;
@@ -205,6 +213,10 @@ class Clip {
       editSpec: json['edit_spec'] is Map
           ? (json['edit_spec'] as Map).cast<String, dynamic>()
           : null,
+      motionSpec: json['motion_spec'] is Map
+          ? (json['motion_spec'] as Map).cast<String, dynamic>()
+          : null,
+      motionSchemaVersion: json['motion_schema_version'] as String?,
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now()
           : DateTime.now(),
@@ -234,6 +246,8 @@ class Clip {
       'status': status.toJson(),
       if (cropMode != null) 'crop_mode': cropMode,
       if (editSpec != null) 'edit_spec': editSpec,
+      if (motionSpec != null) 'motion_spec': motionSpec,
+      if (motionSchemaVersion != null) 'motion_schema_version': motionSchemaVersion,
       'created_at': createdAt.toIso8601String(),
     };
   }
@@ -260,6 +274,8 @@ class Clip {
     ClipStatus? status,
     String? cropMode,
     Map<String, dynamic>? editSpec,
+    Map<String, dynamic>? motionSpec,
+    String? motionSchemaVersion,
     DateTime? createdAt,
   }) {
     return Clip(
@@ -283,6 +299,8 @@ class Clip {
       status: status ?? this.status,
       cropMode: cropMode ?? this.cropMode,
       editSpec: editSpec ?? this.editSpec,
+      motionSpec: motionSpec ?? this.motionSpec,
+      motionSchemaVersion: motionSchemaVersion ?? this.motionSchemaVersion,
       createdAt: createdAt ?? this.createdAt,
     );
   }

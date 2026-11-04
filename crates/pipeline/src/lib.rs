@@ -10,7 +10,7 @@ use clipforge_llm::{Llm, OllamaLlm};
 
 use clipforge_media::caption::{
 
-    CaptionEditSpec, CaptionPage, CaptionPresetSpec, TranscriptWord, generate_ass,
+    CaptionEditSpec, CaptionPage, CaptionPresetSpec, TranscriptWord, generate_ass, generate_ass_with_motion,
 
     get_builtin_preset, group_caption_pages,
 
@@ -1784,7 +1784,8 @@ impl PipelineOrchestrator {
 
             r#"
 
-            SELECT c.start_s::float8 as start_s, c.end_s::float8 as end_s, c.edit_spec, s.path as source_path, s.proxy_video_path
+            SELECT c.start_s::float8 as start_s, c.end_s::float8 as end_s,
+                   c.edit_spec, c.motion_spec, s.path as source_path, s.proxy_video_path
 
             FROM clips c
 
@@ -1819,16 +1820,25 @@ impl PipelineOrchestrator {
         let proxy_video_path_str: Option<String> = row.get("proxy_video_path");
 
         let raw_edit_spec: serde_json::Value = row.get("edit_spec");
+        let motion_spec: serde_json::Value = row
+            .try_get("motion_spec")
+            .unwrap_or_else(|_| serde_json::json!({}));
 
-
-
-        let crop_mode = raw_edit_spec
-
+        let edit_crop_mode = raw_edit_spec
             .get("crop_mode")
-
             .and_then(|v| v.as_str())
-
             .unwrap_or("blur_fill");
+        let motion_camera = motion_spec
+            .get("beats")
+            .and_then(|beats| beats.as_array())
+            .and_then(|beats| beats.first())
+            .and_then(|beat| beat.get("camera"))
+            .and_then(|camera| camera.as_str());
+        let crop_mode = match motion_camera {
+            Some("CAM_PUNCH_IN_SPEAKER") => "center",
+            Some("CAM_STATIC_FULL") => edit_crop_mode,
+            _ => edit_crop_mode,
+        };
 
 
 
@@ -1866,13 +1876,13 @@ impl PipelineOrchestrator {
 
                 } else {
 
-                    (p_start, (p_start + 5.0).min(end_s))
+                    (start_s, end_s)
 
                 }
 
             }
 
-            None => (start_s, (start_s + 5.0).min(end_s)),
+            None => (start_s, end_s),
 
         };
 
@@ -1912,7 +1922,15 @@ impl PipelineOrchestrator {
 
             let (pages, preset, edit_spec) = self.get_clip_captions(clip_id).await?;
 
-            let ass_content = generate_ass(&pages, &preset, Some(&edit_spec), target_w, target_h, None);
+            let ass_content = generate_ass_with_motion(
+                &pages,
+                &preset,
+                Some(&edit_spec),
+                target_w,
+                target_h,
+                None,
+                Some(&motion_spec),
+            );
 
             let ass_path = previews_dir.join(format!("{}_preview.ass", clip_id));
 
@@ -1920,7 +1938,7 @@ impl PipelineOrchestrator {
 
 
 
-            FfmpegMedia::render_clip_with_ass(
+            FfmpegMedia::render_clip_with_motion(
 
                 &source_path,
 
@@ -1940,13 +1958,15 @@ impl PipelineOrchestrator {
 
                 Some(&ass_path),
 
+                Some(&motion_spec),
+
             )
 
             .await?;
 
         } else {
 
-            FfmpegMedia::render_clip(
+            FfmpegMedia::render_clip_with_motion(
 
                 &source_path,
 
@@ -1958,7 +1978,15 @@ impl PipelineOrchestrator {
 
                 crop_mode,
 
+                target_w,
+
+                target_h,
+
                 true,
+
+                None,
+
+                Some(&motion_spec),
 
             )
 
@@ -1988,7 +2016,7 @@ impl PipelineOrchestrator {
 
             r#"
 
-            SELECT c.start_s::float8 as start_s, c.end_s::float8 as end_s, c.edit_spec, s.path as source_path
+            SELECT c.start_s::float8 as start_s, c.end_s::float8 as end_s, c.edit_spec, c.motion_spec, s.path as source_path
 
             FROM clips c
 
@@ -2019,6 +2047,9 @@ impl PipelineOrchestrator {
         let end_s: f64 = row.get("end_s");
 
         let raw_edit_spec: serde_json::Value = row.get("edit_spec");
+        let motion_spec: serde_json::Value = row
+            .try_get("motion_spec")
+            .unwrap_or_else(|_| serde_json::json!({}));
 
         let source_path_str: String = row.get("source_path");
 
@@ -2088,7 +2119,15 @@ impl PipelineOrchestrator {
 
         if !is_caption_disabled {
 
-            let ass_content = generate_ass(&pages, &preset, Some(&edit_spec), target_w, target_h, None);
+            let ass_content = generate_ass_with_motion(
+                &pages,
+                &preset,
+                Some(&edit_spec),
+                target_w,
+                target_h,
+                None,
+                Some(&motion_spec),
+            );
 
             let ass_path = renders_dir.join(format!("{}.ass", clip_id));
 
@@ -2096,7 +2135,7 @@ impl PipelineOrchestrator {
 
 
 
-            FfmpegMedia::render_clip_with_ass(
+            FfmpegMedia::render_clip_with_motion(
 
                 &source_path,
 
@@ -2116,13 +2155,15 @@ impl PipelineOrchestrator {
 
                 Some(&ass_path),
 
+                Some(&motion_spec),
+
             )
 
             .await?;
 
         } else {
 
-            FfmpegMedia::render_clip_with_ass(
+            FfmpegMedia::render_clip_with_motion(
 
                 &source_path,
 
@@ -2141,6 +2182,8 @@ impl PipelineOrchestrator {
                 true,
 
                 None,
+
+                Some(&motion_spec),
 
             )
 
@@ -2187,4 +2230,3 @@ impl PipelineOrchestrator {
     }
 
 }
-

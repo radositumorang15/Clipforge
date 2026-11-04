@@ -18,6 +18,8 @@ import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/capcut_caption_overlay.dart';
+import '../../../core/widgets/motion_preview_player.dart';
+import '../../../core/widgets/motion_beats_timeline_strip.dart';
 import '../../../core/widgets/clip_timeline.dart';
 
 class EditorScreen extends ConsumerStatefulWidget {
@@ -37,6 +39,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _hasPlayerError = false;
   int _currentPlaybackMs = 0;
   String? _loadedVideoUrl;
+  VideoPlayerController? _motionPreviewController;
+  bool _showMotionPreview = false;
+  bool _isMotionPreviewLoading = false;
 
   // Tab aktif (0: Format, 1: Audio, 2: Text, 3: Effects, 4: Overlay, 5: Captions)
   int _activeTabIndex = 0;
@@ -103,7 +108,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     super.initState();
     _currentClip = widget.initialClip;
     _headlineController = TextEditingController(
-      text: widget.initialClip?.hookHeadline ??
+      text:
+          widget.initialClip?.hookHeadline ??
           widget.initialClip?.title ??
           'Klip Keren',
     );
@@ -136,8 +142,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _selectedCropMode = rawCrop == 'center'
         ? 'auto_frame'
         : rawCrop == 'blur_fill'
-            ? 'blur_bg'
-            : rawCrop;
+        ? 'blur_bg'
+        : rawCrop;
     _hookTemplate = spec['hook_template'] as String? ?? 'classy';
     _selectedFont = spec['font'] as String? ?? 'Geist';
     _selectedWeight = spec['weight'] as String? ?? 'Regular';
@@ -210,9 +216,40 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   void dispose() {
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
+    _motionPreviewController?.dispose();
     _headlineController.dispose();
     _watermarkController.dispose();
     super.dispose();
+  }
+
+  String? _motionPreviewUrl;
+
+  Future<void> _toggleMotionPreview(Clip clip) async {
+    if (_showMotionPreview) {
+      setState(() => _showMotionPreview = false);
+      return;
+    }
+
+    if (_motionPreviewUrl != null) {
+      setState(() => _showMotionPreview = true);
+      return;
+    }
+
+    setState(() => _isMotionPreviewLoading = true);
+    final path = await renderMotionPreview(ref, clip.id);
+    if (path == null || !mounted) {
+      if (mounted) setState(() => _isMotionPreviewLoading = false);
+      return;
+    }
+
+    final baseUrl = ref.read(dioProvider).options.baseUrl;
+    final mediaHost = baseUrl.replaceFirst(RegExp(r'/api/v1/?$'), '');
+    setState(() {
+      _motionPreviewUrl =
+          '$mediaHost$path?v=${DateTime.now().millisecondsSinceEpoch}';
+      _showMotionPreview = true;
+      _isMotionPreviewLoading = false;
+    });
   }
 
   Future<void> _generateTextFromSpokenWords(Clip? clip) async {
@@ -302,22 +339,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         : VideoPlayerController.networkUrl(Uri.parse(previewUrl));
     _videoController = controller;
 
-    controller.initialize().then((_) {
-      if (!mounted) return;
-      controller.addListener(_onVideoTick);
-      controller.seekTo(Duration(milliseconds: clip.startMs));
-      setState(() {
-        _isPlayerLoading = false;
-        _hasPlayerError = false;
-        _currentPlaybackMs = clip.startMs;
-      });
-    }).catchError((err) {
-      if (!mounted) return;
-      setState(() {
-        _isPlayerLoading = false;
-        _hasPlayerError = true;
-      });
-    });
+    controller
+        .initialize()
+        .then((_) {
+          if (!mounted) return;
+          controller.addListener(_onVideoTick);
+          controller.seekTo(Duration(milliseconds: clip.startMs));
+          setState(() {
+            _isPlayerLoading = false;
+            _hasPlayerError = false;
+            _currentPlaybackMs = clip.startMs;
+          });
+        })
+        .catchError((err) {
+          if (!mounted) return;
+          setState(() {
+            _isPlayerLoading = false;
+            _hasPlayerError = true;
+          });
+        });
   }
 
   void _onVideoTick() {
@@ -454,7 +494,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
-
   Future<void> _executeExportAndDownload(Clip clip) async {
     // 1. Simpan pengaturan terbaru
     await _handleApplySettings(showToast: false);
@@ -491,7 +530,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       Container(
                         padding: const EdgeInsets.all(16),
                         decoration: BoxDecoration(
-                          color: const Color(0xFF2563EB).withValues(alpha: 0.15),
+                          color: const Color(
+                            0xFF2563EB,
+                          ).withValues(alpha: 0.15),
                           shape: BoxShape.circle,
                         ),
                         child: const Icon(
@@ -566,7 +607,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         if (mounted) {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text('Gagal merender video. Periksa koneksi backend ClipForge.'),
+              content: Text(
+                'Gagal merender video. Periksa koneksi backend ClipForge.',
+              ),
               backgroundColor: CfColors.error,
             ),
           );
@@ -574,13 +617,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         return;
       }
 
-      final downloadUrl = renderRes['download_url'] as String? ?? '/media/renders/${clip.id}.mp4';
-      final fileName = renderRes['file_name'] as String? ?? '${clip.title ?? "clip"}.mp4';
+      final downloadUrl =
+          renderRes['download_url'] as String? ??
+          '/media/renders/${clip.id}.mp4';
+      final fileName =
+          renderRes['file_name'] as String? ?? '${clip.title ?? "clip"}.mp4';
 
       // 4. Update status modal ke mengunduh
       updateModalState?.call(() {
         progressTitle = 'Mengunduh ke Folder Downloads...';
-        progressSubtitle = 'Menyimpan file MP4 1080p ke penyimpanan komputer lokal Anda...';
+        progressSubtitle =
+            'Menyimpan file MP4 1080p ke penyimpanan komputer lokal Anda...';
         downloadFraction = 0.0;
       });
 
@@ -616,7 +663,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ),
             title: const Row(
               children: [
-                Icon(LucideIcons.checkCircle2, color: Colors.greenAccent, size: 22),
+                Icon(
+                  LucideIcons.checkCircle2,
+                  color: Colors.greenAccent,
+                  size: 22,
+                ),
                 SizedBox(width: 8),
                 Text(
                   'Video Berhasil Diekspor!',
@@ -650,7 +701,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     children: [
                       Row(
                         children: [
-                          const Icon(LucideIcons.film, size: 14, color: CfColors.brand),
+                          const Icon(
+                            LucideIcons.film,
+                            size: 14,
+                            color: CfColors.brand,
+                          ),
                           const SizedBox(width: 6),
                           Expanded(
                             child: Text(
@@ -684,7 +739,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 Row(
                   children: [
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
                       decoration: BoxDecoration(
                         color: Colors.greenAccent.withValues(alpha: 0.15),
                         borderRadius: BorderRadius.circular(4),
@@ -706,7 +764,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               TextButton.icon(
                 icon: const Icon(LucideIcons.folderOpen, size: 14),
                 label: const Text('Buka Folder'),
-                style: TextButton.styleFrom(foregroundColor: CfColors.textSecondary),
+                style: TextButton.styleFrom(
+                  foregroundColor: CfColors.textSecondary,
+                ),
                 onPressed: () {
                   if (Platform.isWindows) {
                     Process.run('explorer.exe', ['/select,', savedPath]);
@@ -731,7 +791,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               ),
               TextButton(
                 onPressed: () => Navigator.pop(ctx),
-                child: const Text('Tutup', style: TextStyle(color: CfColors.brand)),
+                child: const Text(
+                  'Tutup',
+                  style: TextStyle(color: CfColors.brand),
+                ),
               ),
             ],
           ),
@@ -739,7 +802,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       } else if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(
-            content: Text('Render selesai tetapi gagal menyimpan ke folder Downloads.'),
+            content: Text(
+              'Render selesai tetapi gagal menyimpan ke folder Downloads.',
+            ),
             backgroundColor: Colors.orangeAccent,
           ),
         );
@@ -789,11 +854,23 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               style: TextStyle(color: CfColors.textSecondary, fontSize: 12.5),
             ),
             const SizedBox(height: 12),
-            _exportSummaryRow('Resolusi Output', '$_exportResolution (9:16) · 60 FPS'),
+            _exportSummaryRow(
+              'Resolusi Output',
+              '$_exportResolution (9:16) · 60 FPS',
+            ),
             _exportSummaryRow('Format Kanvas', _selectedCropMode.toUpperCase()),
-            _exportSummaryRow('Template Hook', _hookTemplateDisplayName(_hookTemplate)),
-            _exportSummaryRow('Gaya Captions', _presetDisplayName(_captionPreset)),
-            _exportSummaryRow('Filter Warna', '$_selectedFilter (${(_filterIntensity * 100).round()}%)'),
+            _exportSummaryRow(
+              'Template Hook',
+              _hookTemplateDisplayName(_hookTemplate),
+            ),
+            _exportSummaryRow(
+              'Gaya Captions',
+              _presetDisplayName(_captionPreset),
+            ),
+            _exportSummaryRow(
+              'Filter Warna',
+              '$_selectedFilter (${(_filterIntensity * 100).round()}%)',
+            ),
           ],
         ),
         actions: [
@@ -855,13 +932,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   String _getTabName(int index) {
     switch (index) {
-      case 0: return 'Format';
-      case 1: return 'Audio';
-      case 2: return 'Text';
-      case 3: return 'Effects';
-      case 4: return 'Overlay';
-      case 5: return 'Captions';
-      default: return 'Editor';
+      case 0:
+        return 'Format';
+      case 1:
+        return 'Audio';
+      case 2:
+        return 'Text';
+      case 3:
+        return 'Effects';
+      case 4:
+        return 'Overlay';
+      case 5:
+        return 'Captions';
+      default:
+        return 'Editor';
     }
   }
 
@@ -1135,6 +1219,42 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   Widget _buildVideoPreviewContainer(Clip? clip) {
+    if (_showMotionPreview && _motionPreviewUrl != null) {
+      return Center(
+        child: Stack(
+          alignment: Alignment.center,
+          children: [
+            MotionPreviewPlayer(
+              url: _motionPreviewUrl!,
+              maxHeight: 520,
+              onFullscreen: () =>
+                  showMotionPreviewDialog(context, _motionPreviewUrl!),
+            ),
+            Positioned(
+              top: 12,
+              right: 12,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: CfColors.brand,
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 6,
+                  ),
+                ),
+                onPressed: () => setState(() => _showMotionPreview = false),
+                icon: const Icon(LucideIcons.video, size: 14),
+                label: const Text(
+                  'Klip Asli',
+                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
     final controller = _videoController;
 
     return Center(
@@ -1195,6 +1315,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                 ..color = Colors.black,
                             ),
                           ),
+
                         Text(
                           _watermarkText,
                           style: const TextStyle(
@@ -1204,6 +1325,41 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           ),
                         ),
                       ],
+                    ),
+                  ),
+
+                if (clip?.motionSpec != null)
+                  Positioned(
+                    top: 12,
+                    right: 12,
+                    child: ElevatedButton.icon(
+                      onPressed: _isMotionPreviewLoading
+                          ? null
+                          : () => _toggleMotionPreview(clip!),
+                      icon: _isMotionPreviewLoading
+                          ? const SizedBox(
+                              width: 12,
+                              height: 12,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : Icon(
+                              _showMotionPreview
+                                  ? LucideIcons.video
+                                  : LucideIcons.sparkles,
+                              size: 13,
+                            ),
+                      label: Text(
+                        _showMotionPreview ? 'Klip Asli' : 'Preview Motion',
+                        style: const TextStyle(fontSize: 10),
+                      ),
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: CfColors.surfaceHigh,
+                        foregroundColor: CfColors.textPrimary,
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 6,
+                        ),
+                      ),
                     ),
                   ),
 
@@ -1476,27 +1632,38 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   Alignment _getTextAlignment() {
     switch (_selectedAlignIndex) {
-      case 0: return Alignment.centerLeft;
-      case 1: return Alignment.center;
-      case 2: return Alignment.centerRight;
-      default: return Alignment.center;
+      case 0:
+        return Alignment.centerLeft;
+      case 1:
+        return Alignment.center;
+      case 2:
+        return Alignment.centerRight;
+      default:
+        return Alignment.center;
     }
   }
 
   TextAlign _getTextAlign() {
     switch (_selectedAlignIndex) {
-      case 0: return TextAlign.left;
-      case 1: return TextAlign.center;
-      case 2: return TextAlign.right;
-      default: return TextAlign.center;
+      case 0:
+        return TextAlign.left;
+      case 1:
+        return TextAlign.center;
+      case 2:
+        return TextAlign.right;
+      default:
+        return TextAlign.center;
     }
   }
 
   String _formatTextCase(String text) {
     switch (_selectedCaseIndex) {
-      case 1: return text.toUpperCase();
-      case 2: return text.toLowerCase();
-      default: return text;
+      case 1:
+        return text.toUpperCase();
+      case 2:
+        return text.toLowerCase();
+      default:
+        return text;
     }
   }
 
@@ -1605,13 +1772,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   Widget _buildActiveToolPanel({required bool isDesktop}) {
     switch (_activeTabIndex) {
-      case 0: return _buildFormatPanel(isDesktop);
-      case 1: return _buildAudioPanel(isDesktop);
-      case 2: return _buildTypographyPanel(isDesktop);
-      case 3: return _buildFilterPanel(isDesktop);
-      case 4: return _buildOverlayPanel(isDesktop);
-      case 5: return _buildCaptionsPanel(isDesktop);
-      default: return _buildFormatPanel(isDesktop);
+      case 0:
+        return _buildFormatPanel(isDesktop);
+      case 1:
+        return _buildAudioPanel(isDesktop);
+      case 2:
+        return _buildTypographyPanel(isDesktop);
+      case 3:
+        return _buildFilterPanel(isDesktop);
+      case 4:
+        return _buildOverlayPanel(isDesktop);
+      case 5:
+        return _buildCaptionsPanel(isDesktop);
+      default:
+        return _buildFormatPanel(isDesktop);
     }
   }
 
@@ -1664,12 +1838,42 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   Widget _buildFormatPanel(bool isDesktop) {
     final formats = [
-      {'id': 'auto_frame', 'title': 'Auto-Frame', 'sub': 'AI Crop (9:16)', 'icon': LucideIcons.smartphone},
-      {'id': 'gaming', 'title': 'Gaming', 'sub': 'Facecam + Game (9:16)', 'icon': LucideIcons.gamepad2},
-      {'id': 'square', 'title': '1:1', 'sub': 'Square (9:16)', 'icon': LucideIcons.square},
-      {'id': 'blur_bg', 'title': 'Blur BG', 'sub': 'Blur BG (9:16)', 'icon': LucideIcons.sparkles},
-      {'id': 'white_bg', 'title': 'White BG', 'sub': 'White BG (9:16)', 'icon': LucideIcons.square},
-      {'id': 'black_bg', 'title': 'Black BG', 'sub': 'Black BG (9:16)', 'icon': LucideIcons.square},
+      {
+        'id': 'auto_frame',
+        'title': 'Auto-Frame',
+        'sub': 'AI Crop (9:16)',
+        'icon': LucideIcons.smartphone,
+      },
+      {
+        'id': 'gaming',
+        'title': 'Gaming',
+        'sub': 'Facecam + Game (9:16)',
+        'icon': LucideIcons.gamepad2,
+      },
+      {
+        'id': 'square',
+        'title': '1:1',
+        'sub': 'Square (9:16)',
+        'icon': LucideIcons.square,
+      },
+      {
+        'id': 'blur_bg',
+        'title': 'Blur BG',
+        'sub': 'Blur BG (9:16)',
+        'icon': LucideIcons.sparkles,
+      },
+      {
+        'id': 'white_bg',
+        'title': 'White BG',
+        'sub': 'White BG (9:16)',
+        'icon': LucideIcons.square,
+      },
+      {
+        'id': 'black_bg',
+        'title': 'Black BG',
+        'sub': 'Black BG (9:16)',
+        'icon': LucideIcons.square,
+      },
     ];
 
     return Column(
@@ -1803,26 +2007,64 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   String _hookTemplateDisplayName(String id) {
     switch (id) {
-      case 'blocky_fill': return 'Blocky Fill';
-      case 'classy': return 'Classy';
-      case 'classy_2': return 'Classy 2';
-      case 'netflix': return 'Netflix';
-      case 'meme_style': return 'Meme Style';
-      case 'news': return 'News';
-      case 'meme_barat': return 'Meme Barat';
-      default: return 'Classy';
+      case 'blocky_fill':
+        return 'Blocky Fill';
+      case 'classy':
+        return 'Classy';
+      case 'classy_2':
+        return 'Classy 2';
+      case 'netflix':
+        return 'Netflix';
+      case 'meme_style':
+        return 'Meme Style';
+      case 'news':
+        return 'News';
+      case 'meme_barat':
+        return 'Meme Barat';
+      default:
+        return 'Classy';
     }
   }
 
   Widget _buildTypographyPanel(bool isDesktop) {
     final templates = [
-      {'id': 'blocky_fill', 'name': 'Blocky Fill', 'badge': 'BLOCKY', 'type': 'yellow_fill'},
-      {'id': 'classy', 'name': 'Classy', 'badge': 'CLASSY', 'type': 'green_text'},
-      {'id': 'classy_2', 'name': 'Classy 2', 'badge': 'CLASSY 2', 'type': 'green_fill'},
-      {'id': 'netflix', 'name': 'Netflix', 'badge': 'NETFLIX', 'type': 'red_bar'},
-      {'id': 'meme_style', 'name': 'Meme Style', 'badge': 'MEME', 'type': 'green_fill'},
+      {
+        'id': 'blocky_fill',
+        'name': 'Blocky Fill',
+        'badge': 'BLOCKY',
+        'type': 'yellow_fill',
+      },
+      {
+        'id': 'classy',
+        'name': 'Classy',
+        'badge': 'CLASSY',
+        'type': 'green_text',
+      },
+      {
+        'id': 'classy_2',
+        'name': 'Classy 2',
+        'badge': 'CLASSY 2',
+        'type': 'green_fill',
+      },
+      {
+        'id': 'netflix',
+        'name': 'Netflix',
+        'badge': 'NETFLIX',
+        'type': 'red_bar',
+      },
+      {
+        'id': 'meme_style',
+        'name': 'Meme Style',
+        'badge': 'MEME',
+        'type': 'green_fill',
+      },
       {'id': 'news', 'name': 'News', 'badge': 'NEWS', 'type': 'green_bar'},
-      {'id': 'meme_barat', 'name': 'Meme Barat', 'badge': 'MEME BARAT', 'type': 'green_text'},
+      {
+        'id': 'meme_barat',
+        'name': 'Meme Barat',
+        'badge': 'MEME BARAT',
+        'type': 'green_text',
+      },
     ];
 
     return Column(
@@ -2426,39 +2668,120 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   String _presetDisplayName(String preset) {
     switch (preset) {
-      case 'mozi_opus': return 'Mozi Opus';
-      case 'burn_text': return 'Burn Text';
-      case 'dramatic_bangers': return 'Dramatic Bangers';
-      case 'golden_words': return 'Golden Words';
-      case 'artistic': return 'Artistic';
-      case 'fill_block': return 'Fill Block';
-      case 'popping': return 'Popping';
-      case 'futuristic': return 'Futuristic';
-      case 'classical': return 'Classical';
-      case 'classical_v2': return 'Classical V2';
-      case 'rapid_modern': return 'Rapid Modern';
-      case 'virality': return 'Virality';
-      case 'movie': return 'Movie';
-      case 'oldy': return 'Oldy';
-      default: return 'Futuristic';
+      case 'mozi_opus':
+        return 'Mozi Opus';
+      case 'burn_text':
+        return 'Burn Text';
+      case 'dramatic_bangers':
+        return 'Dramatic Bangers';
+      case 'golden_words':
+        return 'Golden Words';
+      case 'artistic':
+        return 'Artistic';
+      case 'fill_block':
+        return 'Fill Block';
+      case 'popping':
+        return 'Popping';
+      case 'futuristic':
+        return 'Futuristic';
+      case 'classical':
+        return 'Classical';
+      case 'classical_v2':
+        return 'Classical V2';
+      case 'rapid_modern':
+        return 'Rapid Modern';
+      case 'virality':
+        return 'Virality';
+      case 'movie':
+        return 'Movie';
+      case 'oldy':
+        return 'Oldy';
+      default:
+        return 'Futuristic';
     }
   }
 
   Widget _buildCaptionsPanel(bool isDesktop) {
     final visualPresets = [
-      {'id': 'mozi_opus', 'name': 'Mozi Opus', 'sample': 'MULAI INI', 'color': const Color(0xFF22C55E)},
-      {'id': 'burn_text', 'name': 'Burn Text', 'sample': 'CEPAT', 'color': const Color(0xFF22C55E)},
-      {'id': 'dramatic_bangers', 'name': 'Dramatic Bange...', 'sample': 'BANGERS', 'color': const Color(0xFFFACC15)},
-      {'id': 'golden_words', 'name': 'Golden Words', 'sample': 'GOLDEN', 'color': const Color(0xFFEAB308)},
-      {'id': 'artistic', 'name': 'Artistic', 'sample': 'ARTISTIC', 'color': const Color(0xFFF97316)},
-      {'id': 'fill_block', 'name': 'Fill Block', 'sample': 'FILL BLOCK', 'color': Colors.white, 'box': true},
-      {'id': 'popping', 'name': 'Popping', 'sample': 'POPPING', 'color': const Color(0xFF22C55E)},
-      {'id': 'futuristic', 'name': 'Futuristic', 'sample': 'FUTURE', 'color': const Color(0xFF38BDF8)},
-      {'id': 'classical', 'name': 'Classical', 'sample': 'Classical', 'color': const Color(0xFF22C55E)},
-      {'id': 'classical_v2', 'name': 'Classical V2', 'sample': 'Classy V2', 'color': Colors.white},
-      {'id': 'rapid_modern', 'name': 'Rapid Modern', 'sample': 'CEPAT', 'color': const Color(0xFF22C55E)},
-      {'id': 'virality', 'name': 'Virality', 'sample': 'CEPAT', 'color': Colors.white},
-      {'id': 'movie', 'name': 'Movie', 'sample': 'Movie', 'color': const Color(0xFFFACC15)},
+      {
+        'id': 'mozi_opus',
+        'name': 'Mozi Opus',
+        'sample': 'MULAI INI',
+        'color': const Color(0xFF22C55E),
+      },
+      {
+        'id': 'burn_text',
+        'name': 'Burn Text',
+        'sample': 'CEPAT',
+        'color': const Color(0xFF22C55E),
+      },
+      {
+        'id': 'dramatic_bangers',
+        'name': 'Dramatic Bange...',
+        'sample': 'BANGERS',
+        'color': const Color(0xFFFACC15),
+      },
+      {
+        'id': 'golden_words',
+        'name': 'Golden Words',
+        'sample': 'GOLDEN',
+        'color': const Color(0xFFEAB308),
+      },
+      {
+        'id': 'artistic',
+        'name': 'Artistic',
+        'sample': 'ARTISTIC',
+        'color': const Color(0xFFF97316),
+      },
+      {
+        'id': 'fill_block',
+        'name': 'Fill Block',
+        'sample': 'FILL BLOCK',
+        'color': Colors.white,
+        'box': true,
+      },
+      {
+        'id': 'popping',
+        'name': 'Popping',
+        'sample': 'POPPING',
+        'color': const Color(0xFF22C55E),
+      },
+      {
+        'id': 'futuristic',
+        'name': 'Futuristic',
+        'sample': 'FUTURE',
+        'color': const Color(0xFF38BDF8),
+      },
+      {
+        'id': 'classical',
+        'name': 'Classical',
+        'sample': 'Classical',
+        'color': const Color(0xFF22C55E),
+      },
+      {
+        'id': 'classical_v2',
+        'name': 'Classical V2',
+        'sample': 'Classy V2',
+        'color': Colors.white,
+      },
+      {
+        'id': 'rapid_modern',
+        'name': 'Rapid Modern',
+        'sample': 'CEPAT',
+        'color': const Color(0xFF22C55E),
+      },
+      {
+        'id': 'virality',
+        'name': 'Virality',
+        'sample': 'CEPAT',
+        'color': Colors.white,
+      },
+      {
+        'id': 'movie',
+        'name': 'Movie',
+        'sample': 'Movie',
+        'color': const Color(0xFFFACC15),
+      },
       {'id': 'oldy', 'name': 'Oldy', 'sample': 'Oldy', 'color': Colors.white70},
     ];
 
@@ -2605,43 +2928,53 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   Widget _buildMultiTrackTimeline(Clip? clip, List<Clip> allClips) {
     if (clip == null) return const SizedBox.shrink();
-    return ClipTimeline(
-      clip: clip,
-      existingClips: allClips,
-      currentPlaybackMs: _currentPlaybackMs,
-      videoController: _videoController,
-      onTrackTap: (tabIdx) => setState(() {
-        _activeTabIndex = tabIdx;
-        _showToolPanel = true;
-      }),
-      onEditSpecChanged: (patch) {
-        setState(() {
-          if (patch.containsKey('show_headline')) {
-            _showHeadline = patch['show_headline'] as bool;
-          }
-          if (patch.containsKey('hook_headline')) {
-            _headlineController.text = patch['hook_headline'] as String;
-          }
-          if (patch.containsKey('show_captions')) {
-            _showCaptions = patch['show_captions'] as bool;
-          }
-          if (patch.containsKey('filter')) {
-            _selectedFilter = patch['filter'] as String;
-          }
-          if (patch.containsKey('volume')) {
-            _volumeLevel = (patch['volume'] as num).toDouble();
-            _videoController?.setVolume(_volumeLevel);
-          }
-          final mergedSpec = {
-            ...?_currentClip?.editSpec,
-            ...patch,
-          };
-          _currentClip = _currentClip?.copyWith(editSpec: mergedSpec);
-        });
-      },
-      onSeek: (value) =>
-          _videoController?.seekTo(Duration(milliseconds: value)),
-      onTrim: (startMs, endMs) => _handleTimelineTrim(clip, startMs, endMs),
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (clip.motionSpec != null)
+          MotionBeatsTimelineStrip(
+            clip: clip,
+            currentPlaybackMs: _currentPlaybackMs,
+            onSeek: (ms) =>
+                _videoController?.seekTo(Duration(milliseconds: ms)),
+          ),
+        ClipTimeline(
+          clip: clip,
+          existingClips: allClips,
+          currentPlaybackMs: _currentPlaybackMs,
+          videoController: _videoController,
+          onTrackTap: (tabIdx) => setState(() {
+            _activeTabIndex = tabIdx;
+            _showToolPanel = true;
+          }),
+          onEditSpecChanged: (patch) {
+            setState(() {
+              if (patch.containsKey('show_headline')) {
+                _showHeadline = patch['show_headline'] as bool;
+              }
+              if (patch.containsKey('hook_headline')) {
+                _headlineController.text = patch['hook_headline'] as String;
+              }
+              if (patch.containsKey('show_captions')) {
+                _showCaptions = patch['show_captions'] as bool;
+              }
+              if (patch.containsKey('filter')) {
+                _selectedFilter = patch['filter'] as String;
+              }
+              if (patch.containsKey('volume')) {
+                _volumeLevel = (patch['volume'] as num).toDouble();
+                _videoController?.setVolume(_volumeLevel);
+              }
+              final mergedSpec = {...?_currentClip?.editSpec, ...patch};
+              _currentClip = _currentClip?.copyWith(editSpec: mergedSpec);
+            });
+          },
+          onSeek: (value) =>
+              _videoController?.seekTo(Duration(milliseconds: value)),
+          onTrim: (startMs, endMs) => _handleTimelineTrim(clip, startMs, endMs),
+        ),
+      ],
     );
   }
 }

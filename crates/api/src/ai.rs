@@ -9,6 +9,7 @@ use clipforge_motion::director::ollama::OllamaDirector;
 use clipforge_motion::director::registry::ModelRegistry;
 use clipforge_motion::director::router::DirectorRouter;
 use clipforge_motion::director::{CreativeDirector, ResponseCache, Role, UsageMetrics};
+use clipforge_pipeline::PipelineOrchestrator;
 use keyring::Entry;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -29,7 +30,7 @@ pub struct AiSettings {
     pub allow_paid_models: bool,
     #[serde(default = "default_true")]
     pub redact_pii: bool,
-    #[serde(default)]
+    #[serde(default = "default_true")]
     pub consent_free_tier: bool,
 }
 
@@ -47,7 +48,7 @@ impl Default for AiSettings {
             billing_tier: "free".to_string(),
             allow_paid_models: false,
             redact_pii: true,
-            consent_free_tier: false,
+            consent_free_tier: true,
         }
     }
 }
@@ -78,7 +79,11 @@ fn redact_pii(input: &str) -> String {
     input
         .split_whitespace()
         .map(|token| {
-            let trimmed = token.trim_matches(|c: char| ",.;:!?()[]{}<>\"'".contains(c));
+            // Preservasi format timestamp [12000ms-15000ms] agar analisis durasi klip utuh
+            if token.starts_with('[') && token.ends_with(']') && token.contains("ms-") {
+                return token.to_string();
+            }
+            let trimmed = token.trim_matches(|c: char| ",.;:!?()[]{}<>'\"".contains(c));
             let has_email = trimmed.contains('@')
                 && trimmed
                     .rsplit_once('@')
@@ -100,7 +105,7 @@ fn redact_pii(input: &str) -> String {
 async fn clip_transcript(pool: &clipforge_db::DbPool, clip_id: &str) -> Result<String, CoreError> {
     let rows = sqlx::query(
         r#"
-        SELECT tw.word
+        SELECT tw.word, tw.start_s::float8 as start_s, tw.end_s::float8 as end_s, c.start_s::float8 as clip_start_s
         FROM transcript_words tw
         JOIN clips c ON c.source_id = tw.source_id
         WHERE c.id = $1::uuid
@@ -114,11 +119,56 @@ async fn clip_transcript(pool: &clipforge_db::DbPool, clip_id: &str) -> Result<S
     .await
     .map_err(|e| CoreError::ExternalService(format!("Gagal membaca transcript klip: {}", e)))?;
 
-    Ok(rows
-        .into_iter()
-        .filter_map(|row| row.try_get::<String, _>("word").ok())
-        .collect::<Vec<_>>()
-        .join(" "))
+    if rows.is_empty() {
+        return Ok(String::new());
+    }
+
+    let mut formatted = String::new();
+    for row in rows {
+        let word: String = row.try_get("word").unwrap_or_default();
+        let start_s: f64 = row.try_get("start_s").unwrap_or(0.0);
+        let end_s: f64 = row.try_get("end_s").unwrap_or(0.0);
+        let clip_start_s: f64 = row.try_get("clip_start_s").unwrap_or(0.0);
+
+        let rel_start_ms = ((start_s - clip_start_s).max(0.0) * 1000.0).round() as u64;
+        let rel_end_ms = ((end_s - clip_start_s).max(0.0) * 1000.0).round() as u64;
+
+        formatted.push_str(&format!("[{}ms-{}ms] {} ", rel_start_ms, rel_end_ms, word));
+    }
+
+    Ok(formatted.trim().to_string())
+}
+
+async fn refresh_ai_settings(
+    state: &AppState,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let row = sqlx::query(
+        "SELECT billing_tier, allow_paid_models, redact_pii, consent_free_tier
+         FROM ai_settings WHERE id = 1",
+    )
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Gagal membaca AI settings: {}", e) })),
+        )
+    })?;
+
+    if let Some(row) = row {
+        let persisted = AiSettings {
+            billing_tier: row.get("billing_tier"),
+            allow_paid_models: row.get("allow_paid_models"),
+            redact_pii: row.get("redact_pii"),
+            consent_free_tier: row.get("consent_free_tier"),
+        };
+        *state.ai.settings.lock().unwrap() = persisted.clone();
+        let mut registry = state.ai.registry.lock().unwrap();
+        registry.config.defaults.billing_tier = persisted.billing_tier;
+        registry.config.defaults.allow_paid_models = persisted.allow_paid_models;
+    }
+
+    Ok(())
 }
 
 impl Default for AiService {
@@ -145,7 +195,7 @@ impl AiService {
             )),
         };
 
-        let client = Arc::new(GeminiClient::new(None, Some(Duration::from_secs(30))));
+        let client = Arc::new(GeminiClient::new(None, Some(Duration::from_secs(90))));
         let limiter = RateLimiter::new();
         let cache = ResponseCache::default();
         let router = Arc::new(DirectorRouter::new(
@@ -485,6 +535,7 @@ pub async fn generate_clip_text_v3(
     State(state): State<Arc<AppState>>,
     Path(clip_id): Path<String>,
 ) -> Result<Json<TextGenerationResponse>, (StatusCode, Json<serde_json::Value>)> {
+    refresh_ai_settings(&state).await?;
     let service = &state.ai;
     // Ambil kata-kata ucapan dari database
     let raw_transcript = clip_transcript(&state.pool, &clip_id).await.map_err(|e| {
@@ -565,6 +616,7 @@ pub async fn suggest_motion_concepts(
     State(state): State<Arc<AppState>>,
     Path(clip_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    refresh_ai_settings(&state).await?;
     let service = &state.ai;
     let raw_transcript = clip_transcript(&state.pool, &clip_id).await.map_err(|e| {
         (
@@ -607,6 +659,7 @@ pub async fn generate_motion_plan_handler(
     Path(clip_id): Path<String>,
     Json(payload): Json<MotionPlanRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    refresh_ai_settings(&state).await?;
     let service = &state.ai;
     let raw_transcript = clip_transcript(&state.pool, &clip_id).await.map_err(|e| {
         (
@@ -673,7 +726,23 @@ pub async fn generate_motion_plan_handler(
         "error": format!("Gagal menyimpan motion plan: {}", e)
     }))))?;
 
-    Ok(Json(json!({ "plan": plan })))
+    let preview_url = match PipelineOrchestrator::new(state.pool.clone(), state.config.clone())
+    .process_preview_render(clip_id.parse().map_err(|e| {
+        (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("ID klip tidak valid: {}", e) })),
+        )
+    })?, None, true)
+    .await
+    {
+    Ok(_) => Some(format!("/media/previews/{}_preview.mp4", clip_id)),
+    Err(error) => {
+        tracing::warn!("Motion plan tersimpan tetapi preview gagal dibuat: {}", error);
+        None
+    }
+    };
+
+    Ok(Json(json!({ "plan": plan, "preview_url": preview_url })))
 }
 
 #[derive(Deserialize)]
@@ -722,11 +791,15 @@ pub async fn revise_motion_beat_handler(
         .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({
             "error": format!("Beat {} tidak ditemukan", beat_id)
         }))))?;
-    beat.as_object_mut()
-        .ok_or_else(|| (StatusCode::BAD_REQUEST, Json(json!({
-            "error": "Beat motion plan tidak berbentuk object"
-        }))))?
-        .insert("engine_payload".to_string(), revised.clone());
+    if let Some(beat_obj) = beat.as_object_mut() {
+        if let Some(rev_obj) = revised.as_object() {
+            for (k, v) in rev_obj {
+                if k != "beat_id" && k != "start_ms" && k != "end_ms" {
+                    beat_obj.insert(k.clone(), v.clone());
+                }
+            }
+        }
+    }
 
     sqlx::query("UPDATE clips SET motion_spec = $1 WHERE id = $2::uuid")
         .bind(&plan)
@@ -737,7 +810,27 @@ pub async fn revise_motion_beat_handler(
             "error": format!("Gagal menyimpan revisi beat: {}", e)
         }))))?;
 
-    Ok(Json(json!({ "beat": revised, "motion_spec": plan })))
+    let preview_url = match PipelineOrchestrator::new(state.pool.clone(), state.config.clone())
+        .process_preview_render(
+            clip_id.parse().map_err(|e| {
+                (
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": format!("ID klip tidak valid: {}", e) })),
+                )
+            })?,
+            None,
+            true,
+        )
+        .await
+    {
+        Ok(_) => Some(format!("/media/previews/{}_preview.mp4", clip_id)),
+        Err(e) => {
+            tracing::warn!("Gagal render preview setelah revisi beat: {}", e);
+            None
+        }
+    };
+
+    Ok(Json(json!({ "beat": revised, "motion_spec": plan, "preview_url": preview_url })))
 }
 
 pub async fn get_ai_usage_handler(
@@ -781,7 +874,7 @@ mod tests {
         let settings = AiSettings::default();
         assert_eq!(settings.billing_tier, "free");
         assert!(!settings.allow_paid_models);
-        assert!(!settings.consent_free_tier);
+        assert!(settings.consent_free_tier);
         assert!(settings.redact_pii);
     }
 

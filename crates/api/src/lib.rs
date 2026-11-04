@@ -328,7 +328,7 @@ async fn update_source_options(
 async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, ApiError> {
     let rows = sqlx::query(
         r#"
-        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec
+        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec, motion_spec, motion_schema_version
         FROM clips
         ORDER BY created_at DESC
         "#,
@@ -353,6 +353,8 @@ async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoR
             let hashtags: Option<Vec<String>> = r.get("hashtags");
             let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
             let edit_spec: serde_json::Value = r.get("edit_spec");
+            let motion_spec: serde_json::Value = r.try_get("motion_spec").unwrap_or(serde_json::Value::Null);
+            let motion_schema_version: Option<String> = r.try_get("motion_schema_version").ok();
 
             serde_json::json!({
                 "id": id,
@@ -368,7 +370,9 @@ async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoR
                 "description": description,
                 "hashtags": hashtags,
                 "created_at": created_at,
-                "edit_spec": edit_spec
+                "edit_spec": edit_spec,
+                "motion_spec": motion_spec,
+                "motion_schema_version": motion_schema_version
             })
         })
         .collect();
@@ -411,7 +415,7 @@ async fn get_source_clips(
 ) -> Result<impl IntoResponse, ApiError> {
     let rows = sqlx::query(
         r#"
-        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec
+        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec, motion_spec, motion_schema_version
         FROM clips
         WHERE source_id = $1
         ORDER BY score DESC
@@ -438,6 +442,8 @@ async fn get_source_clips(
             let hashtags: Option<Vec<String>> = r.get("hashtags");
             let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
             let edit_spec: serde_json::Value = r.get("edit_spec");
+            let motion_spec: serde_json::Value = r.try_get("motion_spec").unwrap_or(serde_json::Value::Null);
+            let motion_schema_version: Option<String> = r.try_get("motion_schema_version").ok();
 
             serde_json::json!({
                 "id": id,
@@ -453,7 +459,9 @@ async fn get_source_clips(
                 "description": description,
                 "hashtags": hashtags,
                 "created_at": created_at,
-                "edit_spec": edit_spec
+                "edit_spec": edit_spec,
+                "motion_spec": motion_spec,
+                "motion_schema_version": motion_schema_version
             })
         })
         .collect();

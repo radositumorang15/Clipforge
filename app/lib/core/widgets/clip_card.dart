@@ -86,6 +86,7 @@ class ClipCard extends StatelessWidget {
                     width: 58,
                     height: 100,
                     durationLabel: clip.durationLabel,
+                    isMotion: clip.motionSpec != null,
                   ),
                   const SizedBox(width: CfSpace.s3),
                   // Informasi utama klip
@@ -97,14 +98,19 @@ class ClipCard extends StatelessWidget {
                           mainAxisAlignment: MainAxisAlignment.spaceBetween,
                           children: [
                             // Rentang waktu
-                            Text(
-                              clip.timeRangeLabel,
-                              style: const TextStyle(
-                                color: CfColors.textSecondary,
-                                fontSize: 12,
-                                fontFamily: 'GeistMono',
+                            Expanded(
+                              child: Text(
+                                clip.timeRangeLabel,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: CfColors.textSecondary,
+                                  fontSize: 11,
+                                  fontFamily: 'GeistMono',
+                                ),
                               ),
                             ),
+                            const SizedBox(width: 4),
                             // Badge skor total
                             Container(
                               padding: const EdgeInsets.symmetric(

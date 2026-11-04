@@ -93,6 +93,12 @@ impl DirectorRouter {
         local_handler: Option<&dyn LocalFallbackHandler>,
     ) -> Result<DirectorExecutionResult, CoreError> {
         let start_time = Instant::now();
+        let hard_timeout = match req.task.as_str() {
+            "generate_motion_plan" => Duration::from_secs(90),
+            "suggest_concepts" => Duration::from_secs(30),
+            "revise_beat" | "generate_hook_text" => Duration::from_secs(15),
+            _ => Duration::from_secs(30),
+        };
 
         // 1. Cek cache respons terlebih dahulu (§7.4)
         let cache_key = ResponseCache::compute_key(
@@ -145,6 +151,17 @@ impl DirectorRouter {
         for (idx, candidate) in candidates.iter().enumerate() {
             let is_primary = idx == 0;
             let model_id = &candidate.model_id;
+
+            if start_time.elapsed() >= hard_timeout
+                && candidate.family != "ollama"
+                && candidate.family != "rule_based"
+            {
+                fallback_trace.push(FallbackTraceEntry {
+                    model: model_id.clone(),
+                    outcome: "skipped_deadline_exceeded".to_string(),
+                });
+                continue;
+            }
 
             // Kasus A: Rule-Based Fallback
             if candidate.family == "rule_based" {
@@ -275,10 +292,25 @@ impl DirectorRouter {
                     supports_response_schema: candidate.supports_response_schema,
                 };
 
-                match self
-                    .client
-                    .generate_content(model_id, key, &call_req, adapter.as_ref())
-                    .await
+                let remaining = hard_timeout.saturating_sub(start_time.elapsed());
+                if remaining.is_zero() {
+                    last_error_outcome = "deadline_exceeded".to_string();
+                    fallback_trace.push(FallbackTraceEntry {
+                        model: model_id.clone(),
+                        outcome: "deadline_exceeded".to_string(),
+                    });
+                    continue;
+                }
+
+                let result = tokio::time::timeout(
+                    remaining,
+                    self.client
+                        .generate_content(model_id, key, &call_req, adapter.as_ref()),
+                )
+                .await
+                .unwrap_or(Err(GeminiError::Timeout));
+
+                match result
                 {
                     Ok(resp) => {
                         self.limiter.record_success(model_id);
@@ -314,6 +346,7 @@ impl DirectorRouter {
                         });
                     }
                     Err(e) => {
+                        warn!("Gemini API call failed for model {}: {:?}", model_id, e);
                         self.limiter.record_failure(model_id);
                         last_error_outcome = format!("{:?}", e);
 
@@ -357,7 +390,11 @@ impl DirectorRouter {
                             break;
                         }
 
-                        if e.is_retryable() && attempt < max_retries {
+                        // Timeout hanya boleh dicoba ulang sekali sesuai §7.1.
+                        // Tanpa batas ini satu klik dapat menunggu beberapa kali
+                        // timeout pada model yang sama sebelum fallback.
+                        let retry_limit = if e.is_timeout() { 1 } else { max_retries };
+                        if e.is_retryable() && attempt < retry_limit {
                             let retry_after =
                                 if let GeminiError::RateLimited { retry_after_s, .. } = e {
                                     retry_after_s

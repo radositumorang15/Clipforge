@@ -1,0 +1,1301 @@
+{
+  "total_scenarios": 60,
+  "creative_scenarios": [
+    {
+      "scenario_id": "PATTERN_ROAST_BAD_HABIT_TO_PRO_DEMO",
+      "semantic_trigger": "Pembicara mengkritik cara lama yang membosankan ('Kalau masih kayak gini...') lalu memberikan contoh cara baru yang keren ('Coba ubah jadi kayak gini').",
+      "transcript_example": "[0-3000] Kalau kalian masih bikin subtitle clipping kayak gini, [3000-5500] 2026 lu masih jadi pecundang yang sama. [5500-7000] Coba ubah jadi tipografi kayak gini.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            5500
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_STANDARD_BORING_YELLOW",
+          "overlay": {
+            "id": "ANNOT_RED_CIRCLE_DRAW",
+            "target": "subtitle_area",
+            "trigger_ms": 2800
+          },
+          "sfx": "SFX_RECORD_SCRATCH"
+        },
+        {
+          "time_range_ms": [
+            5500,
+            7000
+          ],
+          "layout": "LAYOUT_PODCAST_PHONE_MOCKUP",
+          "camera": "CAM_SLOW_PUSH",
+          "typography": "CLUSTER_3WORD_STAIRCASE_SERIF",
+          "overlay": null,
+          "sfx": "SFX_WHOOSH_TRANSITION"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_BENEFIT_LIST_ACCUMULATION",
+      "semantic_trigger": "Pembicara menyebutkan dampak positif atau beberapa keuntungan sekaligus ('Dijamin hasilnya lebih menarik dan bikin orang betah nonton').",
+      "transcript_example": "[0-3200] Dijamin hasilnya bakal kelihatan lebih menarik dan bikin orang betah nonton.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3200
+          ],
+          "layout": "LAYOUT_SPLIT_LEFT_PILL_LIST_RIGHT",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "CLUSTER_HERO_TOP_SUB_BOTTOM",
+          "right_pill_items": [
+            "Gaya edit lo jadi lebih keren",
+            "Flow videonya enak ditonton",
+            "Pesan di video lebih nyampe",
+            "Bikin penonton nempel sampe akhir!"
+          ],
+          "sfx": "SFX_MULTI_POP_CASCADE"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_BLACKOUT_SENSORY_INTERRUPT",
+      "semantic_trigger": "Kalimat menjelaskan alasan psikologis atau efek negatif pada mata/otak penonton ('karena bisa bikin mata penonton pusing').",
+      "transcript_example": "[0-2200] Berarti lu harus ngerubahnya [2200-4200] karena bisa bikin mata penonton pusing.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            2200
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_DARK_3D_BG",
+          "camera": "CAM_PUNCH_IN_SPEAKER",
+          "typography": "TYPO_ERGONOMIC_CHIN_2TO4_WORDS",
+          "overlay": {
+            "id": "ANNOT_RED_CIRCLE_DRAW",
+            "target": "misplaced_text"
+          },
+          "sfx": "SFX_IMPACT_PUNCH"
+        },
+        {
+          "time_range_ms": [
+            2200,
+            4200
+          ],
+          "layout": "LAYOUT_INTERLUDE_BLACKOUT",
+          "camera": "NONE",
+          "typography": "CLUSTER_BLACKOUT_RAPID_SERIF",
+          "word_flashes": [
+            "karena",
+            "bisa",
+            "bikin",
+            "mata",
+            "penonton",
+            "pusing"
+          ],
+          "sfx": "SFX_SUB_BASS_DROP"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_SERIES_EPISODE_INTRO_WIDGET",
+      "semantic_trigger": "Pembicara membuka segmen baru, menyebutkan urutan hari/langkah/episode ('Selamat datang di series 7 hari... Hari kelima').",
+      "transcript_example": "[0-2500] Selamat datang di series 7 Hari Jadi Clipper. [2500-5500] Hari kelima.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            2500
+          ],
+          "layout": "LAYOUT_INTERLUDE_WHITE_STUDIO",
+          "camera": "NONE",
+          "typography": "CLUSTER_GIANT_NUMBER_BANNER",
+          "overlay": null,
+          "sfx": "SFX_WHOOSH_TRANSITION"
+        },
+        {
+          "time_range_ms": [
+            2500,
+            5500
+          ],
+          "layout": "LAYOUT_INTERLUDE_WHITE_STUDIO",
+          "camera": "NONE",
+          "typography": "TYPO_SINGLE_WORD_HERO",
+          "overlay": {
+            "id": "WIDGET_3D_CALENDAR_FLIP",
+            "count_from": 1,
+            "count_to": 5
+          },
+          "sfx": "SFX_PAPER_FLIP_RAPID"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_VISUAL_ERGONOMICS_EXPLANATION",
+      "semantic_trigger": "Pembicara menunjuk bagian layar/tubuh tertentu sebagai patokan visual ('taruh di bawah dagu kreator biar mata gak jauh').",
+      "transcript_example": "[0-4500] Karena teks itu bagusnya taruh di bawah dagu kreator biar penonton gak jauh ngelihat antara mata dengan teks.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            4500
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_DARK_3D_BG",
+          "camera": "CAM_SLOW_PUSH",
+          "typography": "TYPO_ERGONOMIC_CHIN_2TO4_WORDS",
+          "overlay": {
+            "id": "ANNOT_RED_CURVED_ARROW",
+            "target_coords": {
+              "x": 0.65,
+              "y": 0.42
+            }
+          },
+          "sfx": "SFX_POP_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_ROAST_LAZY_CREATOR",
+      "semantic_trigger": "Kreator menyindir orang yang ingin sukses instan tanpa mau belajar sistem.",
+      "transcript_example": "[0-3000] Mau instan tapi gak mau belajar sistemnya dari nol.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_PUNCH_IN_SPEAKER",
+          "typography": "TYPO_KINETIC_SLAM",
+          "overlay": {
+            "id": "ANNOT_RED_CIRCLE_DRAW",
+            "target": "speaker_face"
+          },
+          "sfx": "SFX_IMPACT_PUNCH"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_MONEY_SHOCK_REVEAL",
+      "semantic_trigger": "Menyebutkan nominal angka atau uang fantastis untuk menarik perhatian ekstrem.",
+      "transcript_example": "[0-3500] 5.000.000 sampai 10.000.000 pertama itu akan jadi uang yang mengubah hidup kalian.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3500
+          ],
+          "layout": "LAYOUT_PODCAST_PHONE_MOCKUP",
+          "camera": "CAM_SHAKE_IMPACT",
+          "typography": "TYPO_COLOR_HIGHLIGHT",
+          "overlay": {
+            "id": "WIDGET_MONEY_COUNTER_BADGE",
+            "target": "number_highlight"
+          },
+          "sfx": "SFX_CASH_CHIME"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_STEP_BY_STEP_TUTORIAL",
+      "semantic_trigger": "Menjelaskan urutan langkah pengerjaan tutorial secara terstruktur.",
+      "transcript_example": "[0-4000] Pertama, buat dulu subtitlenya. Kedua, ubah teksnya jadi satu per satu. Ketiga, atur posisinya.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            4000
+          ],
+          "layout": "LAYOUT_BENTO_3GRID_DASHBOARD",
+          "camera": "CAM_SLOW_PUSH",
+          "typography": "TYPO_TYPEWRITER_SERIF",
+          "overlay": {
+            "id": "WIDGET_TOP_STEP_PROGRESS_PILLS",
+            "step": 1
+          },
+          "sfx": "SFX_TYPEWRITER_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_SARCASM_MYTH_BUST",
+      "semantic_trigger": "Menggunakan nada sindiran saat membahas mitos populer di media sosial.",
+      "transcript_example": "[0-3000] Katanya kerja keras pasti bikin kaya. Padahal? Kalau sistemnya salah, kamu cuma jadi robot.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_DARK_3D_BG",
+          "camera": "CAM_DUTCH_TILT_SARCASM",
+          "typography": "TYPO_SINGLE_WORD_HERO",
+          "overlay": {
+            "id": "ANNOT_RED_CIRCLE_DRAW",
+            "target": "myth_word"
+          },
+          "sfx": "SFX_RECORD_SCRATCH"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_OUTRO_CTA_FOLLOW",
+      "semantic_trigger": "Mengajak penonton untuk mengikuti akun dan mengecek tautan di bio.",
+      "transcript_example": "[0-3500] Biar gak ketinggalan hari keenam, follow akun gua dan cek link di bio sekarang juga.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3500
+          ],
+          "layout": "LAYOUT_SHRINK_TO_END_CARD",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_SINGLE_WORD_HERO",
+          "overlay": {
+            "id": "CTA_SOCIAL_PROFILE_CARD",
+            "highlight": "bio_link"
+          },
+          "sfx": "SFX_WHOOSH_CHIME"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_FLASHBACK_STORYTELLING",
+      "semantic_trigger": "Menceritakan kembali kisah masa lalu atau pengalaman awal membangun agensi.",
+      "transcript_example": "[0-4000] Zaman gue punya agency waktu masih kecil, gua harus bikin semuanya manual.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            4000
+          ],
+          "layout": "LAYOUT_FLOATING_POLAROID_TILT",
+          "camera": "CAM_SLOW_PULL_BACK",
+          "typography": "TYPO_WHISPER_SUBTLE_FADE",
+          "overlay": null,
+          "sfx": "SFX_WHOOSH_TRANSITION"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_SOFTWARE_UI_EXPLANATION",
+      "semantic_trigger": "Menjelaskan fitur aplikasi editing seperti CapCut Pro secara langsung.",
+      "transcript_example": "[0-3500] Buat pengguna CapCut Pro, jangan lupa matiin kotak ini dulu.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3500
+          ],
+          "layout": "LAYOUT_UI_PERSPECTIVE_3D_PAN",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_DARK_ROUNDED_BADGE_CAPTION",
+          "overlay": {
+            "id": "WIDGET_CURSOR_CLICK_RIPPLE",
+            "target": "checkbox"
+          },
+          "sfx": "SFX_MOUSE_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_RETENTION_WARNING",
+      "semantic_trigger": "Mengingatkan pentingnya menjaga retensi penonton agar tetap betah sampai akhir.",
+      "transcript_example": "[0-3000] Pastikan penonton tetap betah dan nempel sampai detik terakhir.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_CREEPING_TENSION_PUSH",
+          "typography": "TYPO_DUAL_CONTRAST_STACK",
+          "overlay": {
+            "id": "WIDGET_BATTERY_RETENTION_METER",
+            "level": 1.0
+          },
+          "sfx": "SFX_POWER_UP_RISER"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_TECHNICAL_RULE_FONT",
+      "semantic_trigger": "Memberikan aturan teknis penggunaan maksimal dua jenis font.",
+      "transcript_example": "[0-3500] Jangan pakai lebih dari dua font biar hasilnya gak berantakan.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3500
+          ],
+          "layout": "LAYOUT_INTERLUDE_WHITE_STUDIO",
+          "camera": "NONE",
+          "typography": "TYPO_BOUNDING_BOX_EDITOR_HANDLE",
+          "overlay": {
+            "id": "WIDGET_FONT_DROPDOWN_SELECTOR",
+            "items": 2
+          },
+          "sfx": "SFX_KEYBOARD_CLACK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_PHILOSOPHICAL_OUTRO",
+      "semantic_trigger": "Kalimat penutup bernada reflektif tentang konsistensi dan sistem.",
+      "transcript_example": "[0-4000] Karya terbaik lahir dari konsistensi membangun sistem, bukan sekadar ikut tren.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            4000
+          ],
+          "layout": "LAYOUT_BREATHING_MINIMAL_FRAME",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_WHISPER_SUBTLE_FADE",
+          "overlay": null,
+          "sfx": "SFX_NONE"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_AUDIENCE_QUESTION_CTA",
+      "semantic_trigger": "Mengajak penonton untuk menulis pertanyaan di kolom komentar video.",
+      "transcript_example": "[0-3000] Ada yang mau ditanyakan soal editing ini? Tulis di kolom komentar ya.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_SHRINK_TO_END_CARD",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_ERGONOMIC_CHIN_2TO4_WORDS",
+          "overlay": {
+            "id": "WIDGET_CHAT_BUBBLE_QUOTE",
+            "target": "comment_section"
+          },
+          "sfx": "SFX_MESSAGE_POP"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_QUICK_WHIP_TRANSITION",
+      "semantic_trigger": "Berpindah antar topik secara cepat menggunakan efek geseran kamera.",
+      "transcript_example": "[0-2500] Itu baru soal teks. Sekarang kita bedah transisi kameranya.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            2500
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_WHIP_PAN_TRANSITION_LEFT",
+          "typography": "TYPO_MARKER_HIGHLIGHT_SWIPE",
+          "overlay": null,
+          "sfx": "SFX_WHOOSH_TRANSITION"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_SERIOUS_BUSINESS_TRUTH",
+      "semantic_trigger": "Membongkar fakta atau rahasia dapur industri konten secara serius.",
+      "transcript_example": "[0-3500] Faktanya, tidak ada agensi yang mau ngajarin lu secara gratis.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3500
+          ],
+          "layout": "LAYOUT_INTERLUDE_BLACKOUT",
+          "camera": "NONE",
+          "typography": "TYPO_BLACKOUT_SINGLE_SERIF_FLASH",
+          "overlay": null,
+          "sfx": "SFX_SUB_BASS_DROP"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_PASSIVE_VIEWER_ROAST",
+      "semantic_trigger": "Menyentil penonton yang pasif dan tidak pernah mempraktikkan ilmu.",
+      "transcript_example": "[0-3000] Lu cuma nonton doang tapi gak pernah praktekkin apa-apa.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_DARK_3D_BG",
+          "camera": "CAM_PUNCH_IN_SPEAKER",
+          "typography": "TYPO_ERGONOMIC_CHIN_2TO4_WORDS",
+          "overlay": {
+            "id": "ANNOT_RED_CIRCLE_DRAW",
+            "target": "viewer_roast"
+          },
+          "sfx": "SFX_IMPACT_PUNCH"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_LONG_FORM_YOUTUBE_CTA",
+      "semantic_trigger": "Mengarahkkan penonton untuk menonton video tutorial versi lengkap di YouTube.",
+      "transcript_example": "[0-3500] Gua udah bikin video lebih lengkap caranya di channel utama gua.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3500
+          ],
+          "layout": "LAYOUT_SHRINK_TO_END_CARD",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_SINGLE_WORD_HERO",
+          "overlay": {
+            "id": "CTA_YOUTUBE_THUMBNAIL_CARD",
+            "target": "video_link"
+          },
+          "sfx": "SFX_POP_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_COMMUNITY_JOIN_CTA",
+      "semantic_trigger": "Mengajak penonton bergabung ke komunitas eksklusif clipper.",
+      "transcript_example": "[0-3000] Gabung ke komunitas clipper lewat link di bio kalau mau belajar bareng.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_SHRINK_TO_END_CARD",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_ERGONOMIC_CHIN_2TO4_WORDS",
+          "overlay": {
+            "id": "CTA_SOCIAL_PROFILE_CARD",
+            "target": "community_link"
+          },
+          "sfx": "SFX_WHOOSH_CHIME"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_SAVE_VIDEO_REMINDER",
+      "semantic_trigger": "Menyarankan penonton untuk menyimpan video agar mudah dipelajari ulang.",
+      "transcript_example": "[0-3000] Jangan lupa save video ini supaya gampang dicari pas kamu butuh.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_CREEPING_TENSION_PUSH",
+          "typography": "TYPO_MARKER_HIGHLIGHT_SWIPE",
+          "overlay": {
+            "id": "CTA_SOCIAL_PROFILE_CARD",
+            "target": "save_icon"
+          },
+          "sfx": "SFX_POP_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_SHARE_FRIEND_REMINDER",
+      "semantic_trigger": "Meminta penonton membagikan video ke teman yang hobi edit video.",
+      "transcript_example": "[0-3000] Share video ini ke teman kamu yang masih hobi bikin subtitle berantakan.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_CREEPING_TENSION_PUSH",
+          "typography": "TYPO_ERGONOMIC_CHIN_2TO4_WORDS",
+          "overlay": {
+            "id": "CTA_SOCIAL_PROFILE_CARD",
+            "target": "share_icon"
+          },
+          "sfx": "SFX_POP_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_TOMORROW_TEASER",
+      "semantic_trigger": "Memberikan bocoran materi singkat untuk tantangan video hari esok.",
+      "transcript_example": "[0-3000] Besok kita lanjut bahas rahasia warna grading video aesthetic.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_INTERLUDE_WHITE_STUDIO",
+          "camera": "NONE",
+          "typography": "TYPO_GIANT_NUMBER_SERIES_HEADER",
+          "overlay": {
+            "id": "WIDGET_3D_CALENDAR_FLIP",
+            "count_from": 5,
+            "count_to": 6
+          },
+          "sfx": "SFX_PAPER_FLIP_RAPID"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_INSTANT_FAST_CLOSING",
+      "semantic_trigger": "Menutup video secara cepat dan ringkas tanpa basa-basi berlebih.",
+      "transcript_example": "[0-2000] Sekian tips kali ini, sampai jumpa di video berikutnya.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            2000
+          ],
+          "layout": "LAYOUT_SHRINK_TO_END_CARD",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_ERGONOMIC_CHIN_2TO4_WORDS",
+          "overlay": null,
+          "sfx": "SFX_WHOOSH_TRANSITION"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_DAILY_UPLOAD_MOTIVATION",
+      "semantic_trigger": "Memberikan dorongan semangat agar kreator konsisten upload setiap hari.",
+      "transcript_example": "[0-3000] Tetap konsisten upload setiap hari, hasilnya akan mengikuti.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_BREATHING_MINIMAL_FRAME",
+          "camera": "CAM_SLOW_PUSH",
+          "typography": "TYPO_ITALIC_TOP_BOLD_BOTTOM",
+          "overlay": null,
+          "sfx": "SFX_NONE"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_HARD_WORK_REALITY",
+      "semantic_trigger": "Menegaskan bahwa kesuksesan editing butuh jam terbang dan proses.",
+      "transcript_example": "[0-3000] Gak ada hasil yang instan, semua butuh proses dan jam terbang.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_DARK_3D_BG",
+          "camera": "CAM_SLOW_PULL_BACK",
+          "typography": "TYPO_WHISPER_TRACKING_EXPAND",
+          "overlay": null,
+          "sfx": "SFX_SUB_BASS_DROP"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_CLEAN_MINIMAL_OUTRO",
+      "semantic_trigger": "Menutup klip secara bersih menggunakan estetika minimalis.",
+      "transcript_example": "[0-2500] Terima kasih sudah menonton sampai akhir.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            2500
+          ],
+          "layout": "LAYOUT_BREATHING_MINIMAL_FRAME",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_BLACKOUT_SINGLE_SERIF_FLASH",
+          "overlay": null,
+          "sfx": "SFX_NONE"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_CREATOR_SIGNATURE_CLOSING",
+      "semantic_trigger": "Mengucapkan salam perpisahan khas kreator di akhir seri video.",
+      "transcript_example": "[0-2500] Gua Rado, sampai jumpa dan salam konsisten.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            2500
+          ],
+          "layout": "LAYOUT_SHRINK_TO_END_CARD",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_GIANT_NUMBER_SERIES_HEADER",
+          "overlay": {
+            "id": "CTA_SOCIAL_PROFILE_CARD",
+            "target": "signature"
+          },
+          "sfx": "SFX_WHOOSH_CHIME"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_FATAL_MISTAKE_WARNING",
+      "semantic_trigger": "Memperingatkan penonton agar menghindari kesalahan fatal dalam editing.",
+      "transcript_example": "[0-3000] Ada 3 kesalahan fatal yang sering bikin video lu sepi penonton.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_SPLIT_RIGHT_PILL_CASCADE_LEFT",
+          "camera": "CAM_PUNCH_IN_SPEAKER",
+          "typography": "TYPO_KINETIC_SLAM",
+          "overlay": {
+            "id": "WIDGET_SEQUENTIAL_WHITE_PILL_CARDS",
+            "items": 3
+          },
+          "sfx": "SFX_IMPACT_PUNCH"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_SYSTEM_AUTOMATION_BENEFIT",
+      "semantic_trigger": "Menjelaskan keuntungan efisiensi waktu kerja dengan sistem otomatis.",
+      "transcript_example": "[0-3000] Dengan sistem ini, kerja 1 jam bisa menghasilkan konten berkualitas tinggi.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_BENTO_3GRID_DASHBOARD",
+          "camera": "CAM_SLOW_PUSH",
+          "typography": "TYPO_HERO_TOP_SUB_BOTTOM_LEFT",
+          "overlay": {
+            "id": "WIDGET_STOPWATCH_TIMER_RING",
+            "time": "1 hour"
+          },
+          "sfx": "SFX_CLOCK_TICK_FAST"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_RETENTION_RULES_LIST",
+      "semantic_trigger": "Menyebutkan aturan-aturan penting untuk menjaga retensi audiens.",
+      "transcript_example": "[0-3000] Ikuti tiga aturan ini agar audiens betah menonton sampai detik akhir.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_SPLIT_LEFT_PILL_LIST_RIGHT",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_COLOR_HIGHLIGHT",
+          "overlay": {
+            "id": "WIDGET_BATTERY_RETENTION_METER",
+            "level": 0.9
+          },
+          "sfx": "SFX_MULTI_POP_CASCADE"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_MOBILE_EDITING_CHECKLIST",
+      "semantic_trigger": "Memastikan perangkat seluler siap dengan aplikasi dan preset font.",
+      "transcript_example": "[0-3000] Pastikan aplikasi editor dan preset font sudah terpasang lengkap di perangkatmu.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_DARK_BOKEH_3D",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_DARK_ROUNDED_BADGE_CAPTION",
+          "overlay": {
+            "id": "WIDGET_LOADING_PROGRESS_MODAL",
+            "progress": "100%"
+          },
+          "sfx": "SFX_DIGITAL_TICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_TIMELINE_BASE_SETUP",
+      "semantic_trigger": "Mengatur posisi dasar track video utama pada panel timeline.",
+      "transcript_example": "[0-3000] Pertama-tama, pastikan posisi video utama berada di track paling bawah.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_UI_PERSPECTIVE_3D_PAN",
+          "camera": "CAM_SLOW_PUSH",
+          "typography": "TYPO_TYPEWRITER_TERMINAL_CURSOR",
+          "overlay": {
+            "id": "WIDGET_TOP_STEP_PROGRESS_PILLS",
+            "step": 1
+          },
+          "sfx": "SFX_KEYBOARD_CLACK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_KEYFRAME_ZOOM_TUTORIAL",
+      "semantic_trigger": "Mengajarkan penambahan keyframe untuk animasi zoom yang dinamis.",
+      "transcript_example": "[0-3000] Tambahkan keyframe di awal dan akhir kalimat untuk efek zoom halus.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_UI_PERSPECTIVE_3D_PAN",
+          "camera": "CAM_CREEPING_TENSION_PUSH",
+          "typography": "TYPO_BOUNDING_BOX_EDITOR_HANDLE",
+          "overlay": {
+            "id": "WIDGET_CURSOR_CLICK_RIPPLE",
+            "target": "keyframe_icon"
+          },
+          "sfx": "SFX_MOUSE_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_AUDIO_SFX_SYNC",
+      "semantic_trigger": "Menyelaraskan efek suara transisi dengan perubahan visual.",
+      "transcript_example": "[0-3000] Setiap ada perpindahan scene, pasang SFX whoosh tepat di detik transisi.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_WHIP_PAN_TRANSITION_LEFT",
+          "typography": "TYPO_MARKER_HIGHLIGHT_SWIPE",
+          "overlay": {
+            "id": "WIDGET_STOPWATCH_TIMER_RING",
+            "time": "sync"
+          },
+          "sfx": "SFX_WHOOSH_TRANSITION"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_TRANSPARENT_BENTO_BOX",
+      "semantic_trigger": "Mengatur tingkat opasitas kotak bento agar informasi mudah dibaca.",
+      "transcript_example": "[0-3000] Gunakan opacity 80 persen agar latar belakang tidak terlalu mencolok.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_DARK_ROUNDED_BADGE_CAPTION",
+          "overlay": {
+            "id": "WIDGET_VECTOR_TEXT_EDITOR_WINDOW",
+            "target": "opacity_slider"
+          },
+          "sfx": "SFX_UI_SCROLL_TICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_VERTICAL_ASPECT_RATIO",
+      "semantic_trigger": "Mengubah aspek rasio video agar optimal di platform vertikal.",
+      "transcript_example": "[0-3000] Ubah aspek rasio ke 9:16 agar pas ditonton di reels dan tiktok.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_PODCAST_PHONE_MOCKUP",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_HERO_TOP_SUB_BOTTOM_LEFT",
+          "overlay": {
+            "id": "WIDGET_VECTOR_TEXT_EDITOR_WINDOW",
+            "target": "aspect_ratio"
+          },
+          "sfx": "SFX_POP_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_ACCENT_COLOR_TEXT",
+      "semantic_trigger": "Memilih warna aksen khusus untuk menyorot kata penting.",
+      "transcript_example": "[0-3000] Pilih warna kuning neon untuk kata kunci penting agar langsung menarik mata.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_SPLIT_LEFT_PILL_LIST_RIGHT",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_NEON_GLOW_PULSE_KEYWORD",
+          "overlay": {
+            "id": "WIDGET_FONT_DROPDOWN_SELECTOR",
+            "target": "color_picker"
+          },
+          "sfx": "SFX_UI_SCROLL_TICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_JUMP_CUT_PACING",
+      "semantic_trigger": "Membuang jeda kosong napas agar alur video terasa cepat dan padat.",
+      "transcript_example": "[0-3000] Potong semua bagian napas dan jeda kosong agar ritme video terasa cepat.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_WHIP_PAN_TRANSITION_LEFT",
+          "typography": "TYPO_KINETIC_SLAM",
+          "overlay": {
+            "id": "WIDGET_LOADING_PROGRESS_MODAL",
+            "progress": "fast"
+          },
+          "sfx": "SFX_SUB_BASS_DROP"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_RENDER_BITRATE_EXPORT",
+      "semantic_trigger": "Mengatur resolusi dan frame rate render agar kualitas video maksimal.",
+      "transcript_example": "[0-3000] Setel resolusi ke 1080p dengan frame rate 30fps sebelum dieksport.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_UI_PERSPECTIVE_3D_PAN",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_TYPEWRITER_TERMINAL_CURSOR",
+          "overlay": {
+            "id": "WIDGET_LOADING_PROGRESS_MODAL",
+            "progress": "1080p 30fps"
+          },
+          "sfx": "SFX_DIGITAL_TICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_EMPTY_WALLET_ROAST",
+      "semantic_trigger": "Menyindir kondisi finansial penonton yang hanya mengejar views tanpa hasil.",
+      "transcript_example": "[0-3000] Lu sibuk ngejar views tiap hari, tapi dompet kosong melompong.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_PUNCH_IN_SPEAKER",
+          "typography": "TYPO_SPLIT_LEFT_RIGHT_ANTITHESIS",
+          "overlay": {
+            "id": "ANNOT_RED_CIRCLE_DRAW",
+            "target": "wallet_roast"
+          },
+          "sfx": "SFX_BUZZER_WRONG"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_NAIVE_NETIZEN_INTERRUPT",
+      "semantic_trigger": "Menghentikan penjelasan sebentar untuk menertawakan keluguan netizen.",
+      "transcript_example": "[0-3000] Lucunya, orang-orang malah percaya hal itu mentah-mentah.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_DARK_3D_BG",
+          "camera": "CAM_DUTCH_TILT_SARCASM",
+          "typography": "TYPO_BLACKOUT_SINGLE_SERIF_FLASH",
+          "overlay": null,
+          "sfx": "SFX_RECORD_SCRATCH"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_STRICT_HABIT_BAN",
+      "semantic_trigger": "Melarang keras kebiasaan buruk yang menghancurkan kualitas video.",
+      "transcript_example": "[0-3000] Berhenti lakuin hal bodoh ini kalau mau videomu ditonton orang.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_SHAKE_IMPACT",
+          "typography": "TYPO_KINETIC_SLAM",
+          "overlay": {
+            "id": "WIDGET_RED_CROSS_STAMP",
+            "target": "bad_habit"
+          },
+          "sfx": "SFX_BUZZER_WRONG"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_MESSY_DESIGN_MOCK",
+      "semantic_trigger": "Menertawakan gaya desain berantakan yang membuat penonton mual.",
+      "transcript_example": "[0-3000] Gaya edit kayak gini cuma bikin mata sakit dan mual.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_BORING_BAD_EXAMPLE_MOCK",
+          "overlay": {
+            "id": "WIDGET_EYE_FATIGUE_SCANLINE",
+            "target": "messy_text"
+          },
+          "sfx": "SFX_LASER_SWEEP"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_EXPECTATION_REALITY_CLASH",
+      "semantic_trigger": "Membandingkan ekspektasi video viral dengan kenyataan sepi penonton.",
+      "transcript_example": "[0-3000] Ekspektasinya viral, kenyataannya yang nonton cuma bot doang.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_SIDE_BY_SIDE_BEFORE_AFTER",
+          "camera": "CAM_SLOW_PUSH",
+          "typography": "TYPO_ITALIC_TOP_BOLD_BOTTOM",
+          "overlay": null,
+          "sfx": "SFX_WHOOSH_TRANSITION"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_INSTANT_SUCCESS_ATTITUDE",
+      "semantic_trigger": "Menyindir mentalitas orang yang ingin hasil besar tanpa mau berproses.",
+      "transcript_example": "[0-3000] Mau instan tapi gak mau belajar sistemnya dari nol.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_DARK_3D_BG",
+          "camera": "CAM_PUNCH_IN_SPEAKER",
+          "typography": "TYPO_STAIRCASE_3WORD_SERIF_CLIMAX",
+          "overlay": {
+            "id": "ANNOT_RED_CIRCLE_DRAW",
+            "target": "lazy_mindset"
+          },
+          "sfx": "SFX_IMPACT_PUNCH"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_HIDDEN_AGENCY_SECRET",
+      "semantic_trigger": "Membongkar rahasia bahwa agensi besar jarang membagikan ilmu secara cuma-cuma.",
+      "transcript_example": "[0-3000] Faktanya, tidak ada agensi yang mau ngajarin lu secara gratis.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_INTERLUDE_BLACKOUT",
+          "camera": "NONE",
+          "typography": "TYPO_BLACKOUT_SINGLE_SERIF_FLASH",
+          "overlay": null,
+          "sfx": "SFX_SUB_BASS_DROP"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_PASSIVE_LISTENER_POKE",
+      "semantic_trigger": "Menyentil penonton yang hanya menyimak tanpa melakukan aksi nyata.",
+      "transcript_example": "[0-3000] Lu cuma nonton doang tapi gak pernah praktekkin apa-apa.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_DARK_3D_BG",
+          "camera": "CAM_SLOW_PUSH",
+          "typography": "TYPO_ERGONOMIC_CHIN_2TO4_WORDS",
+          "overlay": {
+            "id": "ANNOT_RED_CURVED_ARROW",
+            "target": "action_poke"
+          },
+          "sfx": "SFX_POP_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_TIMELINE_LAYER_INTRO",
+      "semantic_trigger": "Menjelaskan fungsi dasar penataan layer pada panel timeline editing.",
+      "transcript_example": "[0-3000] Pertama-tama, pastikan posisi video utama berada di track paling bawah.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_UI_PERSPECTIVE_3D_PAN",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_TYPEWRITER_TERMINAL_CURSOR",
+          "overlay": {
+            "id": "WIDGET_TOP_STEP_PROGRESS_PILLS",
+            "step": 1
+          },
+          "sfx": "SFX_KEYBOARD_CLACK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_ZOOM_KEYFRAME_TUTORIAL",
+      "semantic_trigger": "Panduan praktis memasang keyframe untuk transisi zoom in yang halus.",
+      "transcript_example": "[0-3000] Tambahkan keyframe di awal dan akhir kalimat untuk efek zoom halus.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_UI_PERSPECTIVE_3D_PAN",
+          "camera": "CAM_CREEPING_TENSION_PUSH",
+          "typography": "TYPO_BOUNDING_BOX_EDITOR_HANDLE",
+          "overlay": {
+            "id": "WIDGET_CURSOR_CLICK_RIPPLE",
+            "target": "keyframe"
+          },
+          "sfx": "SFX_MOUSE_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_SFX_TRANSITION_SYNC",
+      "semantic_trigger": "Tips menyelaraskan efek suara tiupan angin dengan perpindahan adegan.",
+      "transcript_example": "[0-3000] Setiap ada perpindahan scene, pasang SFX whoosh tepat di detik transisi.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_WHIP_PAN_TRANSITION_LEFT",
+          "typography": "TYPO_MARKER_HIGHLIGHT_SWIPE",
+          "overlay": {
+            "id": "WIDGET_STOPWATCH_TIMER_RING",
+            "time": "sync"
+          },
+          "sfx": "SFX_WHOOSH_TRANSITION"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_BENTO_BOX_OPACITY",
+      "semantic_trigger": "Mengatur tingkat transparansi bento box agar teks tetap terbaca jelas.",
+      "transcript_example": "[0-3000] Gunakan opacity 80 persen agar latar belakang tidak terlalu mencolok.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_DARK_ROUNDED_BADGE_CAPTION",
+          "overlay": {
+            "id": "WIDGET_VECTOR_TEXT_EDITOR_WINDOW",
+            "target": "opacity"
+          },
+          "sfx": "SFX_UI_SCROLL_TICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_VERTICAL_ASPECT_OPTIMIZATION",
+      "semantic_trigger": "Menyesuaikan rasio bingkai agar pas di platform video pendek vertikal.",
+      "transcript_example": "[0-3000] Ubah aspek rasio ke 9:16 agar pas ditonton di reels dan tiktok.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_PODCAST_PHONE_MOCKUP",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_HERO_TOP_SUB_BOTTOM_LEFT",
+          "overlay": {
+            "id": "WIDGET_VECTOR_TEXT_EDITOR_WINDOW",
+            "target": "ratio"
+          },
+          "sfx": "SFX_POP_CLICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_NEON_ACCENT_KEYWORD",
+      "semantic_trigger": "Memanfaatkan warna neon cerah untuk menyorot kata kunci utama.",
+      "transcript_example": "[0-3000] Pilih warna kuning neon untuk kata kunci penting agar langsung menarik mata.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_SPLIT_LEFT_PILL_LIST_RIGHT",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_NEON_GLOW_PULSE_KEYWORD",
+          "overlay": {
+            "id": "WIDGET_FONT_DROPDOWN_SELECTOR",
+            "target": "neon_color"
+          },
+          "sfx": "SFX_UI_SCROLL_TICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_FAST_PACED_JUMP_CUT",
+      "semantic_trigger": "Memotong jeda suara kosong secara agresif untuk mempercepat tempo.",
+      "transcript_example": "[0-3000] Potong semua bagian napas dan jeda kosong agar ritme video terasa cepat.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_CARD_SILVER",
+          "camera": "CAM_WHIP_PAN_TRANSITION_LEFT",
+          "typography": "TYPO_KINETIC_SLAM",
+          "overlay": {
+            "id": "WIDGET_LOADING_PROGRESS_MODAL",
+            "progress": "fast_cut"
+          },
+          "sfx": "SFX_SUB_BASS_DROP"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_EXPORT_RESOLUTION_CONFIG",
+      "semantic_trigger": "Menyetel konfigurasi resolusi ekspor video agar kualitas tetap jernih.",
+      "transcript_example": "[0-3000] Setel resolusi ke 1080p dengan frame rate 30fps sebelum dieksport.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_UI_PERSPECTIVE_3D_PAN",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_TYPEWRITER_TERMINAL_CURSOR",
+          "overlay": {
+            "id": "WIDGET_LOADING_PROGRESS_MODAL",
+            "progress": "export_1080p"
+          },
+          "sfx": "SFX_DIGITAL_TICK"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_FATAL_MISTAKE_COUNT",
+      "semantic_trigger": "Menyebutkan jumlah poin kesalahan krusial yang harus dihindari editor.",
+      "transcript_example": "[0-3000] Ada 3 kesalahan fatal yang sering bikin video lu sepi penonton.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_SPLIT_RIGHT_PILL_CASCADE_LEFT",
+          "camera": "CAM_PUNCH_IN_SPEAKER",
+          "typography": "TYPO_KINETIC_SLAM",
+          "overlay": {
+            "id": "WIDGET_SEQUENTIAL_WHITE_PILL_CARDS",
+            "items": 3
+          },
+          "sfx": "SFX_IMPACT_PUNCH"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_SYSTEM_TIME_EFFICIENCY",
+      "semantic_trigger": "Menekankan penghematan waktu produksi konten berkat sistem otomatis.",
+      "transcript_example": "[0-3000] Dengan sistem ini, kerja 1 jam bisa menghasilkan konten berkualitas tinggi.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_BENTO_3GRID_DASHBOARD",
+          "camera": "CAM_SLOW_PUSH",
+          "typography": "TYPO_HERO_TOP_SUB_BOTTOM_LEFT",
+          "overlay": {
+            "id": "WIDGET_STOPWATCH_TIMER_RING",
+            "time": "1h"
+          },
+          "sfx": "SFX_CLOCK_TICK_FAST"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_RETENTION_RULEBOOK",
+      "semantic_trigger": "Panduan aturan main menjaga perhatian audiens agar tidak beralih ke video lain.",
+      "transcript_example": "[0-3000] Ikuti tiga aturan ini agar audiens betah menonton sampai detik akhir.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_SPLIT_LEFT_PILL_LIST_RIGHT",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_COLOR_HIGHLIGHT",
+          "overlay": {
+            "id": "WIDGET_BATTERY_RETENTION_METER",
+            "level": 0.95
+          },
+          "sfx": "SFX_MULTI_POP_CASCADE"
+        }
+      ]
+    },
+    {
+      "scenario_id": "PATTERN_MOBILE_APP_SETUP",
+      "semantic_trigger": "Persiapan awal perangkat dan aplikasi pendukung editing di smartphone.",
+      "transcript_example": "[0-3000] Pastikan aplikasi editor dan preset font sudah terpasang lengkap di perangkatmu.",
+      "beat_sequence": [
+        {
+          "time_range_ms": [
+            0,
+            3000
+          ],
+          "layout": "LAYOUT_FLOATING_DARK_BOKEH_3D",
+          "camera": "CAM_STATIC_FULL",
+          "typography": "TYPO_DARK_ROUNDED_BADGE_CAPTION",
+          "overlay": {
+            "id": "WIDGET_LOADING_PROGRESS_MODAL",
+            "progress": "ready"
+          },
+          "sfx": "SFX_DIGITAL_TICK"
+        }
+      ]
+    }
+  ]
+}

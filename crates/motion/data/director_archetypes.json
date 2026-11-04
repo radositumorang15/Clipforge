@@ -1,0 +1,130 @@
+{
+  "director_archetypes": [
+    {
+      "id": "ARCHETYPE_HORMOZI_HYPE",
+      "name": "Alex Hormozi / High Hype",
+      "description": "Ritme cepat dan agresif, banyak punch-in zoom, bento split-screen untuk angka/daftar, tipografi staircase dan slam tebal, audio sfx pukulan/whoosh.",
+      "energy_target": [
+        7,
+        10
+      ],
+      "default_canvas": "THEME_CLEAN_STUDIO",
+      "pacing_ms_per_beat": [
+        2000,
+        4500
+      ],
+      "preferred_cameras": [
+        "MOTION_11_PUNCH_IN_CHIN_FOCUS",
+        "MOTION_14_IMPACT_EARTHQUAKE_SHAKE",
+        "MOTION_04_SPLIT_LEFT_PILL_CASCADE_RIGHT",
+        "MOTION_29_DOUBLE_PUNCH_COMBO"
+      ],
+      "preferred_typography": [
+        "TYPO_02_STAIRCASE_2WORD_CONTRAST",
+        "TYPO_03_STAIRCASE_3WORD_SERIF_CLIMAX",
+        "TYPO_09_KINETIC_SPRING_SLAM",
+        "TYPO_16_SPLIT_LEFT_RIGHT_ANTITHESIS"
+      ],
+      "preferred_widgets": [
+        "WIDGET_13_MONEY_COUNTER_BADGE",
+        "WIDGET_08_RED_CROSS_STAMP",
+        "WIDGET_09_GREEN_CHECK_GLOW",
+        "WIDGET_01_RED_CIRCLE_HAND_DRAWN"
+      ]
+    },
+    {
+      "id": "ARCHETYPE_VOX_STORYTELLER",
+      "name": "Vox / Johnny Harris Documentary",
+      "description": "Tempo edukasi berkelas, banyak kanvas putih & interlude judul, gerak kamera creeping tension push, tipografi typewriter dan serif italic, widget timeline dan dokumen.",
+      "energy_target": [
+        4,
+        7
+      ],
+      "default_canvas": "THEME_PAPER_DOC",
+      "pacing_ms_per_beat": [
+        3500,
+        7000
+      ],
+      "preferred_cameras": [
+        "MOTION_07_INTERLUDE_WHITE_STUDIO",
+        "MOTION_12_CREEPING_TENSION_PUSH",
+        "MOTION_09_UI_MACRO_TIMELINE_SWEEP",
+        "MOTION_01_FLOATING_SILVER_CARD"
+      ],
+      "preferred_typography": [
+        "TYPO_07_BLACKOUT_SINGLE_SERIF_FLASH",
+        "TYPO_08_GIANT_NUMBER_SERIES_HEADER",
+        "TYPO_17_TYPEWRITER_TERMINAL_CURSOR",
+        "TYPO_14_MARKER_HIGHLIGHT_SWIPE"
+      ],
+      "preferred_widgets": [
+        "WIDGET_03_3D_CALENDAR_PAGE_FLIP",
+        "WIDGET_17_TOP_STEP_PROGRESS_PILLS",
+        "WIDGET_05_SEQUENTIAL_WHITE_PILL_CARDS",
+        "WIDGET_14_STOPWATCH_TIMER_RING"
+      ]
+    },
+    {
+      "id": "ARCHETYPE_DAN_KOE_MINIMAL",
+      "name": "Dan Koe / Modern Minimalist",
+      "description": "Estetika gelap monokromatik, minim distraksi, kata-kata tunggal yang mengunci fokus, zoom lambat halus, tanpa animasi berlebihan.",
+      "energy_target": [
+        2,
+        5
+      ],
+      "default_canvas": "THEME_MINIMAL_DARK",
+      "pacing_ms_per_beat": [
+        3000,
+        6000
+      ],
+      "preferred_cameras": [
+        "MOTION_30_BREATHING_MINIMAL_FRAME",
+        "MOTION_06_INTERLUDE_BLACKOUT_FOCUS",
+        "MOTION_16_PENDULUM_SWAY_FLOAT",
+        "MOTION_17_SPOTLIGHT_DIM_SURROUND"
+      ],
+      "preferred_typography": [
+        "TYPO_07_BLACKOUT_SINGLE_SERIF_FLASH",
+        "TYPO_19_WHISPER_TRACKING_EXPAND",
+        "TYPO_23_BLUR_TO_SHARP_FOCUS",
+        "TYPO_15_OUTLINE_TO_SOLID_FILL"
+      ],
+      "preferred_widgets": [
+        "WIDGET_20_BATTERY_RETENTION_METER",
+        "WIDGET_11_CURSOR_CLICK_RIPPLE"
+      ]
+    },
+    {
+      "id": "ARCHETYPE_TIKTOK_CREATOR",
+      "name": "Gen-Z Viral / TikTok Creator",
+      "description": "Perpindahan tajam, banyak jump cuts, warna aksen neon kontras, marker swipe, stiker ekspresi retensi tinggi.",
+      "energy_target": [
+        6,
+        9
+      ],
+      "default_canvas": "THEME_NEON_CYBER",
+      "pacing_ms_per_beat": [
+        2000,
+        4000
+      ],
+      "preferred_cameras": [
+        "MOTION_20_WHIP_PAN_TRANSITION_LEFT",
+        "MOTION_26_GLITCH_RGB_INTERRUPT",
+        "MOTION_05_SPLIT_RIGHT_PILL_CASCADE_LEFT",
+        "MOTION_15_DUTCH_TILT_SARCASM"
+      ],
+      "preferred_typography": [
+        "TYPO_21_NEON_GLOW_PULSE_KEYWORD",
+        "TYPO_10_PILL_BOX_SLIDE_TRACKER",
+        "TYPO_01_ERGONOMIC_CHIN_KARAOKE",
+        "TYPO_24_DROP_GRAVITY_STACK"
+      ],
+      "preferred_widgets": [
+        "WIDGET_02_RED_CURVED_ARROW_BOUNCE",
+        "WIDGET_18_WARNING_TAPE_BANNER",
+        "WIDGET_12_FLOATING_QUESTION_MARKS",
+        "WIDGET_06_SOCIAL_PROFILE_CTA_CARD"
+      ]
+    }
+  ]
+}

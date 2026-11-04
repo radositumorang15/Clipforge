@@ -62,7 +62,9 @@ impl OllamaDirector {
     }
 
     pub fn default_local() -> Self {
-        Self::new("http://localhost:11434", "qwen2.5:7b")
+        let model = std::env::var("CLIPFORGE_OLLAMA_MODEL")
+            .unwrap_or_else(|_| "qwen2.5:1.5b".to_string());
+        Self::new("http://localhost:11434", &model)
     }
 
     async fn send_chat(&self, system: Option<&str>, user: &str) -> Result<String, CoreError> {

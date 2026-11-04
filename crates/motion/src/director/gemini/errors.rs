@@ -52,4 +52,8 @@ impl GeminiError {
     pub fn is_auth_failure(&self) -> bool {
         matches!(self, GeminiError::AuthError(_))
     }
+
+    pub fn is_timeout(&self) -> bool {
+        matches!(self, GeminiError::Timeout)
+    }
 }

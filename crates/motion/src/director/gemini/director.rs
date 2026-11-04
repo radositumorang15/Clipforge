@@ -3,11 +3,12 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use clipforge_core::CoreError;
 use serde_json::Value;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::director::prompts::PromptManager;
 use crate::director::repair::RepairManager;
 use crate::director::router::{DirectorExecutionRequest, DirectorRouter, LocalFallbackHandler};
+use crate::director::rule_based::RuleBasedDirector;
 use crate::director::{
     CreativeConceptPitch, CreativeDirector, HookTextResult, Role,
 };
@@ -149,26 +150,166 @@ impl CreativeDirector for GeminiDirector {
             prompt_version: self.prompts.prompt_version(),
         };
 
-        let res = self
-            .router
-            .run(
-                Role::DirectorPrimary,
-                &req,
-                self.get_api_key().as_deref(),
-                Some(self.fallback.as_ref()),
-            )
-            .await?;
+        let plan_result: Result<SemanticMotionPlan, CoreError> = async {
+            let res = self
+                .router
+                .run(
+                    Role::DirectorPrimary,
+                    &req,
+                    self.get_api_key().as_deref(),
+                    Some(self.fallback.as_ref()),
+                )
+                .await?;
 
-        let clean = RepairManager::clean_markdown_json(&res.content);
-        let mut plan: SemanticMotionPlan = serde_json::from_str(&clean).map_err(|e| {
-            CoreError::Validation(format!("Gagal parse SemanticMotionPlan dari AI: {}", e))
-        })?;
+            let clean = RepairManager::clean_markdown_json(&res.content);
+            let mut val: Value = serde_json::from_str(&clean)
+                .map_err(|e| CoreError::Validation(format!("Invalid JSON: {}", e)))?;
 
-        // Injeksi metadata eksekusi aktual dari router
-        plan.director_engine = res.director_engine;
-        plan.director_tier = res.director_tier;
-        plan.fallback_trace = res.fallback_trace;
-        plan.usage = res.usage;
+            // Sanitasi numeric fields agar tidak pernah 'number out of range'
+            if let Some(beats) = val.get_mut("beats").and_then(|b| b.as_array_mut()) {
+                for beat in beats {
+                    if let Some(s) = beat.get("start_ms").and_then(|v| v.as_f64()) {
+                        beat["start_ms"] = serde_json::json!((s.max(0.0).round() as u64).min(u32::MAX as u64) as u32);
+                    }
+                    if let Some(e) = beat.get("end_ms").and_then(|v| v.as_f64()) {
+                        beat["end_ms"] = serde_json::json!((e.max(0.0).round() as u64).min(u32::MAX as u64) as u32);
+                    }
+                    if let Some(prims) = beat.get_mut("primitives").and_then(|p| p.as_array_mut()) {
+                        for prim in prims {
+                            if let Some(x) = prim.get("x").and_then(|v| v.as_f64()) {
+                                prim["x"] = serde_json::json!(x as f32);
+                            }
+                            if let Some(y) = prim.get("y").and_then(|v| v.as_f64()) {
+                                prim["y"] = serde_json::json!(y as f32);
+                            }
+                            if let Some(w) = prim.get("width").and_then(|v| v.as_f64()) {
+                                prim["width"] = serde_json::json!(w as f32);
+                            }
+                            if let Some(h) = prim.get("height").and_then(|v| v.as_f64()) {
+                                prim["height"] = serde_json::json!(h as f32);
+                            }
+                        }
+                    }
+                }
+            }
+
+            let mut plan: SemanticMotionPlan = serde_json::from_value(val).map_err(|e| {
+                CoreError::Validation(format!("Gagal parse SemanticMotionPlan dari AI: {}", e))
+            })?;
+
+            plan.director_engine = res.director_engine;
+            plan.director_tier = res.director_tier;
+            plan.fallback_trace = res.fallback_trace;
+            plan.usage = res.usage;
+
+            Ok(plan)
+        }
+        .await;
+
+        let mut plan = match plan_result {
+            Ok(p) => p,
+            Err(e) => {
+                warn!("Gagal menghasilkan plan dari AI ({}), beralih ke RuleBasedDirector...", e);
+                let mut def = RuleBasedDirector::new().create_default_plan(transcript, concept_id);
+                def.fallback_trace.push(crate::director::FallbackTraceEntry {
+                    model: "gemini_error_fallback".to_string(),
+                    outcome: format!("error: {}", e),
+                });
+                def
+            }
+        };
+
+        // Auto-repair & enrich: pastikan beats mencakup seluruh durasi klip hingga akhir
+        let total_ms = RuleBasedDirector::new()
+            .extract_max_ms(transcript)
+            .unwrap_or(45000)
+            .max(10000);
+
+        if plan.beats.len() < 3 {
+            warn!(
+                "Model {} hanya mengembalikan {} beat gerakan! Melakukan auto-repair dengan fallback rule-based...",
+                plan.director_engine,
+                plan.beats.len()
+            );
+            let default_plan = RuleBasedDirector::new().create_default_plan(transcript, concept_id);
+            if plan.beats.is_empty() {
+                plan.beats = default_plan.beats;
+            } else {
+                let last_end = plan.beats.last().map(|b| b.end_ms).unwrap_or(0);
+                for def_b in default_plan.beats {
+                    if def_b.start_ms >= last_end {
+                        plan.beats.push(def_b);
+                    }
+                }
+            }
+            if plan.canvas_theme == crate::spec::CanvasTheme::default() {
+                plan.canvas_theme = default_plan.canvas_theme;
+            }
+            plan.fallback_trace.push(crate::director::FallbackTraceEntry {
+                model: "auto_repair_beats".to_string(),
+                outcome: "rule_based_beats_injected".to_string(),
+            });
+        }
+
+        // Perpanjang beat hingga mencakup seluruh durasi klip (tidak berhenti di tengah video)
+        let last_end = plan.beats.last().map(|b| b.end_ms).unwrap_or(0);
+        if last_end < total_ms.saturating_sub(2000) {
+            let mut cur_start = last_end;
+            let mut beat_num = plan.beats.len() + 1;
+            while cur_start < total_ms && plan.beats.len() < 12 {
+                let cur_end = (cur_start + 5500).min(total_ms);
+                let (cam, typo, sfx) = match beat_num % 4 {
+                    0 => (
+                        crate::spec::CameraAndLayout::CamPunchInSpeaker,
+                        crate::spec::TypographyChoreography::TypoKineticSlam,
+                        crate::spec::AudioSFXLayer::SfxWhooshSoft,
+                    ),
+                    1 => (
+                        crate::spec::CameraAndLayout::CamSplitScreen,
+                        crate::spec::TypographyChoreography::TypoHighlightBox,
+                        crate::spec::AudioSFXLayer::SfxPopBubble,
+                    ),
+                    2 => (
+                        crate::spec::CameraAndLayout::CamPanDocument,
+                        crate::spec::TypographyChoreography::TypoKineticSlam,
+                        crate::spec::AudioSFXLayer::SfxClickMechanical,
+                    ),
+                    _ => (
+                        crate::spec::CameraAndLayout::CamStaticFull,
+                        crate::spec::TypographyChoreography::TypoPillKaraoke,
+                        crate::spec::AudioSFXLayer::SfxImpactLow,
+                    ),
+                };
+
+                plan.beats.push(crate::spec::MotionBeat {
+                    beat_id: format!("beat_{:03}", beat_num),
+                    start_ms: cur_start,
+                    end_ms: cur_end,
+                    camera: cam,
+                    typography: typo,
+                    audio_sfx: Some(sfx),
+                    energy_level: Some(5),
+                    semantic_intent: None,
+                    overlay_widget: None,
+                    primitives: vec![],
+                    repairs_applied: vec![],
+                });
+
+                cur_start = cur_end;
+                beat_num += 1;
+            }
+        }
+
+        // Pastikan setiap beat memiliki audio_sfx yang sinkron sesuai kamera & tipografi jika absen
+        for (i, beat) in plan.beats.iter_mut().enumerate() {
+            if beat.audio_sfx.is_none() {
+                beat.audio_sfx = Some(match beat.camera {
+                    crate::spec::CameraAndLayout::CamPunchInSpeaker => crate::spec::AudioSFXLayer::SfxWhooshSoft,
+                    _ if i % 2 == 0 => crate::spec::AudioSFXLayer::SfxPopBubble,
+                    _ => crate::spec::AudioSFXLayer::SfxClickMechanical,
+                });
+            }
+        }
 
         // Validasi dan perbaikan otomatis safe zone & batasan
         let _ = MotionValidator::sanitize_and_validate(&mut plan, None);

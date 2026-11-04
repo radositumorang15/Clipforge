@@ -21,6 +21,8 @@ param(
     [switch]$Stop,
     [switch]$Status,
     [switch]$Clean,
+    [switch]$BuildApp,
+    [switch]$RunApp,
     [ValidateSet("rust", "sidecar", "ollama", "flutter", "monitor", "postgres")]
     [string]$Only = ""
 )
@@ -439,6 +441,27 @@ function Build-Flutter {
         $analyzeResult | Select-Object -Last 5 | Write-Host -ForegroundColor Yellow
     } else {
         Write-Ok "Flutter analyze - 0 issues"
+    }
+
+    if ($BuildApp) {
+        Write-Info "Menghentikan instance clipforge_app lama..."
+        Get-Process clipforge_app -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+        Write-Info "Membangun binary Windows (flutter build windows)..."
+        & flutter build windows
+        if ($LASTEXITCODE -eq 0) {
+            Write-Ok "Flutter Windows build berhasil!"
+        } else {
+            Write-Fail "Flutter Windows build gagal!"
+        }
+    }
+
+    if ($RunApp) {
+        Write-Info "Menghentikan instance clipforge_app lama..."
+        Get-Process clipforge_app -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+        Write-Info "Memulai Flutter Windows app..."
+        Start-Process -FilePath "flutter" -ArgumentList "run", "-d", "windows" -WorkingDirectory $FLUTTER_DIR
     }
 
     return $true

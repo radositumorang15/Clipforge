@@ -19,6 +19,8 @@ import '../../../core/theme/cf_space.dart';
 import '../../../core/theme/cf_track_colors.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/capcut_caption_overlay.dart';
+import '../../../core/widgets/motion_preview_player.dart';
+import '../../../core/widgets/motion_beats_timeline_strip.dart';
 import '../../../core/widgets/cf_thumbnail.dart';
 import '../../../core/widgets/clip_card.dart';
 import '../../../core/widgets/clip_timeline.dart';
@@ -45,6 +47,24 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   bool _isTrimming = false;
   final Map<String, Clip> _trimOverrides = {};
   Clip? _boundsClip;
+  final Map<String, Map<String, dynamic>> _motionPlanOverrides = {};
+  final Map<String, String> _motionPreviewUrls = {};
+  bool _isMotionPreviewMode = true;
+  int _previewVersion = 0;
+
+  void _handleMotionPlanUpdated(String clipId, Map<String, dynamic> plan, String? previewPath) {
+    final baseUrl = ref.read(dioProvider).options.baseUrl;
+    final mediaHost = baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
+    setState(() {
+      _previewVersion++;
+      _motionPlanOverrides[clipId] = plan;
+      final path = previewPath ?? '/media/previews/${clipId}_preview.mp4';
+      _motionPreviewUrls[clipId] = '$mediaHost$path?v=$_previewVersion';
+      _isMotionPreviewMode = true;
+    });
+    ref.invalidate(clipsProvider(ref.read(activeSourceIdProvider)));
+    ref.invalidate(allClipsProvider);
+  }
 
   @override
   void dispose() {
@@ -626,7 +646,18 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     if (_currentIndex >= candidates.length) {
       _currentIndex = 0;
     }
-    final clip = candidates[_currentIndex];
+    final rawClip = candidates[_currentIndex];
+    var clip = _trimOverrides[rawClip.id] ?? rawClip;
+    if (_motionPlanOverrides.containsKey(clip.id)) {
+      clip = clip.copyWith(motionSpec: _motionPlanOverrides[clip.id]);
+    }
+
+    final baseUrl = ref.read(dioProvider).options.baseUrl;
+    final mediaHost = baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
+    final motionPreviewUrl = _motionPreviewUrls[clip.id] ??
+        (clip.motionSpec != null
+            ? '$mediaHost/media/previews/${clip.id}_preview.mp4?v=$_previewVersion'
+            : null);
 
     Future<void> handleRefresh() async {
       ref.invalidate(sourcesProvider);
@@ -811,8 +842,13 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             onSeek: (value) =>
                 _videoController?.seekTo(Duration(milliseconds: value)),
             onEditSpecChanged: (patch) => _handleTimelineSpecPatch(clip, patch),
+            motionPreviewUrl: motionPreviewUrl,
+            isMotionPreviewMode: _isMotionPreviewMode,
+            onTogglePreviewMode: (val) => setState(() => _isMotionPreviewMode = val),
+            onMotionPlanUpdated: (plan, previewPath) => _handleMotionPlanUpdated(clip.id, plan, previewPath),
           ),
           expanded: (ctx) => _ReviewDesktopView(
+            clip: clip,
             candidates: candidates,
             selectedIndex: _currentIndex,
             isPlaying: _isPlaying,
@@ -833,6 +869,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             onSeek: (value) =>
                 _videoController?.seekTo(Duration(milliseconds: value)),
             onEditSpecChanged: (patch) => _handleTimelineSpecPatch(clip, patch),
+            motionPreviewUrl: motionPreviewUrl,
+            isMotionPreviewMode: _isMotionPreviewMode,
+            onTogglePreviewMode: (val) => setState(() => _isMotionPreviewMode = val),
+            onMotionPlanUpdated: (plan, previewPath) => _handleMotionPlanUpdated(clip.id, plan, previewPath),
           ),
         ),
       ),
@@ -1345,6 +1385,10 @@ class _ReviewCompactView extends StatelessWidget {
     required this.onTrim,
     this.onSeek,
     this.onEditSpecChanged,
+    this.motionPreviewUrl,
+    this.isMotionPreviewMode = false,
+    this.onTogglePreviewMode,
+    this.onMotionPlanUpdated,
   });
 
   final Clip clip;
@@ -1362,6 +1406,10 @@ class _ReviewCompactView extends StatelessWidget {
   final Future<void> Function(int startMs, int endMs) onTrim;
   final ValueChanged<int>? onSeek;
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
+  final String? motionPreviewUrl;
+  final bool isMotionPreviewMode;
+  final ValueChanged<bool>? onTogglePreviewMode;
+  final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
 
   @override
   Widget build(BuildContext context) {
@@ -1406,6 +1454,9 @@ class _ReviewCompactView extends StatelessWidget {
                     onPlayToggle: onPlayToggle,
                     onRetryVideo: onRetryVideo,
                     durationLabel: clip.durationLabel,
+                    motionPreviewUrl: motionPreviewUrl,
+                    isMotionPreviewMode: isMotionPreviewMode,
+                    onTogglePreviewMode: onTogglePreviewMode,
                   ),
                 ),
                 const SizedBox(height: CfSpace.s3),
@@ -1418,6 +1469,17 @@ class _ReviewCompactView extends StatelessWidget {
                   onPlayToggle: onPlayToggle,
                 ),
                 const SizedBox(height: CfSpace.s2),
+                if (clip.motionSpec != null) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: MotionBeatsTimelineStrip(
+                      clip: clip,
+                      currentPlaybackMs: currentPlaybackMs,
+                      onSeek: onSeek ?? (_) {},
+                    ),
+                  ),
+                  const SizedBox(height: CfSpace.s2),
+                ],
 
                 // 3. Timeline CapCut Multi-Track
                 ClipTimeline(
@@ -1496,6 +1558,13 @@ class _ReviewCompactView extends StatelessWidget {
                 _ClipMetadataEditorCard(clip: clip, compact: true),
                 const SizedBox(height: CfSpace.s4),
 
+                // AI Motion Director & Co-Pilot (PRD v3.0 §11 & §12.2)
+                _ClipMotionDirectorCard(
+                  clip: clip,
+                  onMotionPlanUpdated: onMotionPlanUpdated,
+                ),
+                const SizedBox(height: CfSpace.s4),
+
                 // 6. Pengaturan Gaya Caption Auto-CapCut (PRD §16.1)
                 _ClipCaptionSettingsCard(clip: clip),
                 const SizedBox(height: CfSpace.s4),
@@ -1506,6 +1575,7 @@ class _ReviewCompactView extends StatelessWidget {
                   currentPlaybackMs: currentPlaybackMs,
                   onSeekWord: (ms) =>
                       videoController?.seekTo(Duration(milliseconds: ms)),
+                  onMotionPlanUpdated: onMotionPlanUpdated,
                 ),
                 const SizedBox(height: CfSpace.s5),
               ],
@@ -1548,6 +1618,7 @@ class _ReviewCompactView extends StatelessWidget {
 /// Tampilan Desktop (3 panel: Daftar kandidat di kiri, Preview & Trim di tengah, Inspektor di kanan).
 class _ReviewDesktopView extends StatelessWidget {
   const _ReviewDesktopView({
+    required this.clip,
     required this.candidates,
     required this.selectedIndex,
     required this.isPlaying,
@@ -1564,8 +1635,13 @@ class _ReviewDesktopView extends StatelessWidget {
     required this.onTrim,
     this.onSeek,
     this.onEditSpecChanged,
+    this.motionPreviewUrl,
+    this.isMotionPreviewMode = false,
+    this.onTogglePreviewMode,
+    this.onMotionPlanUpdated,
   });
 
+  final Clip clip;
   final List<Clip> candidates;
   final int selectedIndex;
   final bool isPlaying;
@@ -1582,10 +1658,14 @@ class _ReviewDesktopView extends StatelessWidget {
   final Future<void> Function(int startMs, int endMs) onTrim;
   final ValueChanged<int>? onSeek;
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
+  final String? motionPreviewUrl;
+  final bool isMotionPreviewMode;
+  final ValueChanged<bool>? onTogglePreviewMode;
+  final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
 
   @override
   Widget build(BuildContext context) {
-    final clip = candidates[selectedIndex];
+    final clip = this.clip;
     final signals = [
       ScoreBarData(signal: ScoreSignal.hook, score: clip.hookScore ?? 0.0),
       ScoreBarData(
@@ -1701,6 +1781,9 @@ class _ReviewDesktopView extends StatelessWidget {
                       onPlayToggle: onPlayToggle,
                       onRetryVideo: onRetryVideo,
                       durationLabel: clip.durationLabel,
+                      motionPreviewUrl: motionPreviewUrl,
+                      isMotionPreviewMode: isMotionPreviewMode,
+                      onTogglePreviewMode: onTogglePreviewMode,
                     ),
                   ),
                 ),
@@ -1711,7 +1794,18 @@ class _ReviewDesktopView extends StatelessWidget {
                   currentMs: currentPlaybackMs,
                   onPlayToggle: onPlayToggle,
                 ),
-                const SizedBox(height: CfSpace.s3),
+                const SizedBox(height: CfSpace.s2),
+                if (clip.motionSpec != null) ...[
+                  Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    child: MotionBeatsTimelineStrip(
+                      clip: clip,
+                      currentPlaybackMs: currentPlaybackMs,
+                      onSeek: onSeek ?? (_) {},
+                    ),
+                  ),
+                  const SizedBox(height: CfSpace.s2),
+                ],
                 ClipTimeline(
                   clip: clip,
                   currentPlaybackMs: currentPlaybackMs,
@@ -1774,6 +1868,11 @@ class _ReviewDesktopView extends StatelessWidget {
                 const SizedBox(height: CfSpace.s4),
                 _ClipMetadataEditorCard(clip: clip),
                 const SizedBox(height: CfSpace.s4),
+                _ClipMotionDirectorCard(
+                  clip: clip,
+                  onMotionPlanUpdated: onMotionPlanUpdated,
+                ),
+                const SizedBox(height: CfSpace.s4),
                 _ClipCaptionSettingsCard(clip: clip),
                 const SizedBox(height: CfSpace.s4),
                 _ClipTranscriptCard(
@@ -1781,6 +1880,7 @@ class _ReviewDesktopView extends StatelessWidget {
                   currentPlaybackMs: currentPlaybackMs,
                   onSeekWord: (ms) =>
                       videoController?.seekTo(Duration(milliseconds: ms)),
+                  onMotionPlanUpdated: onMotionPlanUpdated,
                 ),
                 const SizedBox(height: CfSpace.s5),
                 const Text(
@@ -2552,6 +2652,495 @@ Future<void> _showWordEditDialog(
   );
 }
 
+/// Card AI Creative Director & Motion Co-Pilot (PRD v3.0 §11 & §12.2).
+class _ClipMotionDirectorCard extends ConsumerStatefulWidget {
+  const _ClipMotionDirectorCard({
+    required this.clip,
+    this.onMotionPlanUpdated,
+  });
+
+  final Clip clip;
+  final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
+
+  @override
+  ConsumerState<_ClipMotionDirectorCard> createState() =>
+      _ClipMotionDirectorCardState();
+}
+
+class _ClipMotionDirectorCardState
+    extends ConsumerState<_ClipMotionDirectorCard> {
+  bool _isGenerating = false;
+  bool _isRevising = false;
+  String? _selectedBeatId;
+  Map<String, dynamic>? _generatedPlan;
+  String? _motionPreviewUrl;
+  int _previewVersion = 0;
+  bool _isMotionPreviewLoading = false;
+  final TextEditingController _reviseController = TextEditingController();
+
+  @override
+  void dispose() {
+    _reviseController.dispose();
+    super.dispose();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ClipMotionDirectorCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.clip.id != widget.clip.id) {
+      _generatedPlan = null;
+      _motionPreviewUrl = null;
+    }
+  }
+
+  Future<void> _loadMotionPreview(String previewPath) async {
+    final baseUrl = ref.read(dioProvider).options.baseUrl;
+    final mediaHost = baseUrl.replaceFirst(RegExp(r'/api/v1/?$'), '');
+    setState(() {
+      _previewVersion++;
+      _motionPreviewUrl = '$mediaHost$previewPath?v=$_previewVersion';
+      _isMotionPreviewLoading = false;
+    });
+  }
+
+  Future<void> _handleRenderPreview() async {
+    setState(() => _isMotionPreviewLoading = true);
+    try {
+      final path = await renderMotionPreview(ref, widget.clip.id);
+      if (path != null && mounted) {
+        await _loadMotionPreview(path);
+      } else if (mounted) {
+        setState(() => _isMotionPreviewLoading = false);
+      }
+    } catch (_) {
+      if (mounted) setState(() => _isMotionPreviewLoading = false);
+    }
+  }
+
+  Future<void> _handleGenerateMotion() async {
+    setState(() => _isGenerating = true);
+    try {
+      final res = await generateClipMotionPlan(ref, widget.clip.id);
+      if (mounted) {
+        if (res != null && res['plan'] != null) {
+          final plan = res['plan'] as Map<String, dynamic>;
+          setState(() => _generatedPlan = plan);
+          final previewPath = res['preview_url'] as String?;
+          if (previewPath != null) {
+            await _loadMotionPreview(previewPath);
+            if (!mounted) return;
+          }
+          widget.onMotionPlanUpdated?.call(plan, previewPath);
+          final engine = plan['director_engine'] ?? 'Gemini AI';
+          final tier = plan['director_tier'] ?? 'cloud_primary';
+          final beats = (plan['beats'] as List<dynamic>?)?.length ?? 0;
+          final theme = (plan['canvas_theme'] ?? 'Clean Studio')
+              .toString()
+              .replaceAll('THEME_', '')
+              .replaceAll('_', ' ');
+
+          final tierPrefix = tier == 'cloud_primary'
+              ? '☁ $engine'
+              : tier == 'cloud_fallback'
+                  ? '☁ Fallback ($engine)'
+                  : tier == 'local'
+                      ? '💻 Lokal ($engine)'
+                      : '⚙ Rule-Based';
+
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Row(
+                children: [
+                  const Icon(LucideIcons.sparkles,
+                      color: Colors.greenAccent, size: 18),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '[$tierPrefix] Motion Plan berhasil dibuat! $beats beat, tema $theme.',
+                    ),
+                  ),
+                ],
+              ),
+              backgroundColor: CfColors.surfaceHigh,
+              duration: const Duration(seconds: 4),
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text(
+                'Gagal merancang AI Motion. Periksa koneksi atau status AI di Settings.',
+              ),
+              backgroundColor: CfColors.error,
+            ),
+          );
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _isGenerating = false);
+    }
+  }
+
+  Future<void> _handleReviseBeat(String beatId) async {
+    final text = _reviseController.text.trim();
+    if (text.isEmpty) return;
+
+    setState(() => _isRevising = true);
+    try {
+      final res = await reviseClipBeat(ref, widget.clip.id, beatId, text);
+      if (mounted) {
+        if (res != null) {
+          _reviseController.clear();
+          final previewPath = res['preview_url'] as String?;
+          if (previewPath != null) {
+            await _loadMotionPreview(previewPath);
+          }
+          final plan = (res['plan'] is Map)
+              ? (res['plan'] as Map<String, dynamic>)
+              : (_generatedPlan ?? widget.clip.motionSpec);
+          if (plan != null) {
+            setState(() => _generatedPlan = plan);
+            widget.onMotionPlanUpdated?.call(plan, previewPath);
+          }
+          if (!mounted) return;
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(
+              content: Text('Beat $beatId berhasil direvisi: "$text"'),
+              backgroundColor: CfColors.surfaceHigh,
+            ),
+          );
+        } else {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Gagal merevisi beat. Silakan coba lagi.'),
+              backgroundColor: CfColors.error,
+            ),
+          );
+        }
+      }
+    } finally {
+      if (mounted) setState(() => _isRevising = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final motion = _generatedPlan ?? widget.clip.motionSpec;
+    final hasPlan = motion != null && motion['beats'] is List;
+    final beats = hasPlan ? (motion['beats'] as List<dynamic>) : <dynamic>[];
+    final theme = motion?['canvas_theme']?.toString() ?? 'THEME_CLEAN_STUDIO';
+    final engine = motion?['director_engine']?.toString() ?? 'Gemini';
+    final tier = motion?['director_tier']?.toString() ?? 'cloud_primary';
+
+    final badgeLabel = tier == 'cloud_primary'
+        ? '☁ $engine'
+        : tier == 'cloud_fallback'
+            ? '☁ Fallback: $engine'
+            : tier == 'local'
+                ? '💻 $engine'
+                : '⚙ Rule-Based';
+
+    final badgeColor = tier == 'cloud_primary'
+        ? CfColors.brand
+        : tier == 'cloud_fallback'
+            ? Colors.cyanAccent
+            : tier == 'local'
+                ? Colors.orangeAccent
+                : CfColors.textSecondary;
+
+    return Container(
+      decoration: BoxDecoration(
+        color: CfColors.surface,
+        borderRadius: CfRadius.bLg,
+        border: Border.all(
+          color: hasPlan ? CfColors.brand.withValues(alpha: 0.4) : CfColors.border,
+        ),
+      ),
+      padding: const EdgeInsets.all(CfSpace.s4),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(LucideIcons.clapperboard, size: 16, color: CfColors.brand),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'AI Motion Director (PRD v3.0)',
+                  style: TextStyle(
+                    color: CfColors.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  overflow: TextOverflow.ellipsis,
+                ),
+              ),
+              if (hasPlan)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  decoration: BoxDecoration(
+                    color: badgeColor.withValues(alpha: 0.15),
+                    borderRadius: BorderRadius.circular(4),
+                    border: Border.all(color: badgeColor.withValues(alpha: 0.4)),
+                  ),
+                  child: Text(
+                    badgeLabel,
+                    style: TextStyle(
+                      color: badgeColor,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'GeistMono',
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: CfSpace.s3),
+          if (!hasPlan) ...[
+            const Text(
+              'Rancang tema kanvas, framing kamera otomatis, koreografi subtitle, dan SFX per-beat menggunakan AI Creative Director.',
+              style: TextStyle(color: CfColors.textSecondary, fontSize: 11),
+            ),
+            const SizedBox(height: CfSpace.s3),
+            SizedBox(
+              width: double.infinity,
+              child: ElevatedButton.icon(
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: CfColors.brand,
+                  foregroundColor: Colors.black,
+                  padding: const EdgeInsets.symmetric(vertical: 10),
+                  shape: RoundedRectangleBorder(borderRadius: CfRadius.bMd),
+                ),
+                icon: _isGenerating
+                    ? const SizedBox(
+                        width: 14,
+                        height: 14,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.black,
+                        ),
+                      )
+                    : const Icon(LucideIcons.sparkles, size: 15),
+                label: Text(
+                  _isGenerating
+                      ? 'Merancang Motion dengan AI...'
+                      : '🎬 Generate AI Motion Plan',
+                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                ),
+                onPressed: _isGenerating ? null : _handleGenerateMotion,
+              ),
+            ),
+          ] else ...[
+            Container(
+              padding: const EdgeInsets.all(CfSpace.s3),
+              decoration: BoxDecoration(
+                color: CfColors.surfaceRaised,
+                borderRadius: CfRadius.bMd,
+                border: Border.all(color: CfColors.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(LucideIcons.palette, size: 13, color: CfColors.brand),
+                          const SizedBox(width: 6),
+                          Text(
+                            theme.replaceAll('THEME_', '').replaceAll('_', ' '),
+                            style: const TextStyle(
+                              color: CfColors.textPrimary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                        ],
+                      ),
+                      Text(
+                        '${beats.length} Beat Gerakan',
+                        style: const TextStyle(
+                          color: CfColors.textSecondary,
+                          fontSize: 11,
+                          fontFamily: 'GeistMono',
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: beats.map((b) {
+                      final bMap = b as Map<String, dynamic>;
+                      final bId = bMap['beat_id'] ?? 'beat';
+                      final cam = (bMap['camera'] ?? '')
+                          .toString()
+                          .replaceAll('MOTION_', '')
+                          .replaceAll('CAM_', '')
+                          .replaceAll('_', ' ');
+                      final isSelected = _selectedBeatId == bId;
+
+                      return InkWell(
+                        onTap: () {
+                          setState(() {
+                            _selectedBeatId = isSelected ? null : bId;
+                          });
+                        },
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                          decoration: BoxDecoration(
+                            color: isSelected
+                                ? CfColors.brand.withValues(alpha: 0.25)
+                                : CfColors.surface,
+                            borderRadius: BorderRadius.circular(4),
+                            border: Border.all(
+                              color: isSelected ? CfColors.brand : CfColors.border,
+                            ),
+                          ),
+                          child: Text(
+                            '$bId: $cam',
+                            style: TextStyle(
+                              color: isSelected ? CfColors.brand : CfColors.textSecondary,
+                              fontSize: 10,
+                            ),
+                          ),
+                        ),
+                      );
+                    }).toList(),
+                  ),
+                  if (_selectedBeatId != null) ...[
+                    const SizedBox(height: 8),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: TextField(
+                            controller: _reviseController,
+                            style: const TextStyle(color: CfColors.textPrimary, fontSize: 11),
+                            decoration: InputDecoration(
+                              hintText: 'Instruksi revisi $_selectedBeatId...',
+                              hintStyle: const TextStyle(color: CfColors.textTertiary, fontSize: 11),
+                              isDense: true,
+                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                              filled: true,
+                              fillColor: CfColors.surface,
+                              border: OutlineInputBorder(
+                                borderRadius: BorderRadius.circular(4),
+                                borderSide: const BorderSide(color: CfColors.border),
+                              ),
+                            ),
+                          ),
+                        ),
+                        const SizedBox(width: 6),
+                        ElevatedButton(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: CfColors.brand,
+                            foregroundColor: Colors.black,
+                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            minimumSize: Size.zero,
+                          ),
+                          onPressed: _isRevising ? null : () => _handleReviseBeat(_selectedBeatId!),
+                          child: _isRevising
+                              ? const SizedBox(
+                                  width: 12,
+                                  height: 12,
+                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                )
+                              : const Text('Revisi', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (hasPlan) ...[
+              const SizedBox(height: CfSpace.s2),
+              SizedBox(
+                width: double.infinity,
+                child: CfButton.secondary(
+                  label: '📺 Tonton di Pemutar Utama (9:16)',
+                  icon: LucideIcons.tv,
+                  onPressed: () {
+                    widget.onMotionPlanUpdated?.call(
+                      motion,
+                      _motionPreviewUrl,
+                    );
+                  },
+                ),
+              ),
+            ],
+            if (_isMotionPreviewLoading || _motionPreviewUrl != null) ...[
+              const SizedBox(height: CfSpace.s3),
+              if (_isMotionPreviewLoading)
+                Container(
+                  height: 280,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(
+                    color: Colors.black,
+                    borderRadius: CfRadius.bMd,
+                    border: Border.all(color: CfColors.border),
+                  ),
+                  child: const Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      CircularProgressIndicator(color: CfColors.brand),
+                      SizedBox(height: 12),
+                      Text('Merender preview motion 9:16...',
+                          style: TextStyle(color: CfColors.textSecondary, fontSize: 11)),
+                    ],
+                  ),
+                )
+              else if (_motionPreviewUrl != null) ...[
+                Center(
+                  child: MotionPreviewPlayer(
+                    url: _motionPreviewUrl!,
+                    maxHeight: 220,
+                    onFullscreen: () => showMotionPreviewDialog(
+                      context,
+                      _motionPreviewUrl!,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 4),
+                const Center(
+                  child: Text(
+                    'Preview video gerak 9:16 hasil render AI (siap putar & fullscreen)',
+                    style: TextStyle(color: CfColors.textTertiary, fontSize: 10),
+                  ),
+                ),
+              ],
+            ] else if (hasPlan) ...[
+              const SizedBox(height: CfSpace.s3),
+              SizedBox(
+                width: double.infinity,
+                child: CfButton.secondary(
+                  label: '▶ Tonton Preview Motion (9:16)',
+                  icon: LucideIcons.play,
+                  onPressed: _handleRenderPreview,
+                ),
+              ),
+            ],
+            const SizedBox(height: CfSpace.s3),
+            Row(
+              children: [
+                Expanded(
+                  child: CfButton.secondary(
+                    label: _isGenerating ? 'Memperbarui...' : '🔄 Re-Generate Motion',
+                    icon: LucideIcons.refreshCw,
+                    onPressed: _isGenerating ? null : _handleGenerateMotion,
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 /// Pengaturan Gaya Caption Auto-CapCut di Inspektor Klip (PRD §16.1)
 class _ClipCaptionSettingsCard extends ConsumerStatefulWidget {
   const _ClipCaptionSettingsCard({required this.clip});
@@ -3046,11 +3635,13 @@ class _ClipTranscriptCard extends ConsumerStatefulWidget {
     required this.clip,
     required this.currentPlaybackMs,
     this.onSeekWord,
+    this.onMotionPlanUpdated,
   });
 
   final Clip clip;
   final int currentPlaybackMs;
   final ValueChanged<int>? onSeekWord;
+  final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
 
   @override
   ConsumerState<_ClipTranscriptCard> createState() =>
@@ -3187,25 +3778,43 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
     }
   }
 
-  Future<void> _handleGenerateText() async {
+  Future<void> _handleGenerateTextAndMotion() async {
     setState(() => _isGenerating = true);
     try {
-      final res = await generateClipText(ref, widget.clip.id);
+      // 1. Generate Teks Judul & Hook Headline
+      final textRes = await generateClipText(ref, widget.clip.id);
+
+      // 2. Generate Semantic Motion Plan (Framing Kamera 1.22x, Tipografi Kinetic Slam, Foley SFX, Primitif Rive)
+      final motionRes = await generateClipMotionPlan(ref, widget.clip.id);
+
       if (mounted) {
-        if (res != null) {
+        if (textRes != null || motionRes != null) {
+          final plan = motionRes?['plan'] as Map<String, dynamic>?;
+          final previewPath = motionRes?['preview_url'] as String?;
+          if (plan != null) {
+            widget.onMotionPlanUpdated?.call(plan, previewPath);
+          }
+          final tier = textRes?['director_tier'] ?? plan?['director_tier'] ?? 'cloud_primary';
+          final engine = textRes?['director_engine'] ?? plan?['director_engine'] ?? 'Gemini AI';
+          final beats = (plan?['beats'] as List<dynamic>?)?.length ?? 0;
+
+          final tierPrefix = tier == 'cloud_primary'
+              ? '☁ $engine'
+              : tier == 'cloud_fallback'
+                  ? '☁ Fallback ($engine)'
+                  : tier == 'local'
+                      ? '💻 Lokal ($engine)'
+                      : '⚙ Rule-Based';
+
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Row(
                 children: [
-                  const Icon(
-                    LucideIcons.sparkles,
-                    color: Colors.greenAccent,
-                    size: 18,
-                  ),
+                  const Icon(LucideIcons.sparkles, color: Colors.greenAccent, size: 18),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      '[${res['director_tier'] == 'cloud_primary' ? '☁ ${res['director_engine'] ?? "Gemini"}' : res['director_tier'] == 'cloud_fallback' ? '☁ Fallback' : res['director_tier'] == 'local' ? '💻 Lokal' : '⚙ Rule-Based'}] Teks dibuat: "${res['hook_headline'] ?? res['title']}"',
+                      '[$tierPrefix] Teks & Motion AI Lengkap Dibuat! ($beats Beat Gerakan, Kamera Zoom 1.22x & Audio SFX Siap)',
                     ),
                   ),
                 ],
@@ -3217,9 +3826,7 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
         } else {
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
-              content: Text(
-                'Gagal membuat teks AI. Pastikan server Ollama aktif.',
-              ),
+              content: Text('Gagal membuat teks & motion AI. Pastikan server aktif.'),
               backgroundColor: CfColors.error,
             ),
           );
@@ -3753,12 +4360,12 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
           const SizedBox(height: CfSpace.s3),
           SizedBox(
             width: double.infinity,
-            child: CfButton.secondary(
+            child: CfButton.primary(
               label: _isGenerating
-                  ? 'Menganalisis dengan Ollama LLM...'
-                  : '✨ Buat Teks AI dari Ucapan Video',
+                  ? 'Merancang Teks & Motion AI (PRD v3.0)...'
+                  : '✨ Buat Teks & AI Motion Lengkap',
               icon: LucideIcons.sparkles,
-              onPressed: _isGenerating ? null : _handleGenerateText,
+              onPressed: _isGenerating ? null : _handleGenerateTextAndMotion,
             ),
           ),
         ],
@@ -3768,7 +4375,7 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
 }
 
 /// Kotak Video Preview berasio 9:16 dengan pemutar video asli dan subtitle live karaoke.
-class _VideoPreviewBox extends ConsumerWidget {
+class _VideoPreviewBox extends ConsumerStatefulWidget {
   const _VideoPreviewBox({
     required this.clip,
     required this.isPlaying,
@@ -3779,6 +4386,9 @@ class _VideoPreviewBox extends ConsumerWidget {
     required this.onPlayToggle,
     this.onRetryVideo,
     required this.durationLabel,
+    this.motionPreviewUrl,
+    this.isMotionPreviewMode = false,
+    this.onTogglePreviewMode,
   });
 
   final Clip clip;
@@ -3790,9 +4400,130 @@ class _VideoPreviewBox extends ConsumerWidget {
   final VoidCallback onPlayToggle;
   final VoidCallback? onRetryVideo;
   final String durationLabel;
+  final String? motionPreviewUrl;
+  final bool isMotionPreviewMode;
+  final ValueChanged<bool>? onTogglePreviewMode;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_VideoPreviewBox> createState() => _VideoPreviewBoxState();
+}
+
+class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
+  int _renderedPlayerMs = 0;
+
+  Clip get clip => widget.clip;
+  bool get isPlaying => widget.isPlaying;
+  VideoPlayerController? get videoController => widget.videoController;
+  bool get isLoading => widget.isLoading;
+  bool get hasError => widget.hasError;
+  int get currentPlaybackMs => widget.currentPlaybackMs;
+  VoidCallback get onPlayToggle => widget.onPlayToggle;
+  VoidCallback? get onRetryVideo => widget.onRetryVideo;
+  String get durationLabel => widget.durationLabel;
+  String? get motionPreviewUrl => widget.motionPreviewUrl;
+  bool get isMotionPreviewMode => widget.isMotionPreviewMode;
+  ValueChanged<bool>? get onTogglePreviewMode => widget.onTogglePreviewMode;
+
+  Widget _buildPreviewModeSwitcher(
+    BuildContext context,
+    String canvasTheme,
+    Color themeColor,
+  ) {
+    final hasMotion = clip.motionSpec != null;
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.8),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white24, width: 1),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          InkWell(
+            onTap: () => onTogglePreviewMode?.call(false),
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: !isMotionPreviewMode
+                    ? CfColors.brand.withValues(alpha: 0.3)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+                border: !isMotionPreviewMode
+                    ? Border.all(color: CfColors.brand)
+                    : null,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    LucideIcons.playCircle,
+                    size: 11,
+                    color: !isMotionPreviewMode ? CfColors.brand : Colors.white70,
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    '⚡ Live Edit',
+                    style: TextStyle(
+                      color: !isMotionPreviewMode ? Colors.white : Colors.white70,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 2),
+          InkWell(
+            onTap: (hasMotion && motionPreviewUrl != null)
+                ? () => onTogglePreviewMode?.call(true)
+                : null,
+            borderRadius: BorderRadius.circular(16),
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: isMotionPreviewMode
+                    ? Colors.cyanAccent.withValues(alpha: 0.3)
+                    : Colors.transparent,
+                borderRadius: BorderRadius.circular(16),
+                border: isMotionPreviewMode
+                    ? Border.all(color: Colors.cyanAccent)
+                    : null,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    LucideIcons.clapperboard,
+                    size: 11,
+                    color: isMotionPreviewMode
+                        ? Colors.cyanAccent
+                        : (hasMotion ? Colors.white70 : Colors.white24),
+                  ),
+                  const SizedBox(width: 4),
+                  Text(
+                    hasMotion ? '🎬 Motion Render 9:16' : '🎬 Motion (Belum)',
+                    style: TextStyle(
+                      color: isMotionPreviewMode
+                          ? Colors.cyanAccent
+                          : (hasMotion ? Colors.white : Colors.white38),
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final transcriptAsync = ref.watch(clipTranscriptProvider(clip.id));
     final rawWords = transcriptAsync.value ?? [];
 
@@ -3898,6 +4629,132 @@ class _VideoPreviewBox extends ConsumerWidget {
     final isInitialized =
         videoController != null && videoController!.value.isInitialized;
 
+    // --- Live Reactive Motion Plan (§12.2) ---
+    final relMs = isMotionPreviewMode
+        ? _renderedPlayerMs
+        : (currentPlaybackMs - clip.startMs).clamp(0, clip.durationMs);
+    final beats = (clip.motionSpec?['beats'] as List<dynamic>?) ?? [];
+    Map<String, dynamic>? activeBeat;
+    for (final b in beats) {
+      final map = b as Map<String, dynamic>;
+      final s = (map['start_ms'] as num?)?.toInt() ?? 0;
+      final e = (map['end_ms'] as num?)?.toInt() ?? 0;
+      if (relMs >= s && relMs <= e) {
+        activeBeat = map;
+        break;
+      }
+    }
+
+    final cameraType = activeBeat?['camera']?.toString() ?? 'CAM_STATIC_FULL';
+    final cameraScale = cameraType == 'CAM_PUNCH_IN_SPEAKER'
+        ? 1.25
+        : (cameraType == 'CAM_PAN_DOCUMENT' ? 1.12 : 1.0);
+
+    final beatTypo = activeBeat?['typography']?.toString() ?? '';
+    final effectivePreset = beatTypo == 'TYPO_KINETIC_SLAM'
+        ? 'popping'
+        : beatTypo == 'TYPO_HIGHLIGHT_BOX'
+            ? 'highlight_box'
+            : beatTypo == 'TYPO_STICKER_WORD'
+                ? 'bold_bounce'
+                : presetStyle;
+
+    final canvasTheme =
+        clip.motionSpec?['canvas_theme']?.toString() ?? 'THEME_CLEAN_STUDIO';
+    final themeColor = switch (canvasTheme) {
+      'THEME_NEON_CYBER' => const Color(0xFF00E5FF),
+      'THEME_PAPER_DOC' => const Color(0xFFD4A373),
+      'THEME_WARM_EDITORIAL' => const Color(0xFFEA580C),
+      'THEME_MINIMAL_DARK' => const Color(0xFFFACC15),
+      _ => CfColors.brand,
+    };
+
+    if (isMotionPreviewMode && motionPreviewUrl != null) {
+      return AspectRatio(
+        aspectRatio: 9 / 16,
+        child: Container(
+          constraints: const BoxConstraints(maxHeight: 460),
+          decoration: BoxDecoration(
+            color: Colors.black,
+            borderRadius: CfRadius.bLg,
+            border: Border.all(
+              color: isPlaying ? themeColor : CfColors.border,
+              width: isPlaying ? 2 : 1,
+            ),
+            boxShadow: isPlaying && canvasTheme == 'THEME_NEON_CYBER'
+                ? [
+                    BoxShadow(
+                      color: const Color(0xFF00E5FF).withValues(alpha: 0.35),
+                      blurRadius: 18,
+                      spreadRadius: 2,
+                    ),
+                  ]
+                : null,
+          ),
+          child: ClipRRect(
+            borderRadius: CfRadius.bLg,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Positioned.fill(
+                  child: MotionPreviewPlayer(
+                    url: motionPreviewUrl!,
+                    maxHeight: 460,
+                    loop: true,
+                    autoPlay: true,
+                    onPositionChanged: (pos) {
+                      if (mounted) {
+                        setState(() => _renderedPlayerMs = pos.inMilliseconds);
+                      }
+                    },
+                    onFullscreen: () => showMotionPreviewDialog(
+                      context,
+                      motionPreviewUrl!,
+                    ),
+                  ),
+                ),
+
+                // 6. Indikator Live Beat Gerakan AI & SFX
+                if (activeBeat != null)
+                  Positioned(
+                    top: 36,
+                    left: 12,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.8),
+                        borderRadius: BorderRadius.circular(4),
+                        border: Border.all(color: themeColor.withValues(alpha: 0.6)),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.sparkles, size: 10, color: themeColor),
+                          const SizedBox(width: 4),
+                          Text(
+                            '${activeBeat['beat_id'] ?? 'BEAT'}: ${cameraType.replaceAll('CAM_', '')}',
+                            style: TextStyle(
+                              color: themeColor,
+                              fontSize: 9,
+                              fontWeight: FontWeight.bold,
+                              fontFamily: 'GeistMono',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                Positioned(
+                  top: 8,
+                  child: _buildPreviewModeSwitcher(context, canvasTheme, themeColor),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
     return AspectRatio(
       aspectRatio: 9 / 16,
       child: Container(
@@ -3906,30 +4763,49 @@ class _VideoPreviewBox extends ConsumerWidget {
           color: Colors.black,
           borderRadius: CfRadius.bLg,
           border: Border.all(
-            color: isPlaying ? CfColors.brand : CfColors.border,
+            color: isPlaying ? themeColor : CfColors.border,
             width: isPlaying ? 2 : 1,
           ),
+          boxShadow: isPlaying && canvasTheme == 'THEME_NEON_CYBER'
+              ? [
+                  BoxShadow(
+                    color: const Color(0xFF00E5FF).withValues(alpha: 0.35),
+                    blurRadius: 18,
+                    spreadRadius: 2,
+                  ),
+                ]
+              : null,
         ),
         child: ClipRRect(
           borderRadius: CfRadius.bLg,
           child: Stack(
             alignment: Alignment.center,
             children: [
-              // 1. Tampilan Video Player Nyata atau Status Pemuatan
+              // 0. Mode Switcher di bagian atas preview
+              Positioned(
+                top: 8,
+                child: _buildPreviewModeSwitcher(context, canvasTheme, themeColor),
+              ),
+              // 1. Tampilan Video Player Nyata dengan Live Reactive Camera Zoom
               if (isInitialized)
                 Positioned.fill(
                   child: GestureDetector(
                     onTap: onPlayToggle,
-                    child: FittedBox(
-                      fit: BoxFit.cover,
-                      child: SizedBox(
-                        width: videoController!.value.size.width > 0
-                            ? videoController!.value.size.width
-                            : 360,
-                        height: videoController!.value.size.height > 0
-                            ? videoController!.value.size.height
-                            : 640,
-                        child: VideoPlayer(videoController!),
+                    child: AnimatedScale(
+                      scale: cameraScale,
+                      duration: const Duration(milliseconds: 260),
+                      curve: Curves.easeOutCubic,
+                      child: FittedBox(
+                        fit: BoxFit.cover,
+                        child: SizedBox(
+                          width: videoController!.value.size.width > 0
+                              ? videoController!.value.size.width
+                              : 360,
+                          height: videoController!.value.size.height > 0
+                              ? videoController!.value.size.height
+                              : 640,
+                          child: VideoPlayer(videoController!),
+                        ),
                       ),
                     ),
                   ),
@@ -4125,8 +5001,7 @@ class _VideoPreviewBox extends ConsumerWidget {
                   ),
                 ),
 
-              // 4. Subtitle overlay animasi CapCut (PRD §16.1 & FR-67)
-              // Selalu tampil dinamis baik saat diputar maupun pause sesuai playback saat ini
+              // 4. Subtitle overlay animasi CapCut (Tersinkronisasi per-beat gerakan AI)
               Positioned(
                 top: (460 * positionY - 20).clamp(60.0, 410.0).toDouble(),
                 left: 12,
@@ -4135,7 +5010,7 @@ class _VideoPreviewBox extends ConsumerWidget {
                   child: CapCutCaptionOverlay(
                     words: displayWords,
                     currentPlaybackMs: currentPlaybackMs,
-                    style: presetStyle,
+                    style: effectivePreset,
                     activeColorHex: activeColorHex,
                     isUppercase: isUppercase,
                     animationType: animType,
@@ -4143,12 +5018,369 @@ class _VideoPreviewBox extends ConsumerWidget {
                   ),
                 ),
               ),
+
+              // 5. Layer Primitif Grafis Skia DSL & Mikro-Animasi Rive Live (PRD v3.0 §8.1)
+              if (activeBeat != null)
+                _MotionLivePrimitivesLayer(
+                  activeBeat: activeBeat,
+                  themeColor: themeColor,
+                  captionY: (460 * positionY - 20).clamp(60.0, 410.0).toDouble(),
+                ),
+
+              // 6. Indikator Live Beat Gerakan AI & SFX
+              if (activeBeat != null)
+                Positioned(
+                  top: 36,
+                  left: 12,
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                    decoration: BoxDecoration(
+                      color: Colors.black.withValues(alpha: 0.8),
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: themeColor.withValues(alpha: 0.6)),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(LucideIcons.sparkles, size: 10, color: themeColor),
+                        const SizedBox(width: 4),
+                        Text(
+                          '${activeBeat['beat_id'] ?? 'BEAT'}: ${cameraType.replaceAll('CAM_', '')}',
+                          style: TextStyle(
+                            color: themeColor,
+                            fontSize: 9,
+                            fontWeight: FontWeight.bold,
+                            fontFamily: 'GeistMono',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
             ],
           ),
         ),
       ),
     );
   }
+}
+
+/// Layer live rendering untuk primitif grafis Skia DSL & mikro-animasi Rive (PRD v3.0 §8.1)
+class _MotionLivePrimitivesLayer extends StatelessWidget {
+  const _MotionLivePrimitivesLayer({
+    required this.activeBeat,
+    required this.themeColor,
+    required this.captionY,
+  });
+
+  final Map<String, dynamic> activeBeat;
+  final Color themeColor;
+  final double captionY;
+
+  @override
+  Widget build(BuildContext context) {
+    final primitives = (activeBeat['primitives'] as List<dynamic>?) ?? [];
+    final sfx = activeBeat['audio_sfx']?.toString();
+
+    bool hasArrow = false;
+    bool hasFire = false;
+    bool hasSubscribe = false;
+    bool hasLike = false;
+    bool hasConfetti = false;
+    bool hasUnderline = false;
+    bool hasCircle = false;
+
+
+    for (final p in primitives) {
+      if (p is Map<String, dynamic>) {
+        final asset = p['asset_file']?.toString() ?? '';
+        final op = p['op']?.toString() ?? '';
+        if (asset.contains('arrow')) hasArrow = true;
+        if (asset.contains('fire')) hasFire = true;
+        if (asset.contains('subscribe')) hasSubscribe = true;
+        if (asset.contains('like')) hasLike = true;
+        if (asset.contains('confetti')) hasConfetti = true;
+        if (op == 'draw_underline') hasUnderline = true;
+        if (op == 'draw_circle') hasCircle = true;
+      }
+    }
+
+    return Stack(
+      children: [
+        // 1. Arrow Bounce (Menunjuk ke teks hook di atas subtitle)
+        if (hasArrow)
+          Positioned(
+            top: (captionY - 42).clamp(40.0, 380.0),
+            left: 0,
+            right: 0,
+            child: Center(
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0.0, end: 1.0),
+                duration: const Duration(milliseconds: 400),
+                builder: (context, val, child) {
+                  return Transform.translate(
+                    offset: Offset(0, -6 * (1.0 - (val * 2 - 1).abs())),
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      decoration: BoxDecoration(
+                        color: themeColor,
+                        borderRadius: BorderRadius.circular(12),
+                        boxShadow: [
+                          BoxShadow(
+                            color: themeColor.withValues(alpha: 0.5),
+                            blurRadius: 8,
+                          ),
+                        ],
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(LucideIcons.arrowDown, size: 14, color: Colors.black),
+                          SizedBox(width: 4),
+                          Text(
+                            'LOOK!',
+                            style: TextStyle(
+                              color: Colors.black,
+                              fontSize: 9,
+                              fontWeight: FontWeight.w900,
+                              fontFamily: 'GeistMono',
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+
+        // 2. Fire Emoji Badge
+        if (hasFire)
+          Positioned(
+            top: 50,
+            right: 14,
+            child: TweenAnimationBuilder<double>(
+              tween: Tween(begin: 0.8, end: 1.15),
+              duration: const Duration(milliseconds: 350),
+              curve: Curves.elasticOut,
+              builder: (context, scale, child) {
+                return Transform.scale(
+                  scale: scale,
+                  child: Container(
+                    padding: const EdgeInsets.all(6),
+                    decoration: BoxDecoration(
+                      gradient: const RadialGradient(
+                        colors: [Color(0xFFFF5722), Color(0xFFFF9800)],
+                      ),
+                      shape: BoxShape.circle,
+                      boxShadow: [
+                        BoxShadow(
+                          color: Colors.orange.withValues(alpha: 0.6),
+                          blurRadius: 10,
+                        ),
+                      ],
+                    ),
+                    child: const Text('🔥', style: TextStyle(fontSize: 16)),
+                  ),
+                );
+              },
+            ),
+          ),
+
+        // 3. Like Counter Reaction
+        if (hasLike)
+          Positioned(
+            top: 50,
+            right: 14,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.8),
+                borderRadius: BorderRadius.circular(16),
+                border: Border.all(color: Colors.redAccent.withValues(alpha: 0.6)),
+              ),
+              child: const Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(LucideIcons.heart, size: 12, color: Colors.redAccent),
+                  SizedBox(width: 4),
+                  Text(
+                    '+1.2K',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 10,
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+
+        // 4. Underline Accent (Skia draw_underline)
+        if (hasUnderline)
+          Positioned(
+            top: (captionY + 38).clamp(80.0, 440.0),
+            left: 36,
+            right: 36,
+            child: Center(
+              child: Container(
+                height: 3,
+                width: 140,
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      Colors.transparent,
+                      themeColor,
+                      themeColor,
+                      Colors.transparent,
+                    ],
+                  ),
+                  borderRadius: BorderRadius.circular(2),
+                  boxShadow: [
+                    BoxShadow(color: themeColor.withValues(alpha: 0.6), blurRadius: 4),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+        // 5. Focus Circle (Skia draw_circle)
+        if (hasCircle)
+          Positioned.fill(
+            child: Center(
+              child: Container(
+                width: 160,
+                height: 160,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(color: themeColor.withValues(alpha: 0.6), width: 2),
+                ),
+              ),
+            ),
+          ),
+
+        // 6. Confetti Burst Particles
+        if (hasConfetti)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: _ConfettiParticlesPainter(color: themeColor),
+              ),
+            ),
+          ),
+
+        // 7. Subscribe Pill (CTA outro)
+        if (hasSubscribe)
+          Positioned(
+            bottom: 24,
+            left: 0,
+            right: 0,
+            child: Center(
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFE11D48),
+                  borderRadius: BorderRadius.circular(20),
+                  boxShadow: [
+                    BoxShadow(
+                      color: const Color(0xFFE11D48).withValues(alpha: 0.5),
+                      blurRadius: 10,
+                    ),
+                  ],
+                ),
+                child: const Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(LucideIcons.bellRing, size: 12, color: Colors.white),
+                    SizedBox(width: 6),
+                    Text(
+                      'SUBSCRIBE',
+                      style: TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.bold,
+                        letterSpacing: 0.5,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+
+
+
+        // 9. SFX Audio Foley Pill Indicator
+        if (sfx != null && sfx.isNotEmpty)
+          Positioned(
+            top: 36,
+            right: 12,
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+              decoration: BoxDecoration(
+                color: Colors.black.withValues(alpha: 0.8),
+                borderRadius: BorderRadius.circular(4),
+                border: Border.all(color: themeColor.withValues(alpha: 0.6)),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(LucideIcons.volume2, size: 10, color: themeColor),
+                  const SizedBox(width: 4),
+                  Text(
+                    sfx.replaceAll('SFX_', ''),
+                    style: TextStyle(
+                      color: themeColor,
+                      fontSize: 8,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'GeistMono',
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _ConfettiParticlesPainter extends CustomPainter {
+  _ConfettiParticlesPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final colors = [
+      color,
+      const Color(0xFFFF007F),
+      const Color(0xFF00E5FF),
+      const Color(0xFFFFD700),
+      const Color(0xFF00FF66),
+    ];
+    final paint = Paint()..style = PaintingStyle.fill;
+
+    final particles = [
+      Offset(size.width * 0.2, size.height * 0.25),
+      Offset(size.width * 0.35, size.height * 0.18),
+      Offset(size.width * 0.65, size.height * 0.22),
+      Offset(size.width * 0.8, size.height * 0.3),
+      Offset(size.width * 0.15, size.height * 0.6),
+      Offset(size.width * 0.85, size.height * 0.55),
+      Offset(size.width * 0.3, size.height * 0.7),
+      Offset(size.width * 0.7, size.height * 0.68),
+    ];
+
+    for (int i = 0; i < particles.length; i++) {
+      paint.color = colors[i % colors.length];
+      canvas.drawCircle(particles[i], (i % 2 == 0) ? 4.0 : 3.0, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
 
 /// Bar kontrol waktu dan tombol play/pause.

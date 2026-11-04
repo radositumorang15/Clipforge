@@ -1,0 +1,1113 @@
+{
+  "camera_and_canvas_motions": [
+    {
+      "id": "MOTION_01_FLOATING_SILVER_CARD",
+      "category": "framed_card",
+      "energy_range": [
+        3,
+        6
+      ],
+      "semantic_trigger": "Pembukaan klip atau penjelasan santai dengan estetika bersih.",
+      "params": {
+        "bg": "radial_silver_gradient",
+        "card_scale": 0.78,
+        "border_radius": 36,
+        "border_width": 6,
+        "border_color": "#1E1E1E",
+        "zoom": [
+          1.0,
+          1.05
+        ],
+        "easing": "linear"
+      }
+    },
+    {
+      "id": "MOTION_02_FLOATING_DARK_BOKEH_3D",
+      "category": "framed_card",
+      "energy_range": [
+        4,
+        7
+      ],
+      "semantic_trigger": "Edukasi fokus tinggi dengan latar belakang gelap dan objek 3D blur mengambang.",
+      "params": {
+        "bg": "dark_3d_dice_bokeh",
+        "card_scale": 0.76,
+        "border_radius": 28,
+        "border_width": 3,
+        "border_color": "#FFFFFF",
+        "zoom": [
+          1.0,
+          1.08
+        ],
+        "easing": "ease_in_out_sine"
+      }
+    },
+    {
+      "id": "MOTION_03_PODCAST_PHONE_FRAME",
+      "category": "framed_card",
+      "energy_range": [
+        4,
+        7
+      ],
+      "semantic_trigger": "Menampilkan cuplikan podcast atau kutipan tokoh dengan watermark kreator di atas.",
+      "params": {
+        "bg": "radial_silver_gradient",
+        "inner_black_box_scale": 0.82,
+        "video_scale": 0.72,
+        "border_radius": 48,
+        "show_top_handle": true,
+        "zoom": [
+          1.0,
+          1.12
+        ],
+        "easing": "ease_out_quad"
+      }
+    },
+    {
+      "id": "MOTION_04_SPLIT_LEFT_PILL_CASCADE_RIGHT",
+      "category": "split_bento",
+      "energy_range": [
+        6,
+        9
+      ],
+      "semantic_trigger": "Menyebutkan 3-4 keuntungan, alasan, atau poin kesimpulan secara berurutan.",
+      "params": {
+        "bg": "radial_silver_gradient",
+        "video_scale": 0.46,
+        "video_anchor": [
+          0.25,
+          0.62
+        ],
+        "right_list_max": 4,
+        "pill_stagger_ms": 400,
+        "easing": "ease_out_back"
+      }
+    },
+    {
+      "id": "MOTION_05_SPLIT_RIGHT_PILL_CASCADE_LEFT",
+      "category": "split_bento",
+      "energy_range": [
+        6,
+        9
+      ],
+      "semantic_trigger": "Variasi asimetris saat menyebutkan daftar poin baru agar mata penonton tidak bosan.",
+      "params": {
+        "bg": "radial_silver_gradient",
+        "video_scale": 0.46,
+        "video_anchor": [
+          0.75,
+          0.62
+        ],
+        "left_list_max": 4,
+        "pill_stagger_ms": 400,
+        "easing": "ease_out_back"
+      }
+    },
+    {
+      "id": "MOTION_06_INTERLUDE_BLACKOUT_FOCUS",
+      "category": "interlude_canvas",
+      "energy_range": [
+        7,
+        10
+      ],
+      "semantic_trigger": "Pattern interrupt tajam untuk kalimat peringatan atau efek psikologis ('bikin mata pusing').",
+      "params": {
+        "bg": "solid_pitch_black",
+        "video_opacity": 0.0,
+        "transition_in": "hard_cut",
+        "transition_out": "hard_cut"
+      }
+    },
+    {
+      "id": "MOTION_07_INTERLUDE_WHITE_STUDIO",
+      "category": "interlude_canvas",
+      "energy_range": [
+        5,
+        8
+      ],
+      "semantic_trigger": "Transisi masuk ke judul series, urutan hari/bab, atau menampilkan widget ikon 3D.",
+      "params": {
+        "bg": "gradient_white_silver",
+        "video_opacity": 0.0,
+        "transition_in": "whip_slide_left",
+        "transition_out": "zoom_through"
+      }
+    },
+    {
+      "id": "MOTION_08_UI_3D_PERSPECTIVE_PAN",
+      "category": "screen_showcase",
+      "energy_range": [
+        5,
+        8
+      ],
+      "semantic_trigger": "Menunjukkan langkah tutorial, daftar teks, atau bukti tangkapan layar secara sinematik.",
+      "params": {
+        "bg": "solid_pitch_black",
+        "scale": 1.45,
+        "tilt_x_deg": 6.0,
+        "tilt_y_deg": -14.0,
+        "pan_from": [
+          0.3,
+          0.2
+        ],
+        "pan_to": [
+          0.5,
+          0.7
+        ],
+        "easing": "ease_in_out_cubic"
+      }
+    },
+    {
+      "id": "MOTION_09_UI_MACRO_TIMELINE_SWEEP",
+      "category": "screen_showcase",
+      "energy_range": [
+        5,
+        8
+      ],
+      "semantic_trigger": "Menyorot detail teknis seperti layer timeline, grafik naik, atau baris data.",
+      "params": {
+        "bg": "radial_silver_gradient",
+        "card_scale": 0.9,
+        "inner_zoom": 1.8,
+        "pan_axis": "horizontal_left_to_right",
+        "easing": "ease_in_out_quad"
+      }
+    },
+    {
+      "id": "MOTION_10_SIDE_BY_SIDE_BEFORE_AFTER",
+      "category": "split_bento",
+      "energy_range": [
+        6,
+        8
+      ],
+      "semantic_trigger": "Menunjukkan proses di sisi kiri dan hasil akhir di sisi kanan secara bersamaan.",
+      "params": {
+        "bg": "radial_silver_gradient",
+        "card_scale": 0.88,
+        "split_ratio": [
+          0.5,
+          0.5
+        ],
+        "divider_width": 4,
+        "border_radius": 32
+      }
+    },
+    {
+      "id": "MOTION_11_PUNCH_IN_CHIN_FOCUS",
+      "category": "camera_zoom",
+      "energy_range": [
+        7,
+        9
+      ],
+      "semantic_trigger": "Penekanan kalimat tegas atau sindiran langsung ke penonton ('lu masih jadi pecundang').",
+      "params": {
+        "zoom": [
+          1.0,
+          1.32
+        ],
+        "anchor": [
+          0.5,
+          0.42
+        ],
+        "easing": "instant_step",
+        "shake_intensity": 0
+      }
+    },
+    {
+      "id": "MOTION_12_CREEPING_TENSION_PUSH",
+      "category": "camera_zoom",
+      "energy_range": [
+        4,
+        8
+      ],
+      "semantic_trigger": "Membangun rasa penasaran sebelum mengungkapkan rahasia atau kesimpulan utama.",
+      "params": {
+        "zoom": [
+          1.0,
+          1.22
+        ],
+        "anchor": [
+          0.5,
+          0.45
+        ],
+        "easing": "ease_in_sine",
+        "duration_min_ms": 2500
+      }
+    },
+    {
+      "id": "MOTION_13_RELIEF_PULL_BACK",
+      "category": "camera_zoom",
+      "energy_range": [
+        3,
+        6
+      ],
+      "semantic_trigger": "Melepas ketegangan setelah klimaks atau memberikan kesimpulan yang menenangkan.",
+      "params": {
+        "zoom": [
+          1.25,
+          1.0
+        ],
+        "anchor": [
+          0.5,
+          0.5
+        ],
+        "easing": "ease_out_cubic"
+      }
+    },
+    {
+      "id": "MOTION_14_IMPACT_EARTHQUAKE_SHAKE",
+      "category": "camera_kinetic",
+      "energy_range": [
+        9,
+        10
+      ],
+      "semantic_trigger": "Menyebutkan angka uang raksasa, kerugian fatal, atau kata kejutan berenergi maksimal.",
+      "params": {
+        "zoom": [
+          1.2,
+          1.28
+        ],
+        "shake_px": 14,
+        "shake_freq_hz": 24,
+        "shake_decay_ms": 250,
+        "easing": "ease_out_expo"
+      }
+    },
+    {
+      "id": "MOTION_15_DUTCH_TILT_SARCASM",
+      "category": "camera_kinetic",
+      "energy_range": [
+        6,
+        8
+      ],
+      "semantic_trigger": "Kalimat skeptis, membantah mitos umum, atau ekspresi kebingungan.",
+      "params": {
+        "zoom": [
+          1.12,
+          1.15
+        ],
+        "rotation_deg": -4.5,
+        "easing": "spring_overshoot"
+      }
+    },
+    {
+      "id": "MOTION_16_PENDULUM_SWAY_FLOAT",
+      "category": "camera_kinetic",
+      "energy_range": [
+        3,
+        5
+      ],
+      "semantic_trigger": "Bagian bercerita (storytelling) reflektif agar visual tetap bernapas tanpa terlihat kaku.",
+      "params": {
+        "zoom": [
+          1.05,
+          1.05
+        ],
+        "sway_x_px": 8,
+        "sway_y_px": 5,
+        "rotation_deg": 0.8,
+        "easing": "sine_wave_continuous"
+      }
+    },
+    {
+      "id": "MOTION_17_SPOTLIGHT_DIM_SURROUND",
+      "category": "lighting_focus",
+      "energy_range": [
+        6,
+        9
+      ],
+      "semantic_trigger": "Menyorot wajah pembicara atau bagian layar tertentu sementara pinggiran layar digelapkan 70%.",
+      "params": {
+        "vignette_opacity": 0.75,
+        "spotlight_radius": 0.35,
+        "spotlight_target": "face_or_active_ui",
+        "zoom": [
+          1.0,
+          1.15
+        ]
+      }
+    },
+    {
+      "id": "MOTION_18_BENTO_3GRID_DASHBOARD",
+      "category": "split_bento",
+      "energy_range": [
+        6,
+        8
+      ],
+      "semantic_trigger": "Menampilkan pembicara di kotak atas, metrik angka di kiri bawah, dan ikon visual di kanan bawah.",
+      "params": {
+        "bg": "solid_pitch_black",
+        "grid_template": "1_top_2_bottom",
+        "gap_px": 16,
+        "border_radius": 24,
+        "stagger_ms": 200
+      }
+    },
+    {
+      "id": "MOTION_19_PIP_CIRCLE_CORNER_FLOAT",
+      "category": "screen_showcase",
+      "energy_range": [
+        4,
+        7
+      ],
+      "semantic_trigger": "Menjelaskan grafik atau layar penuh sambil tetap menampilkan wajah pembicara di pojok.",
+      "params": {
+        "main_canvas": "b_roll_or_screen",
+        "pip_shape": "circle",
+        "pip_scale": 0.26,
+        "pip_anchor": [
+          0.82,
+          0.78
+        ],
+        "pip_border_color": "#FFE600"
+      }
+    },
+    {
+      "id": "MOTION_20_WHIP_PAN_TRANSITION_LEFT",
+      "category": "transition_motion",
+      "energy_range": [
+        7,
+        9
+      ],
+      "semantic_trigger": "Perpindahan topik cepat dari masalah ke solusi dengan efek motion blur horizontal.",
+      "params": {
+        "direction": "left",
+        "duration_ms": 180,
+        "directional_blur_strength": 25,
+        "easing": "ease_in_out_expo"
+      }
+    },
+    {
+      "id": "MOTION_21_WHIP_ZOOM_THROUGH_PORTAL",
+      "category": "transition_motion",
+      "energy_range": [
+        8,
+        10
+      ],
+      "semantic_trigger": "Masuk dari kartu mengambang ke mode layar penuh atau ke kanvas interlude putih.",
+      "params": {
+        "zoom": [
+          0.78,
+          2.5
+        ],
+        "radial_blur": 18,
+        "duration_ms": 220,
+        "easing": "ease_in_quart"
+      }
+    },
+    {
+      "id": "MOTION_22_PARALLAX_FOREGROUND_SLIDE",
+      "category": "depth_composite",
+      "energy_range": [
+        5,
+        8
+      ],
+      "semantic_trigger": "Subjek pembicara di-masking bergerak sedikit lebih cepat dari latar belakang untuk efek 3D.",
+      "params": {
+        "subject_scale": [
+          1.0,
+          1.12
+        ],
+        "bg_scale": [
+          1.0,
+          1.03
+        ],
+        "bg_blur_px": 6,
+        "easing": "ease_out_sine"
+      }
+    },
+    {
+      "id": "MOTION_23_COLOR_DESATURATE_WASTED",
+      "category": "color_grade_motion",
+      "energy_range": [
+        6,
+        9
+      ],
+      "semantic_trigger": "Momen kesalahan fatal, contoh buruk yang dikritik, atau rasa frustrasi.",
+      "params": {
+        "saturation": 0.0,
+        "contrast": 1.25,
+        "zoom": [
+          1.0,
+          1.08
+        ],
+        "tint": "#220000",
+        "easing": "instant_step"
+      }
+    },
+    {
+      "id": "MOTION_24_CARD_STACK_SHUFFLE",
+      "category": "framed_card",
+      "energy_range": [
+        6,
+        8
+      ],
+      "semantic_trigger": "Menampilkan beberapa contoh kasus atau referensi secara bergantian seperti tumpukan kartu.",
+      "params": {
+        "bg": "radial_silver_gradient",
+        "card_scale": 0.74,
+        "stack_depth": 3,
+        "throw_direction": "top_right",
+        "easing": "spring_snappy"
+      }
+    },
+    {
+      "id": "MOTION_25_FLOATING_POLAROID_TILT",
+      "category": "framed_card",
+      "energy_range": [
+        4,
+        6
+      ],
+      "semantic_trigger": "Menceritakan pengalaman masa lalu ('zaman gue punya agency waktu masih kecil').",
+      "params": {
+        "bg": "dark_3d_dice_bokeh",
+        "frame_style": "white_polaroid_bottom_heavy",
+        "rotation_deg": 3.0,
+        "zoom": [
+          0.95,
+          1.02
+        ]
+      }
+    },
+    {
+      "id": "MOTION_26_GLITCH_RGB_INTERRUPT",
+      "category": "camera_kinetic",
+      "energy_range": [
+        8,
+        10
+      ],
+      "semantic_trigger": "Peralihan mendadak saat membongkar kebohongan atau fakta mengejutkan.",
+      "params": {
+        "rgb_split_px": 10,
+        "slice_displace": 4,
+        "duration_ms": 150,
+        "zoom_jump": 1.15
+      }
+    },
+    {
+      "id": "MOTION_27_VERTICAL_SPLIT_TOP_BOTTOM",
+      "category": "split_bento",
+      "energy_range": [
+        5,
+        8
+      ],
+      "semantic_trigger": "Video pembicara di paruh bawah layar, sementara paruh atas menampilkan grafik atau rekaman layar.",
+      "params": {
+        "top_height_ratio": 0.48,
+        "bottom_height_ratio": 0.52,
+        "border_divider_px": 6,
+        "border_color": "#1E1E1E"
+      }
+    },
+    {
+      "id": "MOTION_28_SHRINK_TO_END_CARD",
+      "category": "outro_cta",
+      "energy_range": [
+        5,
+        7
+      ],
+      "semantic_trigger": "Kalimat penutup yang mengarahkan penonton untuk klik link di bio atau menonton video panjang.",
+      "params": {
+        "bg": "solid_pitch_black",
+        "video_fade_out_ms": 200,
+        "card_zoom": [
+          0.85,
+          1.0
+        ],
+        "easing": "spring_overshoot"
+      }
+    },
+    {
+      "id": "MOTION_29_DOUBLE_PUNCH_COMBO",
+      "category": "camera_zoom",
+      "energy_range": [
+        8,
+        10
+      ],
+      "semantic_trigger": "Dua kata penekanan berturut-turut (misal: 'Bukan. Dari.').",
+      "params": {
+        "zoom_step_1": 1.18,
+        "zoom_step_2": 1.38,
+        "step_interval_ms": 350,
+        "easing": "instant_step"
+      }
+    },
+    {
+      "id": "MOTION_30_BREATHING_MINIMAL_FRAME",
+      "category": "framed_card",
+      "energy_range": [
+        2,
+        5
+      ],
+      "semantic_trigger": "Penjelasan konsep mendalam yang membutuhkan ketenangan visual maksimal.",
+      "params": {
+        "bg": "solid_pitch_black",
+        "card_scale": 0.84,
+        "border_radius": 20,
+        "border_color": "#333333",
+        "zoom": [
+          1.0,
+          1.03
+        ]
+      }
+    }
+  ],
+  "typography_motions": [
+    {
+      "id": "TYPO_01_ERGONOMIC_CHIN_KARAOKE",
+      "description": "2-4 kata per baris tepat di bawah dagu kreator dengan kata aktif berwarna kuning menyala.",
+      "max_words": 4,
+      "anchor_y": 0.64,
+      "hold_mode": "line_sync",
+      "fonts": [
+        "Montserrat-ExtraBold"
+      ],
+      "active_color": "#FFE600",
+      "inactive_color": "#FFFFFF"
+    },
+    {
+      "id": "TYPO_02_STAIRCASE_2WORD_CONTRAST",
+      "description": "Kata 1 kecil reguler di kiri atas, Kata 2 tebal besar di kanan bawah ('yaudah' + 'gitu.').",
+      "max_words": 2,
+      "anchor_y": 0.62,
+      "hold_mode": "hold_until_phrase_end",
+      "layout_offsets": [
+        [
+          -45,
+          -30,
+          0.85,
+          "regular"
+        ],
+        [
+          20,
+          15,
+          1.4,
+          "extrabold"
+        ]
+      ]
+    },
+    {
+      "id": "TYPO_03_STAIRCASE_3WORD_SERIF_CLIMAX",
+      "description": "Tumpukan 3 kata diagonal dengan kata ke-3 memakai font Serif Italic ('your' + 'self' + 'worth').",
+      "max_words": 3,
+      "anchor_y": 0.62,
+      "hold_mode": "hold_until_phrase_end",
+      "layout_offsets": [
+        [
+          -65,
+          -40,
+          0.8,
+          "regular"
+        ],
+        [
+          15,
+          -40,
+          1.3,
+          "extrabold"
+        ],
+        [
+          35,
+          20,
+          1.45,
+          "serif_italic"
+        ]
+      ]
+    },
+    {
+      "id": "TYPO_04_HERO_TOP_SUB_BOTTOM_LEFT",
+      "description": "Kata pertama raksasa di atas, kata kedua kecil di kiri bawah ('value' + 'diri').",
+      "max_words": 2,
+      "anchor_y": 0.62,
+      "hold_mode": "hold_until_phrase_end",
+      "layout_offsets": [
+        [
+          0,
+          -25,
+          1.65,
+          "extrabold"
+        ],
+        [
+          -55,
+          30,
+          0.9,
+          "regular"
+        ]
+      ]
+    },
+    {
+      "id": "TYPO_05_ITALIC_TOP_BOLD_BOTTOM",
+      "description": "Kata pertama Serif Italic miring, kata kedua Sans-Serif tebal ('bukan' + 'dari').",
+      "max_words": 2,
+      "anchor_y": 0.62,
+      "hold_mode": "hold_until_phrase_end",
+      "layout_offsets": [
+        [
+          -20,
+          -28,
+          1.25,
+          "serif_italic"
+        ],
+        [
+          25,
+          22,
+          1.35,
+          "extrabold"
+        ]
+      ]
+    },
+    {
+      "id": "TYPO_06_6WORD_DYNAMIC_POSTER_STACK",
+      "description": "Akumulasi 5-6 kata bertahap membentuk poster padat ('itu akan jadi uang yang mengubah').",
+      "max_words": 6,
+      "anchor_y": 0.6,
+      "hold_mode": "hold_until_phrase_end",
+      "layout_offsets": [
+        [
+          -80,
+          -60,
+          0.95,
+          "extrabold"
+        ],
+        [
+          -75,
+          -25,
+          0.85,
+          "regular"
+        ],
+        [
+          -90,
+          15,
+          0.9,
+          "regular"
+        ],
+        [
+          -5,
+          15,
+          1.45,
+          "extrabold"
+        ],
+        [
+          85,
+          15,
+          1.05,
+          "extrabold"
+        ],
+        [
+          15,
+          52,
+          0.95,
+          "serif_italic"
+        ]
+      ]
+    },
+    {
+      "id": "TYPO_07_BLACKOUT_SINGLE_SERIF_FLASH",
+      "description": "1 kata Serif Italic putih bergantian cepat di tengah layar hitam pekat ('karena' -> 'bisa' -> 'bikin').",
+      "max_words": 1,
+      "anchor_y": 0.5,
+      "hold_mode": "per_word_cut",
+      "fonts": [
+        "PlayfairDisplay-Italic"
+      ],
+      "scale": 1.55
+    },
+    {
+      "id": "TYPO_08_GIANT_NUMBER_SERIES_HEADER",
+      "description": "Angka raksasa di kiri dengan 2 baris teks bertumpuk di kanan ('7' + 'selamat datang di series' + 'Hari Jadi Clipper').",
+      "max_words": 6,
+      "anchor_y": 0.5,
+      "hold_mode": "hold_until_phrase_end",
+      "layout_offsets": [
+        [
+          -170,
+          0,
+          3.4,
+          "extrabold"
+        ],
+        [
+          25,
+          -25,
+          0.85,
+          "regular"
+        ],
+        [
+          30,
+          20,
+          1.35,
+          "extrabold"
+        ]
+      ]
+    },
+    {
+      "id": "TYPO_09_KINETIC_SPRING_SLAM",
+      "description": "Teks membesar dari 2.0x ke 1.0x dengan pantulan pegas saat kata kunci diucapkan.",
+      "max_words": 2,
+      "anchor_y": 0.64,
+      "hold_mode": "line_sync",
+      "easing": "spring_bounce_heavy"
+    },
+    {
+      "id": "TYPO_10_PILL_BOX_SLIDE_TRACKER",
+      "description": "Kotak latar pil membulat yang meluncur mulus dari kata ke kata di dalam satu baris.",
+      "max_words": 4,
+      "anchor_y": 0.65,
+      "hold_mode": "line_sync",
+      "pill_bg_color": "#FFE600",
+      "active_text_color": "#000000"
+    },
+    {
+      "id": "TYPO_11_DARK_ROUNDED_BADGE_CAPTION",
+      "description": "Teks putih di dalam kotak hitam membulat semi-transparan untuk rekaman layar/tutorial.",
+      "max_words": 3,
+      "anchor_y": 0.72,
+      "hold_mode": "line_sync",
+      "box_bg": "rgba(0,0,0,0.85)",
+      "border_radius": 16
+    },
+    {
+      "id": "TYPO_12_STRIKETHROUGH_CORRECTION",
+      "description": "Kata yang salah dicoret garis merah otomatis lalu diganti kata benar di atasnya.",
+      "max_words": 3,
+      "anchor_y": 0.62,
+      "hold_mode": "hold_until_phrase_end",
+      "strike_color": "#FF1E1E"
+    },
+    {
+      "id": "TYPO_13_SLOT_MACHINE_NUMBER_ROLL",
+      "description": "Angka berputar vertikal seperti mesin slot sebelum berhenti di angka target (misal: 01 -> 05).",
+      "max_words": 2,
+      "anchor_y": 0.5,
+      "hold_mode": "hold_until_phrase_end",
+      "roll_speed_ms": 180
+    },
+    {
+      "id": "TYPO_14_MARKER_HIGHLIGHT_SWIPE",
+      "description": "Sapuan stabilo kuning/hijau dari kiri ke kanan di belakang kata penting.",
+      "max_words": 4,
+      "anchor_y": 0.64,
+      "hold_mode": "line_sync",
+      "marker_color": "#FFE600"
+    },
+    {
+      "id": "TYPO_15_OUTLINE_TO_SOLID_FILL",
+      "description": "Teks muncul sebagai garis tepi transparan (hollow stroke) lalu terisi warna putih padat saat diucapkan.",
+      "max_words": 3,
+      "anchor_y": 0.62,
+      "hold_mode": "hold_until_phrase_end",
+      "stroke_width": 3
+    },
+    {
+      "id": "TYPO_16_SPLIT_LEFT_RIGHT_ANTITHESIS",
+      "description": "Kata buruk di sisi kiri berwarna merah redup, kata baik di sisi kanan berwarna hijau terang.",
+      "max_words": 4,
+      "anchor_y": 0.62,
+      "hold_mode": "hold_until_phrase_end",
+      "left_color": "#FF4D4D",
+      "right_color": "#00FF66"
+    },
+    {
+      "id": "TYPO_17_TYPEWRITER_TERMINAL_CURSOR",
+      "description": "Teks diketik per karakter lengkap dengan kursor berkedip `|` untuk nuansa teknis/data.",
+      "max_words": 5,
+      "anchor_y": 0.65,
+      "hold_mode": "line_sync",
+      "cursor_char": "|"
+    },
+    {
+      "id": "TYPO_18_BOUNDING_BOX_EDITOR_HANDLE",
+      "description": "Kata kunci dibungkus garis seleksi biru dengan 4 titik sudut seperti sedang diedit di software desain.",
+      "max_words": 3,
+      "anchor_y": 0.62,
+      "hold_mode": "hold_until_phrase_end",
+      "handle_color": "#38BDF8"
+    },
+    {
+      "id": "TYPO_19_WHISPER_TRACKING_EXPAND",
+      "description": "Teks kecil yang jarak antar-hurufnya (letter-spacing) melebar perlahan untuk kalimat reflektif.",
+      "max_words": 4,
+      "anchor_y": 0.64,
+      "hold_mode": "line_sync",
+      "tracking_px": [
+        2,
+        10
+      ]
+    },
+    {
+      "id": "TYPO_20_MASK_REVEAL_FROM_CHIN_LINE",
+      "description": "Teks menyembul naik dari balik garis imajiner horizontal dengan kurva bezier halus.",
+      "max_words": 3,
+      "anchor_y": 0.64,
+      "hold_mode": "hold_until_phrase_end",
+      "easing": "cubic_bezier_0.16_1_0.3_1"
+    },
+    {
+      "id": "TYPO_21_NEON_GLOW_PULSE_KEYWORD",
+      "description": "Kata kunci utama memancarkan pendar cahaya (outer glow) saat volume suara pembicara naik.",
+      "max_words": 3,
+      "anchor_y": 0.64,
+      "hold_mode": "line_sync",
+      "glow_radius_px": 18
+    },
+    {
+      "id": "TYPO_22_ROTATED_90DEG_SIDE_PILLAR",
+      "description": "Kata pengantar diputar 90 derajat vertikal di samping kata utama yang horizontal raksasa.",
+      "max_words": 3,
+      "anchor_y": 0.6,
+      "hold_mode": "hold_until_phrase_end",
+      "side_rotation_deg": -90
+    },
+    {
+      "id": "TYPO_23_BLUR_TO_SHARP_FOCUS",
+      "description": "Teks berawal buram (Gaussian blur 15px) lalu mengunci fokus tajam dalam 120ms.",
+      "max_words": 3,
+      "anchor_y": 0.64,
+      "hold_mode": "per_word_cut",
+      "blur_start": 15
+    },
+    {
+      "id": "TYPO_24_DROP_GRAVITY_STACK",
+      "description": "Kata jatuh dari atas dan menumpuk kata sebelumnya ke bawah dengan efek gravitasi.",
+      "max_words": 3,
+      "anchor_y": 0.62,
+      "hold_mode": "hold_until_phrase_end",
+      "easing": "ease_out_bounce"
+    },
+    {
+      "id": "TYPO_25_BORING_BAD_EXAMPLE_MOCK",
+      "description": "Teks kuning kaku ukuran kecil sengaja dibuat jelek saat pembicara menyindir gaya editan lama.",
+      "max_words": 4,
+      "anchor_y": 0.75,
+      "hold_mode": "line_sync",
+      "active_color": "#E5C100"
+    }
+  ],
+  "overlays_and_widgets": [
+    {
+      "id": "WIDGET_01_RED_CIRCLE_HAND_DRAWN",
+      "type": "vector_annotation",
+      "trigger": "Melingkari subtitle yang salah, checkbox pengaturan, atau link di bio.",
+      "params": {
+        "color": "#FF1E1E",
+        "stroke_width": 8,
+        "draw_ms": 320,
+        "sfx": "SFX_MARKER_SWIPE"
+      }
+    },
+    {
+      "id": "WIDGET_02_RED_CURVED_ARROW_BOUNCE",
+      "type": "vector_annotation",
+      "trigger": "Menunjuk area spesifik seperti bawah dagu kreator atau tombol UI.",
+      "params": {
+        "color": "#FF1E1E",
+        "stroke_width": 7,
+        "bounce_amp": 10,
+        "sfx": "SFX_POP_CLICK"
+      }
+    },
+    {
+      "id": "WIDGET_03_3D_CALENDAR_PAGE_FLIP",
+      "type": "center_hero_widget",
+      "trigger": "Menyebutkan urutan hari, tantangan, atau jadwal (misal: Hari ke-1 sampai ke-5).",
+      "params": {
+        "header_color": "#E5252A",
+        "flip_speed_ms": 200,
+        "sfx": "SFX_PAPER_FLIP_RAPID"
+      }
+    },
+    {
+      "id": "WIDGET_04_VECTOR_TEXT_EDITOR_WINDOW",
+      "type": "center_hero_widget",
+      "trigger": "Membahas aturan font, desain, atau penulisan ('jangan pakai lebih dari dua font').",
+      "params": {
+        "window_color": "#4F46E5",
+        "inner_modes": [
+          "T_cursor",
+          "TEXT_bold",
+          "T_serif"
+        ],
+        "sfx": "SFX_KEYBOARD_CLACK"
+      }
+    },
+    {
+      "id": "WIDGET_05_SEQUENTIAL_WHITE_PILL_CARDS",
+      "type": "side_panel_widget",
+      "trigger": "Muncul di sisi kanan layar saat video mengecil ke kiri, menampilkan poin rangkuman.",
+      "params": {
+        "bg_color": "#FFFFFF",
+        "border_color": "#222222",
+        "border_radius": 20,
+        "sfx": "SFX_MULTI_POP_CASCADE"
+      }
+    },
+    {
+      "id": "WIDGET_06_SOCIAL_PROFILE_CTA_CARD",
+      "type": "end_screen_widget",
+      "trigger": "Ajakan follow akun atau klik link di bio pada detik terakhir video.",
+      "params": {
+        "card_theme": "dark_glass",
+        "highlight_follow_btn": "#FF1E56",
+        "circle_bio_link": true,
+        "sfx": "SFX_WHOOSH_CHIME"
+      }
+    },
+    {
+      "id": "WIDGET_07_YOUTUBE_VIDEO_PREVIEW_CARD",
+      "type": "end_screen_widget",
+      "trigger": "Mengajak penonton menonton video versi lengkap atau tutorial panjang.",
+      "params": {
+        "border_color": "#FFFFFF",
+        "show_duration_badge": true,
+        "sfx": "SFX_POP_CLICK"
+      }
+    },
+    {
+      "id": "WIDGET_08_RED_CROSS_STAMP",
+      "type": "status_badge",
+      "trigger": "Menolak cara yang salah ('Jangan lakukan ini').",
+      "params": {
+        "color": "#FF1E1E",
+        "scale_slam": [
+          1.8,
+          1.0
+        ],
+        "sfx": "SFX_BUZZER_WRONG"
+      }
+    },
+    {
+      "id": "WIDGET_09_GREEN_CHECK_GLOW",
+      "type": "status_badge",
+      "trigger": "Memvalidasi cara yang benar ('Lakukan cara ini').",
+      "params": {
+        "color": "#00FF66",
+        "scale_slam": [
+          1.5,
+          1.0
+        ],
+        "sfx": "SFX_DING_CORRECT"
+      }
+    },
+    {
+      "id": "WIDGET_10_LOADING_PROGRESS_MODAL",
+      "type": "ui_simulation",
+      "trigger": "Mengilustrasikan proses otomatis atau menunggu ('Generating captions... 2% -> 100%').",
+      "params": {
+        "modal_bg": "#1A1A1A",
+        "accent_color": "#00E5FF",
+        "sfx": "SFX_DIGITAL_TICK"
+      }
+    },
+    {
+      "id": "WIDGET_11_CURSOR_CLICK_RIPPLE",
+      "type": "ui_simulation",
+      "trigger": "Menekan tombol di layar seperti tombol 'Generate' atau 'Follow'.",
+      "params": {
+        "ripple_color": "rgba(255,230,0,0.6)",
+        "cursor_scale_dip": 0.85,
+        "sfx": "SFX_MOUSE_CLICK"
+      }
+    },
+    {
+      "id": "WIDGET_12_FLOATING_QUESTION_MARKS",
+      "type": "ambient_particle",
+      "trigger": "Kalimat kebingungan atau pertanyaan retoris.",
+      "params": {
+        "count": 3,
+        "color": "#FFE600",
+        "float_speed": "medium",
+        "sfx": "SFX_PLUCK_HUH"
+      }
+    },
+    {
+      "id": "WIDGET_13_MONEY_COUNTER_BADGE",
+      "type": "metric_callout",
+      "trigger": "Menyebutkan nominal penghasilan atau modal ('5.000.000 - 10.000.000 pertama').",
+      "params": {
+        "text_color": "#00FF66",
+        "prefix": "Rp ",
+        "roll_duration_ms": 600,
+        "sfx": "SFX_CASH_CHIME"
+      }
+    },
+    {
+      "id": "WIDGET_14_STOPWATCH_TIMER_RING",
+      "type": "metric_callout",
+      "trigger": "Menyebutkan batas waktu atau kecepatan kerja ('jadi satu jam tiap video').",
+      "params": {
+        "ring_color": "#FFE600",
+        "sweep_deg": 360,
+        "sfx": "SFX_CLOCK_TICK_FAST"
+      }
+    },
+    {
+      "id": "WIDGET_15_EYE_FATIGUE_SCANLINE",
+      "type": "sensory_overlay",
+      "trigger": "Mengilustrasikan mata penonton yang lelah melihat teks terlalu jauh dari wajah.",
+      "params": {
+        "line_color": "#FF1E1E",
+        "connect_from": "eyes",
+        "connect_to": "bottom_subtitle",
+        "sfx": "SFX_LASER_SWEEP"
+      }
+    },
+    {
+      "id": "WIDGET_16_FONT_DROPDOWN_SELECTOR",
+      "type": "ui_simulation",
+      "trigger": "Menampilkan pilihan nama font (Montserrat, Poppins, Helvetica) secara cepat.",
+      "params": {
+        "list_items": [
+          "Montserrat",
+          "Poppins",
+          "Helvetica",
+          "Grift Bold"
+        ],
+        "sfx": "SFX_UI_SCROLL_TICK"
+      }
+    },
+    {
+      "id": "WIDGET_17_TOP_STEP_PROGRESS_PILLS",
+      "type": "navigation_hud",
+      "trigger": "Menunjukkan posisi langkah saat ini di bagian atas layar (Langkah 1, 2, 3).",
+      "params": {
+        "anchor_y": 0.08,
+        "active_color": "#FFE600",
+        "inactive_color": "#444444"
+      }
+    },
+    {
+      "id": "WIDGET_18_WARNING_TAPE_BANNER",
+      "type": "sensory_overlay",
+      "trigger": "Peringatan penting agar pengguna tidak melakukan kesalahan fatal.",
+      "params": {
+        "stripe_colors": [
+          "#FFE600",
+          "#000000"
+        ],
+        "scroll_speed": 120,
+        "sfx": "SFX_SUB_BASS_DROP"
+      }
+    },
+    {
+      "id": "WIDGET_19_CHAT_BUBBLE_QUOTE",
+      "type": "side_panel_widget",
+      "trigger": "Mengutip ucapan orang lain ('apa kata orang tentang kamu').",
+      "params": {
+        "bubble_bg": "#2A2A2A",
+        "tail_direction": "left",
+        "sfx": "SFX_MESSAGE_POP"
+      }
+    },
+    {
+      "id": "WIDGET_20_BATTERY_RETENTION_METER",
+      "type": "metric_callout",
+      "trigger": "Membahas retensi penonton yang naik atau turun ('bikin penonton nempel sampe akhir').",
+      "params": {
+        "fill_level": [
+          0.2,
+          1.0
+        ],
+        "fill_color": "#00FF66",
+        "sfx": "SFX_POWER_UP_RISER"
+      }
+    }
+  ]
+}
