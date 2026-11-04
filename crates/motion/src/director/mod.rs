@@ -1,7 +1,9 @@
 pub mod cache;
 pub mod capabilities;
 pub mod gemini;
+pub mod manifest;
 pub mod ollama;
+pub mod prompts;
 pub mod registry;
 pub mod repair;
 pub mod router;
@@ -13,7 +15,9 @@ pub use gemini::{
     ApiKeyProvider, CircuitState, GeminiClient, GeminiDirector, GeminiError, GeminiFamilyAdapter,
     GeminiResponse, GemmaFamilyAdapter, GenerateContentRequest, ModelFamilyAdapter, RateLimiter,
 };
+pub use manifest::MotionManifest;
 pub use ollama::OllamaDirector;
+pub use prompts::PromptManager;
 pub use registry::{
     Candidate, DefaultsDef, ModelDef, ModelProbeClient, ModelRegistry, ModelsConfig, Role, RoleDef,
 };
