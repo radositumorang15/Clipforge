@@ -2,6 +2,7 @@ pub mod cache;
 pub mod capabilities;
 pub mod gemini;
 pub mod registry;
+pub mod repair;
 pub mod router;
 
 pub use cache::ResponseCache;
@@ -13,15 +14,19 @@ pub use gemini::{
 pub use registry::{
     Candidate, DefaultsDef, ModelDef, ModelProbeClient, ModelRegistry, ModelsConfig, Role, RoleDef,
 };
+pub use repair::RepairManager;
 pub use router::{
     DirectorExecutionRequest, DirectorExecutionResult, DirectorRouter, LocalFallbackHandler,
 };
 
+pub use crate::spec::SemanticMotionPlan;
+
 use async_trait::async_trait;
 use clipforge_core::CoreError;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct CreativeConceptPitch {
     pub id: String,
     pub name: String,
@@ -29,26 +34,13 @@ pub struct CreativeConceptPitch {
     pub style: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct SemanticMotionPlan {
-    pub schema_version: String,
-    pub prompt_version: String,
-    pub director_engine: String,
-    pub director_tier: String,
-    #[serde(default)]
-    pub fallback_trace: Vec<FallbackTraceEntry>,
-    #[serde(default)]
-    pub usage: UsageMetrics,
-    pub canvas_theme: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq, JsonSchema)]
 pub struct FallbackTraceEntry {
     pub model: String,
     pub outcome: String,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, JsonSchema)]
 pub struct UsageMetrics {
     pub prompt_tokens: u32,
     pub output_tokens: u32,
@@ -57,7 +49,7 @@ pub struct UsageMetrics {
     pub est_cost_usd: f64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct HookTextResult {
     pub hook_headline: String,
     pub director_tier: String,

@@ -1,0 +1,260 @@
+{
+  "definitions": {
+    "AudioSFXLayer": {
+      "enum": [
+        "SFX_WHOOSH_SOFT",
+        "SFX_CLICK_MECHANICAL",
+        "SFX_POP_BUBBLE",
+        "SFX_IMPACT_LOW"
+      ],
+      "type": "string"
+    },
+    "CameraAndLayout": {
+      "enum": [
+        "CAM_STATIC_FULL",
+        "CAM_PUNCH_IN_SPEAKER",
+        "CAM_SPLIT_SCREEN",
+        "CAM_PAN_DOCUMENT"
+      ],
+      "type": "string"
+    },
+    "CanvasTheme": {
+      "enum": [
+        "THEME_PAPER_DOC",
+        "THEME_NEON_CYBER",
+        "THEME_CLEAN_STUDIO",
+        "THEME_WARM_EDITORIAL",
+        "THEME_MINIMAL_DARK"
+      ],
+      "type": "string"
+    },
+    "FallbackTraceEntry": {
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "outcome": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "model",
+        "outcome"
+      ],
+      "type": "object"
+    },
+    "MotionBeat": {
+      "properties": {
+        "audio_sfx": {
+          "anyOf": [
+            {
+              "$ref": "#/definitions/AudioSFXLayer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "beat_id": {
+          "type": "string"
+        },
+        "camera": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/CameraAndLayout"
+            }
+          ],
+          "default": "CAM_STATIC_FULL"
+        },
+        "end_ms": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "primitives": {
+          "default": [],
+          "items": {
+            "$ref": "#/definitions/MotionPrimitive"
+          },
+          "type": "array"
+        },
+        "repairs_applied": {
+          "default": [],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "start_ms": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "typography": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TypographyChoreography"
+            }
+          ],
+          "default": "TYPO_PILL_KARAOKE"
+        }
+      },
+      "required": [
+        "beat_id",
+        "end_ms",
+        "start_ms"
+      ],
+      "type": "object"
+    },
+    "MotionPrimitive": {
+      "properties": {
+        "asset_file": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "height": {
+          "default": 0.0,
+          "format": "float",
+          "type": "number"
+        },
+        "op": {
+          "default": null,
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "safe_zone_clamped": {
+          "default": false,
+          "type": "boolean"
+        },
+        "target_engine": {
+          "type": "string"
+        },
+        "width": {
+          "default": 0.0,
+          "format": "float",
+          "type": "number"
+        },
+        "x": {
+          "default": 0.0,
+          "format": "float",
+          "type": "number"
+        },
+        "y": {
+          "default": 0.0,
+          "format": "float",
+          "type": "number"
+        }
+      },
+      "required": [
+        "target_engine"
+      ],
+      "type": "object"
+    },
+    "TypographyChoreography": {
+      "enum": [
+        "TYPO_PILL_KARAOKE",
+        "TYPO_KINETIC_SLAM",
+        "TYPO_HIGHLIGHT_BOX",
+        "TYPO_STICKER_WORD"
+      ],
+      "type": "string"
+    },
+    "UsageMetrics": {
+      "properties": {
+        "est_cost_usd": {
+          "format": "double",
+          "type": "number"
+        },
+        "latency_ms": {
+          "format": "uint64",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "output_tokens": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "prompt_tokens": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        },
+        "thought_tokens": {
+          "format": "uint32",
+          "minimum": 0.0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "est_cost_usd",
+        "latency_ms",
+        "output_tokens",
+        "prompt_tokens",
+        "thought_tokens"
+      ],
+      "type": "object"
+    }
+  },
+  "properties": {
+    "beats": {
+      "default": [],
+      "items": {
+        "$ref": "#/definitions/MotionBeat"
+      },
+      "type": "array"
+    },
+    "canvas_theme": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/CanvasTheme"
+        }
+      ],
+      "default": "THEME_CLEAN_STUDIO"
+    },
+    "director_engine": {
+      "default": "",
+      "type": "string"
+    },
+    "director_tier": {
+      "default": "",
+      "type": "string"
+    },
+    "fallback_trace": {
+      "default": [],
+      "items": {
+        "$ref": "#/definitions/FallbackTraceEntry"
+      },
+      "type": "array"
+    },
+    "prompt_version": {
+      "default": "director/v3",
+      "type": "string"
+    },
+    "schema_version": {
+      "default": "motion_plan/2",
+      "type": "string"
+    },
+    "usage": {
+      "allOf": [
+        {
+          "$ref": "#/definitions/UsageMetrics"
+        }
+      ],
+      "default": {
+        "est_cost_usd": 0.0,
+        "latency_ms": 0,
+        "output_tokens": 0,
+        "prompt_tokens": 0,
+        "thought_tokens": 0
+      }
+    }
+  },
+  "type": "object"
+}
