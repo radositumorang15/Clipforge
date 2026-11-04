@@ -95,8 +95,17 @@ impl RuleBasedDirector {
             return "FAKTA MENARIK!".to_string();
         }
 
-        // Cari kalimat pertama atau ambil hingga 7 kata pertama
-        let first_sentence = clean.split(['.', '!', '?', '\n']).next().unwrap_or(clean);
+        // Jika text berupa payload JSON (mis. {"transcript": "..."}), ekstrak transkripnya
+        let extracted: Option<String> = serde_json::from_str::<Value>(clean)
+            .ok()
+            .and_then(|val| val.get("transcript").and_then(|v| v.as_str()).map(|s| s.to_string()));
+        let target_text = extracted.as_deref().unwrap_or(clean);
+
+        // Cari kalimat pertama atau ambil hingga 6 kata pertama
+        let first_sentence = target_text
+            .split(['.', '!', '?', '\n'])
+            .next()
+            .unwrap_or(target_text);
         let words: Vec<&str> = first_sentence.split_whitespace().collect();
         if words.is_empty() {
             "FAKTA MENARIK!".to_string()
@@ -186,6 +195,8 @@ impl CreativeDirector for RuleBasedDirector {
             hook_headline: headline,
             director_tier: "rule_based".to_string(),
             director_engine: "rule_based".to_string(),
+            fallback_trace: vec![],
+            usage: Default::default(),
         })
     }
 }

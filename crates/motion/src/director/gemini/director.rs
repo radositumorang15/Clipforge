@@ -243,8 +243,10 @@ impl CreativeDirector for GeminiDirector {
             if let Some(h) = headline {
                 return Ok(HookTextResult {
                     hook_headline: h.to_string(),
-                    director_tier: res.director_tier,
-                    director_engine: res.director_engine,
+                    director_tier: res.director_tier.clone(),
+                    director_engine: res.director_engine.clone(),
+                    fallback_trace: res.fallback_trace.clone(),
+                    usage: res.usage.clone(),
                 });
             }
         }
@@ -256,6 +258,8 @@ impl CreativeDirector for GeminiDirector {
             hook_headline: headline.to_string(),
             director_tier: res.director_tier,
             director_engine: res.director_engine,
+            fallback_trace: res.fallback_trace,
+            usage: res.usage,
         })
     }
 }

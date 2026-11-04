@@ -227,6 +227,8 @@ impl CreativeDirector for OllamaDirector {
                             hook_headline: h.to_string(),
                             director_tier: "local".to_string(),
                             director_engine: format!("ollama:{}", self.model),
+                            fallback_trace: vec![],
+                            usage: Default::default(),
                         });
                     }
                 }

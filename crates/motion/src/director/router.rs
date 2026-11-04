@@ -243,8 +243,10 @@ impl DirectorRouter {
                 continue;
             }
 
-            // Periksa rate limit (default 10 RPM, 250 RPD)
-            if let Err(e) = self.limiter.check_and_acquire(model_id, 10, 250) {
+            // Gunakan quota model dari registry; fallback ke nilai konservatif bila config kosong.
+            let rpm = if candidate.rpm == 0 { 10 } else { candidate.rpm };
+            let rpd = if candidate.rpd == 0 { 250 } else { candidate.rpd };
+            if let Err(e) = self.limiter.check_and_acquire(model_id, rpm, rpd) {
                 fallback_trace.push(FallbackTraceEntry {
                     model: model_id.clone(),
                     outcome: format!("rate_limited: {}", e),

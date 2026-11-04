@@ -134,6 +134,8 @@ pub struct Candidate {
     pub sampling_params_allowed: bool,
     pub endpoint: Option<String>,
     pub status: String,
+    pub rpm: u32,
+    pub rpd: u32,
 }
 
 #[async_trait]
@@ -261,6 +263,8 @@ impl ModelRegistry {
                     sampling_params_allowed: false,
                     endpoint: None,
                     status: "active".to_string(),
+                    rpm: 0,
+                    rpd: 0,
                 });
                 continue;
             }
@@ -315,6 +319,8 @@ impl ModelRegistry {
                 sampling_params_allowed: sampling_allowed,
                 endpoint: model_def.endpoint.clone(),
                 status: model_def.status.clone(),
+                rpm: model_def.rpm,
+                rpd: model_def.rpd,
             });
         }
 

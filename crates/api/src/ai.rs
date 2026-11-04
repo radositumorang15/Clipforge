@@ -74,6 +74,53 @@ pub struct AiService {
     pub usage_log: Arc<Mutex<Vec<AiUsageRecord>>>,
 }
 
+fn redact_pii(input: &str) -> String {
+    input
+        .split_whitespace()
+        .map(|token| {
+            let trimmed = token.trim_matches(|c: char| ",.;:!?()[]{}<>\"'".contains(c));
+            let has_email = trimmed.contains('@')
+                && trimmed
+                    .rsplit_once('@')
+                    .map(|(_, domain)| domain.contains('.'))
+                    .unwrap_or(false);
+            let digits = trimmed.chars().filter(|c| c.is_ascii_digit()).count();
+            if has_email {
+                "[EMAIL]".to_string()
+            } else if digits >= 8 {
+                "[SENSITIVE_NUMBER]".to_string()
+            } else {
+                token.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+async fn clip_transcript(pool: &clipforge_db::DbPool, clip_id: &str) -> Result<String, CoreError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT tw.word
+        FROM transcript_words tw
+        JOIN clips c ON c.source_id = tw.source_id
+        WHERE c.id = $1::uuid
+          AND tw.start_s >= c.start_s
+          AND tw.end_s <= c.end_s
+        ORDER BY tw.start_s, tw.idx
+        "#,
+    )
+    .bind(clip_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("Gagal membaca transcript klip: {}", e)))?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| row.try_get::<String, _>("word").ok())
+        .collect::<Vec<_>>()
+        .join(" "))
+}
+
 impl Default for AiService {
     fn default() -> Self {
         Self::new()
@@ -101,7 +148,12 @@ impl AiService {
         let client = Arc::new(GeminiClient::new(None, Some(Duration::from_secs(30))));
         let limiter = RateLimiter::new();
         let cache = ResponseCache::default();
-        let router = Arc::new(DirectorRouter::new(registry.clone(), client, limiter, cache));
+        let router = Arc::new(DirectorRouter::new(
+            registry.clone(),
+            client,
+            limiter,
+            cache,
+        ));
         let fallback = Arc::new(OllamaDirector::default_local());
 
         let settings = Arc::new(Mutex::new(AiSettings::default()));
@@ -144,7 +196,9 @@ impl AiService {
                 }
             }
         }
-        std::env::var("GEMINI_API_KEY").ok().filter(|k| !k.trim().is_empty())
+        std::env::var("GEMINI_API_KEY")
+            .ok()
+            .filter(|k| !k.trim().is_empty())
     }
 
     pub fn save_raw_key(key: &str) -> Result<(), CoreError> {
@@ -156,9 +210,9 @@ impl AiService {
             let _ = entry.delete_credential();
             Ok(())
         } else {
-            entry
-                .set_password(clean)
-                .map_err(|e| CoreError::ExternalService(format!("Gagal menyimpan key ke keyring: {}", e)))
+            entry.set_password(clean).map_err(|e| {
+                CoreError::ExternalService(format!("Gagal menyimpan key ke keyring: {}", e))
+            })
         }
     }
 
@@ -175,6 +229,33 @@ impl AiService {
             thought_tokens: usage.thought_tokens,
             est_cost_usd: usage.est_cost_usd,
         });
+    }
+
+    async fn persist_usage(
+        &self,
+        pool: &clipforge_db::DbPool,
+        task: &str,
+        model: &str,
+        tier: &str,
+        usage: &UsageMetrics,
+    ) -> Result<(), CoreError> {
+        sqlx::query(
+            r#"INSERT INTO ai_usage_log
+               (task, model, tier, latency_ms, prompt_tokens, output_tokens, thought_tokens, est_cost_usd)
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8)"#,
+        )
+        .bind(task)
+        .bind(model)
+        .bind(tier)
+        .bind(usage.latency_ms as i64)
+        .bind(usage.prompt_tokens as i32)
+        .bind(usage.output_tokens as i32)
+        .bind(usage.thought_tokens as i32)
+        .bind(usage.est_cost_usd)
+        .execute(pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Gagal menyimpan AI usage: {}", e)))?;
+        Ok(())
     }
 }
 
@@ -196,10 +277,25 @@ pub struct AiStatusResponse {
     pub warnings: Vec<String>,
 }
 
-pub async fn get_ai_status(
-    State(state): State<Arc<AppState>>,
-) -> Json<AiStatusResponse> {
+pub async fn get_ai_status(State(state): State<Arc<AppState>>) -> Json<AiStatusResponse> {
     let service = &state.ai;
+    if let Ok(Some(row)) = sqlx::query(
+        "SELECT billing_tier, allow_paid_models, redact_pii, consent_free_tier FROM ai_settings WHERE id = 1",
+    )
+    .fetch_optional(&state.pool)
+    .await
+    {
+        let persisted = AiSettings {
+            billing_tier: row.get("billing_tier"),
+            allow_paid_models: row.get("allow_paid_models"),
+            redact_pii: row.get("redact_pii"),
+            consent_free_tier: row.get("consent_free_tier"),
+        };
+        *service.settings.lock().unwrap() = persisted.clone();
+        let mut registry = service.registry.lock().unwrap();
+        registry.config.defaults.billing_tier = persisted.billing_tier;
+        registry.config.defaults.allow_paid_models = persisted.allow_paid_models;
+    }
     let settings = service.settings.lock().unwrap().clone();
     let raw_key = AiService::get_raw_key();
     let has_key = raw_key.is_some();
@@ -230,17 +326,33 @@ pub async fn get_ai_status(
         "director_fast": fast_models
     });
 
-    let quota = json!({
-        "rpm_limit": 10,
-        "rpd_limit": 250,
-        "used_today_estimate": service.usage_log.lock().unwrap().len()
-    });
+    let quota = registry
+        .resolve(Role::DirectorPrimary)
+        .first()
+        .map(|candidate| {
+            json!({
+                "rpm_limit": candidate.rpm,
+                "rpd_limit": candidate.rpd,
+                "used_today_estimate": service.usage_log.lock().unwrap().len()
+            })
+        })
+        .unwrap_or_else(|| {
+            json!({
+                "rpm_limit": 0,
+                "rpd_limit": 0,
+                "used_today_estimate": service.usage_log.lock().unwrap().len()
+            })
+        });
 
     let mut warnings = Vec::new();
     if !has_key {
-        warnings.push("Gemini API key belum diatur. Sistem berjalan dalam mode lokal/rule-based.".to_string());
+        warnings.push(
+            "Gemini API key belum diatur. Sistem berjalan dalam mode lokal/rule-based.".to_string(),
+        );
     } else if settings.billing_tier == "free" && !settings.consent_free_tier {
-        warnings.push("Persetujuan privasi paket gratis diperlukan untuk mengaktifkan AI Cloud.".to_string());
+        warnings.push(
+            "Persetujuan privasi paket gratis diperlukan untuk mengaktifkan AI Cloud.".to_string(),
+        );
     }
 
     Json(AiStatusResponse {
@@ -260,17 +372,41 @@ pub async fn get_ai_status(
 pub async fn update_ai_settings(
     State(state): State<Arc<AppState>>,
     Json(payload): Json<AiSettings>,
-) -> Json<serde_json::Value> {
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let service = &state.ai;
-    let mut s = service.settings.lock().unwrap();
-    *s = payload.clone();
+    {
+        let mut s = service.settings.lock().unwrap();
+        *s = payload.clone();
+    }
 
-    // Perbarui juga flag di ModelRegistry
-    let mut reg = service.registry.lock().unwrap();
-    reg.config.defaults.allow_paid_models = payload.allow_paid_models;
-    reg.config.defaults.billing_tier = payload.billing_tier.clone();
+    {
+        let mut reg = service.registry.lock().unwrap();
+        reg.config.defaults.allow_paid_models = payload.allow_paid_models;
+        reg.config.defaults.billing_tier = payload.billing_tier.clone();
+    }
 
-    Json(json!({ "status": "success", "settings": payload }))
+    sqlx::query(
+        r#"INSERT INTO ai_settings
+           (id, billing_tier, allow_paid_models, redact_pii, consent_free_tier, updated_at)
+           VALUES (1, $1, $2, $3, $4, now())
+           ON CONFLICT (id) DO UPDATE SET
+             billing_tier = EXCLUDED.billing_tier,
+             allow_paid_models = EXCLUDED.allow_paid_models,
+             redact_pii = EXCLUDED.redact_pii,
+             consent_free_tier = EXCLUDED.consent_free_tier,
+             updated_at = now()"#,
+    )
+    .bind(&payload.billing_tier)
+    .bind(payload.allow_paid_models)
+    .bind(payload.redact_pii)
+    .bind(payload.consent_free_tier)
+    .execute(&state.pool)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+        "error": format!("Gagal menyimpan AI settings: {}", e)
+    }))))?;
+
+    Ok(Json(json!({ "status": "success", "settings": payload })))
 }
 
 #[derive(Deserialize)]
@@ -328,9 +464,7 @@ pub async fn test_gemini_connection(
     }
 }
 
-pub async fn get_ai_models(
-    State(state): State<Arc<AppState>>,
-) -> Json<serde_json::Value> {
+pub async fn get_ai_models(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     let service = &state.ai;
     let reg = service.registry.lock().unwrap();
     Json(json!(&reg.config))
@@ -343,6 +477,8 @@ pub struct TextGenerationResponse {
     pub description: String,
     pub director_tier: String,
     pub director_engine: String,
+    pub fallback_trace: Vec<clipforge_motion::director::FallbackTraceEntry>,
+    pub usage: UsageMetrics,
 }
 
 pub async fn generate_clip_text_v3(
@@ -351,21 +487,21 @@ pub async fn generate_clip_text_v3(
 ) -> Result<Json<TextGenerationResponse>, (StatusCode, Json<serde_json::Value>)> {
     let service = &state.ai;
     // Ambil kata-kata ucapan dari database
-    let rows = sqlx::query(
-        r#"SELECT text FROM transcript_words WHERE clip_id = $1 ORDER BY start_time"#,
-    )
-    .bind(&clip_id)
-    .fetch_all(&state.pool)
-    .await
-    .unwrap_or_default();
-
-    let transcript = if rows.is_empty() {
+    let raw_transcript = clip_transcript(&state.pool, &clip_id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let transcript = if raw_transcript.is_empty() {
         "Klip video pendek menarik tentang tips dan strategi".to_string()
     } else {
-        rows.into_iter()
-            .map(|r| r.get::<String, _>("text"))
-            .collect::<Vec<_>>()
-            .join(" ")
+        raw_transcript
+    };
+    let transcript = if state.ai.settings.lock().unwrap().redact_pii {
+        redact_pii(&transcript)
+    } else {
+        transcript
     };
 
     let hook_res = service
@@ -381,17 +517,38 @@ pub async fn generate_clip_text_v3(
 
     let title = hook_res.hook_headline.clone();
     let description = format!("{} #shorts #viral", hook_res.hook_headline);
+    service.record_usage(
+        "generate_hook_text",
+        &hook_res.director_engine,
+        &hook_res.director_tier,
+        &hook_res.usage,
+    );
+    service
+        .persist_usage(
+            &state.pool,
+            "generate_hook_text",
+            &hook_res.director_engine,
+            &hook_res.director_tier,
+            &hook_res.usage,
+        )
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+            "error": e.to_string()
+        }))))?;
 
     // Simpan ke tabel clips jika ada
-    let _ = sqlx::query(
-        r#"UPDATE clips SET hook_headline = $1, title = $2, description = $3 WHERE id = $4"#,
+    sqlx::query(
+        r#"UPDATE clips SET hook_headline = $1, title = $2, description = $3 WHERE id = $4::uuid"#,
     )
     .bind(&hook_res.hook_headline)
     .bind(&title)
     .bind(&description)
     .bind(&clip_id)
     .execute(&state.pool)
-    .await;
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+        "error": format!("Gagal menyimpan metadata klip: {}", e)
+    }))))?;
 
     Ok(Json(TextGenerationResponse {
         hook_headline: hook_res.hook_headline,
@@ -399,6 +556,8 @@ pub async fn generate_clip_text_v3(
         description,
         director_tier: hook_res.director_tier,
         director_engine: hook_res.director_engine,
+        fallback_trace: hook_res.fallback_trace,
+        usage: hook_res.usage,
     }))
 }
 
@@ -407,21 +566,21 @@ pub async fn suggest_motion_concepts(
     Path(clip_id): Path<String>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let service = &state.ai;
-    let rows = sqlx::query(
-        r#"SELECT text FROM transcript_words WHERE clip_id = $1 ORDER BY start_time"#,
-    )
-    .bind(&clip_id)
-    .fetch_all(&state.pool)
-    .await
-    .unwrap_or_default();
-
-    let transcript = if rows.is_empty() {
+    let raw_transcript = clip_transcript(&state.pool, &clip_id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let transcript = if raw_transcript.is_empty() {
         "Klip video pendek inspiratif".to_string()
     } else {
-        rows.into_iter()
-            .map(|r| r.get::<String, _>("text"))
-            .collect::<Vec<_>>()
-            .join(" ")
+        raw_transcript
+    };
+    let transcript = if state.ai.settings.lock().unwrap().redact_pii {
+        redact_pii(&transcript)
+    } else {
+        transcript
     };
 
     let concepts = service
@@ -449,21 +608,21 @@ pub async fn generate_motion_plan_handler(
     Json(payload): Json<MotionPlanRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let service = &state.ai;
-    let rows = sqlx::query(
-        r#"SELECT text FROM transcript_words WHERE clip_id = $1 ORDER BY start_time"#,
-    )
-    .bind(&clip_id)
-    .fetch_all(&state.pool)
-    .await
-    .unwrap_or_default();
-
-    let transcript = if rows.is_empty() {
+    let raw_transcript = clip_transcript(&state.pool, &clip_id).await.map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e.to_string() })),
+        )
+    })?;
+    let transcript = if raw_transcript.is_empty() {
         "Klip video edukasi dan tips praktis".to_string()
     } else {
-        rows.into_iter()
-            .map(|r| r.get::<String, _>("text"))
-            .collect::<Vec<_>>()
-            .join(" ")
+        raw_transcript
+    };
+    let transcript = if state.ai.settings.lock().unwrap().redact_pii {
+        redact_pii(&transcript)
+    } else {
+        transcript
     };
 
     let plan = service
@@ -477,14 +636,42 @@ pub async fn generate_motion_plan_handler(
             )
         })?;
 
-    let plan_json = serde_json::to_value(&plan).unwrap_or_default();
-    let _ = sqlx::query(
-        r#"UPDATE clips SET motion_spec = $1 WHERE id = $2"#,
+    service.record_usage(
+        "generate_motion_plan",
+        &plan.director_engine,
+        &plan.director_tier,
+        &plan.usage,
+    );
+    service
+        .persist_usage(
+            &state.pool,
+            "generate_motion_plan",
+            &plan.director_engine,
+            &plan.director_tier,
+            &plan.usage,
+        )
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+            "error": e.to_string()
+        }))))?;
+
+    let plan_json = serde_json::to_value(&plan).map_err(|e| {
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": format!("Gagal serialisasi motion plan: {}", e) })),
+        )
+    })?;
+    sqlx::query(
+        r#"UPDATE clips SET motion_spec = $1, motion_schema_version = $2 WHERE id = $3::uuid"#,
     )
     .bind(plan_json)
+    .bind(&plan.schema_version)
     .bind(&clip_id)
     .execute(&state.pool)
-    .await;
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+        "error": format!("Gagal menyimpan motion plan: {}", e)
+    }))))?;
 
     Ok(Json(json!({ "plan": plan })))
 }
@@ -496,7 +683,7 @@ pub struct ReviseBeatRequest {
 
 pub async fn revise_motion_beat_handler(
     State(state): State<Arc<AppState>>,
-    Path((_clip_id, beat_id)): Path<(String, String)>,
+    Path((clip_id, beat_id)): Path<(String, String)>,
     Json(payload): Json<ReviseBeatRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     let service = &state.ai;
@@ -511,14 +698,78 @@ pub async fn revise_motion_beat_handler(
             )
         })?;
 
-    Ok(Json(json!({ "beat": revised })))
+    let row = sqlx::query("SELECT motion_spec FROM clips WHERE id = $1::uuid")
+        .bind(&clip_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+            "error": format!("Gagal membaca motion plan: {}", e)
+        }))))?
+        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({
+            "error": format!("Clip {} tidak ditemukan", clip_id)
+        }))))?;
+
+    let mut plan: serde_json::Value = row.get("motion_spec");
+    let beats = plan
+        .get_mut("beats")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Motion plan tidak memiliki daftar beats yang valid"
+        }))))?;
+    let beat = beats
+        .iter_mut()
+        .find(|beat| beat.get("beat_id").and_then(serde_json::Value::as_str) == Some(&beat_id))
+        .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({
+            "error": format!("Beat {} tidak ditemukan", beat_id)
+        }))))?;
+    beat.as_object_mut()
+        .ok_or_else(|| (StatusCode::BAD_REQUEST, Json(json!({
+            "error": "Beat motion plan tidak berbentuk object"
+        }))))?
+        .insert("engine_payload".to_string(), revised.clone());
+
+    sqlx::query("UPDATE clips SET motion_spec = $1 WHERE id = $2::uuid")
+        .bind(&plan)
+        .bind(&clip_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+            "error": format!("Gagal menyimpan revisi beat: {}", e)
+        }))))?;
+
+    Ok(Json(json!({ "beat": revised, "motion_spec": plan })))
 }
 
 pub async fn get_ai_usage_handler(
     State(state): State<Arc<AppState>>,
-) -> Json<serde_json::Value> {
-    let logs = state.ai.usage_log.lock().unwrap().clone();
-    Json(json!({ "usage": logs }))
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    let rows = sqlx::query(
+        r#"SELECT timestamp, task, model, tier, latency_ms, prompt_tokens,
+                  output_tokens, thought_tokens, est_cost_usd
+           FROM ai_usage_log ORDER BY timestamp DESC LIMIT 1000"#,
+    )
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
+        "error": format!("Gagal membaca AI usage: {}", e)
+    }))))?;
+    let logs = rows
+        .into_iter()
+        .map(|row| {
+            json!({
+                "timestamp": row.get::<chrono::DateTime<chrono::Utc>, _>("timestamp"),
+                "task": row.get::<String, _>("task"),
+                "model": row.get::<String, _>("model"),
+                "tier": row.get::<String, _>("tier"),
+                "latency_ms": row.get::<i64, _>("latency_ms"),
+                "prompt_tokens": row.get::<i32, _>("prompt_tokens"),
+                "output_tokens": row.get::<i32, _>("output_tokens"),
+                "thought_tokens": row.get::<i32, _>("thought_tokens"),
+                "est_cost_usd": row.get::<f64, _>("est_cost_usd"),
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(Json(json!({ "usage": logs })))
 }
 
 #[cfg(test)]
@@ -532,6 +783,25 @@ mod tests {
         assert!(!settings.allow_paid_models);
         assert!(!settings.consent_free_tier);
         assert!(settings.redact_pii);
+    }
+
+    #[test]
+    fn test_redact_pii_masks_email_and_sensitive_numbers() {
+        let redacted =
+            redact_pii("Kirim ke creator@example.com atau 081234567890 dan rekening 123456789012");
+
+        assert_eq!(
+            redacted,
+            "Kirim ke [EMAIL] atau [SENSITIVE_NUMBER] dan rekening [SENSITIVE_NUMBER]"
+        );
+    }
+
+    #[test]
+    fn test_redact_pii_preserves_normal_transcript_words() {
+        assert_eq!(
+            redact_pii("Ini adalah transkrip normal untuk video pendek."),
+            "Ini adalah transkrip normal untuk video pendek."
+        );
     }
 
     #[test]
@@ -623,4 +893,3 @@ mod tests {
         let _ = entry2.delete_credential();
     }
 }
-

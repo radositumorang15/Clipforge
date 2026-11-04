@@ -64,6 +64,10 @@ pub struct HookTextResult {
     pub hook_headline: String,
     pub director_tier: String,
     pub director_engine: String,
+    #[serde(default)]
+    pub fallback_trace: Vec<FallbackTraceEntry>,
+    #[serde(default)]
+    pub usage: UsageMetrics,
 }
 
 #[async_trait]
