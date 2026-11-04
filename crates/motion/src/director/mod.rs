@@ -1,3 +1,11 @@
+pub mod capabilities;
+pub mod registry;
+
+pub use capabilities::{Capabilities, ThinkingLevel};
+pub use registry::{
+    Candidate, DefaultsDef, ModelDef, ModelProbeClient, ModelRegistry, ModelsConfig, Role, RoleDef,
+};
+
 use async_trait::async_trait;
 use clipforge_core::CoreError;
 use serde::{Deserialize, Serialize};

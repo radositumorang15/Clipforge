@@ -89,3 +89,4 @@ Melanjutkan ke **Task G1 — Model Registry & Konfigurasi**:
 - Resolusi peran `resolve(role) -> Vec<Candidate>`.
 - Probe kemampuan API (`models.list` / `models.get`) dengan HTTP mock injection.
 - Pengujian otomatis registry dan validasi bahwa tidak ada nama model hardcoded di luar `config/` dan `tests/`.
+

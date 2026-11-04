@@ -104,3 +104,4 @@ price_next_out_per_m = 20.00
 family = "ollama"
 endpoint = "http://127.0.0.1:11434"
 model = "qwen"                   # sesuaikan dengan tag yang terpasang
+
