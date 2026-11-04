@@ -24,3 +24,5 @@ chrono = { workspace = true }
 sqlx = { workspace = true }
 reqwest = { workspace = true }
 
+clipforge-motion = { workspace = true }
+keyring = "3"

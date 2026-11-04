@@ -95,10 +95,7 @@ async fn run_serve(config: AppConfig) -> Result<()> {
     });
 
     // Start Axum REST & WebSocket Server
-    let state = AppState {
-        pool: pool.clone(),
-        config: config.clone(),
-    };
+    let state = AppState::new(pool.clone(), config.clone());
     let app = create_router(state);
     let host_ip: std::net::IpAddr = config
         .host

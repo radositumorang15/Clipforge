@@ -22,10 +22,23 @@ use tower_http::services::ServeDir;
 use tracing::info;
 use uuid::Uuid;
 
+pub mod ai;
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: DbPool,
     pub config: AppConfig,
+    pub ai: Arc<ai::AiService>,
+}
+
+impl AppState {
+    pub fn new(pool: DbPool, config: AppConfig) -> Self {
+        Self {
+            pool,
+            config,
+            ai: Arc::new(ai::AiService::new()),
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -87,6 +100,16 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/clips/{id}/render", post(render_clip_handler))
         .route("/api/v1/clips/{id}/download", get(download_clip_handler))
         .route("/api/v1/clips/{id}/generate-text", post(generate_clip_text))
+        .route("/api/v1/ai/status", get(ai::get_ai_status))
+        .route("/api/v1/ai/settings", put(ai::update_ai_settings))
+        .route("/api/v1/ai/gemini/key", put(ai::save_gemini_key))
+        .route("/api/v1/ai/gemini/test", post(ai::test_gemini_connection))
+        .route("/api/v1/ai/models", get(ai::get_ai_models))
+        .route("/api/v1/ai/usage", get(ai::get_ai_usage_handler))
+        .route("/api/v1/clips/{id}/text/generate", post(ai::generate_clip_text_v3))
+        .route("/api/v1/clips/{id}/motion/concepts", post(ai::suggest_motion_concepts))
+        .route("/api/v1/clips/{id}/motion/plan", post(ai::generate_motion_plan_handler))
+        .route("/api/v1/clips/{id}/motion/beats/{beat_id}/revise", post(ai::revise_motion_beat_handler))
         .route("/api/v1/style-presets", get(get_style_presets_handler))
         .route("/api/v1/clips/{id}/approve", post(approve_clip))
         .route("/api/v1/clips/{id}/reject", post(reject_clip))
@@ -534,8 +557,8 @@ async fn get_job_status(
             let source_id = payload.get("source_id").and_then(|v| v.as_str());
 
             // Jika job berstatus running/queued tetapi sourcenya sudah ready atau klip sudah ada di DB, sinkronkan ke done
-            if (state_str == "running" || state_str == "queued") && source_id.is_some() {
-                if let Ok(s_uuid) = Uuid::parse_str(source_id.unwrap()) {
+            let source_uuid_opt = source_id.and_then(|sid| Uuid::parse_str(sid).ok());
+            if let (true, Some(s_uuid)) = (state_str == "running" || state_str == "queued", source_uuid_opt) {
                     let s_status: Option<String> = sqlx::query_scalar("SELECT status FROM sources WHERE id = $1")
                         .bind(s_uuid)
                         .fetch_optional(&state.pool)
@@ -561,7 +584,6 @@ async fn get_job_status(
                             .execute(&state.pool)
                             .await;
                     }
-                }
             }
 
             Ok(Json(serde_json::json!({
@@ -1320,7 +1342,8 @@ async fn get_clip_thumbnail_handler(
     let thumb_path = thumbs_dir.join(format!("{}.jpg", clip_id));
 
     if thumb_path.exists() {
-        if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
+        let read_res = tokio::fs::read(&thumb_path).await;
+        if let Ok(bytes) = read_res {
             return Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], bytes));
         }
     }
@@ -1378,7 +1401,8 @@ async fn get_source_thumbnail_handler(
     let thumb_path = thumbs_dir.join(format!("source_{}.jpg", source_id));
 
     if thumb_path.exists() {
-        if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
+        let read_res = tokio::fs::read(&thumb_path).await;
+        if let Ok(bytes) = read_res {
             return Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], bytes));
         }
     }
