@@ -9,6 +9,7 @@ import '../../../core/theme/cf_colors.dart';
 import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
 import '../../../core/widgets/cf_chip.dart';
+import 'ai_director_settings_panel.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
@@ -85,6 +86,10 @@ class SettingsScreen extends ConsumerWidget {
                 ),
               ],
             ),
+            const SizedBox(height: CfSpace.s4),
+
+            // AI Creative Director Gemini v3.0 Panel
+            const AiDirectorSettingsPanel(),
             const SizedBox(height: CfSpace.s4),
 
             // 2. Konfigurasi AI & Hardware

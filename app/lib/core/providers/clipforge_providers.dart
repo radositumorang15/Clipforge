@@ -256,6 +256,70 @@ final stylePresetsProvider =
 
 /// Meminta backend Ollama AI untuk generate metadata (judul, hook, deskripsi, hashtags)
 /// secara otomatis berdasarkan ucapan kata-kata nyata dari transkrip video.
+/// Provider status AI Director (Gemini Cloud + Fallback Lokal) dari backend
+final aiStatusProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
+  final api = ref.watch(apiClientProvider);
+  try {
+    final res = await api.get<Map<String, dynamic>>('/ai/status');
+    return res.data ?? {};
+  } catch (e) {
+    debugPrint('Error fetching AI status: $e');
+    return {};
+  }
+});
+
+/// Provider riwayat penggunaan token AI dari backend
+final aiUsageProvider = FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
+  final api = ref.watch(apiClientProvider);
+  try {
+    final res = await api.get<Map<String, dynamic>>('/ai/usage');
+    return res.data ?? {};
+  } catch (e) {
+    debugPrint('Error fetching AI usage: $e');
+    return {};
+  }
+});
+
+/// Simpan Gemini API Key ke OS Keyring backend
+Future<bool> saveGeminiApiKey(WidgetRef ref, String key) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    await api.put('/ai/gemini/key', data: {'api_key': key});
+    ref.invalidate(aiStatusProvider);
+    return true;
+  } catch (e) {
+    debugPrint('Error saving Gemini API key: $e');
+    return false;
+  }
+}
+
+/// Update pengaturan AI (billing_tier, consent, allow_paid, redact_pii)
+Future<bool> updateAiSettings(WidgetRef ref, Map<String, dynamic> settings) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    await api.put('/ai/settings', data: settings);
+    ref.invalidate(aiStatusProvider);
+    return true;
+  } catch (e) {
+    debugPrint('Error updating AI settings: $e');
+    return false;
+  }
+}
+
+/// Uji koneksi Gemini API
+Future<Map<String, dynamic>?> testGeminiConnection(WidgetRef ref) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>('/ai/gemini/test');
+    ref.invalidate(aiStatusProvider);
+    return res.data;
+  } catch (e) {
+    debugPrint('Error testing Gemini connection: $e');
+    return null;
+  }
+}
+
+/// Meminta AI Director (Gemini Cloud / Fallback Lokal) untuk generate teks hook & judul (PRD v3.0)
 Future<Map<String, dynamic>?> generateClipText(
   WidgetRef ref,
   String clipId,
@@ -263,15 +327,24 @@ Future<Map<String, dynamic>?> generateClipText(
   final api = ref.read(apiClientProvider);
   try {
     final res = await api.post<Map<String, dynamic>>(
-      '/clips/$clipId/generate-text',
+      '/clips/$clipId/text/generate',
     );
-    // Refresh clips agar data terbaru langsung ter-update di UI
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
     return res.data;
   } catch (e) {
-    debugPrint('Error generating clip text for clip $clipId: $e');
-    return null;
+    debugPrint('v3 text generate fallback to legacy endpoint: $e');
+    try {
+      final fallbackRes = await api.post<Map<String, dynamic>>(
+        '/clips/$clipId/generate-text',
+      );
+      ref.invalidate(clipsProvider);
+      ref.invalidate(allClipsProvider);
+      return fallbackRes.data;
+    } catch (err) {
+      debugPrint('Error generating clip text for clip $clipId: $err');
+      return null;
+    }
   }
 }
 

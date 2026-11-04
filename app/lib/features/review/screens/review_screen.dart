@@ -3198,14 +3198,14 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
               content: Row(
                 children: [
                   const Icon(
-                    LucideIcons.checkCircle2,
+                    LucideIcons.sparkles,
                     color: Colors.greenAccent,
                     size: 18,
                   ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Teks AI dibuat dari ucapan: "${res['hook_headline'] ?? res['title']}"',
+                      '[${res['director_tier'] == 'cloud_primary' ? '☁ ${res['director_engine'] ?? "Gemini"}' : res['director_tier'] == 'cloud_fallback' ? '☁ Fallback' : res['director_tier'] == 'local' ? '💻 Lokal' : '⚙ Rule-Based'}] Teks dibuat: "${res['hook_headline'] ?? res['title']}"',
                     ),
                   ),
                 ],
