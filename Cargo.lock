@@ -427,6 +427,7 @@ name = "clipforge-motion"
 version = "0.1.0"
 dependencies = [
  "async-trait",
+ "chrono",
  "clipforge-core",
  "insta",
  "keyring",

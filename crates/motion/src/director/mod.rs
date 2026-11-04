@@ -8,6 +8,7 @@ pub mod registry;
 pub mod repair;
 pub mod router;
 pub mod rule_based;
+pub mod usage;
 
 pub use cache::ResponseCache;
 pub use capabilities::{Capabilities, ThinkingLevel};
@@ -26,6 +27,7 @@ pub use router::{
     DirectorExecutionRequest, DirectorExecutionResult, DirectorRouter, LocalFallbackHandler,
 };
 pub use rule_based::RuleBasedDirector;
+pub use usage::{calculate_cost_usd, check_model_warnings, CostBreakdown};
 
 pub use crate::spec::SemanticMotionPlan;
 

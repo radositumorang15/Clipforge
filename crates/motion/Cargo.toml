@@ -19,6 +19,7 @@ schemars = { version = "0.8", features = ["derive"] }
 sha2 = "0.10"
 keyring = "3"
 rand = "0.8"
+chrono = { workspace = true }
 
 [dev-dependencies]
 wiremock = "0.6"
