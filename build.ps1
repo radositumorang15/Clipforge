@@ -21,7 +21,7 @@ param(
     [switch]$Stop,
     [switch]$Status,
     [switch]$Clean,
-    [ValidateSet("rust", "sidecar", "ollama", "flutter", "monitor")]
+    [ValidateSet("rust", "sidecar", "ollama", "flutter", "monitor", "postgres")]
     [string]$Only = ""
 )
 
@@ -89,13 +89,21 @@ function Test-Port($port) {
 }
 
 # --- Wait sampai port terbuka -----------------------------------------------
-function Wait-ForPort($port, $serviceName, $timeoutSec = 60) {
+function Wait-ForPort($port, $serviceName, $timeoutSec = 60, $process = $null) {
     Write-Info "Menunggu $serviceName di port $port..."
     $elapsed = 0
     while ($elapsed -lt $timeoutSec) {
         if (Test-Port $port) {
             Write-Ok "$serviceName aktif di port $port (${elapsed}s)"
             return $true
+        }
+        if ($process -and $process.HasExited) {
+            Write-Fail "$serviceName berhenti/crash sebelum port $port terbuka (ExitCode: $($process.ExitCode))!"
+            $errLog = "$LOG_DIR\rust_daemon_err.log"
+            if (Test-Path $errLog) {
+                Get-Content $errLog -Tail 5 | ForEach-Object { Write-Warn "  $_" }
+            }
+            return $false
         }
         Start-Sleep -Seconds 2
         $elapsed += 2
@@ -238,6 +246,33 @@ function Stop-AllServices {
 # START INDIVIDUAL SERVICES
 # ============================================================================
 
+function Start-PostgreSQL {
+    Write-Step "PG " "Memeriksa PostgreSQL Database..."
+
+    if (Test-Port 5432) {
+        Write-Ok "PostgreSQL sudah aktif di port 5432"
+        return
+    }
+
+    $pgCtl = "D:\PostgreSQL\pgsql\bin\pg_ctl.exe"
+    $pgData = "D:\PostgreSQL\data"
+    $pgLog = "$LOG_DIR\postgres.log"
+
+    if ((Test-Path $pgCtl) -and (Test-Path $pgData)) {
+        Write-Info "Memulai PostgreSQL server (D:\PostgreSQL)..."
+        Start-Process -FilePath $pgCtl `
+            -ArgumentList "start -D `"$pgData`" -l `"$pgLog`"" `
+            -WindowStyle Hidden
+        Wait-ForPort 5432 "PostgreSQL" 20
+    } elseif (Get-Command docker -ErrorAction SilentlyContinue) {
+        Write-Info "Memulai PostgreSQL via Docker..."
+        & docker compose -f "$ROOT_DIR\deploy\docker-compose.yml" up -d postgres
+        Wait-ForPort 5432 "PostgreSQL" 30
+    } else {
+        Write-Warn "PostgreSQL tidak aktif dan biner tidak ditemukan di D:\PostgreSQL."
+    }
+}
+
 function Start-Ollama {
     Write-Step "OLL" "Memeriksa Ollama..."
 
@@ -321,14 +356,15 @@ function Start-RustDaemon {
         $env:CLIPFORGE_OLLAMA_MODEL = $OLLAMA_MODEL
     }
 
-    Start-Process -FilePath $binPath `
+    $proc = Start-Process -FilePath $binPath `
         -ArgumentList $argList `
         -WorkingDirectory $ROOT_DIR `
         -WindowStyle Hidden `
         -RedirectStandardOutput "$logFile" `
-        -RedirectStandardError  "$LOG_DIR\rust_daemon_err.log"
+        -RedirectStandardError  "$LOG_DIR\rust_daemon_err.log" `
+        -PassThru
 
-    Wait-ForPort $RUST_PORT "Rust Daemon" 90
+    Wait-ForPort $RUST_PORT "Rust Daemon" 30 $proc
 }
 
 function Start-Monitor {
@@ -435,6 +471,9 @@ if ($Stop) {
 # --- Mode: Only (satu service) ---
 if ($Only -ne "") {
     switch ($Only) {
+        "postgres" {
+            Start-PostgreSQL
+        }
         "rust" {
             if (-not $SkipBuild) { Build-Rust }
             Start-RustDaemon
@@ -478,7 +517,8 @@ Stop-ServiceOnPort $SIDECAR_PORT "Python ML Sidecar"
 
 Write-Header "Fase 3: Memulai Semua Service"
 
-# Urutan start: Ollama -> Sidecar -> Rust Daemon -> Monitor
+# Urutan start: PostgreSQL -> Ollama -> Sidecar -> Rust Daemon -> Monitor
+Start-PostgreSQL
 Start-Ollama
 Start-Sidecar
 Start-RustDaemon
