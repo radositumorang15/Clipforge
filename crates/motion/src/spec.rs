@@ -770,12 +770,19 @@ impl SemanticMotionPlan {
                     if let Some(items) = beats.get_mut("items").and_then(Value::as_object_mut) {
                         items.insert(
                             "required".to_string(),
-                            serde_json::json!(["beat_id", "mode", "intent", "why", "start_word", "end_word"]),
+                            serde_json::json!(["beat_id", "mode", "family", "why", "start_word", "end_word"]),
                         );
                         if let Some(item_props) = items.get_mut("properties").and_then(Value::as_object_mut) {
                             item_props.remove("repairs_applied");
                             item_props.remove("seed");
                             item_props.remove("slots");
+                            item_props.remove("camera");
+                            item_props.remove("typography");
+                            item_props.remove("audio_sfx");
+                            item_props.remove("energy_level");
+                            item_props.remove("semantic_intent");
+                            item_props.remove("overlay_widget");
+                            item_props.remove("primitives");
                         }
                     }
                 }

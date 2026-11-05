@@ -77,12 +77,54 @@ impl PromptManager {
             "brief": brief_val,
             "manifest": manifest_val,
             "constraint_cards": cards,
+            "few_shot_examples": [
+                {
+                    "transcript": "Lu kerja 8 jam sehari tapi tabungan segitu aja? Nih 3 langkah naikin aset lu.",
+                    "sample_beats": [
+                        {
+                            "beat_id": "beat_001",
+                            "start_ms": 0,
+                            "end_ms": 2400,
+                            "family": "portrait_broll_duotone",
+                            "why": "Sindiran tajam realitas dengan zoom in tegas",
+                            "content": { "headline": ["LU", "KERJA", "8 JAM"], "emphasis_words": ["8 JAM"] }
+                        },
+                        {
+                            "beat_id": "beat_002",
+                            "start_ms": 2400,
+                            "end_ms": 5100,
+                            "family": "hand_circle_emphasis",
+                            "why": "Lingkaran spidol merah melingkari kata SEGITU AJA",
+                            "content": { "headline": ["TABUNGAN", "SEGITU", "AJA"], "emphasis_words": ["SEGITU AJA"] },
+                            "annotations": [
+                                { "annotation_type": "HAND_DRAWN_RED_OVAL", "target_id": "SEGITU AJA", "appear_t": 2.7, "duration": 0.38, "sfx": "marker_draw" }
+                            ]
+                        },
+                        {
+                            "beat_id": "beat_003",
+                            "start_ms": 5100,
+                            "end_ms": 8500,
+                            "family": "interlude_icon_row",
+                            "why": "Tiga langkah naikin aset dengan kanvas studio dan barisan ikon bertahap",
+                            "enter_transition": { "transition_type": "PAPER_SLIDE_UP", "duration": 0.28, "sfx": "paper_slide" },
+                            "exit_transition": { "transition_type": "FILM_BURN_FLASH", "duration": 0.35, "sfx": "film_burn" },
+                            "micro_items": [
+                                { "id": "step_1", "label": "KERJA", "icon": "laptop_work", "appear_t": 5.4, "sfx": "pop_bubble" },
+                                { "id": "step_2", "label": "INVESTASI", "icon": "money_stack", "appear_t": 6.1, "sfx": "pop_bubble" },
+                                { "id": "step_3", "label": "KOMPOUND", "icon": "chart_growth", "appear_t": 6.8, "sfx": "pop_bubble" }
+                            ]
+                        }
+                    ]
+                }
+            ],
             "requirements": [
                 "WAJIB merancang minimal 3 hingga 10 beats berkesinambungan yang mencakup seluruh rentang transkrip dari awal (0ms) sampai akhir video (end_ms beat terakhir = total durasi video).",
                 "Array 'beats' DILARANG KOSONG.",
-                "DILARANG KERAS mengulang template statis 4-beat yang sama (PUNCH_IN -> SPLIT -> PAN -> STATIC). Gunakan 8 Famili Komposisi dan Constraint Cards yang diberikan.",
-                "Setiap beat WAJIB memiliki 'family' (portrait_broll_duotone, quote_serif_over_blur, interlude_icon_row, icon_hero_zoom, hand_circle_emphasis, badge_pills, duotone_flash_hit, vignette_title_card).",
-                "Sertakan 'enter_transition' (PAPER_SLIDE_UP, ZOOM_IN_BOUNCE) dan 'exit_transition' (FILM_BURN_FLASH) serta 'micro_items', 'camera_keyframes', dan 'annotations' untuk transisi dan zoom dinamis sekelas @rafzzedit.",
+                "DILARANG KERAS menghasilkan beat statis/template (PUNCH_IN -> SPLIT -> PAN -> STATIC).",
+                "Setiap beat WAJIB memiliki 'family' yang valid dari 8 Famili Komposisi: 'portrait_broll_duotone', 'quote_serif_over_blur', 'interlude_icon_row', 'icon_hero_zoom', 'hand_circle_emphasis', 'badge_pills', 'duotone_flash_hit', 'vignette_title_card'.",
+                "Untuk beat interlude_icon_row dan badge_pills: WAJIB menyertakan 'micro_items' (dengan id ikon seperti: 'deal_handshake', 'money_stack', 'chart_growth', 'university', 'reading', 'house') dan sfx 'pop_bubble'.",
+                "Untuk penekanan angka/kata kunci penting: WAJIB menyertakan 'annotations' dengan tipe 'HAND_DRAWN_RED_OVAL' atau 'SKETCH_ARROW_CURVED' dan sfx 'marker_draw'.",
+                "Sertakan 'enter_transition' (PAPER_SLIDE_UP, ZOOM_IN_BOUNCE) dan 'exit_transition' (FILM_BURN_FLASH) serta 'camera_keyframes' untuk transisi dan zoom dinamis sekelas @rafzzedit.",
                 "Tentukan 'mode' ('generative' atau 'template'), 'content' (headline, number, list_items), 'custom' (video transform & layers), dan 'why' (alasan visual sinematik).",
                 "Pilihlah ID famili dan tipografi yang berbeda antar-beat berturutan agar video selalu dinamis dan kaya visual."
             ],

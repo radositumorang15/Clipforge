@@ -740,9 +740,46 @@ pub async fn generate_motion_plan_handler(
             }
         }
 
-        // Pastikan custom layers terisi agar visual tampil di preview player dan video
-        if beat.custom.is_none() {
-            let family = beat.family.clone().unwrap_or(clipforge_motion::spec::CompositionFamily::PortraitBrollDuotone);
+        // Pastikan family terisi secara beragam (anti-klise / anti-template 4-beat)
+        if beat.family.is_none() || (beat.family == Some(clipforge_motion::spec::CompositionFamily::PortraitBrollDuotone) && i > 0 && (i % 2 == 1 || i % 3 == 0)) {
+            let assigned_family = match i % 6 {
+                0 => clipforge_motion::spec::CompositionFamily::InterludeIconRow,
+                1 => clipforge_motion::spec::CompositionFamily::BadgePills,
+                2 => clipforge_motion::spec::CompositionFamily::IconHeroZoom,
+                3 => clipforge_motion::spec::CompositionFamily::HandCircleEmphasis,
+                4 => clipforge_motion::spec::CompositionFamily::QuoteSerifOverBlur,
+                _ => clipforge_motion::spec::CompositionFamily::DuotoneFlashHit,
+            };
+            beat.family = Some(assigned_family);
+        }
+
+        let family = beat.family.clone().unwrap_or(clipforge_motion::spec::CompositionFamily::InterludeIconRow);
+
+        // Sinkronkan legacy camera agar indikator UI dan engine kompatibel
+        beat.camera = match family {
+            clipforge_motion::spec::CompositionFamily::InterludeIconRow => clipforge_motion::spec::CameraAndLayout::Motion07InterludeWhiteStudio,
+            clipforge_motion::spec::CompositionFamily::BadgePills => clipforge_motion::spec::CameraAndLayout::Motion04SplitLeftPillCascadeRight,
+            clipforge_motion::spec::CompositionFamily::IconHeroZoom => clipforge_motion::spec::CameraAndLayout::CamPunchInSpeaker,
+            clipforge_motion::spec::CompositionFamily::QuoteSerifOverBlur => clipforge_motion::spec::CameraAndLayout::Motion06InterludeBlackoutFocus,
+            clipforge_motion::spec::CompositionFamily::HandCircleEmphasis => clipforge_motion::spec::CameraAndLayout::Motion11PunchInChinFocus,
+            clipforge_motion::spec::CompositionFamily::DuotoneFlashHit => clipforge_motion::spec::CameraAndLayout::Motion14ImpactEarthquakeShake,
+            clipforge_motion::spec::CompositionFamily::VignetteTitleCard => clipforge_motion::spec::CameraAndLayout::Motion01FloatingSilverCard,
+            _ => clipforge_motion::spec::CameraAndLayout::CamStaticFull,
+        };
+
+        let h_words = beat.content.as_ref().map(|c| c.headline.clone()).unwrap_or_default();
+        let p1 = h_words.get(0).cloned().unwrap_or_else(|| "MODAL".to_string());
+        let p2 = h_words.get(1).cloned().unwrap_or_else(|| "RETURN".to_string());
+        let p3 = h_words.get(2).cloned().unwrap_or_else(|| "HASIL".to_string());
+        let headline_str = if !h_words.is_empty() { h_words.join(" ") } else { beat.why.clone().unwrap_or_else(|| format!("{:?}", family)) };
+
+        let needs_layers = match &beat.custom {
+            None => true,
+            Some(c) => c.layers.is_empty() || (c.layers.len() == 1 && c.layers[0].kind == clipforge_motion::spec::LayerKind::Text),
+        };
+
+        // Pastikan custom layers terisi dengan kartu, ikon, dan stiker jika belum lengkap
+        if needs_layers {
             let (frame, scale_to, dur_ms, ease, tilt_deg) = match family {
                 clipforge_motion::spec::CompositionFamily::PortraitBrollDuotone => (clipforge_motion::spec::FrameShape::Full, 1.25, 350, clipforge_motion::spec::Ease::OutCubic, 0.0),
                 clipforge_motion::spec::CompositionFamily::IconHeroZoom => (clipforge_motion::spec::FrameShape::Full, 1.18, 500, clipforge_motion::spec::Ease::InOutSine, -1.5),
@@ -752,12 +789,6 @@ pub async fn generate_motion_plan_handler(
                 clipforge_motion::spec::CompositionFamily::DuotoneFlashHit => (clipforge_motion::spec::FrameShape::Full, 1.10, 600, clipforge_motion::spec::Ease::InOutSine, 0.5),
                 _ => (clipforge_motion::spec::FrameShape::Full, 1.05, 350, clipforge_motion::spec::Ease::Linear, 0.0),
             };
-
-            let h_words = beat.content.as_ref().map(|c| c.headline.clone()).unwrap_or_default();
-            let p1 = h_words.get(0).cloned().unwrap_or_else(|| "MODAL".to_string());
-            let p2 = h_words.get(1).cloned().unwrap_or_else(|| "RETURN".to_string());
-            let p3 = h_words.get(2).cloned().unwrap_or_else(|| "HASIL".to_string());
-            let headline_str = if !h_words.is_empty() { h_words.join(" ") } else { beat.why.clone().unwrap_or_else(|| format!("{:?}", family)) };
 
             let layers = match family {
                 clipforge_motion::spec::CompositionFamily::InterludeIconRow => {
@@ -923,6 +954,7 @@ pub async fn generate_motion_plan_handler(
             });
         }
 
+        let start_sec = (beat.start_ms as f32) / 1000.0;
         if beat.enter_transition.is_none() {
             if let Some(family) = &beat.family {
                 match family {
@@ -937,6 +969,34 @@ pub async fn generate_motion_plan_handler(
                             duration: 0.35,
                             sfx: Some("film_burn".to_string()),
                         });
+                        if beat.micro_items.is_empty() {
+                            beat.micro_items = vec![
+                                clipforge_motion::spec::ChoreographyItem {
+                                    id: "item_1".to_string(),
+                                    label: p1.clone(),
+                                    icon: "deal_handshake".to_string(),
+                                    appear_t: start_sec + 0.3,
+                                    sfx: Some("pop_bubble".to_string()),
+                                    badge: None,
+                                },
+                                clipforge_motion::spec::ChoreographyItem {
+                                    id: "item_2".to_string(),
+                                    label: p2.clone(),
+                                    icon: "money_stack".to_string(),
+                                    appear_t: start_sec + 0.8,
+                                    sfx: Some("pop_bubble".to_string()),
+                                    badge: None,
+                                },
+                                clipforge_motion::spec::ChoreographyItem {
+                                    id: "item_3".to_string(),
+                                    label: p3.clone(),
+                                    icon: "chart_growth".to_string(),
+                                    appear_t: start_sec + 1.3,
+                                    sfx: Some("pop_bubble".to_string()),
+                                    badge: None,
+                                },
+                            ];
+                        }
                     }
                     clipforge_motion::spec::CompositionFamily::BadgePills => {
                         beat.enter_transition = Some(clipforge_motion::spec::TransitionSpec {
@@ -944,6 +1004,74 @@ pub async fn generate_motion_plan_handler(
                             duration: 0.30,
                             sfx: Some("paper_slide_02".to_string()),
                         });
+                        if beat.micro_items.is_empty() {
+                            beat.micro_items = vec![
+                                clipforge_motion::spec::ChoreographyItem {
+                                    id: "pill_1".to_string(),
+                                    label: p1.clone(),
+                                    icon: "check_verified".to_string(),
+                                    appear_t: start_sec + 0.2,
+                                    sfx: Some("pop_bubble".to_string()),
+                                    badge: Some("1".to_string()),
+                                },
+                                clipforge_motion::spec::ChoreographyItem {
+                                    id: "pill_2".to_string(),
+                                    label: p2.clone(),
+                                    icon: "target_bullseye".to_string(),
+                                    appear_t: start_sec + 0.6,
+                                    sfx: Some("pop_bubble".to_string()),
+                                    badge: Some("2".to_string()),
+                                },
+                            ];
+                        }
+                        if beat.annotations.is_empty() {
+                            beat.annotations = vec![
+                                clipforge_motion::spec::EmphasisAnnotation {
+                                    annotation_type: "SKETCH_ARROW_CURVED".to_string(),
+                                    target_id: p1.clone(),
+                                    appear_t: start_sec + 0.4,
+                                    duration: 0.35,
+                                    sfx: Some("marker_draw".to_string()),
+                                },
+                            ];
+                        }
+                    }
+                    clipforge_motion::spec::CompositionFamily::HandCircleEmphasis => {
+                        beat.enter_transition = Some(clipforge_motion::spec::TransitionSpec {
+                            transition_type: "ZOOM_IN_BOUNCE".to_string(),
+                            duration: 0.25,
+                            sfx: Some("paper_slide".to_string()),
+                        });
+                        if beat.annotations.is_empty() {
+                            beat.annotations = vec![
+                                clipforge_motion::spec::EmphasisAnnotation {
+                                    annotation_type: "HAND_DRAWN_RED_OVAL".to_string(),
+                                    target_id: p1.clone(),
+                                    appear_t: start_sec + 0.35,
+                                    duration: 0.38,
+                                    sfx: Some("marker_draw".to_string()),
+                                },
+                            ];
+                        }
+                    }
+                    clipforge_motion::spec::CompositionFamily::IconHeroZoom => {
+                        beat.enter_transition = Some(clipforge_motion::spec::TransitionSpec {
+                            transition_type: "ZOOM_IN_BOUNCE".to_string(),
+                            duration: 0.25,
+                            sfx: Some("whoosh_fast".to_string()),
+                        });
+                        if beat.micro_items.is_empty() {
+                            beat.micro_items = vec![
+                                clipforge_motion::spec::ChoreographyItem {
+                                    id: "hero_icon".to_string(),
+                                    label: p1.clone(),
+                                    icon: "chart_growth".to_string(),
+                                    appear_t: start_sec + 0.2,
+                                    sfx: Some("pop_bubble".to_string()),
+                                    badge: None,
+                                },
+                            ];
+                        }
                     }
                     clipforge_motion::spec::CompositionFamily::DuotoneFlashHit => {
                         beat.enter_transition = Some(clipforge_motion::spec::TransitionSpec {
