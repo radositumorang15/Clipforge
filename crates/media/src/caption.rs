@@ -867,13 +867,13 @@ pub fn generate_ass_with_motion(
         // Top Pill Badge untuk Generative Family
         if !beat_family.is_empty() && (p_idx == 0 || p_idx % 2 == 0) {
             let badge_title = match beat_family.as_str() {
-                "icon_hero_zoom" => "[ 📈 FORMULA COMPOUND ]",
-                "badge_pills" => "[ 🏷️ STRATEGI INVESTASI ]",
-                "hand_circle_emphasis" => "[ ⭕ FAKTA UTAMA ]",
-                "quote_serif_over_blur" => "[ “ PRINSIP PENTING ” ]",
-                "duotone_flash_hit" => "[ ⚡ PERHATIKAN INI ]",
+                "icon_hero_zoom" => "[ FORMULA COMPOUND ]",
+                "badge_pills" => "[ STRATEGI INVESTASI ]",
+                "hand_circle_emphasis" => "[ FAKTA UTAMA ]",
+                "quote_serif_over_blur" => "[ PRINSIP PENTING ]",
+                "duotone_flash_hit" => "[ PERHATIKAN INI ]",
                 "interlude_icon_row" => "[ 01 ── 02 ── 03 ]",
-                _ => "[ 💡 TIPS KUNCI ]",
+                _ => "[ TIPS KUNCI ]",
             };
             let p_start = format_ass_time(page.start_s);
             let p_end = format_ass_time(page.end_s);
@@ -915,15 +915,15 @@ pub fn generate_ass_with_motion(
             ));
             // 4. 3 Staggered Icon Pill Badges
             ass.push_str(&format!(
-                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,760)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 01 | 🎯 {} ]\n",
+                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,760)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 01 | {} ]\n",
                 p_start_str, p_end_str, p1
             ));
             ass.push_str(&format!(
-                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,940)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 02 | 📈 {} ]\n",
+                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,940)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 02 | {} ]\n",
                 p_start_str, p_end_str, p2
             ));
             ass.push_str(&format!(
-                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,1120)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 03 | 💰 {} ]\n",
+                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,1120)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 03 | {} ]\n",
                 p_start_str, p_end_str, p3
             ));
             continue;
@@ -940,7 +940,7 @@ pub fn generate_ass_with_motion(
             ));
             // 2. Top red badge tag
             ass.push_str(&format!(
-                "Dialogue: 3,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(540,730)\\fs36\\c&H00FFFFFF&\\3c&H002E1DE1&\\bord4}}[ “ PRINSIP PENTING ” ]\n",
+                "Dialogue: 3,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(540,730)\\fs36\\c&H00FFFFFF&\\3c&H002E1DE1&\\bord4}}[ PRINSIP PENTING ]\n",
                 p_start_str, p_end_str
             ));
             // 3. Serif italic quotation inside card
@@ -956,19 +956,19 @@ pub fn generate_ass_with_motion(
             let p_start_str = format_ass_time(page.start_s);
             let p_end_str = format_ass_time(page.end_s);
             ass.push_str(&format!(
-                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,720)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ 🏷️ {} ]\n",
+                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,720)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ {} ]\n",
                 p_start_str, p_end_str, p1
             ));
             ass.push_str(&format!(
-                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,920)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ 🏷️ {} ]\n",
+                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,920)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ {} ]\n",
                 p_start_str, p_end_str, p2
             ));
             ass.push_str(&format!(
-                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,1120)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ 🏷️ {} ]\n",
+                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,1120)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ {} ]\n",
                 p_start_str, p_end_str, p3
             ));
             ass.push_str(&format!(
-                "Dialogue: 4,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(580,920)\\fs64\\c&H002E1DE1&}}👈\n",
+                "Dialogue: 4,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(580,920)\\fs54\\c&H002E1DE1&\\bord3\\3c&H00FFFFFF&}}<<\n",
                 p_start_str, p_end_str
             ));
             continue;

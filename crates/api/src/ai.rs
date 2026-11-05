@@ -793,9 +793,9 @@ pub async fn generate_motion_plan_handler(
             let layers = match family {
                 clipforge_motion::spec::CompositionFamily::InterludeIconRow => {
                     let items = vec![
-                        format!("01 | 🎯 {}", p1),
-                        format!("02 | 📈 {}", p2),
-                        format!("03 | 💰 {}", p3),
+                        format!("deal_handshake:{}", p1),
+                        format!("money_stack:{}", p2),
+                        format!("chart_growth:{}", p3),
                     ];
                     vec![
                         clipforge_motion::spec::Layer {
@@ -823,9 +823,9 @@ pub async fn generate_motion_plan_handler(
                 }
                 clipforge_motion::spec::CompositionFamily::BadgePills => {
                     let items = vec![
-                        format!("🏷️ {}", p1),
-                        format!("🏷️ {}", p2),
-                        format!("🏷️ {}", p3),
+                        format!("check_verified:{}", p1),
+                        format!("target_bullseye:{}", p2),
+                        format!("chart_growth:{}", p3),
                     ];
                     vec![
                         clipforge_motion::spec::Layer {

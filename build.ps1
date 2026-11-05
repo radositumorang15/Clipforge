@@ -465,7 +465,8 @@ function Build-Flutter {
         Get-Process clipforge_app -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
         Start-Sleep -Seconds 1
         Write-Info "Memulai Flutter Windows app..."
-        Start-Process -FilePath "flutter" -ArgumentList "run", "-d", "windows" -WorkingDirectory $FLUTTER_DIR
+        $flutterExe = if (Get-Command flutter.bat -ErrorAction SilentlyContinue) { (Get-Command flutter.bat).Source } else { "flutter.bat" }
+        Start-Process -FilePath "cmd.exe" -ArgumentList "/c `"$flutterExe`" run -d windows" -WorkingDirectory $FLUTTER_DIR
     }
 
     return $true

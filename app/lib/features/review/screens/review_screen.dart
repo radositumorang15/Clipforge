@@ -5347,14 +5347,26 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(
-                              family == 'icon_hero_zoom' ? '📈' :
-                              family == 'badge_pills' ? '🏷️' :
-                              family == 'hand_circle_emphasis' ? '⭕' :
-                              family == 'quote_serif_over_blur' ? '“' :
-                              family == 'duotone_flash_hit' ? '⚡' :
-                              family == 'interlude_icon_row' ? '✨' : '💡',
-                              style: const TextStyle(fontSize: 13),
+                            Image.asset(
+                              family == 'icon_hero_zoom'
+                                  ? 'assets/motion_icons/png/chart_growth.png'
+                                  : family == 'badge_pills'
+                                      ? 'assets/stickers/png/badge_pill_red.png'
+                                      : family == 'hand_circle_emphasis'
+                                          ? 'assets/stickers/png/hand_drawn_red_oval.png'
+                                          : family == 'duotone_flash_hit'
+                                              ? 'assets/motion_icons/png/fire_effort.png'
+                                              : family == 'interlude_icon_row'
+                                                  ? 'assets/motion_icons/png/target_bullseye.png'
+                                                  : 'assets/motion_icons/png/lightbulb_idea.png',
+                              width: 18,
+                              height: 18,
+                              fit: BoxFit.contain,
+                              errorBuilder: (context, error, stackTrace) => const Icon(
+                                LucideIcons.sparkles,
+                                size: 14,
+                                color: Colors.amber,
+                              ),
                             ),
                             const SizedBox(width: 6),
                             Flexible(
@@ -5411,12 +5423,22 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                           ),
                         ],
                       ),
-                      child: const Row(
+                      child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          Icon(LucideIcons.arrowDown, size: 14, color: Colors.black),
-                          SizedBox(width: 4),
-                          Text(
+                          Image.asset(
+                            'assets/stickers/png/sketch_arrow_curved.png',
+                            width: 16,
+                            height: 16,
+                            fit: BoxFit.contain,
+                            errorBuilder: (context, error, stackTrace) => const Icon(
+                              LucideIcons.arrowDown,
+                              size: 14,
+                              color: Colors.black,
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          const Text(
                             'LOOK!',
                             style: TextStyle(
                               color: Colors.black,
@@ -5447,7 +5469,7 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                 return Transform.scale(
                   scale: scale,
                   child: Container(
-                    padding: const EdgeInsets.all(6),
+                    padding: const EdgeInsets.all(5),
                     decoration: BoxDecoration(
                       gradient: const RadialGradient(
                         colors: [Color(0xFFFF5722), Color(0xFFFF9800)],
@@ -5460,7 +5482,13 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                         ),
                       ],
                     ),
-                    child: const Text('🔥', style: TextStyle(fontSize: 16)),
+                    child: Image.asset(
+                      'assets/motion_icons/png/fire_effort.png',
+                      width: 22,
+                      height: 22,
+                      fit: BoxFit.contain,
+                      errorBuilder: (context, error, stackTrace) => const Text('🔥', style: TextStyle(fontSize: 16)),
+                    ),
                   ),
                 );
               },
@@ -5479,12 +5507,18 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                 borderRadius: BorderRadius.circular(16),
                 border: Border.all(color: Colors.redAccent.withValues(alpha: 0.6)),
               ),
-              child: const Row(
+              child: Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Icon(LucideIcons.heart, size: 12, color: Colors.redAccent),
-                  SizedBox(width: 4),
-                  Text(
+                  Image.asset(
+                    'assets/motion_icons/png/deal_handshake.png',
+                    width: 14,
+                    height: 14,
+                    fit: BoxFit.contain,
+                    errorBuilder: (context, error, stackTrace) => const Icon(LucideIcons.heart, size: 12, color: Colors.redAccent),
+                  ),
+                  const SizedBox(width: 4),
+                  const Text(
                     '+1.2K',
                     style: TextStyle(
                       color: Colors.white,
@@ -5504,22 +5538,28 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
             left: 36,
             right: 36,
             child: Center(
-              child: Container(
-                height: 3,
+              child: Image.asset(
+                'assets/stickers/png/underline_brush_red.png',
                 width: 140,
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      Colors.transparent,
-                      themeColor,
-                      themeColor,
-                      Colors.transparent,
+                height: 12,
+                fit: BoxFit.fill,
+                errorBuilder: (context, error, stackTrace) => Container(
+                  height: 3,
+                  width: 140,
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      colors: [
+                        Colors.transparent,
+                        themeColor,
+                        themeColor,
+                        Colors.transparent,
+                      ],
+                    ),
+                    borderRadius: BorderRadius.circular(2),
+                    boxShadow: [
+                      BoxShadow(color: themeColor.withValues(alpha: 0.6), blurRadius: 4),
                     ],
                   ),
-                  borderRadius: BorderRadius.circular(2),
-                  boxShadow: [
-                    BoxShadow(color: themeColor.withValues(alpha: 0.6), blurRadius: 4),
-                  ],
                 ),
               ),
             ),
@@ -5533,8 +5573,12 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
             right: 20,
             height: 90,
             child: IgnorePointer(
-              child: CustomPaint(
-                painter: _HandDrawnSketchOvalPainter(color: const Color(0xFFE11D2E)),
+              child: Image.asset(
+                'assets/stickers/png/hand_drawn_red_oval.png',
+                fit: BoxFit.contain,
+                errorBuilder: (context, error, stackTrace) => CustomPaint(
+                  painter: _HandDrawnSketchOvalPainter(color: const Color(0xFFE11D2E)),
+                ),
               ),
             ),
           ),
@@ -5751,6 +5795,27 @@ Color _getFilterColor(String filter) {
 
 List<String> _extractBeatItems(Map<String, dynamic>? beat, Clip clip) {
   if (beat != null) {
+    // 1. Prioritaskan micro_items jika ada icon eksplisit dari Motion Director
+    final microItems = beat['micro_items'] as List<dynamic>?;
+    if (microItems != null && microItems.isNotEmpty) {
+      final list = <String>[];
+      for (final m in microItems) {
+        if (m is Map<String, dynamic>) {
+          final label = (m['label'] ?? m['id'] ?? '').toString();
+          final icon = (m['icon'] ?? '').toString();
+          if (icon.isNotEmpty && label.isNotEmpty) {
+            list.add('$icon:$label');
+          } else if (label.isNotEmpty) {
+            list.add(label);
+          }
+        } else if (m != null) {
+          list.add(m.toString());
+        }
+      }
+      if (list.isNotEmpty) return list;
+    }
+
+    // 2. Custom layers
     final customLayers = beat['custom']?['layers'] as List<dynamic>?;
     if (customLayers != null) {
       for (final l in customLayers) {
@@ -5796,33 +5861,127 @@ class _StudioVignetteBackground extends StatelessWidget {
   }
 }
 
-String? _resolveMotionIconAsset(String text) {
+String _resolveMotionIconAsset(String text, {String? explicitIconId}) {
+  const validIcons = {
+    'brain_mindset', 'chart_drop', 'chart_growth', 'check_verified', 'clock_time',
+    'coffee_energy', 'cross_wrong', 'deal_handshake', 'dumbbell_gym', 'fire_effort',
+    'gamepad_play', 'house', 'laptop_work', 'lightbulb_idea', 'medical_health',
+    'money_stack', 'reading', 'sleeping', 'smartphone_scroll', 'storefront_shop',
+    'target_bullseye', 'trophy_winner', 'university', 'warning_alert'
+  };
+
+  // 1. Jika ada icon ID eksplisit dari micro_items (misal "deal_handshake", "chart_growth", dll)
+  if (explicitIconId != null && explicitIconId.isNotEmpty) {
+    final cleanId = explicitIconId.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '');
+    if (validIcons.contains(cleanId)) {
+      return 'assets/motion_icons/png/$cleanId.png';
+    }
+  }
+
+  // 2. Jika text mengandung format 'icon_id:label'
+  if (text.contains(':')) {
+    final split = text.split(':');
+    final candId = split[0].toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '');
+    if (validIcons.contains(candId)) {
+      return 'assets/motion_icons/png/$candId.png';
+    }
+  }
+
+  // 3. Resolusi cerdas berdasarkan kata kunci (Keuangan, Compound, Edukasi, Aktivitas)
   final clean = text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '');
-  if (clean.contains('kuliah') || clean.contains('kampus') || clean.contains('sekolah') || clean.contains('univ')) return 'assets/motion_icons/png/university.png';
-  if (clean.contains('pulang') || clean.contains('rumah') || clean.contains('home') || clean.contains('kos')) return 'assets/motion_icons/png/house.png';
-  if (clean.contains('belajar') || clean.contains('buku') || clean.contains('baca') || clean.contains('study') || clean.contains('ilmu')) return 'assets/motion_icons/png/reading.png';
-  if (clean.contains('turu') || clean.contains('tidur') || clean.contains('istirahat') || clean.contains('rebahan') || clean.contains('sleep')) return 'assets/motion_icons/png/sleeping.png';
-  if (clean.contains('dagang') || clean.contains('bisnis') || clean.contains('deal') || clean.contains('jual') || clean.contains('nego') || clean.contains('usaha') || clean.contains('partner') || clean.contains('handshake')) return 'assets/motion_icons/png/deal_handshake.png';
-  if (clean.contains('uang') || clean.contains('cuan') || clean.contains('modal') || clean.contains('duit') || clean.contains('gaji') || clean.contains('profit') || clean.contains('cash') || clean.contains('rupiah')) return 'assets/motion_icons/png/money_stack.png';
-  if (clean.contains('saham') || clean.contains('invest') || clean.contains('naik') || clean.contains('growth') || clean.contains('omset') || clean.contains('bullish') || clean.contains('grafik')) return 'assets/motion_icons/png/chart_growth.png';
-  if (clean.contains('rugi') || clean.contains('turun') || clean.contains('anjlok') || clean.contains('loss') || clean.contains('bangkrut')) return 'assets/motion_icons/png/chart_drop.png';
-  if (clean.contains('waktu') || clean.contains('jam') || clean.contains('durasi') || clean.contains('time') || clean.contains('deadline')) return 'assets/motion_icons/png/clock_time.png';
-  if (clean.contains('kerja') || clean.contains('coding') || clean.contains('kantor') || clean.contains('remote') || clean.contains('laptop') || clean.contains('work')) return 'assets/motion_icons/png/laptop_work.png';
-  if (clean.contains('hp') || clean.contains('sosmed') || clean.contains('tiktok') || clean.contains('scroll') || clean.contains('gadget') || clean.contains('smartphone')) return 'assets/motion_icons/png/smartphone_scroll.png';
-  if (clean.contains('olahraga') || clean.contains('gym') || clean.contains('workout') || clean.contains('otot') || clean.contains('sehat') || clean.contains('fisik')) return 'assets/motion_icons/png/dumbbell_gym.png';
-  if (clean.contains('effort') || clean.contains('semangat') || clean.contains('api') || clean.contains('hustle') || clean.contains('fokus')) return 'assets/motion_icons/png/fire_effort.png';
-  if (clean.contains('mindset') || clean.contains('otak') || clean.contains('logika') || clean.contains('mental') || clean.contains('pikir') || clean.contains('cerdas')) return 'assets/motion_icons/png/brain_mindset.png';
-  if (clean.contains('kopi') || clean.contains('ngopi') || clean.contains('cafe') || clean.contains('santai') || clean.contains('begadang')) return 'assets/motion_icons/png/coffee_energy.png';
-  if (clean.contains('toko') || clean.contains('warung') || clean.contains('umkm') || clean.contains('ruko') || clean.contains('pasar') || clean.contains('outlet')) return 'assets/motion_icons/png/storefront_shop.png';
-  if (clean.contains('sukses') || clean.contains('menang') || clean.contains('juara') || clean.contains('goal') || clean.contains('piala') || clean.contains('prestasi')) return 'assets/motion_icons/png/trophy_winner.png';
-  if (clean.contains('target') || clean.contains('tujuan') || clean.contains('visi') || clean.contains('sasaran') || clean.contains('bullseye')) return 'assets/motion_icons/png/target_bullseye.png';
-  if (clean.contains('bahaya') || clean.contains('awas') || clean.contains('risiko') || clean.contains('masalah') || clean.contains('error') || clean.contains('warning')) return 'assets/motion_icons/png/warning_alert.png';
-  if (clean.contains('dokter') || clean.contains('medis') || clean.contains('obat') || clean.contains('rs') || clean.contains('klinik')) return 'assets/motion_icons/png/medical_health.png';
-  if (clean.contains('game') || clean.contains('mabar') || clean.contains('hiburan') || clean.contains('main') || clean.contains('gaming')) return 'assets/motion_icons/png/gamepad_play.png';
-  if (clean.contains('ide') || clean.contains('solusi') || clean.contains('kreatif') || clean.contains('inovasi') || clean.contains('insight') || clean.contains('tips')) return 'assets/motion_icons/png/lightbulb_idea.png';
-  if (clean.contains('benar') || clean.contains('valid') || clean.contains('oke') || clean.contains('done') || clean.contains('centang') || clean.contains('setuju')) return 'assets/motion_icons/png/check_verified.png';
-  if (clean.contains('salah') || clean.contains('jangan') || clean.contains('gagal') || clean.contains('stop') || clean.contains('tolak') || clean.contains('bukan')) return 'assets/motion_icons/png/cross_wrong.png';
-  return null;
+
+  // Finansial & Investasi
+  if (clean.contains('uang') || clean.contains('cuan') || clean.contains('modal') ||
+      clean.contains('duit') || clean.contains('gaji') || clean.contains('profit') ||
+      clean.contains('cash') || clean.contains('rupiah') || clean.contains('miliar') ||
+      clean.contains('juta') || clean.contains('ribu') || clean.contains('tabung') ||
+      clean.contains('deposito') || clean.contains('biaya') || clean.contains('nominal')) {
+    return 'assets/motion_icons/png/money_stack.png';
+  }
+  if (clean.contains('saham') || clean.contains('invest') || clean.contains('growth') ||
+      clean.contains('omset') || clean.contains('bullish') || clean.contains('grafik') ||
+      clean.contains('chart') || clean.contains('return') || clean.contains('compound') ||
+      clean.contains('bunga') || clean.contains('majemuk') || clean.contains('tambah') ||
+      clean.contains('pangkat') || clean.contains('rumus') || clean.contains('formula') ||
+      clean.contains('hasil') || clean.contains('untung') || clean.contains('persen') ||
+      clean.contains('naik') || clean.contains('lonjak')) {
+    return 'assets/motion_icons/png/chart_growth.png';
+  }
+  if (clean.contains('rugi') || clean.contains('turun') || clean.contains('anjlok') ||
+      clean.contains('loss') || clean.contains('bangkrut') || clean.contains('minus')) {
+    return 'assets/motion_icons/png/chart_drop.png';
+  }
+  if (clean.contains('dagang') || clean.contains('bisnis') || clean.contains('deal') ||
+      clean.contains('jual') || clean.contains('nego') || clean.contains('usaha') ||
+      clean.contains('partner') || clean.contains('handshake') || clean.contains('kontrak') ||
+      clean.contains('rekan')) {
+    return 'assets/motion_icons/png/deal_handshake.png';
+  }
+  if (clean.contains('sukses') || clean.contains('menang') || clean.contains('juara') ||
+      clean.contains('goal') || clean.contains('piala') || clean.contains('prestasi') ||
+      clean.contains('kaya') || clean.contains('capai')) {
+    return 'assets/motion_icons/png/trophy_winner.png';
+  }
+  if (clean.contains('target') || clean.contains('tujuan') || clean.contains('visi') ||
+      clean.contains('sasaran') || clean.contains('bullseye') || clean.contains('fokus') ||
+      clean.contains('poin') || clean.contains('langkah') || clean.contains('step')) {
+    return 'assets/motion_icons/png/target_bullseye.png';
+  }
+  if (clean.contains('ide') || clean.contains('solusi') || clean.contains('kreatif') ||
+      clean.contains('inovasi') || clean.contains('insight') || clean.contains('tips') ||
+      clean.contains('trik') || clean.contains('strategi') || clean.contains('cara')) {
+    return 'assets/motion_icons/png/lightbulb_idea.png';
+  }
+  if (clean.contains('mindset') || clean.contains('otak') || clean.contains('logika') ||
+      clean.contains('mental') || clean.contains('pikir') || clean.contains('cerdas') ||
+      clean.contains('filosofi') || clean.contains('paham')) {
+    return 'assets/motion_icons/png/brain_mindset.png';
+  }
+  if (clean.contains('kuliah') || clean.contains('kampus') || clean.contains('sekolah') ||
+      clean.contains('univ') || clean.contains('akademik')) {
+    return 'assets/motion_icons/png/university.png';
+  }
+  if (clean.contains('pulang') || clean.contains('rumah') || clean.contains('home') ||
+      clean.contains('kos') || clean.contains('kamar')) {
+    return 'assets/motion_icons/png/house.png';
+  }
+  if (clean.contains('belajar') || clean.contains('buku') || clean.contains('baca') ||
+      clean.contains('study') || clean.contains('ilmu') || clean.contains('edukasi')) {
+    return 'assets/motion_icons/png/reading.png';
+  }
+  if (clean.contains('turu') || clean.contains('tidur') || clean.contains('istirahat') ||
+      clean.contains('rebahan') || clean.contains('sleep')) {
+    return 'assets/motion_icons/png/sleeping.png';
+  }
+  if (clean.contains('waktu') || clean.contains('jam') || clean.contains('durasi') ||
+      clean.contains('time') || clean.contains('deadline') || clean.contains('tahun') ||
+      clean.contains('bulan') || clean.contains('hari') || clean.contains('lama')) {
+    return 'assets/motion_icons/png/clock_time.png';
+  }
+  if (clean.contains('kerja') || clean.contains('coding') || clean.contains('kantor') ||
+      clean.contains('remote') || clean.contains('laptop') || clean.contains('work')) {
+    return 'assets/motion_icons/png/laptop_work.png';
+  }
+  if (clean.contains('effort') || clean.contains('semangat') || clean.contains('api') ||
+      clean.contains('hustle') || clean.contains('disiplin') || clean.contains('konsisten')) {
+    return 'assets/motion_icons/png/fire_effort.png';
+  }
+  if (clean.contains('benar') || clean.contains('valid') || clean.contains('oke') ||
+      clean.contains('done') || clean.contains('centang') || clean.contains('setuju') ||
+      clean.contains('terbukti') || clean.contains('fakta')) {
+    return 'assets/motion_icons/png/check_verified.png';
+  }
+  if (clean.contains('bahaya') || clean.contains('awas') || clean.contains('risiko') ||
+      clean.contains('masalah') || clean.contains('error') || clean.contains('warning')) {
+    return 'assets/motion_icons/png/warning_alert.png';
+  }
+  if (clean.contains('salah') || clean.contains('jangan') || clean.contains('gagal') ||
+      clean.contains('stop') || clean.contains('tolak') || clean.contains('bukan')) {
+    return 'assets/motion_icons/png/cross_wrong.png';
+  }
+
+  // DEFAULT FALLBACK: selalu kembalikan ikon motion yang relevan dan ada di disk
+  return 'assets/motion_icons/png/chart_growth.png';
 }
 
 class _StudioInterludeCanvas extends StatelessWidget {
@@ -5906,8 +6065,11 @@ class _StudioInterludeCanvas extends StatelessWidget {
                 const SizedBox(height: 14),
                 if (!isTitleCard) ...[
                   ...items.take(4).map((it) {
-                    final cleanText = it.replaceAll(RegExp(r'^\d+\s*\|\s*'), '');
-                    final iconAsset = _resolveMotionIconAsset(cleanText);
+                    final parts = it.contains(':') ? it.split(':') : <String>[];
+                    final explicitIcon = parts.length > 1 ? parts[0] : null;
+                    final rawText = parts.length > 1 ? parts.sublist(1).join(':') : it;
+                    final cleanText = rawText.replaceAll(RegExp(r'^\d+\s*\|\s*'), '').replaceAll(RegExp(r'^[^\w]+'), '').trim();
+                    final iconAsset = _resolveMotionIconAsset(cleanText, explicitIconId: explicitIcon);
                     return Container(
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -5920,24 +6082,12 @@ class _StudioInterludeCanvas extends StatelessWidget {
                       ),
                       child: Row(
                         children: [
-                          if (iconAsset != null) ...[
-                            Image.asset(
-                              iconAsset,
-                              width: 22,
-                              height: 22,
-                              fit: BoxFit.contain,
-                              errorBuilder: (context, error, stackTrace) => Container(
-                                width: 8,
-                                height: 8,
-                                decoration: const BoxDecoration(
-                                  color: Color(0xFFE11D2E),
-                                  shape: BoxShape.circle,
-                                ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                          ] else ...[
-                            Container(
+                          Image.asset(
+                            iconAsset,
+                            width: 26,
+                            height: 26,
+                            fit: BoxFit.contain,
+                            errorBuilder: (context, error, stackTrace) => Container(
                               width: 8,
                               height: 8,
                               decoration: const BoxDecoration(
@@ -5945,8 +6095,8 @@ class _StudioInterludeCanvas extends StatelessWidget {
                                 shape: BoxShape.circle,
                               ),
                             ),
-                            const SizedBox(width: 8),
-                          ],
+                          ),
+                          const SizedBox(width: 8),
                           Expanded(
                             child: Text(
                               cleanText,
@@ -6037,20 +6187,26 @@ class _SplitScreenCanvas extends StatelessWidget {
             ),
           ),
         ),
-        // Panah Merah Menunjuk ke Kartu Video
+        // Panah Merah Menunjuk ke Kartu Video (Stiker Sketsa)
         Positioned(
-          left: 136,
-          top: 215,
+          left: 130,
+          top: 210,
           child: TweenAnimationBuilder<double>(
             tween: Tween(begin: 0.0, end: 1.0),
             duration: const Duration(milliseconds: 350),
             builder: (context, val, child) {
               return Transform.translate(
                 offset: Offset(4 * (1.0 - (val * 2 - 1).abs()), 0),
-                child: const Icon(
-                  LucideIcons.arrowLeft,
-                  color: Color(0xFFE11D2E),
-                  size: 20,
+                child: Image.asset(
+                  'assets/stickers/png/sketch_arrow_curved.png',
+                  width: 32,
+                  height: 32,
+                  fit: BoxFit.contain,
+                  errorBuilder: (context, error, stackTrace) => const Icon(
+                    LucideIcons.arrowLeft,
+                    color: Color(0xFFE11D2E),
+                    size: 20,
+                  ),
                 ),
               );
             },
@@ -6065,11 +6221,14 @@ class _SplitScreenCanvas extends StatelessWidget {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: items.take(3).map((it) {
-              final cleanText = it.replaceAll(RegExp(r'^[^\w]+'), '');
-              final iconAsset = _resolveMotionIconAsset(cleanText);
+              final parts = it.contains(':') ? it.split(':') : <String>[];
+              final explicitIcon = parts.length > 1 ? parts[0] : null;
+              final rawText = parts.length > 1 ? parts.sublist(1).join(':') : it;
+              final cleanText = rawText.replaceAll(RegExp(r'^[^\w]+'), '').trim();
+              final iconAsset = _resolveMotionIconAsset(cleanText, explicitIconId: explicitIcon);
               return Container(
                 width: double.infinity,
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
                 decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(10),
@@ -6085,16 +6244,14 @@ class _SplitScreenCanvas extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (iconAsset != null) ...[
-                      Image.asset(
-                        iconAsset,
-                        width: 22,
-                        height: 22,
-                        fit: BoxFit.contain,
-                        errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
-                      ),
-                      const SizedBox(height: 3),
-                    ],
+                    Image.asset(
+                      iconAsset,
+                      width: 24,
+                      height: 24,
+                      fit: BoxFit.contain,
+                      errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+                    ),
+                    const SizedBox(height: 3),
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                       decoration: BoxDecoration(
