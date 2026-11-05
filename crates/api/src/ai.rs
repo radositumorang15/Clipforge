@@ -753,21 +753,160 @@ pub async fn generate_motion_plan_handler(
                 _ => (clipforge_motion::spec::FrameShape::Full, 1.05, 350, clipforge_motion::spec::Ease::Linear, 0.0),
             };
 
-            let label = beat.why.clone().unwrap_or_else(|| format!("{:?}", family));
-            let layers = vec![
-                clipforge_motion::spec::Layer {
-                    kind: clipforge_motion::spec::LayerKind::Text,
-                    text: Some(label),
-                    font: Some(clipforge_motion::spec::FontToken::SansBold),
-                    size: Some(40.0),
-                    color: Some(clipforge_motion::spec::ColorToken::Accent),
-                    pos: [0.5, 0.22],
-                    anchor: clipforge_motion::spec::Anchor::Center,
-                    anim_in: clipforge_motion::spec::AnimIn::RiseFade,
-                    dur_ms: 350,
-                    ..Default::default()
+            let h_words = beat.content.as_ref().map(|c| c.headline.clone()).unwrap_or_default();
+            let p1 = h_words.get(0).cloned().unwrap_or_else(|| "MODAL".to_string());
+            let p2 = h_words.get(1).cloned().unwrap_or_else(|| "RETURN".to_string());
+            let p3 = h_words.get(2).cloned().unwrap_or_else(|| "HASIL".to_string());
+            let headline_str = if !h_words.is_empty() { h_words.join(" ") } else { beat.why.clone().unwrap_or_else(|| format!("{:?}", family)) };
+
+            let layers = match family {
+                clipforge_motion::spec::CompositionFamily::InterludeIconRow => {
+                    let items = vec![
+                        format!("01 | 🎯 {}", p1),
+                        format!("02 | 📈 {}", p2),
+                        format!("03 | 💰 {}", p3),
+                    ];
+                    vec![
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Card,
+                            items: Some(items),
+                            pos: [0.5, 0.5],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::RiseFade,
+                            dur_ms: 400,
+                            ..Default::default()
+                        },
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Text,
+                            text: Some(headline_str),
+                            font: Some(clipforge_motion::spec::FontToken::SansBlack),
+                            size: Some(48.0),
+                            color: Some(clipforge_motion::spec::ColorToken::Ink),
+                            pos: [0.5, 0.28],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::RiseFade,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                    ]
                 }
-            ];
+                clipforge_motion::spec::CompositionFamily::BadgePills => {
+                    let items = vec![
+                        format!("🏷️ {}", p1),
+                        format!("🏷️ {}", p2),
+                        format!("🏷️ {}", p3),
+                    ];
+                    vec![
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Shape,
+                            shape: Some(clipforge_motion::spec::ShapeKind::Pill),
+                            items: Some(items),
+                            pos: [0.75, 0.45],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::Pop,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Shape,
+                            shape: Some(clipforge_motion::spec::ShapeKind::ArrowCurved),
+                            pos: [0.55, 0.48],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::RiseFade,
+                            dur_ms: 300,
+                            ..Default::default()
+                        },
+                    ]
+                }
+                clipforge_motion::spec::CompositionFamily::QuoteSerifOverBlur => {
+                    vec![
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Card,
+                            pos: [0.5, 0.5],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::RiseFade,
+                            dur_ms: 400,
+                            ..Default::default()
+                        },
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Text,
+                            text: Some("PRINSIP UTAMA".to_string()),
+                            font: Some(clipforge_motion::spec::FontToken::SansBold),
+                            size: Some(24.0),
+                            color: Some(clipforge_motion::spec::ColorToken::Accent),
+                            pos: [0.5, 0.38],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::RiseFade,
+                            dur_ms: 300,
+                            ..Default::default()
+                        },
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Text,
+                            text: Some(format!("“{}”", headline_str)),
+                            font: Some(clipforge_motion::spec::FontToken::SerifItalic),
+                            size: Some(36.0),
+                            color: Some(clipforge_motion::spec::ColorToken::Ink),
+                            pos: [0.5, 0.52],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::RiseFade,
+                            dur_ms: 450,
+                            ..Default::default()
+                        },
+                    ]
+                }
+                clipforge_motion::spec::CompositionFamily::HandCircleEmphasis => {
+                    vec![
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Shape,
+                            shape: Some(clipforge_motion::spec::ShapeKind::CircleHand),
+                            color: Some(clipforge_motion::spec::ColorToken::Accent),
+                            pos: [0.5, 0.65],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::Draw,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Shape,
+                            shape: Some(clipforge_motion::spec::ShapeKind::ArrowCurved),
+                            color: Some(clipforge_motion::spec::ColorToken::Accent),
+                            pos: [0.5, 0.55],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::RiseFade,
+                            dur_ms: 300,
+                            ..Default::default()
+                        },
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Text,
+                            text: Some(headline_str),
+                            font: Some(clipforge_motion::spec::FontToken::SansBlack),
+                            size: Some(44.0),
+                            color: Some(clipforge_motion::spec::ColorToken::Accent),
+                            pos: [0.5, 0.65],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::RiseFade,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                    ]
+                }
+                _ => {
+                    vec![
+                        clipforge_motion::spec::Layer {
+                            kind: clipforge_motion::spec::LayerKind::Text,
+                            text: Some(headline_str),
+                            font: Some(clipforge_motion::spec::FontToken::SansBold),
+                            size: Some(40.0),
+                            color: Some(clipforge_motion::spec::ColorToken::Accent),
+                            pos: [0.5, 0.72],
+                            anchor: clipforge_motion::spec::Anchor::Center,
+                            anim_in: clipforge_motion::spec::AnimIn::RiseFade,
+                            dur_ms: 350,
+                            ..Default::default()
+                        }
+                    ]
+                }
+            };
 
             beat.custom = Some(clipforge_motion::spec::CustomComposition {
                 video: clipforge_motion::spec::VideoTransform {

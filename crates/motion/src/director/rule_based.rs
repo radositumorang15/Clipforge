@@ -8,7 +8,7 @@ use crate::resolve::compute_seed;
 use crate::spec::{
     Anchor, AnimIn, AudioSFXLayer, BeatContent, BeatMode, CameraAndLayout, CanvasTheme, ColorToken,
     CompositionFamily, CustomComposition, Ease, FontToken, FrameShape, Layer, LayerKind,
-    MotionAxes, MotionBeat, SemanticMotionPlan, SfxCue, Shake, TypographyChoreography, VideoTransform,
+    MotionAxes, MotionBeat, SemanticMotionPlan, SfxCue, Shake, ShapeKind, TypographyChoreography, VideoTransform,
     CURRENT_PROMPT_VERSION, CURRENT_SCHEMA_VERSION,
 };
 
@@ -280,20 +280,226 @@ impl RuleBasedDirector {
                 dim_surround: 0.0,
             };
 
-            let layers = vec![
-                Layer {
-                    kind: LayerKind::Text,
-                    text: Some(headline.join(" ")),
-                    font: Some(FontToken::SansBlack),
-                    size: Some(44.0),
-                    color: Some(ColorToken::Accent),
-                    pos: [0.5, 0.72],
-                    anchor: Anchor::Center,
-                    anim_in: AnimIn::RiseFade,
-                    dur_ms: 350,
-                    ..Default::default()
+            let (p1, p2, p3) = if clean_words.len() >= 3 {
+                (clean_words[0].clone(), clean_words[1].clone(), clean_words[2].clone())
+            } else if clean_words.len() == 2 {
+                (clean_words[0].clone(), clean_words[1].clone(), "SUKSES".to_string())
+            } else if clean_words.len() == 1 {
+                (clean_words[0].clone(), "STRATEGI".to_string(), "HASIL".to_string())
+            } else {
+                ("MODAL".to_string(), "RETURN".to_string(), "HASIL".to_string())
+            };
+
+            let layers = match card.family {
+                CompositionFamily::InterludeIconRow => {
+                    let items = vec![
+                        format!("01 | 🎯 {}", p1),
+                        format!("02 | 📈 {}", p2),
+                        format!("03 | 💰 {}", p3),
+                    ];
+                    vec![
+                        Layer {
+                            kind: LayerKind::Card,
+                            items: Some(items),
+                            pos: [0.5, 0.5],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 400,
+                            ..Default::default()
+                        },
+                        Layer {
+                            kind: LayerKind::Text,
+                            text: Some(headline.join(" ")),
+                            font: Some(FontToken::SansBlack),
+                            size: Some(48.0),
+                            color: Some(ColorToken::Ink),
+                            pos: [0.5, 0.28],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                    ]
                 }
-            ];
+                CompositionFamily::BadgePills => {
+                    let items = vec![
+                        format!("🏷️ {}", p1),
+                        format!("🏷️ {}", p2),
+                        format!("🏷️ {}", p3),
+                    ];
+                    vec![
+                        Layer {
+                            kind: LayerKind::Shape,
+                            shape: Some(ShapeKind::Pill),
+                            items: Some(items),
+                            pos: [0.75, 0.45],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::Pop,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                        Layer {
+                            kind: LayerKind::Shape,
+                            shape: Some(ShapeKind::ArrowCurved),
+                            pos: [0.55, 0.48],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 300,
+                            ..Default::default()
+                        },
+                    ]
+                }
+                CompositionFamily::QuoteSerifOverBlur => {
+                    let quote_text = seg.clone();
+                    vec![
+                        Layer {
+                            kind: LayerKind::Card,
+                            pos: [0.5, 0.5],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 400,
+                            ..Default::default()
+                        },
+                        Layer {
+                            kind: LayerKind::Text,
+                            text: Some("PRINSIP UTAMA".to_string()),
+                            font: Some(FontToken::SansBold),
+                            size: Some(24.0),
+                            color: Some(ColorToken::Accent),
+                            pos: [0.5, 0.38],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 300,
+                            ..Default::default()
+                        },
+                        Layer {
+                            kind: LayerKind::Text,
+                            text: Some(format!("“{}”", quote_text)),
+                            font: Some(FontToken::SerifItalic),
+                            size: Some(36.0),
+                            color: Some(ColorToken::Ink),
+                            pos: [0.5, 0.52],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 450,
+                            ..Default::default()
+                        },
+                    ]
+                }
+                CompositionFamily::HandCircleEmphasis => {
+                    vec![
+                        Layer {
+                            kind: LayerKind::Shape,
+                            shape: Some(ShapeKind::CircleHand),
+                            color: Some(ColorToken::Accent),
+                            pos: [0.5, 0.65],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::Draw,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                        Layer {
+                            kind: LayerKind::Shape,
+                            shape: Some(ShapeKind::ArrowCurved),
+                            color: Some(ColorToken::Accent),
+                            pos: [0.5, 0.55],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 300,
+                            ..Default::default()
+                        },
+                        Layer {
+                            kind: LayerKind::Text,
+                            text: Some(headline.join(" ")),
+                            font: Some(FontToken::SansBlack),
+                            size: Some(44.0),
+                            color: Some(ColorToken::Accent),
+                            pos: [0.5, 0.65],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                    ]
+                }
+                CompositionFamily::IconHeroZoom => {
+                    vec![
+                        Layer {
+                            kind: LayerKind::Card,
+                            pos: [0.5, 0.5],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::Pop,
+                            dur_ms: 400,
+                            ..Default::default()
+                        },
+                        Layer {
+                            kind: LayerKind::Icon,
+                            text: Some("📈".to_string()),
+                            size: Some(64.0),
+                            pos: [0.5, 0.44],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::Pop,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                        Layer {
+                            kind: LayerKind::Text,
+                            text: Some(headline.join(" ")),
+                            font: Some(FontToken::SansBlack),
+                            size: Some(38.0),
+                            color: Some(ColorToken::Accent),
+                            pos: [0.5, 0.58],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                    ]
+                }
+                CompositionFamily::VignetteTitleCard => {
+                    vec![
+                        Layer {
+                            kind: LayerKind::Shape,
+                            shape: Some(ShapeKind::Pill),
+                            text: Some("KUNCI UTAMA".to_string()),
+                            color: Some(ColorToken::Accent),
+                            pos: [0.5, 0.35],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 300,
+                            ..Default::default()
+                        },
+                        Layer {
+                            kind: LayerKind::Text,
+                            text: Some(headline.join(" ")),
+                            font: Some(FontToken::SansBlack),
+                            size: Some(52.0),
+                            color: Some(ColorToken::Ink),
+                            pos: [0.5, 0.48],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 400,
+                            ..Default::default()
+                        },
+                    ]
+                }
+                _ => {
+                    vec![
+                        Layer {
+                            kind: LayerKind::Text,
+                            text: Some(headline.join(" ")),
+                            font: Some(FontToken::SansBlack),
+                            size: Some(44.0),
+                            color: Some(ColorToken::Accent),
+                            pos: [0.5, 0.72],
+                            anchor: Anchor::Center,
+                            anim_in: AnimIn::RiseFade,
+                            dur_ms: 350,
+                            ..Default::default()
+                        },
+                    ]
+                }
+            };
 
             let content = BeatContent {
                 headline: headline.clone(),

@@ -818,10 +818,16 @@ pub fn generate_ass_with_motion(
 
     // 4. Style tambahan untuk White Interlude & Split-Screen Point Cards (Sesuai Konsep Teuku Habiibi)
     ass.push_str(
-        "Style: InterludeBlack,Montserrat,76,&H00111111&,&H00111111&,&H00FFFFFF&,&H00FFFFFF&,-1,0,0,0,100,100,0,0,1,0,0,5,40,40,40,1\n",
+        "Style: InterludeBg,Arial,10,&H00F5F2F0&,&H00F5F2F0&,&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n",
     );
     ass.push_str(
-        "Style: SplitCard,Montserrat,40,&H00111111&,&H00111111&,&H00111111&,&H00FFFFFF&,-1,0,0,0,100,100,0,0,3,16,2,5,20,20,20,1\n\n",
+        "Style: InterludeCard,Arial,10,&H00FFFFFF&,&H00FFFFFF&,&H00D0D5DD&,&H80000000&,0,0,0,0,100,100,0,0,1,4,12,5,0,0,0,1\n",
+    );
+    ass.push_str(
+        "Style: InterludeBlack,Montserrat,64,&H00111111&,&H00111111&,&H00FFFFFF&,&H00FFFFFF&,-1,0,0,0,100,100,0,0,1,0,0,8,40,40,40,1\n",
+    );
+    ass.push_str(
+        "Style: SplitCard,Montserrat,40,&H00111111&,&H00111111&,&H002E1DE1&,&H40000000&,-1,0,0,0,100,100,0,0,3,14,4,5,20,20,20,1\n\n",
     );
 
     // Events
@@ -877,24 +883,108 @@ pub fn generate_ass_with_motion(
             ));
         }
 
-        // ADEGAN A: KHUSUS QUOTE SERIF (quote_serif_over_blur)
+        let w_texts: Vec<String> = page.words.iter().map(|w| w.text.trim_matches(|c: char| !c.is_alphanumeric()).to_uppercase()).filter(|s| !s.is_empty()).collect();
+        let (p1, p2, p3) = if w_texts.len() >= 3 {
+            (w_texts[0].clone(), w_texts[1].clone(), w_texts[2].clone())
+        } else if w_texts.len() == 2 {
+            (w_texts[0].clone(), w_texts[1].clone(), "SUKSES".to_string())
+        } else if w_texts.len() == 1 {
+            (w_texts[0].clone(), "STRATEGI".to_string(), "HASIL".to_string())
+        } else {
+            ("MODAL".to_string(), "RETURN".to_string(), "HASIL".to_string())
+        };
+
+        // ADEGAN A: STUDIO INTERLUDE CANVAS (interlude_icon_row / vignette_title_card)
+        if beat_family == "interlude_icon_row" || beat_family == "vignette_title_card" {
+            let p_start_str = format_ass_time(page.start_s);
+            let p_end_str = format_ass_time(page.end_s);
+            // 1. Studio light background
+            ass.push_str(&format!(
+                "Dialogue: 1,{},{},InterludeBg,,0,0,0,,{{\\an7\\pos(0,0)\\p1}}m 0 0 l 1080 0 l 1080 1920 l 0 1920{{\\p0}}\n",
+                p_start_str, p_end_str
+            ));
+            // 2. White elevated studio card in center (880x1200)
+            ass.push_str(&format!(
+                "Dialogue: 2,{},{},InterludeCard,,0,0,0,,{{\\an7\\pos(100,360)\\p1}}m 0 0 l 880 0 l 880 1200 l 0 1200{{\\p0}}\n",
+                p_start_str, p_end_str
+            ));
+            // 3. Headline in center top of card
+            ass.push_str(&format!(
+                "Dialogue: 3,{},{},InterludeBlack,,0,0,0,,{{\\an8\\pos(540,480)\\fs54\\c&H00111111&\\b1}}{}\n",
+                p_start_str, p_end_str, page.text
+            ));
+            // 4. 3 Staggered Icon Pill Badges
+            ass.push_str(&format!(
+                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,760)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 01 | 🎯 {} ]\n",
+                p_start_str, p_end_str, p1
+            ));
+            ass.push_str(&format!(
+                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,940)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 02 | 📈 {} ]\n",
+                p_start_str, p_end_str, p2
+            ));
+            ass.push_str(&format!(
+                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,1120)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 03 | 💰 {} ]\n",
+                p_start_str, p_end_str, p3
+            ));
+            continue;
+        }
+
+        // ADEGAN B: KHUSUS QUOTE SERIF (quote_serif_over_blur)
         if beat_family == "quote_serif_over_blur" {
             let p_start_str = format_ass_time(page.start_s);
             let p_end_str = format_ass_time(page.end_s);
+            // 1. Center card container (860x680)
             ass.push_str(&format!(
-                "Dialogue: 2,{},{},KineticSerif,,0,0,0,,{{\\an5\\pos(540,1180)\\fs76\\c&H00FFFFFF&\\3c&H00111111&\\bord4\\t(0,120,\\fscx106\\fscy106)\\t(120,220,\\fscx100\\fscy100)}}“ {} ”\n",
+                "Dialogue: 2,{},{},InterludeCard,,0,0,0,,{{\\an7\\pos(110,640)\\p1\\c&H00FFFFFF&\\3c&H002E1DE1&\\bord5\\shad12}}m 0 0 l 860 0 l 860 680 l 0 680{{\\p0}}\n",
+                p_start_str, p_end_str
+            ));
+            // 2. Top red badge tag
+            ass.push_str(&format!(
+                "Dialogue: 3,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(540,730)\\fs36\\c&H00FFFFFF&\\3c&H002E1DE1&\\bord4}}[ “ PRINSIP PENTING ” ]\n",
+                p_start_str, p_end_str
+            ));
+            // 3. Serif italic quotation inside card
+            ass.push_str(&format!(
+                "Dialogue: 4,{},{},KineticSerif,,0,0,0,,{{\\an5\\pos(540,960)\\fs62\\c&H00111111&\\3c&H00FFFFFF&\\bord2}}“ {} ”\n",
                 p_start_str, p_end_str, page.text
             ));
             continue;
         }
 
-        // ADEGAN B: HAND CIRCLE EMPHASIS
+        // ADEGAN C: BADGE PILLS (SPLIT-SCREEN / SIDE CARD CASCADE)
+        if beat_family == "badge_pills" {
+            let p_start_str = format_ass_time(page.start_s);
+            let p_end_str = format_ass_time(page.end_s);
+            ass.push_str(&format!(
+                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,720)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ 🏷️ {} ]\n",
+                p_start_str, p_end_str, p1
+            ));
+            ass.push_str(&format!(
+                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,920)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ 🏷️ {} ]\n",
+                p_start_str, p_end_str, p2
+            ));
+            ass.push_str(&format!(
+                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,1120)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ 🏷️ {} ]\n",
+                p_start_str, p_end_str, p3
+            ));
+            ass.push_str(&format!(
+                "Dialogue: 4,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(580,920)\\fs64\\c&H002E1DE1&}}👈\n",
+                p_start_str, p_end_str
+            ));
+            continue;
+        }
+
+        // ADEGAN D: HAND CIRCLE EMPHASIS
         if beat_family == "hand_circle_emphasis" {
             let p_start_str = format_ass_time(page.start_s);
             let p_end_str = format_ass_time(page.end_s);
             // Goresan lingkaran aksen merah melingkari area tengah bawah
             ass.push_str(&format!(
-                "Dialogue: 1,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(540,1280)\\p1\\c&H002E1DE1&\\3c&H00000000&\\bord6}}m -160 0 b -160 -45 160 -45 160 0 b 160 45 -160 45 -160 0{{\\p0}}\n",
+                "Dialogue: 3,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(540,1280)\\p1\\c&H002E1DE1&\\3c&H00000000&\\bord8}}m -220 0 b -220 -60 220 -60 220 0 b 220 60 -220 60 -220 0{{\\p0}}\n",
+                p_start_str, p_end_str
+            ));
+            ass.push_str(&format!(
+                "Dialogue: 4,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(540,1160)\\fs52\\c&H002E1DE1&}}👇\n",
                 p_start_str, p_end_str
             ));
         }

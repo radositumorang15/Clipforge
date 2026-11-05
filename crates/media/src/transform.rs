@@ -1,5 +1,5 @@
-use clipforge_motion::resolve::{ResolvedBackground, ResolvedBeat, ResolvedMotionPlan};
-use clipforge_motion::spec::{Ease, FrameShape};
+use clipforge_motion::resolve::{ResolvedBeat, ResolvedMotionPlan};
+use clipforge_motion::spec::{CompositionFamily, Ease};
 
 /// Menghasilkan ekspresi FFmpeg per-frame untuk easing fungsi f(t) in [0, 1]
 pub fn build_easing_expr(ease: Ease, t_start: f64, dur_s: f64) -> String {
@@ -61,6 +61,7 @@ pub fn build_ffmpeg_motion_filter(
     // Evaluasi ekspresi dinamis zoom scale S(t) untuk full 9:16 portrait video
     // S(t) = if(between(t, s1, e1), S1(t), if(between(t, s2, e2), S2(t), ... 1.0))
     let mut full_scale_pieces = Vec::new();
+    let mut blur_pieces = Vec::new();
 
     for beat in &plan.beats {
         let s = beat.start_ms as f64 / 1000.0;
@@ -71,6 +72,10 @@ pub fn build_ffmpeg_motion_filter(
 
         let scale_expr = build_beat_scale_expr(beat);
         full_scale_pieces.push(format!("if(between(t\\,{:.2}\\,{:.2})\\,{}\\", s, e, scale_expr));
+
+        if beat.family == CompositionFamily::QuoteSerifOverBlur {
+            blur_pieces.push(format!("between(t\\,{:.2}\\,{:.2})", s, e));
+        }
     }
 
     // Bangun nested IF untuk scale S(t)
@@ -79,13 +84,20 @@ pub fn build_ffmpeg_motion_filter(
         full_scale_expr = format!("{},{})", piece, full_scale_expr);
     }
 
+    let blur_filter = if !blur_pieces.is_empty() {
+        format!(",boxblur=18:enable='{}'", blur_pieces.join("+"))
+    } else {
+        "".to_string()
+    };
+
     // Seluruh beat dirender full-bleed 9:16 dengan kamera dinamis & ekspresi easing per frame (PRD v4 §5 & v4.1 §2)
     format!(
         "[0:v]crop=w='min(iw\\,ih*{w}/{h})/{scale}':h='min(ih\\,iw*{h}/{w})/{scale}',\
-         scale={w}:{h}{ass_suffix}[vout]",
+         scale={w}:{h}{blur}{ass_suffix}[vout]",
         w = w,
         h = h,
         scale = full_scale_expr,
+        blur = blur_filter,
         ass_suffix = ass_suffix
     )
 }
@@ -151,8 +163,8 @@ pub fn build_ffmpeg_sfx_filter(plan: &ResolvedMotionPlan) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use clipforge_motion::resolve::ResolvedSfx;
-    use clipforge_motion::spec::{CompositionFamily, VideoTransform};
+    use clipforge_motion::resolve::{ResolvedBackground, ResolvedSfx};
+    use clipforge_motion::spec::{CompositionFamily, FrameShape, VideoTransform};
 
     #[test]
     fn test_easing_expressions() {

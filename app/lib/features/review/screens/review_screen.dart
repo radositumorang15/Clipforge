@@ -1,6 +1,7 @@
 // Layar Review ClipForge — layar utama untuk keputusan klip dalam 30 detik.
 // Lihat DESIGN.md §5.2 dan PRD Bagian 12.
 
+import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -4543,6 +4544,72 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
   bool get isMotionPreviewMode => widget.isMotionPreviewMode;
   ValueChanged<bool>? get onTogglePreviewMode => widget.onTogglePreviewMode;
 
+  Widget _buildMotionCanvas(
+    BuildContext context, {
+    required String? family,
+    required Map<String, dynamic>? activeBeat,
+    required String canvasTheme,
+    required Color themeColor,
+    required double cameraScale,
+    required List<TranscriptWord> displayWords,
+  }) {
+    final beatItems = _extractBeatItems(activeBeat, clip);
+    final headlineText = (activeBeat?['content']?['headline'] as List<dynamic>?)?.join(' ') ??
+        clip.hookHeadline ??
+        clip.title ??
+        'INVESTASI COMPOUNDING';
+
+    // A. Interlude Studio Canvas (interlude_icon_row / vignette_title_card)
+    if (family == 'interlude_icon_row' || family == 'vignette_title_card') {
+      return _StudioInterludeCanvas(
+        canvasTheme: canvasTheme,
+        themeColor: themeColor,
+        headline: headlineText,
+        items: beatItems,
+        isTitleCard: family == 'vignette_title_card',
+      );
+    }
+
+    // B. Split-Screen Pill Cascade (badge_pills)
+    if (family == 'badge_pills') {
+      return _SplitScreenCanvas(
+        canvasTheme: canvasTheme,
+        themeColor: themeColor,
+        videoController: videoController!,
+        items: beatItems,
+      );
+    }
+
+    // C. Blur Quote Canvas (quote_serif_over_blur)
+    if (family == 'quote_serif_over_blur') {
+      final quoteText = displayWords.map((w) => w.word).join(' ');
+      return _BlurQuoteCanvas(
+        videoController: videoController!,
+        quoteText: quoteText.isNotEmpty ? quoteText : headlineText,
+        themeColor: themeColor,
+      );
+    }
+
+    // D. Normal Video Player dengan Dynamic Camera Zoom (portrait_broll_duotone, hand_circle_emphasis, icon_hero_zoom, etc.)
+    return AnimatedScale(
+      scale: cameraScale,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+      child: FittedBox(
+        fit: BoxFit.cover,
+        child: SizedBox(
+          width: videoController!.value.size.width > 0
+              ? videoController!.value.size.width
+              : 360,
+          height: videoController!.value.size.height > 0
+              ? videoController!.value.size.height
+              : 640,
+          child: VideoPlayer(videoController!),
+        ),
+      ),
+    );
+  }
+
   Widget _buildPreviewModeSwitcher(
     BuildContext context,
     String canvasTheme,
@@ -4912,27 +4979,20 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                 top: 8,
                 child: _buildPreviewModeSwitcher(context, canvasTheme, themeColor),
               ),
-              // 1. Tampilan Video Player Nyata dengan Live Reactive Camera Zoom
+              // 1. Tampilan Visual Multi-Canvas (Generative Studio Canvases v4 / v4.1)
               if (isInitialized)
                 Positioned.fill(
                   child: GestureDetector(
                     onTap: onPlayToggle,
-                    child: AnimatedScale(
-                      scale: cameraScale,
-                      duration: const Duration(milliseconds: 260),
-                      curve: Curves.easeOutCubic,
-                      child: FittedBox(
-                        fit: BoxFit.cover,
-                        child: SizedBox(
-                          width: videoController!.value.size.width > 0
-                              ? videoController!.value.size.width
-                              : 360,
-                          height: videoController!.value.size.height > 0
-                              ? videoController!.value.size.height
-                              : 640,
-                          child: VideoPlayer(videoController!),
-                        ),
-                      ),
+                    behavior: HitTestBehavior.opaque,
+                    child: _buildMotionCanvas(
+                      context,
+                      family: family,
+                      activeBeat: activeBeat,
+                      canvasTheme: canvasTheme,
+                      themeColor: themeColor,
+                      cameraScale: cameraScale,
+                      displayWords: displayWords,
                     ),
                   ),
                 )
@@ -5128,22 +5188,25 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                 ),
 
               // 4. Subtitle overlay animasi CapCut (Tersinkronisasi per-beat gerakan AI)
-              Positioned(
-                top: (460 * positionY - 20).clamp(60.0, 410.0).toDouble(),
-                left: 12,
-                right: 12,
-                child: Center(
-                  child: CapCutCaptionOverlay(
-                    words: displayWords,
-                    currentPlaybackMs: currentPlaybackMs,
-                    style: effectivePreset,
-                    activeColorHex: activeColorHex,
-                    isUppercase: isUppercase,
-                    animationType: animType,
-                    fontSize: fontSize,
+              if (family != 'interlude_icon_row' &&
+                  family != 'vignette_title_card' &&
+                  family != 'quote_serif_over_blur')
+                Positioned(
+                  top: (460 * positionY - 20).clamp(60.0, 410.0).toDouble(),
+                  left: 12,
+                  right: 12,
+                  child: Center(
+                    child: CapCutCaptionOverlay(
+                      words: displayWords,
+                      currentPlaybackMs: currentPlaybackMs,
+                      style: effectivePreset,
+                      activeColorHex: activeColorHex,
+                      isUppercase: isUppercase,
+                      animationType: animType,
+                      fontSize: fontSize,
+                    ),
                   ),
                 ),
-              ),
 
               // 5. Layer Primitif Grafis Skia DSL & Mikro-Animasi Rive Live (PRD v3.0 §8.1)
               if (activeBeat != null)
@@ -5247,8 +5310,12 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
 
     return Stack(
       children: [
-        // 0. Generative Family Floating Headline Badge
-        if (family != null)
+        // 0. Generative Family Floating Headline Badge (hanya untuk mode non-canvas)
+        if (family != null &&
+            family != 'interlude_icon_row' &&
+            family != 'vignette_title_card' &&
+            family != 'badge_pills' &&
+            family != 'quote_serif_over_blur')
           Positioned(
             top: 70,
             left: 20,
@@ -5458,17 +5525,16 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
             ),
           ),
 
-        // 5. Focus Circle (Skia draw_circle)
+        // 5. Hand-Drawn Sketch Oval (PRD v4.1 hand_circle_emphasis)
         if (hasCircle)
-          Positioned.fill(
-            child: Center(
-              child: Container(
-                width: 160,
-                height: 160,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  border: Border.all(color: themeColor.withValues(alpha: 0.6), width: 2),
-                ),
+          Positioned(
+            top: (captionY - 20).clamp(40.0, 390.0),
+            left: 20,
+            right: 20,
+            height: 90,
+            child: IgnorePointer(
+              child: CustomPaint(
+                painter: _HandDrawnSketchOvalPainter(color: const Color(0xFFE11D2E)),
               ),
             ),
           ),
@@ -5676,4 +5742,484 @@ Color _getFilterColor(String filter) {
     default:
       return Colors.transparent;
   }
+}
+
+
+// ==========================================
+// Generative Studio Canvases & Visual Primitives (v4 / v4.1)
+// ==========================================
+
+List<String> _extractBeatItems(Map<String, dynamic>? beat, Clip clip) {
+  if (beat != null) {
+    final customLayers = beat['custom']?['layers'] as List<dynamic>?;
+    if (customLayers != null) {
+      for (final l in customLayers) {
+        if (l is Map<String, dynamic> && l['items'] is List) {
+          final items = (l['items'] as List).map((e) => e.toString()).toList();
+          if (items.isNotEmpty) return items;
+        }
+      }
+    }
+    final headline = beat['content']?['headline'] as List<dynamic>?;
+    if (headline != null && headline.isNotEmpty) {
+      final words = headline.map((e) => e.toString().toUpperCase()).toList();
+      if (words.length >= 3) {
+        return [words[0], words[1], words[2]];
+      } else if (words.length == 2) {
+        return [words[0], words[1], 'TOTAL HASIL'];
+      } else {
+        return [words[0], 'STRATEGI', 'HASIL'];
+      }
+    }
+  }
+  return ['MODAL AWAL', 'RETURN 12%', '1 MILIAR'];
+}
+
+class _StudioVignetteBackground extends StatelessWidget {
+  const _StudioVignetteBackground({required this.canvasTheme});
+  final String canvasTheme;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = canvasTheme == 'THEME_MINIMAL_DARK' || canvasTheme == 'THEME_NEON_CYBER';
+    return Container(
+      decoration: BoxDecoration(
+        gradient: RadialGradient(
+          center: Alignment.center,
+          radius: 0.95,
+          colors: isDark
+              ? [const Color(0xFF1E293B), const Color(0xFF0F172A)]
+              : [const Color(0xFFF8F9FA), const Color(0xFFCBD5E1)],
+        ),
+      ),
+    );
+  }
+}
+
+class _StudioInterludeCanvas extends StatelessWidget {
+  const _StudioInterludeCanvas({
+    required this.canvasTheme,
+    required this.themeColor,
+    required this.headline,
+    required this.items,
+    this.isTitleCard = false,
+  });
+
+  final String canvasTheme;
+  final Color themeColor;
+  final String headline;
+  final List<String> items;
+  final bool isTitleCard;
+
+  @override
+  Widget build(BuildContext context) {
+    final isDark = canvasTheme == 'THEME_MINIMAL_DARK' || canvasTheme == 'THEME_NEON_CYBER';
+    final cardBg = isDark ? const Color(0xFF1E2433) : Colors.white;
+    final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
+
+    return Stack(
+      children: [
+        Positioned.fill(child: _StudioVignetteBackground(canvasTheme: canvasTheme)),
+        Center(
+          child: Container(
+            width: 232,
+            margin: const EdgeInsets.symmetric(horizontal: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 18),
+            decoration: BoxDecoration(
+              color: cardBg,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(
+                color: isDark ? Colors.white12 : const Color(0xFFE2E8F0),
+                width: 1.5,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: isDark ? 0.35 : 0.08),
+                  blurRadius: 18,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE11D2E),
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    isTitleCard ? 'KUNCI SUKSES' : 'RINGKASAN POIN',
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w900,
+                      fontFamily: 'GeistMono',
+                      letterSpacing: 0.8,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  headline.toUpperCase(),
+                  textAlign: TextAlign.center,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: textColor,
+                    fontSize: 14,
+                    fontWeight: FontWeight.w900,
+                    letterSpacing: -0.2,
+                    height: 1.25,
+                  ),
+                ),
+                const SizedBox(height: 14),
+                if (!isTitleCard) ...[
+                  ...items.take(3).map((it) {
+                    final cleanText = it.replaceAll(RegExp(r'^\d+\s*\|\s*'), '');
+                    return Container(
+                      margin: const EdgeInsets.only(bottom: 8),
+                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      decoration: BoxDecoration(
+                        color: isDark ? const Color(0xFF283144) : const Color(0xFFF1F5F9),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: isDark ? Colors.white10 : const Color(0xFFE2E8F0),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          Container(
+                            width: 6,
+                            height: 6,
+                            decoration: const BoxDecoration(
+                              color: Color(0xFFE11D2E),
+                              shape: BoxShape.circle,
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              cleanText,
+                              style: TextStyle(
+                                color: textColor,
+                                fontSize: 10.5,
+                                fontWeight: FontWeight.bold,
+                                fontFamily: 'GeistMono',
+                              ),
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  }),
+                ] else ...[
+                  Text(
+                    'Prinsip ini terbukti menghasilkan dampak eksponensial dalam jangka panjang.',
+                    textAlign: TextAlign.center,
+                    style: TextStyle(
+                      color: isDark ? Colors.white70 : const Color(0xFF475569),
+                      fontSize: 11,
+                      height: 1.35,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SplitScreenCanvas extends StatelessWidget {
+  const _SplitScreenCanvas({
+    required this.canvasTheme,
+    required this.themeColor,
+    required this.videoController,
+    required this.items,
+  });
+
+  final String canvasTheme;
+  final Color themeColor;
+  final VideoPlayerController videoController;
+  final List<String> items;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        Positioned.fill(child: _StudioVignetteBackground(canvasTheme: canvasTheme)),
+        // Frame Kartu Video di sebelah Kiri
+        Positioned(
+          left: 10,
+          top: 65,
+          bottom: 65,
+          width: 136,
+          child: Container(
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: Colors.white, width: 2),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.25),
+                  blurRadius: 12,
+                  offset: const Offset(0, 4),
+                ),
+              ],
+            ),
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(10),
+              child: FittedBox(
+                fit: BoxFit.cover,
+                child: SizedBox(
+                  width: videoController.value.size.width > 0
+                      ? videoController.value.size.width
+                      : 360,
+                  height: videoController.value.size.height > 0
+                      ? videoController.value.size.height
+                      : 640,
+                  child: VideoPlayer(videoController),
+                ),
+              ),
+            ),
+          ),
+        ),
+        // Panah Merah Menunjuk ke Kartu Video
+        Positioned(
+          left: 136,
+          top: 215,
+          child: TweenAnimationBuilder<double>(
+            tween: Tween(begin: 0.0, end: 1.0),
+            duration: const Duration(milliseconds: 350),
+            builder: (context, val, child) {
+              return Transform.translate(
+                offset: Offset(4 * (1.0 - (val * 2 - 1).abs()), 0),
+                child: const Icon(
+                  LucideIcons.arrowLeft,
+                  color: Color(0xFFE11D2E),
+                  size: 20,
+                ),
+              );
+            },
+          ),
+        ),
+        // Kolom 3 Kartu Pill Cascading di Kanan
+        Positioned(
+          right: 8,
+          top: 80,
+          bottom: 80,
+          width: 106,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+            children: items.take(3).map((it) {
+              final cleanText = it.replaceAll(RegExp(r'^[^\w]+'), '');
+              return Container(
+                width: double.infinity,
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
+                decoration: BoxDecoration(
+                  color: Colors.white,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFE11D2E), width: 1.5),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black.withValues(alpha: 0.12),
+                      blurRadius: 8,
+                      offset: const Offset(0, 3),
+                    ),
+                  ],
+                ),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFE11D2E),
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: const Text(
+                        'POIN',
+                        style: TextStyle(
+                          color: Colors.white,
+                          fontSize: 7.5,
+                          fontWeight: FontWeight.w900,
+                          fontFamily: 'GeistMono',
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    Text(
+                      cleanText,
+                      textAlign: TextAlign.center,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Color(0xFF0F172A),
+                        fontSize: 9.5,
+                        fontWeight: FontWeight.w900,
+                        fontFamily: 'GeistMono',
+                        height: 1.15,
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }).toList(),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _BlurQuoteCanvas extends StatelessWidget {
+  const _BlurQuoteCanvas({
+    required this.videoController,
+    required this.quoteText,
+    required this.themeColor,
+  });
+
+  final VideoPlayerController videoController;
+  final String quoteText;
+  final Color themeColor;
+
+  @override
+  Widget build(BuildContext context) {
+    return Stack(
+      children: [
+        // Video di background dengan heavy blur 16px
+        Positioned.fill(
+          child: ImageFiltered(
+            imageFilter: ui.ImageFilter.blur(sigmaX: 16.0, sigmaY: 16.0),
+            child: FittedBox(
+              fit: BoxFit.cover,
+              child: SizedBox(
+                width: videoController.value.size.width > 0
+                    ? videoController.value.size.width
+                    : 360,
+                height: videoController.value.size.height > 0
+                    ? videoController.value.size.height
+                    : 640,
+                child: VideoPlayer(videoController),
+              ),
+            ),
+          ),
+        ),
+        // Translucent dark tint
+        Positioned.fill(
+          child: Container(
+            color: Colors.black.withValues(alpha: 0.35),
+          ),
+        ),
+        // Center Floating Editorial Quote Card
+        Center(
+          child: Container(
+            width: 232,
+            margin: const EdgeInsets.symmetric(horizontal: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 20),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              borderRadius: BorderRadius.circular(16),
+              border: Border.all(color: const Color(0xFFE11D2E), width: 1.5),
+              boxShadow: [
+                BoxShadow(
+                  color: Colors.black.withValues(alpha: 0.25),
+                  blurRadius: 20,
+                  offset: const Offset(0, 8),
+                ),
+              ],
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFE11D2E),
+                    borderRadius: BorderRadius.circular(10),
+                  ),
+                  child: const Text(
+                    '“ PRINSIP PENTING ”',
+                    style: TextStyle(
+                      color: Colors.white,
+                      fontSize: 9,
+                      fontWeight: FontWeight.w900,
+                      fontFamily: 'GeistMono',
+                      letterSpacing: 0.6,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 12),
+                Text(
+                  '“ $quoteText ”',
+                  textAlign: TextAlign.center,
+                  maxLines: 4,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    fontFamily: 'Georgia',
+                    fontStyle: FontStyle.italic,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                    color: Color(0xFF0F172A),
+                    height: 1.35,
+                  ),
+                ),
+                const SizedBox(height: 10),
+                const Text(
+                  '— KUNCI INVESTASI',
+                  style: TextStyle(
+                    fontFamily: 'GeistMono',
+                    fontSize: 8.5,
+                    fontWeight: FontWeight.bold,
+                    color: Color(0xFF64748B),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _HandDrawnSketchOvalPainter extends CustomPainter {
+  const _HandDrawnSketchOvalPainter({required this.color});
+  final Color color;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final paint = Paint()
+      ..color = color
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 2.8
+      ..strokeCap = StrokeCap.round;
+
+    final rect1 = Rect.fromCenter(
+      center: Offset(size.width / 2, size.height / 2),
+      width: size.width * 0.88,
+      height: size.height * 0.72,
+    );
+    canvas.drawOval(rect1, paint);
+
+    final paint2 = Paint()
+      ..color = color.withValues(alpha: 0.7)
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 1.8
+      ..strokeCap = StrokeCap.round;
+    final rect2 = Rect.fromCenter(
+      center: Offset(size.width / 2 + 1.5, size.height / 2 - 1.0),
+      width: size.width * 0.90,
+      height: size.height * 0.75,
+    );
+    canvas.drawOval(rect2, paint2);
+  }
+
+  @override
+  bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
 }
