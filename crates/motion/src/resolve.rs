@@ -1,6 +1,7 @@
 use crate::spec::{
-    Anchor, AnimIn, AnimOut, BeatContent, ColorToken, CompositionFamily, Ease, FontToken,
-    FrameShape, Layer, LayerKind, MotionAxes, SemanticMotionPlan, Shake, VideoTransform,
+    Anchor, AnimIn, AnimOut, BeatContent, CameraKeyframe, ChoreographyItem, ColorToken,
+    CompositionFamily, Ease, EmphasisAnnotation, FontToken, FrameShape, Layer, LayerKind,
+    MotionAxes, SemanticMotionPlan, Shake, TransitionSpec, VideoTransform,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -191,6 +192,119 @@ impl StylePack {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ManifestIcon {
+    pub id: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub category: String,
+    pub svg_path: String,
+    pub png_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ManifestSticker {
+    pub id: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    pub svg_path: String,
+    pub png_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct ManifestSfx {
+    pub id: String,
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    pub file: String,
+    pub duration_ms: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct AssetManifest {
+    #[serde(default)]
+    pub pack_name: String,
+    #[serde(default)]
+    pub version: String,
+    #[serde(default)]
+    pub style: String,
+    #[serde(default)]
+    pub icons: Vec<ManifestIcon>,
+    #[serde(default)]
+    pub stickers: Vec<ManifestSticker>,
+    #[serde(default)]
+    pub sfx: Vec<ManifestSfx>,
+}
+
+impl AssetManifest {
+    pub fn load_or_default() -> Self {
+        for path in &["assets/asset_manifest.json", "../assets/asset_manifest.json", "../../assets/asset_manifest.json"] {
+            if let Ok(content) = std::fs::read_to_string(path) {
+                if let Ok(manifest) = serde_json::from_str::<Self>(&content) {
+                    return manifest;
+                }
+            }
+        }
+        let embedded = include_str!("../../../assets/asset_manifest.json");
+        serde_json::from_str(embedded).unwrap_or_default()
+    }
+
+    pub fn resolve_icon(&self, keyword: &str) -> Option<&ManifestIcon> {
+        let norm = keyword.trim().to_lowercase();
+        if norm.is_empty() {
+            return None;
+        }
+        if let Some(i) = self.icons.iter().find(|i| i.id.to_lowercase() == norm) {
+            return Some(i);
+        }
+        if let Some(i) = self.icons.iter().find(|i| i.aliases.iter().any(|a| a.to_lowercase() == norm)) {
+            return Some(i);
+        }
+        if let Some(i) = self.icons.iter().find(|i| {
+            norm.contains(&i.id.to_lowercase())
+                || i.aliases.iter().any(|a| norm.contains(&a.to_lowercase()) || a.to_lowercase().contains(&norm))
+        }) {
+            return Some(i);
+        }
+        None
+    }
+
+    pub fn resolve_sticker(&self, keyword: &str) -> Option<&ManifestSticker> {
+        let norm = keyword.trim().to_lowercase();
+        if norm.is_empty() {
+            return None;
+        }
+        if let Some(s) = self.stickers.iter().find(|s| s.id.to_lowercase() == norm) {
+            return Some(s);
+        }
+        if let Some(s) = self.stickers.iter().find(|s| {
+            norm.contains(&s.id.to_lowercase())
+                || s.aliases.iter().any(|a| norm.contains(&a.to_lowercase()) || a.to_lowercase().contains(&norm))
+        }) {
+            return Some(s);
+        }
+        None
+    }
+
+    pub fn resolve_sfx(&self, keyword: &str) -> Option<&ManifestSfx> {
+        let norm = keyword.trim().to_lowercase();
+        if norm.is_empty() {
+            return None;
+        }
+        if let Some(s) = self.sfx.iter().find(|s| s.id.to_lowercase() == norm) {
+            return Some(s);
+        }
+        if let Some(s) = self.sfx.iter().find(|s| {
+            norm.contains(&s.id.to_lowercase())
+                || s.aliases.iter().any(|a| norm.contains(&a.to_lowercase()) || a.to_lowercase().contains(&norm))
+        }) {
+            return Some(s);
+        }
+        None
+    }
+}
+
 /// Hasil resolusi layer dengan warna dan font token konkrit
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ResolvedLayer {
@@ -206,6 +320,8 @@ pub struct ResolvedLayer {
     pub ease: Ease,
     pub start_offset_ms: u32,
     pub duration_ms: u32,
+    #[serde(default)]
+    pub asset_path: Option<String>,
     pub raw: Layer,
 }
 
@@ -215,6 +331,8 @@ pub struct ResolvedSfx {
     pub id: String,
     pub at_ms: u32,
     pub vol: f32,
+    #[serde(default)]
+    pub file_path: Option<String>,
 }
 
 /// Background yang sudah di-resolve warnanya
@@ -239,6 +357,16 @@ pub struct ResolvedBeat {
     pub background: ResolvedBackground,
     pub layers: Vec<ResolvedLayer>,
     pub sfx: Vec<ResolvedSfx>,
+    #[serde(default)]
+    pub enter_transition: Option<TransitionSpec>,
+    #[serde(default)]
+    pub exit_transition: Option<TransitionSpec>,
+    #[serde(default)]
+    pub camera_keyframes: Vec<CameraKeyframe>,
+    #[serde(default)]
+    pub micro_items: Vec<ChoreographyItem>,
+    #[serde(default)]
+    pub annotations: Vec<EmphasisAnnotation>,
     pub why: Option<String>,
     pub seed: u64,
 }
@@ -336,6 +464,7 @@ pub fn resolve_motion_plan(
     words: &[WordTimestamp],
     style_pack: &StylePack,
 ) -> ResolvedMotionPlan {
+    let manifest = AssetManifest::load_or_default();
     let mut resolved_beats = Vec::new();
     let total_duration = plan.beats.iter().map(|b| b.end_ms).max().unwrap_or(0);
 
@@ -593,6 +722,23 @@ pub fn resolve_motion_plan(
                 style_pack.motion.dur_ms.map(|d| d[0]).unwrap_or(350)
             };
 
+            // Resolve concrete asset image jika Icon atau Shape
+            let mut asset_path = None;
+            if layer.kind == LayerKind::Icon {
+                if let Some(txt) = &expanded_text {
+                    if let Some(ic) = manifest.resolve_icon(txt) {
+                        asset_path = Some(ic.png_path.clone());
+                    }
+                }
+            } else if layer.kind == LayerKind::Shape {
+                if let Some(shape) = layer.shape {
+                    let shape_name = format!("{:?}", shape);
+                    if let Some(stk) = manifest.resolve_sticker(&shape_name) {
+                        asset_path = Some(stk.png_path.clone());
+                    }
+                }
+            }
+
             resolved_layers.push(ResolvedLayer {
                 kind: layer.kind,
                 text: expanded_text,
@@ -606,6 +752,7 @@ pub fn resolve_motion_plan(
                 ease: layer.ease,
                 start_offset_ms: start_offset,
                 duration_ms: dur,
+                asset_path,
                 raw: layer.clone(),
             });
         }
@@ -621,16 +768,25 @@ pub fn resolve_motion_plan(
                 0
             };
 
+            let manifest_sfx = manifest.resolve_sfx(&cue.id);
+            let file_path = manifest_sfx.map(|s| s.file.clone());
+
             resolved_sfx.push(ResolvedSfx {
                 id: cue.id.clone(),
                 at_ms,
                 vol: 0.85,
+                file_path,
             });
         } else if let Some(legacy_sfx) = &beat.audio_sfx {
+            let legacy_name = format!("{:?}", legacy_sfx);
+            let manifest_sfx = manifest.resolve_sfx(&legacy_name);
+            let file_path = manifest_sfx.map(|s| s.file.clone());
+
             resolved_sfx.push(ResolvedSfx {
-                id: format!("{:?}", legacy_sfx),
+                id: legacy_name,
                 at_ms: 50,
                 vol: 0.85,
+                file_path,
             });
         }
 
@@ -653,6 +809,11 @@ pub fn resolve_motion_plan(
             background: resolved_bg,
             layers: resolved_layers,
             sfx: resolved_sfx,
+            enter_transition: beat.enter_transition.clone(),
+            exit_transition: beat.exit_transition.clone(),
+            camera_keyframes: beat.camera_keyframes.clone(),
+            micro_items: beat.micro_items.clone(),
+            annotations: beat.annotations.clone(),
             why: beat.why.clone(),
             seed,
         });

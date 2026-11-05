@@ -922,6 +922,40 @@ pub async fn generate_motion_plan_handler(
                 background: None,
             });
         }
+
+        if beat.enter_transition.is_none() {
+            if let Some(family) = &beat.family {
+                match family {
+                    clipforge_motion::spec::CompositionFamily::InterludeIconRow => {
+                        beat.enter_transition = Some(clipforge_motion::spec::TransitionSpec {
+                            transition_type: "PAPER_SLIDE_UP".to_string(),
+                            duration: 0.28,
+                            sfx: Some("paper_slide".to_string()),
+                        });
+                        beat.exit_transition = Some(clipforge_motion::spec::TransitionSpec {
+                            transition_type: "FILM_BURN_FLASH".to_string(),
+                            duration: 0.35,
+                            sfx: Some("film_burn".to_string()),
+                        });
+                    }
+                    clipforge_motion::spec::CompositionFamily::BadgePills => {
+                        beat.enter_transition = Some(clipforge_motion::spec::TransitionSpec {
+                            transition_type: "ZOOM_IN_BOUNCE".to_string(),
+                            duration: 0.30,
+                            sfx: Some("paper_slide_02".to_string()),
+                        });
+                    }
+                    clipforge_motion::spec::CompositionFamily::DuotoneFlashHit => {
+                        beat.enter_transition = Some(clipforge_motion::spec::TransitionSpec {
+                            transition_type: "DUOTONE_HIT".to_string(),
+                            duration: 0.20,
+                            sfx: Some("bass_drop_punch".to_string()),
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
     }
 
     service.record_usage(

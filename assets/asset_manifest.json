@@ -1,0 +1,568 @@
+{
+  "pack_name": "ClipForge Studio v4 Motion & Foley Asset Pack",
+  "version": "4.0.0",
+  "style": "CapCut / @rafzzedit Flat Cartoon Vector + Foley Audio",
+  "icons": [
+    {
+      "id": "university",
+      "aliases": [
+        "kuliah",
+        "kampus",
+        "pendidikan",
+        "sekolah",
+        "college",
+        "school"
+      ],
+      "category": "daily_routine",
+      "svg_path": "assets/motion_icons/svg/university.svg",
+      "png_path": "assets/motion_icons/png/university.png"
+    },
+    {
+      "id": "house",
+      "aliases": [
+        "pulang",
+        "rumah",
+        "home",
+        "kos",
+        "tempat_tinggal"
+      ],
+      "category": "daily_routine",
+      "svg_path": "assets/motion_icons/svg/house.svg",
+      "png_path": "assets/motion_icons/png/house.png"
+    },
+    {
+      "id": "reading",
+      "aliases": [
+        "belajar",
+        "buku",
+        "baca",
+        "study",
+        "book",
+        "ilmu",
+        "riset"
+      ],
+      "category": "daily_routine",
+      "svg_path": "assets/motion_icons/svg/reading.svg",
+      "png_path": "assets/motion_icons/png/reading.png"
+    },
+    {
+      "id": "sleeping",
+      "aliases": [
+        "turu",
+        "tidur",
+        "istirahat",
+        "rebahan",
+        "sleep",
+        "rest",
+        "ngantuk"
+      ],
+      "category": "daily_routine",
+      "svg_path": "assets/motion_icons/svg/sleeping.svg",
+      "png_path": "assets/motion_icons/png/sleeping.png"
+    },
+    {
+      "id": "deal_handshake",
+      "aliases": [
+        "dagang",
+        "bisnis",
+        "deal",
+        "jualan",
+        "nego",
+        "usaha",
+        "partnership",
+        "handshake"
+      ],
+      "category": "business_money",
+      "svg_path": "assets/motion_icons/svg/deal_handshake.svg",
+      "png_path": "assets/motion_icons/png/deal_handshake.png"
+    },
+    {
+      "id": "money_stack",
+      "aliases": [
+        "uang",
+        "cuan",
+        "modal",
+        "duit",
+        "gaji",
+        "income",
+        "cash",
+        "profit"
+      ],
+      "category": "business_money",
+      "svg_path": "assets/motion_icons/svg/money_stack.svg",
+      "png_path": "assets/motion_icons/png/money_stack.png"
+    },
+    {
+      "id": "chart_growth",
+      "aliases": [
+        "saham",
+        "investasi",
+        "naik",
+        "growth",
+        "omset",
+        "bullish",
+        "grafik_naik"
+      ],
+      "category": "business_money",
+      "svg_path": "assets/motion_icons/svg/chart_growth.svg",
+      "png_path": "assets/motion_icons/png/chart_growth.png"
+    },
+    {
+      "id": "chart_drop",
+      "aliases": [
+        "rugi",
+        "turun",
+        "anjlok",
+        "bangkrut",
+        "bearish",
+        "loss",
+        "inflasi"
+      ],
+      "category": "business_money",
+      "svg_path": "assets/motion_icons/svg/chart_drop.svg",
+      "png_path": "assets/motion_icons/png/chart_drop.png"
+    },
+    {
+      "id": "clock_time",
+      "aliases": [
+        "waktu",
+        "jam",
+        "durasi",
+        "time",
+        "deadline",
+        "disiplin"
+      ],
+      "category": "productivity",
+      "svg_path": "assets/motion_icons/svg/clock_time.svg",
+      "png_path": "assets/motion_icons/png/clock_time.png"
+    },
+    {
+      "id": "laptop_work",
+      "aliases": [
+        "kerja",
+        "coding",
+        "kantor",
+        "remote",
+        "laptop",
+        "work",
+        "freelance",
+        "produktif"
+      ],
+      "category": "productivity",
+      "svg_path": "assets/motion_icons/svg/laptop_work.svg",
+      "png_path": "assets/motion_icons/png/laptop_work.png"
+    },
+    {
+      "id": "smartphone_scroll",
+      "aliases": [
+        "hp",
+        "sosmed",
+        "tiktok",
+        "scroll",
+        "gadget",
+        "smartphone",
+        "distraksi"
+      ],
+      "category": "daily_routine",
+      "svg_path": "assets/motion_icons/svg/smartphone_scroll.svg",
+      "png_path": "assets/motion_icons/png/smartphone_scroll.png"
+    },
+    {
+      "id": "dumbbell_gym",
+      "aliases": [
+        "olahraga",
+        "gym",
+        "workout",
+        "sehat",
+        "otot",
+        "latihan",
+        "fisik"
+      ],
+      "category": "health_mindset",
+      "svg_path": "assets/motion_icons/svg/dumbbell_gym.svg",
+      "png_path": "assets/motion_icons/png/dumbbell_gym.png"
+    },
+    {
+      "id": "fire_effort",
+      "aliases": [
+        "effort",
+        "semangat",
+        "api",
+        "hustle",
+        "kerja_keras",
+        "gass",
+        "fokus"
+      ],
+      "category": "health_mindset",
+      "svg_path": "assets/motion_icons/svg/fire_effort.svg",
+      "png_path": "assets/motion_icons/png/fire_effort.png"
+    },
+    {
+      "id": "brain_mindset",
+      "aliases": [
+        "mindset",
+        "otak",
+        "logika",
+        "mental",
+        "pikiran",
+        "cerdas",
+        "iq"
+      ],
+      "category": "health_mindset",
+      "svg_path": "assets/motion_icons/svg/brain_mindset.svg",
+      "png_path": "assets/motion_icons/png/brain_mindset.png"
+    },
+    {
+      "id": "coffee_energy",
+      "aliases": [
+        "kopi",
+        "ngopi",
+        "begadang",
+        "nongkrong",
+        "cafe",
+        "santai"
+      ],
+      "category": "daily_routine",
+      "svg_path": "assets/motion_icons/svg/coffee_energy.svg",
+      "png_path": "assets/motion_icons/png/coffee_energy.png"
+    },
+    {
+      "id": "storefront_shop",
+      "aliases": [
+        "toko",
+        "warung",
+        "umkm",
+        "ruko",
+        "jualan_offline",
+        "outlet",
+        "pasar"
+      ],
+      "category": "business_money",
+      "svg_path": "assets/motion_icons/svg/storefront_shop.svg",
+      "png_path": "assets/motion_icons/png/storefront_shop.png"
+    },
+    {
+      "id": "trophy_winner",
+      "aliases": [
+        "sukses",
+        "menang",
+        "juara",
+        "prestasi",
+        "goal",
+        "berhasil",
+        "piala"
+      ],
+      "category": "productivity",
+      "svg_path": "assets/motion_icons/svg/trophy_winner.svg",
+      "png_path": "assets/motion_icons/png/trophy_winner.png"
+    },
+    {
+      "id": "target_bullseye",
+      "aliases": [
+        "target",
+        "tujuan",
+        "visi",
+        "sasaran",
+        "strategi",
+        "bullseye"
+      ],
+      "category": "productivity",
+      "svg_path": "assets/motion_icons/svg/target_bullseye.svg",
+      "png_path": "assets/motion_icons/png/target_bullseye.png"
+    },
+    {
+      "id": "warning_alert",
+      "aliases": [
+        "bahaya",
+        "awas",
+        "risiko",
+        "masalah",
+        "error",
+        "hati_hati",
+        "warning"
+      ],
+      "category": "status_feedback",
+      "svg_path": "assets/motion_icons/svg/warning_alert.svg",
+      "png_path": "assets/motion_icons/png/warning_alert.png"
+    },
+    {
+      "id": "medical_health",
+      "aliases": [
+        "dokter",
+        "medis",
+        "kesehatan",
+        "sakit",
+        "obat",
+        "rs",
+        "klinik"
+      ],
+      "category": "health_mindset",
+      "svg_path": "assets/motion_icons/svg/medical_health.svg",
+      "png_path": "assets/motion_icons/png/medical_health.png"
+    },
+    {
+      "id": "gamepad_play",
+      "aliases": [
+        "game",
+        "mabar",
+        "hiburan",
+        "main",
+        "gaming",
+        "prokrastinasi"
+      ],
+      "category": "daily_routine",
+      "svg_path": "assets/motion_icons/svg/gamepad_play.svg",
+      "png_path": "assets/motion_icons/png/gamepad_play.png"
+    },
+    {
+      "id": "lightbulb_idea",
+      "aliases": [
+        "ide",
+        "solusi",
+        "kreatif",
+        "inovasi",
+        "insight",
+        "tips"
+      ],
+      "category": "productivity",
+      "svg_path": "assets/motion_icons/svg/lightbulb_idea.svg",
+      "png_path": "assets/motion_icons/png/lightbulb_idea.png"
+    },
+    {
+      "id": "check_verified",
+      "aliases": [
+        "benar",
+        "setuju",
+        "valid",
+        "sukses",
+        "centang",
+        "oke",
+        "done"
+      ],
+      "category": "status_feedback",
+      "svg_path": "assets/motion_icons/svg/check_verified.svg",
+      "png_path": "assets/motion_icons/png/check_verified.png"
+    },
+    {
+      "id": "cross_wrong",
+      "aliases": [
+        "salah",
+        "jangan",
+        "gagal",
+        "bukan",
+        "stop",
+        "tolak",
+        "silang"
+      ],
+      "category": "status_feedback",
+      "svg_path": "assets/motion_icons/svg/cross_wrong.svg",
+      "png_path": "assets/motion_icons/png/cross_wrong.png"
+    }
+  ],
+  "stickers": [
+    {
+      "id": "hand_drawn_red_oval",
+      "aliases": [
+        "red_circle",
+        "sketch_oval",
+        "lingkaran_merah",
+        "highlight_circle"
+      ],
+      "svg_path": "assets/stickers/svg/hand_drawn_red_oval.svg",
+      "png_path": "assets/stickers/png/hand_drawn_red_oval.png"
+    },
+    {
+      "id": "sketch_arrow_curved",
+      "aliases": [
+        "arrow",
+        "panah",
+        "pointer",
+        "unjuk"
+      ],
+      "svg_path": "assets/stickers/svg/sketch_arrow_curved.svg",
+      "png_path": "assets/stickers/png/sketch_arrow_curved.png"
+    },
+    {
+      "id": "badge_pill_red",
+      "aliases": [
+        "pill_red",
+        "badge_merah",
+        "jam_badge",
+        "tag_merah"
+      ],
+      "svg_path": "assets/stickers/svg/badge_pill_red.svg",
+      "png_path": "assets/stickers/png/badge_pill_red.png"
+    },
+    {
+      "id": "badge_pill_amber",
+      "aliases": [
+        "pill_amber",
+        "badge_kuning",
+        "pill_gold"
+      ],
+      "svg_path": "assets/stickers/svg/badge_pill_amber.svg",
+      "png_path": "assets/stickers/png/badge_pill_amber.png"
+    },
+    {
+      "id": "underline_brush_red",
+      "aliases": [
+        "underline",
+        "garis_bawah",
+        "coret_bawah",
+        "highlight_line"
+      ],
+      "svg_path": "assets/stickers/svg/underline_brush_red.svg",
+      "png_path": "assets/stickers/png/underline_brush_red.png"
+    },
+    {
+      "id": "comic_burst_emphasis",
+      "aliases": [
+        "burst",
+        "pop_rays",
+        "emphasis",
+        "sparkle_burst"
+      ],
+      "svg_path": "assets/stickers/svg/comic_burst_emphasis.svg",
+      "png_path": "assets/stickers/png/comic_burst_emphasis.png"
+    }
+  ],
+  "sfx": [
+    {
+      "id": "paper_slide",
+      "aliases": [
+        "slide",
+        "card_in",
+        "kertas",
+        "swipe_paper"
+      ],
+      "file": "assets/sfx/paper_slide.wav",
+      "duration_ms": 280
+    },
+    {
+      "id": "paper_slide_02",
+      "aliases": [
+        "paper_fast",
+        "deal_card",
+        "slide_short"
+      ],
+      "file": "assets/sfx/paper_slide_02.wav",
+      "duration_ms": 200
+    },
+    {
+      "id": "mouse_click",
+      "aliases": [
+        "click",
+        "klik",
+        "mouse_click_a",
+        "tap",
+        "button"
+      ],
+      "file": "assets/sfx/mouse_click.wav",
+      "duration_ms": 80
+    },
+    {
+      "id": "pop_bubble",
+      "aliases": [
+        "pop",
+        "muncul",
+        "bubble",
+        "icon_pop",
+        "pill_pop"
+      ],
+      "file": "assets/sfx/pop_bubble.wav",
+      "duration_ms": 140
+    },
+    {
+      "id": "whoosh_fast",
+      "aliases": [
+        "whoosh",
+        "zoom_in",
+        "punch_in",
+        "camera_pan",
+        "swish"
+      ],
+      "file": "assets/sfx/whoosh_fast.wav",
+      "duration_ms": 320
+    },
+    {
+      "id": "whoosh_soft",
+      "aliases": [
+        "transition",
+        "blur_in",
+        "smooth_whoosh",
+        "zoom_out"
+      ],
+      "file": "assets/sfx/whoosh_soft.wav",
+      "duration_ms": 420
+    },
+    {
+      "id": "marker_draw",
+      "aliases": [
+        "sketch",
+        "circle_draw",
+        "coret",
+        "spidol",
+        "hand_drawn"
+      ],
+      "file": "assets/sfx/marker_draw.wav",
+      "duration_ms": 380
+    },
+    {
+      "id": "film_burn",
+      "aliases": [
+        "burn",
+        "flash",
+        "scene_cut",
+        "glitch_warm"
+      ],
+      "file": "assets/sfx/film_burn.wav",
+      "duration_ms": 450
+    },
+    {
+      "id": "ding_success",
+      "aliases": [
+        "ding",
+        "ting",
+        "cuan",
+        "benar",
+        "highlight_bell"
+      ],
+      "file": "assets/sfx/ding_success.wav",
+      "duration_ms": 550
+    },
+    {
+      "id": "camera_shutter",
+      "aliases": [
+        "shutter",
+        "snapshot",
+        "freeze",
+        "foto"
+      ],
+      "file": "assets/sfx/camera_shutter.wav",
+      "duration_ms": 160
+    },
+    {
+      "id": "bass_drop_punch",
+      "aliases": [
+        "boom",
+        "impact",
+        "drop",
+        "bass",
+        "dramatic"
+      ],
+      "file": "assets/sfx/bass_drop_punch.wav",
+      "duration_ms": 500
+    },
+    {
+      "id": "keyboard_type",
+      "aliases": [
+        "typing",
+        "ketik",
+        "text_reveal",
+        "label_type"
+      ],
+      "file": "assets/sfx/keyboard_type.wav",
+      "duration_ms": 340
+    }
+  ]
+}

@@ -107,3 +107,34 @@ fn test_resolve_motion_plan_pipeline() {
     assert_eq!(beat.layers[0].color_hex, "#E11D2E");
     assert_eq!(beat.layers[0].font_family, "Montserrat-Black");
 }
+
+#[test]
+fn test_asset_manifest_resolution() {
+    use clipforge_motion::resolve::AssetManifest;
+
+    let manifest = AssetManifest::load_or_default();
+    assert!(!manifest.icons.is_empty(), "Manifest icons must not be empty");
+    assert!(!manifest.stickers.is_empty(), "Manifest stickers must not be empty");
+    assert!(!manifest.sfx.is_empty(), "Manifest sfx must not be empty");
+
+    // Test resolving icons by ID and aliases
+    let univ = manifest.resolve_icon("kuliah").expect("Should resolve kuliah");
+    assert_eq!(univ.id, "university");
+    assert!(univ.png_path.contains("university.png"));
+
+    let deal = manifest.resolve_icon("dagang").expect("Should resolve dagang");
+    assert_eq!(deal.id, "deal_handshake");
+    assert!(deal.png_path.contains("deal_handshake.png"));
+
+    let sleep = manifest.resolve_icon("turu").expect("Should resolve turu");
+    assert_eq!(sleep.id, "sleeping");
+
+    // Test resolving stickers
+    let oval = manifest.resolve_sticker("red_circle").expect("Should resolve red_circle");
+    assert_eq!(oval.id, "hand_drawn_red_oval");
+
+    // Test resolving SFX
+    let sfx = manifest.resolve_sfx("slide").expect("Should resolve slide");
+    assert_eq!(sfx.id, "paper_slide");
+    assert!(sfx.file.contains("paper_slide.wav"));
+}

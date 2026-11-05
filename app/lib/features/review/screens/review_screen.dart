@@ -5796,6 +5796,35 @@ class _StudioVignetteBackground extends StatelessWidget {
   }
 }
 
+String? _resolveMotionIconAsset(String text) {
+  final clean = text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '');
+  if (clean.contains('kuliah') || clean.contains('kampus') || clean.contains('sekolah') || clean.contains('univ')) return 'assets/motion_icons/png/university.png';
+  if (clean.contains('pulang') || clean.contains('rumah') || clean.contains('home') || clean.contains('kos')) return 'assets/motion_icons/png/house.png';
+  if (clean.contains('belajar') || clean.contains('buku') || clean.contains('baca') || clean.contains('study') || clean.contains('ilmu')) return 'assets/motion_icons/png/reading.png';
+  if (clean.contains('turu') || clean.contains('tidur') || clean.contains('istirahat') || clean.contains('rebahan') || clean.contains('sleep')) return 'assets/motion_icons/png/sleeping.png';
+  if (clean.contains('dagang') || clean.contains('bisnis') || clean.contains('deal') || clean.contains('jual') || clean.contains('nego') || clean.contains('usaha') || clean.contains('partner') || clean.contains('handshake')) return 'assets/motion_icons/png/deal_handshake.png';
+  if (clean.contains('uang') || clean.contains('cuan') || clean.contains('modal') || clean.contains('duit') || clean.contains('gaji') || clean.contains('profit') || clean.contains('cash') || clean.contains('rupiah')) return 'assets/motion_icons/png/money_stack.png';
+  if (clean.contains('saham') || clean.contains('invest') || clean.contains('naik') || clean.contains('growth') || clean.contains('omset') || clean.contains('bullish') || clean.contains('grafik')) return 'assets/motion_icons/png/chart_growth.png';
+  if (clean.contains('rugi') || clean.contains('turun') || clean.contains('anjlok') || clean.contains('loss') || clean.contains('bangkrut')) return 'assets/motion_icons/png/chart_drop.png';
+  if (clean.contains('waktu') || clean.contains('jam') || clean.contains('durasi') || clean.contains('time') || clean.contains('deadline')) return 'assets/motion_icons/png/clock_time.png';
+  if (clean.contains('kerja') || clean.contains('coding') || clean.contains('kantor') || clean.contains('remote') || clean.contains('laptop') || clean.contains('work')) return 'assets/motion_icons/png/laptop_work.png';
+  if (clean.contains('hp') || clean.contains('sosmed') || clean.contains('tiktok') || clean.contains('scroll') || clean.contains('gadget') || clean.contains('smartphone')) return 'assets/motion_icons/png/smartphone_scroll.png';
+  if (clean.contains('olahraga') || clean.contains('gym') || clean.contains('workout') || clean.contains('otot') || clean.contains('sehat') || clean.contains('fisik')) return 'assets/motion_icons/png/dumbbell_gym.png';
+  if (clean.contains('effort') || clean.contains('semangat') || clean.contains('api') || clean.contains('hustle') || clean.contains('fokus')) return 'assets/motion_icons/png/fire_effort.png';
+  if (clean.contains('mindset') || clean.contains('otak') || clean.contains('logika') || clean.contains('mental') || clean.contains('pikir') || clean.contains('cerdas')) return 'assets/motion_icons/png/brain_mindset.png';
+  if (clean.contains('kopi') || clean.contains('ngopi') || clean.contains('cafe') || clean.contains('santai') || clean.contains('begadang')) return 'assets/motion_icons/png/coffee_energy.png';
+  if (clean.contains('toko') || clean.contains('warung') || clean.contains('umkm') || clean.contains('ruko') || clean.contains('pasar') || clean.contains('outlet')) return 'assets/motion_icons/png/storefront_shop.png';
+  if (clean.contains('sukses') || clean.contains('menang') || clean.contains('juara') || clean.contains('goal') || clean.contains('piala') || clean.contains('prestasi')) return 'assets/motion_icons/png/trophy_winner.png';
+  if (clean.contains('target') || clean.contains('tujuan') || clean.contains('visi') || clean.contains('sasaran') || clean.contains('bullseye')) return 'assets/motion_icons/png/target_bullseye.png';
+  if (clean.contains('bahaya') || clean.contains('awas') || clean.contains('risiko') || clean.contains('masalah') || clean.contains('error') || clean.contains('warning')) return 'assets/motion_icons/png/warning_alert.png';
+  if (clean.contains('dokter') || clean.contains('medis') || clean.contains('obat') || clean.contains('rs') || clean.contains('klinik')) return 'assets/motion_icons/png/medical_health.png';
+  if (clean.contains('game') || clean.contains('mabar') || clean.contains('hiburan') || clean.contains('main') || clean.contains('gaming')) return 'assets/motion_icons/png/gamepad_play.png';
+  if (clean.contains('ide') || clean.contains('solusi') || clean.contains('kreatif') || clean.contains('inovasi') || clean.contains('insight') || clean.contains('tips')) return 'assets/motion_icons/png/lightbulb_idea.png';
+  if (clean.contains('benar') || clean.contains('valid') || clean.contains('oke') || clean.contains('done') || clean.contains('centang') || clean.contains('setuju')) return 'assets/motion_icons/png/check_verified.png';
+  if (clean.contains('salah') || clean.contains('jangan') || clean.contains('gagal') || clean.contains('stop') || clean.contains('tolak') || clean.contains('bukan')) return 'assets/motion_icons/png/cross_wrong.png';
+  return null;
+}
+
 class _StudioInterludeCanvas extends StatelessWidget {
   const _StudioInterludeCanvas({
     required this.canvasTheme,
@@ -5876,8 +5905,9 @@ class _StudioInterludeCanvas extends StatelessWidget {
                 ),
                 const SizedBox(height: 14),
                 if (!isTitleCard) ...[
-                  ...items.take(3).map((it) {
+                  ...items.take(4).map((it) {
                     final cleanText = it.replaceAll(RegExp(r'^\d+\s*\|\s*'), '');
+                    final iconAsset = _resolveMotionIconAsset(cleanText);
                     return Container(
                       margin: const EdgeInsets.only(bottom: 8),
                       padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
@@ -5890,15 +5920,33 @@ class _StudioInterludeCanvas extends StatelessWidget {
                       ),
                       child: Row(
                         children: [
-                          Container(
-                            width: 6,
-                            height: 6,
-                            decoration: const BoxDecoration(
-                              color: Color(0xFFE11D2E),
-                              shape: BoxShape.circle,
+                          if (iconAsset != null) ...[
+                            Image.asset(
+                              iconAsset,
+                              width: 22,
+                              height: 22,
+                              fit: BoxFit.contain,
+                              errorBuilder: (context, error, stackTrace) => Container(
+                                width: 8,
+                                height: 8,
+                                decoration: const BoxDecoration(
+                                  color: Color(0xFFE11D2E),
+                                  shape: BoxShape.circle,
+                                ),
+                              ),
                             ),
-                          ),
-                          const SizedBox(width: 8),
+                            const SizedBox(width: 8),
+                          ] else ...[
+                            Container(
+                              width: 8,
+                              height: 8,
+                              decoration: const BoxDecoration(
+                                color: Color(0xFFE11D2E),
+                                shape: BoxShape.circle,
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                          ],
                           Expanded(
                             child: Text(
                               cleanText,
@@ -6018,6 +6066,7 @@ class _SplitScreenCanvas extends StatelessWidget {
             mainAxisAlignment: MainAxisAlignment.spaceEvenly,
             children: items.take(3).map((it) {
               final cleanText = it.replaceAll(RegExp(r'^[^\w]+'), '');
+              final iconAsset = _resolveMotionIconAsset(cleanText);
               return Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 8),
@@ -6036,6 +6085,16 @@ class _SplitScreenCanvas extends StatelessWidget {
                 child: Column(
                   mainAxisSize: MainAxisSize.min,
                   children: [
+                    if (iconAsset != null) ...[
+                      Image.asset(
+                        iconAsset,
+                        width: 22,
+                        height: 22,
+                        fit: BoxFit.contain,
+                        errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+                      ),
+                      const SizedBox(height: 3),
+                    ],
                     Container(
                       padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
                       decoration: BoxDecoration(

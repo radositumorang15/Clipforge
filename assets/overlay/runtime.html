@@ -1,228 +1,709 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="id">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=1080, height=1920, initial-scale=1.0">
-  <title>ClipForge Motion Runtime v4</title>
+  <title>ClipForge Motion Runtime v4 — Deterministic Time Engine</title>
   <style>
     * {
       box-sizing: border-box;
       margin: 0;
       padding: 0;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
     }
-    body, html {
+    html, body {
       width: 1080px;
       height: 1920px;
       overflow: hidden;
       background: transparent;
       font-family: 'Montserrat', system-ui, -apple-system, sans-serif;
-      -webkit-font-smoothing: antialiased;
+      user-select: none;
     }
+
     #stage {
       position: relative;
       width: 1080px;
       height: 1920px;
       overflow: hidden;
+      background: transparent;
     }
-    .layer {
+
+    /* Camera 2D Rig */
+    #camera-rig {
       position: absolute;
-      transform-origin: center center;
+      top: 0;
+      left: 0;
+      width: 1080px;
+      height: 1920px;
+      transform-origin: 540px 960px;
+      will-change: transform;
       pointer-events: none;
+    }
+
+    /* Studio Vignette Canvas Card */
+    #canvas-card {
+      position: absolute;
+      left: 80px;
+      top: 260px;
+      width: 920px;
+      height: 1400px;
+      border-radius: 40px;
+      background: radial-gradient(circle at center, #FFFFFF 62%, #E2E8F0 100%);
+      border: 3px solid #CBD5E1;
+      box-shadow: 0 35px 80px rgba(0, 0, 0, 0.22), 0 10px 25px rgba(0, 0, 0, 0.12);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 60px 40px;
+      transform-origin: center bottom;
+      will-change: transform, opacity;
+      overflow: hidden;
+    }
+
+    /* Tag badge top */
+    .studio-pill-tag {
+      background: #E11D2E;
+      color: #FFFFFF;
+      font-size: 22px;
+      font-weight: 900;
+      letter-spacing: 2px;
+      padding: 10px 28px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      margin-bottom: 24px;
+      box-shadow: 0 6px 16px rgba(225, 29, 46, 0.35);
+    }
+
+    /* Headline */
+    #headline {
+      font-size: 54px;
+      font-weight: 900;
+      color: #0F172A;
+      text-align: center;
+      line-height: 1.15;
+      letter-spacing: -1.2px;
+      text-transform: uppercase;
+      max-width: 820px;
+      will-change: filter, opacity, transform;
+    }
+
+    /* Stage Area untuk Barisan Ikon */
+    #icons-stage {
+      position: absolute;
+      top: 360px;
+      left: 0;
+      width: 920px;
+      height: 940px;
+    }
+
+    /* Satu Item Ikon (Ikon + Label + Badge) */
+    .icon-item {
+      position: absolute;
+      width: 170px;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      will-change: transform, opacity, filter;
+    }
+
+    .icon-bubble {
+      width: 130px;
+      height: 130px;
+      border-radius: 32px;
+      background: #F8FAFC;
+      border: 2px solid #E2E8F0;
       display: flex;
       align-items: center;
       justify-content: center;
+      box-shadow: 0 12px 24px rgba(0, 0, 0, 0.08);
+      padding: 18px;
+      position: relative;
     }
-    .layer-text {
-      white-space: pre-wrap;
-      line-height: 1.15;
-      letter-spacing: -0.02em;
+
+    .icon-bubble img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
     }
-    .layer-shape svg {
+
+    .icon-label {
+      margin-top: 16px;
+      font-size: 26px;
+      font-weight: 900;
+      letter-spacing: 0.5px;
+      color: #E11D2E;
+      text-align: center;
+      text-shadow: 0 0 12px rgba(225, 29, 46, 0.25);
+    }
+
+    .badge-pill-hour {
+      margin-top: 14px;
+      background: #E11D2E;
+      color: #FFFFFF;
+      font-size: 22px;
+      font-weight: 900;
+      padding: 6px 18px;
+      border-radius: 12px;
+      box-shadow: 0 6px 14px rgba(225, 29, 46, 0.4);
+      white-space: nowrap;
+      will-change: transform, opacity;
+    }
+
+    /* SVG Annotation (Spidol Tangan Merah) */
+    #annotations-svg {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 920px;
+      height: 940px;
+      pointer-events: none;
+      z-index: 50;
       overflow: visible;
     }
-    .layer-pill {
-      border-radius: 9999px;
-      padding: 12px 28px;
-      font-weight: 700;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
+
+    /* Film Burn Flash Transition Overlay */
+    #film-burn-overlay {
+      position: absolute;
+      top: 0;
+      left: 0;
+      width: 1080px;
+      height: 1920px;
+      background: radial-gradient(circle at 50% 50%, rgba(255, 240, 180, 1) 0%, rgba(255, 120, 20, 0.85) 45%, rgba(220, 20, 20, 0) 75%);
+      mix-blend-mode: screen;
+      pointer-events: none;
+      z-index: 100;
+      opacity: 0;
+      will-change: opacity;
     }
-    .layer-card {
-      border-radius: 28px;
-      box-shadow: 0 20px 40px rgba(0,0,0,0.25);
+
+    /* Subtitle Pembicara Sederhana */
+    #kinetic-subtitles {
+      position: absolute;
+      bottom: 220px;
+      left: 0;
+      width: 1080px;
+      text-align: center;
+      pointer-events: none;
+      z-index: 40;
+    }
+
+    .sub-box {
+      display: inline-block;
+      padding: 16px 36px;
+      background: rgba(15, 23, 42, 0.88);
+      border-radius: 20px;
+      border: 2px solid rgba(255, 255, 255, 0.15);
+      color: #FFFFFF;
+      font-size: 44px;
+      font-weight: 900;
+      letter-spacing: -0.5px;
+      box-shadow: 0 16px 32px rgba(0,0,0,0.5);
+    }
+    .sub-highlight {
+      color: #E11D2E;
+      background: #FFFFFF;
+      padding: 2px 14px;
+      border-radius: 8px;
+    }
+
+    /* Scrubber bar jika ditonton di browser desktop untuk testing */
+    #scrubber-ui {
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      width: 900px;
+      background: rgba(15, 23, 42, 0.95);
+      border: 1px solid rgba(255, 255, 255, 0.2);
+      border-radius: 16px;
+      padding: 16px 24px;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+      z-index: 999;
+      box-shadow: 0 10px 30px rgba(0,0,0,0.6);
+    }
+    #scrubber-ui input[type="range"] {
+      flex: 1;
+      height: 8px;
+      accent-color: #E11D2E;
+      cursor: pointer;
+    }
+    #time-display {
+      color: #FFFFFF;
+      font-family: monospace;
+      font-size: 18px;
+      font-weight: bold;
+      width: 120px;
+    }
+    #play-btn {
+      background: #E11D2E;
+      color: #fff;
+      border: none;
+      padding: 8px 18px;
+      border-radius: 8px;
+      font-weight: bold;
+      cursor: pointer;
     }
   </style>
 </head>
 <body>
-  <div id="stage"></div>
+  <div id="stage">
+    <!-- Film Burn Flash Overlay (mix-blend-mode: screen) -->
+    <div id="film-burn-overlay"></div>
+
+    <!-- Virtual 2D Camera Rig -->
+    <div id="camera-rig">
+      <!-- Studio White Canvas Card -->
+      <div id="canvas-card">
+        <div class="studio-pill-tag">POLA HIDUP</div>
+        <h1 id="headline">KEGIATAN ORANG NORMAL</h1>
+
+        <div id="icons-stage">
+          <!-- 4 Ikon Utama + 1 Ikon DAGANG -->
+          <div id="item-kuliah" class="icon-item">
+            <div class="icon-bubble"><img src="../motion_icons/svg/university.svg" alt="Kuliah"></div>
+            <div class="icon-label">KULIAH</div>
+            <div id="badge-kuliah" class="badge-pill-hour">7 JAM</div>
+          </div>
+
+          <div id="item-pulang" class="icon-item">
+            <div class="icon-bubble"><img src="../motion_icons/svg/house.svg" alt="Pulang"></div>
+            <div class="icon-label">PULANG</div>
+          </div>
+
+          <div id="item-dagang" class="icon-item">
+            <div class="icon-bubble"><img src="../motion_icons/svg/deal_handshake.svg" alt="Dagang"></div>
+            <div class="icon-label">DAGANG</div>
+            <div id="badge-dagang" class="badge-pill-hour">5 JAM</div>
+          </div>
+
+          <div id="item-belajar" class="icon-item">
+            <div class="icon-bubble"><img src="../motion_icons/svg/reading.svg" alt="Belajar"></div>
+            <div class="icon-label">BELAJAR</div>
+            <div id="badge-belajar" class="badge-pill-hour">2 JAM</div>
+          </div>
+
+          <div id="item-turu" class="icon-item">
+            <div class="icon-bubble"><img src="../motion_icons/svg/sleeping.svg" alt="Turu"></div>
+            <div class="icon-label">TURU</div>
+          </div>
+
+          <!-- SVG Annotation Layer (Spidol Merah) -->
+          <svg id="annotations-svg" viewBox="0 0 920 940">
+            <ellipse id="red-oval-path" cx="460" cy="460" rx="90" ry="120"
+              fill="none" stroke="#E11D2E" stroke-width="8" stroke-linecap="round"
+              stroke-dasharray="700" stroke-dashoffset="700"
+              transform="rotate(-8 460 460)" />
+          </svg>
+        </div>
+      </div>
+    </div>
+
+    <!-- Kinetic Subtitles untuk saat berada di luar Canvas -->
+    <div id="kinetic-subtitles">
+      <div class="sub-box" id="sub-box-content">
+        Kalau Mau <span class="sub-highlight">BERUBAH</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- Manual Scrubber Bar (Hanya tampil di Browser Desktop, otomatis sembunyi jika ?embed=true) -->
+  <div id="scrubber-ui">
+    <button id="play-btn">▶ Play</button>
+    <input type="range" id="time-slider" min="0" max="19" step="0.01" value="0">
+    <div id="time-display">00:00.00</div>
+  </div>
 
   <script>
-    let currentPlan = null;
-    const stage = document.getElementById('stage');
+    // =========================================================================
+    // ENGINE MATEMATIKA DETERMINISTIK (SEMUA VISUAL = FUNGSI WAKTU t)
+    // =========================================================================
 
-    // Easing helpers
-    function easeOutCubic(x) { return 1 - Math.pow(1 - x, 3); }
-    function easeOutBack(x) {
-      const c1 = 1.70158;
-      const c3 = c1 + 1;
-      return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2);
-    }
-    function easeInOutSine(x) { return -(Math.cos(Math.PI * x) - 1) / 2; }
-    function easeOutExpo(x) { return x === 1 ? 1 : 1 - Math.pow(2, -10 * x); }
-
-    function getEase(name, x) {
-      const clamped = Math.max(0, Math.min(1, x));
-      switch(name) {
-        case 'out_back': return easeOutBack(clamped);
-        case 'in_out_sine': return easeInOutSine(clamped);
-        case 'out_expo': return easeOutExpo(clamped);
-        case 'linear': return clamped;
-        case 'out_cubic':
-        default: return easeOutCubic(clamped);
-      }
+    function clamp(val, min, max) {
+      return Math.max(min, Math.min(max, val));
     }
 
-    window.loadPlan = function(planJson) {
-      currentPlan = typeof planJson === 'string' ? JSON.parse(planJson) : planJson;
+    // Easing Camera & Slide (Cepat di awal, meluncur halus)
+    function easeOutExpo(p) {
+      return p === 1 ? 1 : 1 - Math.pow(2, -10 * p);
+    }
+
+    // Easing Spring / Overshoot (Membal untuk Pop-in ikon dan kartu)
+    function easeOutBack(p, overshoot = 1.70158) {
+      return 1 + (overshoot + 1) * Math.pow(p - 1, 3) + overshoot * Math.pow(p - 1, 2);
+    }
+
+    function easeInOutSine(p) {
+      return -(Math.cos(Math.PI * p) - 1) / 2;
+    }
+
+    function easeOutCubic(p) {
+      return 1 - Math.pow(1 - p, 3);
+    }
+
+    // Elemen DOM
+    const cameraRig = document.getElementById('camera-rig');
+    const canvasCard = document.getElementById('canvas-card');
+    const headline = document.getElementById('headline');
+    const filmBurn = document.getElementById('film-burn-overlay');
+    const kineticSub = document.getElementById('kinetic-subtitles');
+    const subContent = document.getElementById('sub-box-content');
+
+    const itemKuliah = document.getElementById('item-kuliah');
+    const itemPulang = document.getElementById('item-pulang');
+    const itemDagang = document.getElementById('item-dagang');
+    const itemBelajar = document.getElementById('item-belajar');
+    const itemTuru = document.getElementById('item-turu');
+
+    const badgeKuliah = document.getElementById('badge-kuliah');
+    const badgeDagang = document.getElementById('badge-dagang');
+    const badgeBelajar = document.getElementById('badge-belajar');
+    const redOvalPath = document.getElementById('red-oval-path');
+
+    const ovalLen = redOvalPath.getTotalLength ? redOvalPath.getTotalLength() : 680;
+    redOvalPath.style.strokeDasharray = ovalLen;
+    redOvalPath.style.strokeDashoffset = ovalLen;
+
+    // Koordinat dasar baris 4 ikon (lebar kanvas = 920px)
+    // Titik tengah X untuk 4 ikon simetris: [115, 345, 575, 805]
+    const rowY = 320;
+    const basePositions4 = {
+      kuliah: { x: 115 - 85, y: rowY },
+      pulang: { x: 345 - 85, y: rowY },
+      belajar: { x: 575 - 85, y: rowY },
+      turu:   { x: 805 - 85, y: rowY }
     };
 
-    window.seekTo = function(timeMs) {
-      if (!currentPlan || !currentPlan.beats) return;
-      stage.innerHTML = '';
-
-      // Cari beat aktif
-      const activeBeat = currentPlan.beats.find(b => timeMs >= b.start_ms && timeMs < b.end_ms);
-      if (!activeBeat || !activeBeat.layers) return;
-
-      const beatLocalMs = timeMs - activeBeat.start_ms;
-
-      for (let i = 0; i < activeBeat.layers.length; i++) {
-        const layer = activeBeat.layers[i];
-        const layerStart = layer.start_offset_ms || 0;
-        if (beatLocalMs < layerStart) continue;
-
-        const layerLocalMs = beatLocalMs - layerStart;
-        const dur = layer.duration_ms || 350;
-        const progress = Math.min(1, layerLocalMs / dur);
-        const easeVal = getEase(layer.ease || 'out_cubic', progress);
-
-        const el = document.createElement('div');
-        el.className = 'layer';
-
-        const posX = (layer.position ? layer.position[0] : 0.5) * 1080;
-        const posY = (layer.position ? layer.position[1] : 0.5) * 1920;
-
-        // Anchor styling
-        let transformOrigin = 'center center';
-        let translateX = '-50%';
-        let translateY = '-50%';
-        if (layer.anchor === 'left') {
-          translateX = '0%';
-          transformOrigin = 'left center';
-        } else if (layer.anchor === 'right') {
-          translateX = '-100%';
-          transformOrigin = 'right center';
+    /**
+     * FUNGSI UTAMA: window.seekTo(t)
+     * Mengatur seluruh frame visual 100% matematis dari nilai t (detik)
+     */
+    window.seekTo = function(t) {
+      // ---------------------------------------------------------------------
+      // 1. SUBTITLES & OUT-OF-CANVAS STATE (Detik 0.0 - 3.0 & 8.3 - 10.8)
+      // ---------------------------------------------------------------------
+      if (t < 3.0) {
+        kineticSub.style.display = 'block';
+        if (t < 1.4) {
+          subContent.innerHTML = 'Kalau Mau <span class="sub-highlight">BERUBAH</span>';
+        } else {
+          subContent.innerHTML = 'Mengeluarkan <span class="sub-highlight">EFFORT</span>';
         }
-
-        // Anim in transforms
-        let animTransform = '';
-        let opacity = 1;
-
-        const animIn = layer.anim_in || 'rise_fade';
-        switch (animIn) {
-          case 'rise_fade':
-            opacity = progress;
-            animTransform = `translateY(${(1 - easeVal) * 40}px)`;
-            break;
-          case 'slam':
-            opacity = Math.min(1, progress * 2);
-            const slamScale = 2.0 - easeVal * 1.0;
-            animTransform = `scale(${slamScale})`;
-            break;
-          case 'pop':
-            opacity = progress;
-            animTransform = `scale(${0.4 + easeVal * 0.6})`;
-            break;
-          case 'fade':
-            opacity = progress;
-            break;
-          case 'slide_left':
-            opacity = progress;
-            animTransform = `translateX(${(1 - easeVal) * 80}px)`;
-            break;
-          case 'slide_right':
-            opacity = progress;
-            animTransform = `translateX(${-(1 - easeVal) * 80}px)`;
-            break;
-        }
-
-        el.style.left = `${posX}px`;
-        el.style.top = `${posY}px`;
-        el.style.transformOrigin = transformOrigin;
-        el.style.transform = `translate(${translateX}, ${translateY}) ${animTransform}`;
-        el.style.opacity = opacity;
-
-        // Render layer contents
-        if (layer.kind === 'text') {
-          el.className += ' layer-text';
-          el.style.fontFamily = layer.font_family || 'Montserrat';
-          el.style.fontSize = `${layer.font_size_pt * 1.33}px`;
-          el.style.color = layer.color_hex || '#FFFFFF';
-          el.style.fontWeight = '800';
-          el.innerText = layer.text || '';
-        } else if (layer.kind === 'shape') {
-          el.className += ' layer-shape';
-          const shapeKind = layer.raw && layer.raw.shape ? layer.raw.shape : 'circle_hand';
-          if (shapeKind === 'circle_hand') {
-            const pathLen = 380;
-            const dashOffset = (1 - easeVal) * pathLen;
-            el.innerHTML = `
-              <svg width="220" height="120" viewBox="0 0 220 120">
-                <ellipse cx="110" cy="60" rx="95" ry="45" fill="none"
-                  stroke="${layer.color_hex || '#E11D2E'}" stroke-width="6"
-                  stroke-dasharray="${pathLen}" stroke-dashoffset="${dashOffset}"
-                  stroke-linecap="round" />
-              </svg>
-            `;
-          } else if (shapeKind === 'underline_scribble') {
-            const pathLen = 300;
-            const dashOffset = (1 - easeVal) * pathLen;
-            el.innerHTML = `
-              <svg width="260" height="40" viewBox="0 0 260 40">
-                <path d="M 10 20 Q 70 35 130 18 T 250 25" fill="none"
-                  stroke="${layer.color_hex || '#F5B800'}" stroke-width="8"
-                  stroke-dasharray="${pathLen}" stroke-dashoffset="${dashOffset}"
-                  stroke-linecap="round" />
-              </svg>
-            `;
-          } else if (shapeKind === 'pill') {
-            el.className += ' layer-pill';
-            el.style.backgroundColor = layer.color_hex || '#111111';
-            el.style.color = '#FFFFFF';
-            el.innerText = layer.text || '';
-          }
-        } else if (layer.kind === 'counter') {
-          el.className += ' layer-text';
-          el.style.fontFamily = layer.font_family || 'Montserrat';
-          el.style.fontSize = `${layer.font_size_pt * 1.5}px`;
-          el.style.color = layer.color_hex || '#E11D2E';
-          el.style.fontWeight = '900';
-
-          const targetNum = (layer.raw && layer.raw.size) ? layer.raw.size : 100;
-          const currentVal = Math.round(targetNum * easeVal);
-          el.innerText = `${currentVal}%`;
-        }
-
-        stage.appendChild(el);
+      } else if (t >= 8.3 && t < 10.8) {
+        kineticSub.style.display = 'block';
+        subContent.innerHTML = 'Pada <span class="sub-highlight">ORANG LAIN</span>';
+      } else {
+        kineticSub.style.display = 'none';
       }
+
+      // ---------------------------------------------------------------------
+      // 2. FILM BURN FLASH TRANSITION (Detik 7.85 - 8.25 & 10.6 - 10.95)
+      // ---------------------------------------------------------------------
+      let burnOpacity = 0;
+      if (t >= 7.85 && t <= 8.25) {
+        const p = (t - 7.85) / 0.40;
+        burnOpacity = Math.sin(Math.PI * p) * 0.95;
+      } else if (t >= 10.6 && t <= 10.95) {
+        const p = (t - 10.6) / 0.35;
+        burnOpacity = Math.sin(Math.PI * p) * 0.95;
+      }
+      filmBurn.style.opacity = burnOpacity;
+
+      // ---------------------------------------------------------------------
+      // 3. FASE CANVAS 1: "KEGIATAN ORANG NORMAL" (Detik 3.0 - 8.2)
+      // ---------------------------------------------------------------------
+      const inPhase1 = (t >= 3.0 && t < 8.25);
+      const inPhase2 = (t >= 10.8 && t <= 19.0);
+
+      if (!inPhase1 && !inPhase2) {
+        // Di luar segmen canvas, sembunyikan kartu
+        canvasCard.style.display = 'none';
+        return;
+      }
+      canvasCard.style.display = 'flex';
+
+      if (inPhase1) {
+        headline.innerText = 'KEGIATAN ORANG NORMAL';
+        itemDagang.style.display = 'none';
+        badgeKuliah.style.display = 'none';
+        badgeBelajar.style.display = 'none';
+        redOvalPath.style.display = 'none';
+
+        // A. Transisi Masuk: Paper Slide Up with Tilt (3.0 - 3.28)
+        const pEnter = clamp((t - 3.0) / 0.28, 0, 1);
+        const eEnter = easeOutExpo(pEnter);
+        const cardY = (1 - eEnter) * 1200;
+        const cardRot = (1 - eEnter) * 3.5;
+        canvasCard.style.transform = `translateY(${cardY}px) rotate(${cardRot}deg)`;
+        canvasCard.style.opacity = clamp(pEnter * 2, 0, 1);
+
+        // B. Staggered Icon Reveal (Grayscale to Color Pop)
+        // Kuliah (3.4s), Pulang (4.1s), Belajar (4.6s), Turu (5.0s)
+        function applyStagger(el, appearT) {
+          if (t < appearT) {
+            el.style.opacity = '0.35';
+            el.style.filter = 'grayscale(100%) brightness(0.9)';
+            el.style.transform = 'scale(0.85)';
+          } else {
+            const p = clamp((t - appearT) / 0.22, 0, 1);
+            const e = easeOutBack(p);
+            el.style.opacity = (0.35 + 0.65 * p).toString();
+            el.style.filter = `grayscale(${(1 - p) * 100}%)`;
+            el.style.transform = `scale(${0.85 + 0.15 * e})`;
+          }
+        }
+
+        itemKuliah.style.left = `${basePositions4.kuliah.x}px`;
+        itemKuliah.style.top = `${basePositions4.kuliah.y}px`;
+        applyStagger(itemKuliah, 3.4);
+
+        itemPulang.style.left = `${basePositions4.pulang.x}px`;
+        itemPulang.style.top = `${basePositions4.pulang.y}px`;
+        applyStagger(itemPulang, 4.1);
+
+        itemBelajar.style.left = `${basePositions4.belajar.x}px`;
+        itemBelajar.style.top = `${basePositions4.belajar.y}px`;
+        applyStagger(itemBelajar, 4.6);
+
+        itemTuru.style.left = `${basePositions4.turu.x}px`;
+        itemTuru.style.top = `${basePositions4.turu.y}px`;
+        applyStagger(itemTuru, 5.0);
+
+        // C. Camera Virtual 2D + Depth-of-Field Blur (5.8 & 6.8)
+        let camZoom = 1.0;
+        let camX = 0;
+        let camY = 0;
+        let blurHeadline = 0;
+        let blurPair1 = 0;
+        let blurPair2 = 0;
+
+        if (t >= 5.8 && t < 6.8) {
+          // Zoom in ke [Kuliah, Pulang]
+          const p = clamp((t - 5.8) / 0.35, 0, 1);
+          const e = easeOutExpo(p);
+          camZoom = 1.0 + 0.85 * e; // Zoom ke 1.85
+          camX = -170 * e;
+          camY = 110 * e;
+          blurHeadline = 8 * e;
+          blurPair2 = 7 * e; // Belajar & Turu diblur
+        } else if (t >= 6.8) {
+          // Pan ke kanan fokus ke [Belajar, Turu]
+          const p = clamp((t - 6.8) / 0.32, 0, 1);
+          const e = easeOutExpo(p);
+          camZoom = 1.85;
+          camX = -170 + 340 * e; // Dari -170 ke +170
+          camY = 110;
+          blurHeadline = 8;
+          blurPair1 = 7 * e; // Kuliah & Pulang gantian diblur
+          blurPair2 = 7 * (1 - e); // Belajar & Turu jadi tajam
+        }
+
+        cameraRig.style.transform = `scale(${camZoom}) translate(${-camX}px, ${-camY}px)`;
+        headline.style.filter = blurHeadline > 0 ? `blur(${blurHeadline}px)` : 'none';
+
+        if (blurPair1 > 0) {
+          itemKuliah.style.filter = `blur(${blurPair1}px)`;
+          itemPulang.style.filter = `blur(${blurPair1}px)`;
+        }
+        if (blurPair2 > 0) {
+          itemBelajar.style.filter = `blur(${blurPair2}px)`;
+          itemTuru.style.filter = `blur(${blurPair2}px)`;
+        }
+      }
+
+      // ---------------------------------------------------------------------
+      // 4. FASE CANVAS 2: "KEGIATAN DR. TIRTA" & MORPHING DAGANG (Detik 10.8 - 19.0)
+      // ---------------------------------------------------------------------
+      if (inPhase2) {
+        headline.innerText = 'KEGIATAN DR. TIRTA';
+        headline.style.filter = 'none';
+        itemDagang.style.display = 'flex';
+        redOvalPath.style.display = 'block';
+
+        // A. Transisi Masuk Paper Unfold (10.8 - 11.08)
+        const pEnter = clamp((t - 10.8) / 0.28, 0, 1);
+        const eEnter = easeOutExpo(pEnter);
+        const cardY = (1 - eEnter) * 1200;
+        const cardRot = (1 - eEnter) * -3.0;
+        canvasCard.style.transform = `translateY(${cardY}px) rotate(${cardRot}deg)`;
+        canvasCard.style.opacity = clamp(pEnter * 2, 0, 1);
+
+        // B. Morphing Baris Ikon: Sisip DAGANG di Tengah
+        // Detik 11.0 - 11.8: DAGANG muncul di bawah (Y=620)
+        // Detik 11.8 - 12.3: DAGANG naik ke Y=320, Kuliah/Pulang geser kiri (-120px), Belajar/Turu geser kanan (+120px)
+        let shiftProgress = 0;
+        let dagangY = 620;
+        let dagangScale = 1.0;
+
+        if (t < 11.0) {
+          itemDagang.style.opacity = '0';
+        } else if (t >= 11.0 && t < 11.8) {
+          const p = clamp((t - 11.0) / 0.25, 0, 1);
+          const e = easeOutBack(p);
+          itemDagang.style.opacity = p.toString();
+          dagangScale = e;
+          itemDagang.style.transform = `scale(${dagangScale})`;
+        } else if (t >= 11.8) {
+          shiftProgress = clamp((t - 11.8) / 0.32, 0, 1);
+          const e = easeOutBack(shiftProgress);
+          dagangY = 620 - (620 - rowY) * e;
+          dagangScale = 1.0;
+        }
+
+        const shiftX = shiftProgress * 110;
+        itemKuliah.style.left = `${basePositions4.kuliah.x - shiftX}px`;
+        itemKuliah.style.top = `${basePositions4.kuliah.y}px`;
+        itemKuliah.style.opacity = '1';
+        itemKuliah.style.filter = 'none';
+        itemKuliah.style.transform = 'scale(1)';
+
+        itemPulang.style.left = `${basePositions4.pulang.x - shiftX * 0.7}px`;
+        itemPulang.style.top = `${basePositions4.pulang.y}px`;
+        itemPulang.style.opacity = '1';
+        itemPulang.style.filter = 'none';
+
+        // Posisi DAGANG di tengah
+        itemDagang.style.left = `375px`; // Posisi tengah pas
+        itemDagang.style.top = `${dagangY}px`;
+        itemDagang.style.opacity = '1';
+        itemDagang.style.filter = 'none';
+
+        itemBelajar.style.left = `${basePositions4.belajar.x + shiftX * 0.7}px`;
+        itemBelajar.style.top = `${basePositions4.belajar.y}px`;
+        itemBelajar.style.opacity = '1';
+        itemBelajar.style.filter = 'none';
+
+        itemTuru.style.left = `${basePositions4.turu.x + shiftX}px`;
+        itemTuru.style.top = `${basePositions4.turu.y}px`;
+        itemTuru.style.opacity = '1';
+        itemTuru.style.filter = 'none';
+
+        // C. Badge Pills Jam Muncul (Detik 12.8 - 14.2)
+        function applyBadgePop(badgeEl, popT) {
+          if (t < popT) {
+            badgeEl.style.display = 'none';
+          } else {
+            badgeEl.style.display = 'inline-block';
+            const p = clamp((t - popT) / 0.22, 0, 1);
+            const e = easeOutBack(p);
+            badgeEl.style.opacity = p.toString();
+            badgeEl.style.transform = `scale(${e})`;
+          }
+        }
+        applyBadgePop(badgeKuliah, 12.8);
+        applyBadgePop(badgeDagang, 13.2);
+        applyBadgePop(badgeBelajar, 13.6);
+
+        // D. Spidol Merah Hand-drawn Melingkari DAGANG (Detik 13.8 - 14.5)
+        redOvalPath.setAttribute('cx', '460');
+        redOvalPath.setAttribute('cy', `${rowY + 105}`);
+        redOvalPath.setAttribute('rx', '110');
+        redOvalPath.setAttribute('ry', '165');
+
+        if (t < 13.8) {
+          redOvalPath.style.strokeDashoffset = ovalLen;
+        } else {
+          const p = clamp((t - 13.8) / 0.35, 0, 1);
+          const e = easeOutExpo(p);
+          redOvalPath.style.strokeDashoffset = ovalLen * (1 - e);
+        }
+
+        // Camera rig saat fase 2 (agak zoom in saat fokus dagang)
+        if (t >= 13.8 && t < 16.5) {
+          const p = clamp((t - 13.8) / 0.35, 0, 1);
+          const e = easeOutExpo(p);
+          const camZoom = 1.0 + 0.35 * e;
+          cameraRig.style.transform = `scale(${camZoom}) translate(0px, ${-60 * e}px)`;
+        } else {
+          cameraRig.style.transform = 'scale(1.0) translate(0px, 0px)';
+        }
+      }
+    };
+
+    /**
+     * Interface Helper untuk FFmpeg / Rust Headless Browser
+     */
+    window.seekToMs = function(ms) {
+      window.seekTo(ms / 1000.0);
     };
 
     window.renderFrame = function(timeMs) {
-      window.seekTo(timeMs);
+      window.seekToMs(timeMs);
       return true;
     };
+
+    // Load Plan Eksternal (jika diinject oleh engine Rust)
+    window.loadPlan = function(planJson) {
+      const plan = typeof planJson === 'string' ? JSON.parse(planJson) : planJson;
+      console.log('Loaded custom motion plan into runtime:', plan);
+    };
+
+    // -------------------------------------------------------------------------
+    // Manual Desktop UI Controls (Scrubber Bar)
+    // -------------------------------------------------------------------------
+    const urlParams = new URLSearchParams(window.location.search);
+    const isEmbed = urlParams.get('embed') === 'true';
+    const initT = parseFloat(urlParams.get('t') || '0');
+
+    const scrubberUi = document.getElementById('scrubber-ui');
+    const slider = document.getElementById('time-slider');
+    const timeDisplay = document.getElementById('time-display');
+    const playBtn = document.getElementById('play-btn');
+
+    if (isEmbed) {
+      scrubberUi.style.display = 'none';
+    }
+
+    function formatTime(sec) {
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60);
+      const ms = Math.floor((sec % 1) * 100);
+      return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}.${String(ms).padStart(2, '0')}`;
+    }
+
+    function updateTo(t) {
+      window.seekTo(t);
+      slider.value = t;
+      timeDisplay.innerText = formatTime(t);
+    }
+
+    slider.addEventListener('input', (e) => {
+      updateTo(parseFloat(e.target.value));
+    });
+
+    let isPlaying = false;
+    let playStartRealTime = 0;
+    let playStartVideoTime = 0;
+
+    function loop(now) {
+      if (!isPlaying) return;
+      const elapsedSec = (now - playStartRealTime) / 1000.0;
+      let currT = playStartVideoTime + elapsedSec;
+      if (currT > 19.0) {
+        currT = 0;
+        playStartRealTime = now;
+        playStartVideoTime = 0;
+      }
+      updateTo(currT);
+      requestAnimationFrame(loop);
+    }
+
+    playBtn.addEventListener('click', () => {
+      isPlaying = !isPlaying;
+      if (isPlaying) {
+        playBtn.innerText = '⏸ Pause';
+        playStartRealTime = performance.now();
+        playStartVideoTime = parseFloat(slider.value);
+        requestAnimationFrame(loop);
+      } else {
+        playBtn.innerText = '▶ Play';
+      }
+    });
+
+    // Inisialisasi awal
+    updateTo(initT);
   </script>
 </body>
 </html>
-

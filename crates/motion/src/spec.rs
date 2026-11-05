@@ -454,6 +454,58 @@ pub struct MotionPrimitive {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct TransitionSpec {
+    #[serde(rename = "type")]
+    pub transition_type: String, // "PAPER_SLIDE_UP", "FILM_BURN_FLASH", "ZOOM_IN_BOUNCE", "DUOTONE_HIT", "NONE"
+    pub duration: f32, // detik, misal 0.28
+    #[serde(default)]
+    pub sfx: Option<String>, // "paper_slide", "film_burn", "whoosh_fast"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct CameraKeyframe {
+    pub t: f32, // detik relatif dalam klip, misal 5.8
+    pub zoom: f32, // skala zoom, misal 1.85
+    #[serde(default)]
+    pub x: f32,
+    #[serde(default)]
+    pub y: f32,
+    #[serde(default)]
+    pub target_ids: Vec<String>, // elemen target yang difokuskan misal ["kuliah", "pulang"]
+    #[serde(default)]
+    pub bg_blur: f32, // radius blur untuk elemen non-target, misal 8.0
+    #[serde(default)]
+    pub sfx: Option<String>, // "whoosh_fast", "whoosh_soft"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct ChoreographyItem {
+    pub id: String, // "kuliah", "dagang", "turu"
+    pub label: String, // "KULIAH", "DAGANG", "TURU"
+    pub icon: String, // id icon di manifest: "university", "deal_handshake"
+    pub appear_t: f32, // detik muncul, misal 3.4
+    #[serde(default)]
+    pub sfx: Option<String>, // "pop_bubble"
+    #[serde(default)]
+    pub badge: Option<String>, // "7 JAM", "5 JAM"
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct EmphasisAnnotation {
+    pub annotation_type: String, // "HAND_DRAWN_RED_OVAL", "SKETCH_ARROW_CURVED", "UNDERLINE_BRUSH"
+    pub target_id: String, // id item target: "dagang"
+    pub appear_t: f32, // detik mulai digambar
+    #[serde(default = "default_annotation_dur")]
+    pub duration: f32, // durasi gambar stroke, misal 0.38 detik
+    #[serde(default)]
+    pub sfx: Option<String>, // "marker_draw"
+}
+
+fn default_annotation_dur() -> f32 {
+    0.35
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
 pub struct MotionBeat {
     pub beat_id: String,
     #[serde(default)]
@@ -484,6 +536,16 @@ pub struct MotionBeat {
     pub content: Option<BeatContent>,
     #[serde(default)]
     pub custom: Option<CustomComposition>,
+    #[serde(default)]
+    pub enter_transition: Option<TransitionSpec>,
+    #[serde(default)]
+    pub exit_transition: Option<TransitionSpec>,
+    #[serde(default)]
+    pub camera_keyframes: Vec<CameraKeyframe>,
+    #[serde(default)]
+    pub micro_items: Vec<ChoreographyItem>,
+    #[serde(default)]
+    pub annotations: Vec<EmphasisAnnotation>,
     #[serde(default)]
     pub sfx: Option<SfxCue>,
     #[serde(default)]

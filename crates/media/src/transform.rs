@@ -1,5 +1,6 @@
 use clipforge_motion::resolve::{ResolvedBeat, ResolvedMotionPlan};
 use clipforge_motion::spec::{CompositionFamily, Ease};
+use std::path::Path;
 
 /// Menghasilkan ekspresi FFmpeg per-frame untuk easing fungsi f(t) in [0, 1]
 pub fn build_easing_expr(ease: Ease, t_start: f64, dur_s: f64) -> String {
@@ -113,33 +114,54 @@ pub fn build_ffmpeg_sfx_filter(plan: &ResolvedMotionPlan) -> Option<String> {
             let sfx_idx = inputs_count;
             inputs_count += 1;
 
-            let sfx_upper = sfx.id.to_uppercase();
-            let synth = match sfx_upper.as_str() {
-                s if s.contains("WHOOSH") || s.contains("RISER") => {
-                    "anoisesrc=d=0.3:c=pink:r=44100,afade=t=in:ss=0:d=0.08,afade=t=out:st=0.15:d=0.15,bandpass=f=800:w=600,volume=0.3"
+            // Periksa apakah file audio wav nyata tersedia di assets
+            let file_candidate = sfx.file_path.as_ref().and_then(|p| {
+                let norm = p.replace('\\', "/");
+                if Path::new(&norm).exists() {
+                    Some(norm)
+                } else if Path::new(&format!("../{}", norm)).exists() {
+                    Some(format!("../{}", norm))
+                } else if Path::new(&format!("../../{}", norm)).exists() {
+                    Some(format!("../../{}", norm))
+                } else {
+                    None
                 }
-                s if s.contains("POP") || s.contains("BUBBLE") => {
-                    "sine=f=580:d=0.12:r=44100,afade=t=out:st=0.03:d=0.09,volume=0.3"
-                }
-                s if s.contains("CLICK") || s.contains("TICK") || s.contains("KEYBOARD") => {
-                    "sine=f=1200:d=0.05:r=44100,afade=t=out:st=0.01:d=0.04,volume=0.35"
-                }
-                s if s.contains("IMPACT") || s.contains("DROP") || s.contains("SLAM") => {
-                    "sine=f=85:d=0.4:r=44100,afade=t=out:st=0.05:d=0.35,volume=0.45"
-                }
-                s if s.contains("CASH") || s.contains("CHIME") || s.contains("DING") => {
-                    "sine=f=1850:d=0.3:r=44100,afade=t=out:st=0.05:d=0.25,volume=0.35"
-                }
-                s if s.contains("SCRATCH") || s.contains("BUZZER") || s.contains("WRONG") => {
-                    "anoisesrc=d=0.25:c=brown:r=44100,bandpass=f=1300:w=800,volume=0.35"
-                }
-                _ => "anoisesrc=d=0.2:c=pink:r=44100,volume=0.25",
-            };
+            });
 
-            sfx_chains.push(format!(
-                "{},adelay={}|{}[sfx{}]",
-                synth, at_ms, at_ms, sfx_idx
-            ));
+            if let Some(real_file) = file_candidate {
+                sfx_chains.push(format!(
+                    "amovie='{}':loop=0,volume={:.2},adelay={}|{}[sfx{}]",
+                    real_file, sfx.vol, at_ms, at_ms, sfx_idx
+                ));
+            } else {
+                let sfx_upper = sfx.id.to_uppercase();
+                let synth = match sfx_upper.as_str() {
+                    s if s.contains("WHOOSH") || s.contains("RISER") || s.contains("TRANSITION") => {
+                        "anoisesrc=d=0.3:c=pink:r=44100,afade=t=in:ss=0:d=0.08,afade=t=out:st=0.15:d=0.15,bandpass=f=800:w=600,volume=0.3"
+                    }
+                    s if s.contains("POP") || s.contains("BUBBLE") => {
+                        "sine=f=580:d=0.12:r=44100,afade=t=out:st=0.03:d=0.09,volume=0.3"
+                    }
+                    s if s.contains("CLICK") || s.contains("TICK") || s.contains("KEYBOARD") => {
+                        "sine=f=1200:d=0.05:r=44100,afade=t=out:st=0.01:d=0.04,volume=0.35"
+                    }
+                    s if s.contains("IMPACT") || s.contains("DROP") || s.contains("SLAM") || s.contains("BOOM") => {
+                        "sine=f=85:d=0.4:r=44100,afade=t=out:st=0.05:d=0.35,volume=0.45"
+                    }
+                    s if s.contains("CASH") || s.contains("CHIME") || s.contains("DING") => {
+                        "sine=f=1850:d=0.3:r=44100,afade=t=out:st=0.05:d=0.25,volume=0.35"
+                    }
+                    s if s.contains("SCRATCH") || s.contains("BUZZER") || s.contains("WRONG") => {
+                        "anoisesrc=d=0.25:c=brown:r=44100,bandpass=f=1300:w=800,volume=0.35"
+                    }
+                    _ => "anoisesrc=d=0.2:c=pink:r=44100,volume=0.25",
+                };
+
+                sfx_chains.push(format!(
+                    "{},adelay={}|{}[sfx{}]",
+                    synth, at_ms, at_ms, sfx_idx
+                ));
+            }
         }
     }
 
@@ -209,7 +231,13 @@ mod tests {
                 id: "SFX_WHOOSH_SOFT".to_string(),
                 at_ms: 100,
                 vol: 0.85,
+                file_path: None,
             }],
+            enter_transition: None,
+            exit_transition: None,
+            camera_keyframes: vec![],
+            micro_items: vec![],
+            annotations: vec![],
             why: None,
             seed: 42,
         };

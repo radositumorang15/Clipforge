@@ -82,6 +82,7 @@ impl PromptManager {
                 "Array 'beats' DILARANG KOSONG.",
                 "DILARANG KERAS mengulang template statis 4-beat yang sama (PUNCH_IN -> SPLIT -> PAN -> STATIC). Gunakan 8 Famili Komposisi dan Constraint Cards yang diberikan.",
                 "Setiap beat WAJIB memiliki 'family' (portrait_broll_duotone, quote_serif_over_blur, interlude_icon_row, icon_hero_zoom, hand_circle_emphasis, badge_pills, duotone_flash_hit, vignette_title_card).",
+                "Sertakan 'enter_transition' (PAPER_SLIDE_UP, ZOOM_IN_BOUNCE) dan 'exit_transition' (FILM_BURN_FLASH) serta 'micro_items', 'camera_keyframes', dan 'annotations' untuk transisi dan zoom dinamis sekelas @rafzzedit.",
                 "Tentukan 'mode' ('generative' atau 'template'), 'content' (headline, number, list_items), 'custom' (video transform & layers), dan 'why' (alasan visual sinematik).",
                 "Pilihlah ID famili dan tipografi yang berbeda antar-beat berturutan agar video selalu dinamis dan kaya visual."
             ],

@@ -15,14 +15,16 @@ pub use director::{
 };
 pub use resolve::{
     compute_seed, expand_slots, resolve_color, resolve_font, resolve_motion_plan,
+    AssetManifest, ManifestIcon, ManifestSfx, ManifestSticker,
     ResolvedBackground, ResolvedBeat, ResolvedLayer, ResolvedMotionPlan, ResolvedSfx, StylePack,
     StylePackBackground, StylePackFonts, StylePackPalette, WordTimestamp,
 };
 pub use spec::{
     Anchor, AnimIn, AnimOut, AudioSFXLayer, BeatContent, BeatMode, CURRENT_PROMPT_VERSION,
-    CURRENT_SCHEMA_VERSION, CameraAndLayout, CanvasTheme, ColorToken, CompositionFamily,
-    ConstraintCard, CustomComposition, Ease, FontToken, FrameShape, Layer, LayerKind, MotionAxes,
-    MotionBeat, MotionPrimitive, NumberSpec, SemanticIntent, SfxCue, ShapeKind, TemplateRef,
-    TypographyChoreography, VideoTransform,
+    CURRENT_SCHEMA_VERSION, CameraAndLayout, CameraKeyframe, CanvasTheme, ChoreographyItem,
+    ColorToken, CompositionFamily, ConstraintCard, CustomComposition, Ease, EmphasisAnnotation,
+    FontToken, FrameShape, Layer, LayerKind, MotionAxes, MotionBeat, MotionPrimitive, NumberSpec,
+    SemanticIntent, SfxCue, ShapeKind, TemplateRef, TransitionSpec, TypographyChoreography,
+    VideoTransform,
 };
 pub use validator::{MotionValidator, SCREEN_HEIGHT, SCREEN_WIDTH, ValidationResult};

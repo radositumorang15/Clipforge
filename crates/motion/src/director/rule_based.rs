@@ -6,10 +6,11 @@ use super::{CreativeConceptPitch, CreativeDirector, HookTextResult};
 use crate::director::sampler::ConstraintSampler;
 use crate::resolve::compute_seed;
 use crate::spec::{
-    Anchor, AnimIn, AudioSFXLayer, BeatContent, BeatMode, CameraAndLayout, CanvasTheme, ColorToken,
-    CompositionFamily, CustomComposition, Ease, FontToken, FrameShape, Layer, LayerKind,
-    MotionAxes, MotionBeat, SemanticMotionPlan, SfxCue, Shake, ShapeKind, TypographyChoreography, VideoTransform,
-    CURRENT_PROMPT_VERSION, CURRENT_SCHEMA_VERSION,
+    Anchor, AnimIn, AudioSFXLayer, BeatContent, BeatMode, CameraAndLayout, CameraKeyframe,
+    CanvasTheme, ChoreographyItem, ColorToken, CompositionFamily, CustomComposition, Ease,
+    EmphasisAnnotation, FontToken, FrameShape, Layer, LayerKind, MotionAxes, MotionBeat,
+    SemanticMotionPlan, SfxCue, Shake, ShapeKind, TransitionSpec, TypographyChoreography,
+    VideoTransform, CURRENT_PROMPT_VERSION, CURRENT_SCHEMA_VERSION,
 };
 
 /// Director deterministik tanpa LLM sebagai jaring pengaman terakhir (PRD §4.1, G5).
@@ -529,6 +530,119 @@ impl RuleBasedDirector {
                 CompositionFamily::VignetteTitleCard => TypographyChoreography::Typo01ErgonomicChinKaraoke,
             };
 
+            let start_sec = (s_ms as f32) / 1000.0;
+            let (enter_tr, exit_tr, keyframes, micro_items, annos) = match card.family {
+                CompositionFamily::InterludeIconRow => (
+                    Some(TransitionSpec {
+                        transition_type: "PAPER_SLIDE_UP".to_string(),
+                        duration: 0.28,
+                        sfx: Some("paper_slide".to_string()),
+                    }),
+                    Some(TransitionSpec {
+                        transition_type: "FILM_BURN_FLASH".to_string(),
+                        duration: 0.35,
+                        sfx: Some("film_burn".to_string()),
+                    }),
+                    vec![
+                        CameraKeyframe {
+                            t: start_sec + 0.1,
+                            zoom: 1.0,
+                            x: 0.0,
+                            y: 0.0,
+                            target_ids: vec![],
+                            bg_blur: 0.0,
+                            sfx: None,
+                        },
+                        CameraKeyframe {
+                            t: start_sec + 1.8,
+                            zoom: 1.75,
+                            x: 0.0,
+                            y: 0.0,
+                            target_ids: vec!["item_2".to_string(), "item_3".to_string()],
+                            bg_blur: 8.0,
+                            sfx: Some("whoosh_fast".to_string()),
+                        },
+                    ],
+                    vec![
+                        ChoreographyItem {
+                            id: "item_1".to_string(),
+                            label: p1.clone(),
+                            icon: "university".to_string(),
+                            appear_t: start_sec + 0.3,
+                            sfx: Some("pop_bubble".to_string()),
+                            badge: None,
+                        },
+                        ChoreographyItem {
+                            id: "item_2".to_string(),
+                            label: p2.clone(),
+                            icon: "house".to_string(),
+                            appear_t: start_sec + 0.8,
+                            sfx: Some("pop_bubble".to_string()),
+                            badge: None,
+                        },
+                        ChoreographyItem {
+                            id: "item_3".to_string(),
+                            label: p3.clone(),
+                            icon: "reading".to_string(),
+                            appear_t: start_sec + 1.3,
+                            sfx: Some("pop_bubble".to_string()),
+                            badge: None,
+                        },
+                    ],
+                    vec![],
+                ),
+                CompositionFamily::HandCircleEmphasis => (
+                    None,
+                    None,
+                    vec![],
+                    vec![],
+                    vec![EmphasisAnnotation {
+                        annotation_type: "HAND_DRAWN_RED_OVAL".to_string(),
+                        target_id: p1.clone(),
+                        appear_t: start_sec + 0.25,
+                        duration: 0.38,
+                        sfx: Some("marker_draw".to_string()),
+                    }],
+                ),
+                CompositionFamily::BadgePills => (
+                    Some(TransitionSpec {
+                        transition_type: "ZOOM_IN_BOUNCE".to_string(),
+                        duration: 0.30,
+                        sfx: Some("paper_slide_02".to_string()),
+                    }),
+                    None,
+                    vec![],
+                    vec![
+                        ChoreographyItem {
+                            id: "pill_1".to_string(),
+                            label: p1.clone(),
+                            icon: "deal_handshake".to_string(),
+                            appear_t: start_sec + 0.2,
+                            sfx: Some("pop_bubble".to_string()),
+                            badge: Some("7 JAM".to_string()),
+                        },
+                        ChoreographyItem {
+                            id: "pill_2".to_string(),
+                            label: p2.clone(),
+                            icon: "money_stack".to_string(),
+                            appear_t: start_sec + 0.6,
+                            sfx: Some("pop_bubble".to_string()),
+                            badge: Some("5 JAM".to_string()),
+                        },
+                        ChoreographyItem {
+                            id: "pill_3".to_string(),
+                            label: p3.clone(),
+                            icon: "chart_growth".to_string(),
+                            appear_t: start_sec + 1.0,
+                            sfx: Some("pop_bubble".to_string()),
+                            badge: Some("2 JAM".to_string()),
+                        },
+                    ],
+                    vec![],
+                ),
+                _ => (None, None, vec![], vec![], vec![]),
+            };
+
             beats.push(MotionBeat {
                 beat_id: b_id,
                 start_ms: s_ms,
@@ -556,6 +670,11 @@ impl RuleBasedDirector {
                     layers,
                     background: None,
                 }),
+                enter_transition: enter_tr,
+                exit_transition: exit_tr,
+                camera_keyframes: keyframes,
+                micro_items,
+                annotations: annos,
                 sfx: Some(SfxCue {
                     id: sfx_id.to_string(),
                     at_word: 0,

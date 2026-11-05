@@ -6,6 +6,36 @@
     "beats": {
       "items": {
         "properties": {
+          "annotations": {
+            "items": {
+              "properties": {
+                "annotation_type": {
+                  "type": "string"
+                },
+                "appear_t": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "duration": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "sfx": {
+                  "type": "string"
+                },
+                "target_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "annotation_type",
+                "appear_t",
+                "target_id"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "audio_sfx": {
             "enum": [
               "SFX_WHOOSH_SOFT",
@@ -103,6 +133,47 @@
               "MOTION30_BREATHING_MINIMAL_FRAME"
             ],
             "type": "string"
+          },
+          "camera_keyframes": {
+            "items": {
+              "properties": {
+                "bg_blur": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "sfx": {
+                  "type": "string"
+                },
+                "t": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "target_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "x": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "y": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "zoom": {
+                  "format": "float",
+                  "type": "number"
+                }
+              },
+              "required": [
+                "t",
+                "zoom"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "constraint_card": {
             "properties": {
@@ -436,6 +507,44 @@
             "format": "uint8",
             "type": "integer"
           },
+          "enter_transition": {
+            "properties": {
+              "duration": {
+                "format": "float",
+                "type": "number"
+              },
+              "sfx": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "duration",
+              "type"
+            ],
+            "type": "object"
+          },
+          "exit_transition": {
+            "properties": {
+              "duration": {
+                "format": "float",
+                "type": "number"
+              },
+              "sfx": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "duration",
+              "type"
+            ],
+            "type": "object"
+          },
           "family": {
             "enum": [
               "portrait_broll_duotone",
@@ -466,6 +575,39 @@
               "plain_talk"
             ],
             "type": "string"
+          },
+          "micro_items": {
+            "items": {
+              "properties": {
+                "appear_t": {
+                  "format": "float",
+                  "type": "number"
+                },
+                "badge": {
+                  "type": "string"
+                },
+                "icon": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string"
+                },
+                "sfx": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "appear_t",
+                "icon",
+                "id",
+                "label"
+              ],
+              "type": "object"
+            },
+            "type": "array"
           },
           "mode": {
             "enum": [
