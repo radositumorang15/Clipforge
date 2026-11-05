@@ -3,9 +3,13 @@ use clipforge_core::CoreError;
 use serde_json::{json, Value};
 
 use super::{CreativeConceptPitch, CreativeDirector, HookTextResult};
+use crate::director::sampler::ConstraintSampler;
+use crate::resolve::compute_seed;
 use crate::spec::{
-    AudioSFXLayer, CameraAndLayout, CanvasTheme, CURRENT_PROMPT_VERSION, CURRENT_SCHEMA_VERSION,
-    MotionBeat, SemanticMotionPlan, TypographyChoreography,
+    Anchor, AnimIn, AudioSFXLayer, BeatContent, BeatMode, CameraAndLayout, CanvasTheme, ColorToken,
+    CompositionFamily, CustomComposition, Ease, FontToken, FrameShape, Layer, LayerKind,
+    MotionAxes, MotionBeat, SemanticMotionPlan, SfxCue, Shake, TypographyChoreography, VideoTransform,
+    CURRENT_PROMPT_VERSION, CURRENT_SCHEMA_VERSION,
 };
 
 /// Director deterministik tanpa LLM sebagai jaring pengaman terakhir (PRD §4.1, G5).
@@ -143,191 +147,218 @@ impl RuleBasedDirector {
             _ => CanvasTheme::ThemeCleanStudio,
         };
 
-        let lower = transcript.to_lowercase();
-        let has_money_or_numbers = lower.contains('%')
-            || lower.contains("juta")
-            || lower.contains("ribu")
-            || lower.contains("rp")
-            || lower.contains("persen")
-            || lower.contains("gaji")
-            || lower.contains("biaya")
-            || lower.contains("omset")
-            || lower.contains("untung");
-
-        let has_questions_or_skepticism = lower.contains('?')
-            || lower.contains("kenapa")
-            || lower.contains("mengapa")
-            || lower.contains("tapi")
-            || lower.contains("apakah")
-            || lower.contains("kok")
-            || lower.contains("salah")
-            || lower.contains("bukan")
-            || lower.contains("jangan");
-
-        let has_list_or_steps = lower.contains("tips")
-            || lower.contains("alasan")
-            || lower.contains("cara")
-            || lower.contains("poin")
-            || lower.contains("pertama")
-            || lower.contains("kedua")
-            || lower.contains("ketiga")
-            || lower.contains("langkah")
-            || lower.contains("daftar");
-
-        let total_ms = self.extract_max_ms(transcript).unwrap_or(45000).max(10000);
-        let b1_end = ((total_ms as f64) * 0.12).round() as u32; // ~5s
-        let b2_end = ((total_ms as f64) * 0.28).round() as u32; // ~12s
-        let b3_end = ((total_ms as f64) * 0.46).round() as u32; // ~20s
-        let b4_end = ((total_ms as f64) * 0.65).round() as u32; // ~29s
-        let b5_end = ((total_ms as f64) * 0.84).round() as u32; // ~38s
-        let b6_end = total_ms;
-
-        // Beat 1: Hook Pembuka Berenergi Tinggi
-        let (b1_cam, b1_typo, b1_sfx) = if has_money_or_numbers {
-            (
-                CameraAndLayout::Motion14ImpactEarthquakeShake,
-                TypographyChoreography::Typo13SlotMachineNumberRoll,
-                AudioSFXLayer::SfxCashChime,
-            )
+        // Ekstrak teks transkrip riil jika dibungkus JSON
+        let raw_text = if let Ok(val) = serde_json::from_str::<Value>(transcript) {
+            val.get("transcript_words")
+                .or_else(|| val.get("transcript"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(transcript)
+                .to_string()
         } else {
-            (
-                CameraAndLayout::Motion11PunchInChinFocus,
-                TypographyChoreography::Typo02Staircase2wordContrast,
-                AudioSFXLayer::SfxWhooshSoft,
-            )
+            transcript.to_string()
         };
 
-        // Beat 2: Penjelasan Masalah / Pertanyaan Kritis
-        let (b2_cam, b2_typo, b2_sfx) = if has_questions_or_skepticism {
-            (
-                CameraAndLayout::Motion15DutchTiltSarcasm,
-                TypographyChoreography::Typo16SplitLeftRightAntithesis,
-                AudioSFXLayer::SfxRecordScratch,
-            )
-        } else {
-            (
-                CameraAndLayout::Motion02FloatingDarkBokeh3d,
-                TypographyChoreography::Typo09KineticSpringSlam,
-                AudioSFXLayer::SfxClickMechanical,
-            )
-        };
+        let total_ms = self.extract_max_ms(transcript).unwrap_or(45000).max(12000);
 
-        // Beat 3: Pemaparan Poin / Solusi Bento Card
-        let (b3_cam, b3_typo, b3_sfx) = if has_list_or_steps {
-            (
-                CameraAndLayout::Motion04SplitLeftPillCascadeRight,
-                TypographyChoreography::Typo10PillBoxSlideTracker,
-                AudioSFXLayer::SfxPopBubble,
-            )
-        } else {
-            (
-                CameraAndLayout::Motion18Bento3gridDashboard,
-                TypographyChoreography::Typo14MarkerHighlightSwipe,
-                AudioSFXLayer::SfxPopBubble,
-            )
-        };
+        // Pecah transkrip menjadi segmen kalimat atau frasa alami (PRD v4 §6 Aturan 4)
+        let raw_sentences: Vec<String> = raw_text
+            .split(['.', '!', '?', '\n'])
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty() && s.len() > 3)
+            .collect();
 
-        // Beat 4: Jeda Reflektif / Kanvas Interlude
-        let (b4_cam, b4_typo, b4_sfx) = (
-            CameraAndLayout::Motion07InterludeWhiteStudio,
-            TypographyChoreography::Typo07BlackoutSingleSerifFlash,
-            AudioSFXLayer::SfxClickMechanical,
-        );
+        let mut segments: Vec<String> = raw_sentences;
+        // Pastikan minimal 6 beat (sesuai constraint PRD dan tes)
+        if segments.len() < 6 {
+            let words: Vec<&str> = raw_text.split_whitespace().collect();
+            if !words.is_empty() && words.len() >= 6 {
+                segments.clear();
+                let chunk_size = (words.len() as f64 / 6.0).ceil() as usize;
+                for chunk in words.chunks(chunk_size.max(1)) {
+                    segments.push(chunk.join(" "));
+                }
+            }
+            while segments.len() < 6 {
+                let idx = segments.len() + 1;
+                segments.push(format!("Poin Penjelasan {}", idx));
+            }
+        } else if segments.len() > 8 {
+            let step = (segments.len() as f64 / 6.0).ceil() as usize;
+            let mut merged = Vec::new();
+            for chunk in segments.chunks(step.max(1)) {
+                merged.push(chunk.join(". "));
+            }
+            segments = merged;
+        }
 
-        // Beat 5: Penegasan Klimaks Double Punch
-        let (b5_cam, b5_typo, b5_sfx) = (
-            CameraAndLayout::Motion29DoublePunchCombo,
-            TypographyChoreography::Typo21NeonGlowPulseKeyword,
-            AudioSFXLayer::SfxPowerUpRiser,
-        );
+        segments.truncate(6);
+        let num_beats = segments.len();
 
-        // Beat 6: Outro dan Kesimpulan
-        let (b6_cam, b6_typo, b6_sfx) = (
-            CameraAndLayout::Motion28ShrinkToEndCard,
-            TypographyChoreography::Typo01ErgonomicChinKaraoke,
-            AudioSFXLayer::SfxImpactLow,
-        );
+        // Alokasikan start_ms & end_ms dinamis proporsional terhadap panjang teks tiap segmen
+        let total_chars: usize = segments.iter().map(|s| s.chars().count().max(1)).sum();
+        let mut beat_timings: Vec<(u32, u32)> = Vec::new();
+        let mut current_ms = 0u32;
+        for (i, seg) in segments.iter().enumerate() {
+            let seg_chars = seg.chars().count().max(1);
+            let seg_dur = if i == segments.len() - 1 {
+                total_ms.saturating_sub(current_ms).max(1500)
+            } else {
+                (((seg_chars as f64) / (total_chars as f64)) * (total_ms as f64)).round() as u32
+            };
+            let end_ms = (current_ms + seg_dur.max(1500)).min(total_ms);
+            beat_timings.push((current_ms, end_ms));
+            current_ms = end_ms;
+        }
 
-        let beats = vec![
-            MotionBeat {
-                beat_id: "beat_001".to_string(),
-                start_ms: 0,
-                end_ms: b1_end,
-                camera: b1_cam,
-                typography: b1_typo,
-                audio_sfx: Some(b1_sfx),
-                energy_level: Some(9),
-                semantic_intent: Some("hook_opening".to_string()),
-                overlay_widget: None,
-                primitives: vec![],
-                repairs_applied: vec!["creative_hook_assigned".to_string()],
-            },
-            MotionBeat {
-                beat_id: "beat_002".to_string(),
-                start_ms: b1_end,
-                end_ms: b2_end,
-                camera: b2_cam,
-                typography: b2_typo,
-                audio_sfx: Some(b2_sfx),
-                energy_level: Some(7),
-                semantic_intent: Some("problem_statement".to_string()),
-                overlay_widget: None,
-                primitives: vec![],
-                repairs_applied: vec!["critical_twist_assigned".to_string()],
-            },
-            MotionBeat {
-                beat_id: "beat_003".to_string(),
-                start_ms: b2_end,
-                end_ms: b3_end,
-                camera: b3_cam,
-                typography: b3_typo,
-                audio_sfx: Some(b3_sfx),
-                energy_level: Some(7),
-                semantic_intent: Some("bento_solution".to_string()),
-                overlay_widget: None,
-                primitives: vec![],
-                repairs_applied: vec!["points_breakdown_assigned".to_string()],
-            },
-            MotionBeat {
-                beat_id: "beat_004".to_string(),
-                start_ms: b3_end,
-                end_ms: b4_end,
-                camera: b4_cam,
-                typography: b4_typo,
-                audio_sfx: Some(b4_sfx),
-                energy_level: Some(6),
-                semantic_intent: Some("studio_interlude".to_string()),
-                overlay_widget: None,
-                primitives: vec![],
-                repairs_applied: vec!["interlude_assigned".to_string()],
-            },
-            MotionBeat {
-                beat_id: "beat_005".to_string(),
-                start_ms: b4_end,
-                end_ms: b5_end,
-                camera: b5_cam,
-                typography: b5_typo,
-                audio_sfx: Some(b5_sfx),
+        let seed = compute_seed(&raw_text, "clip_plan");
+        let mut sampler = ConstraintSampler::default().with_seed(seed);
+        let cards = sampler.sample_clip_plan(num_beats);
+
+        let mut beats = Vec::new();
+        for (i, seg) in segments.iter().enumerate() {
+            let card = &cards[i % cards.len()];
+            let (s_ms, e_ms) = beat_timings[i];
+            let b_id = format!("beat_{:03}", i + 1);
+            let beat_seed = compute_seed("rule_based", &b_id);
+
+            // Ekstrak kata-kata kunci nyata dari segmen
+            let clean_words: Vec<String> = seg
+                .split_whitespace()
+                .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_uppercase())
+                .filter(|w| !w.is_empty())
+                .collect();
+
+            let headline = if clean_words.len() >= 3 {
+                clean_words[..3].to_vec()
+            } else if !clean_words.is_empty() {
+                clean_words.clone()
+            } else {
+                vec!["POIN".to_string(), "UTAMA".to_string()]
+            };
+
+            let emphasis = if clean_words.len() >= 2 {
+                vec![clean_words[1].clone()]
+            } else {
+                headline.clone()
+            };
+
+            let why = format!("Menyoroti frasa '{}' menggunakan komposisi {:?}", headline.join(" "), card.family);
+
+            let sfx_id = match i {
+                0 => "SFX_WHOOSH_SOFT",
+                1 => "SFX_CLICK_MECHANICAL",
+                2 => "SFX_POP_BUBBLE",
+                3 => "SFX_CASH_CHIME",
+                4 => "SFX_POWER_UP_RISER",
+                _ => "SFX_IMPACT_LOW",
+            };
+
+            let (scale_to, dur_ms, ease, tilt_deg) = match card.family {
+                CompositionFamily::PortraitBrollDuotone => (1.25, 350, Ease::OutCubic, 0.0),
+                CompositionFamily::QuoteSerifOverBlur => (1.08, 450, Ease::OutCubic, 0.0),
+                CompositionFamily::InterludeIconRow => (1.05, 400, Ease::Linear, 0.0),
+                CompositionFamily::IconHeroZoom => (1.18, 500, Ease::InOutSine, -1.5),
+                CompositionFamily::HandCircleEmphasis => (1.15, 400, Ease::OutCubic, 0.0),
+                CompositionFamily::BadgePills => (1.12, 300, Ease::OutBack, -2.0),
+                CompositionFamily::DuotoneFlashHit => (1.10, 600, Ease::InOutSine, 0.5),
+                CompositionFamily::VignetteTitleCard => (1.08, 500, Ease::OutCubic, 0.0),
+            };
+
+            let transform = VideoTransform {
+                frame: FrameShape::Full,
+                scale_from: 1.0,
+                scale_to,
+                dur_ms,
+                ease,
+                tilt_deg,
+                shake: if card.family == CompositionFamily::BadgePills {
+                    Some(Shake { amp: 8.0, decay_ms: 200 })
+                } else {
+                    None
+                },
+                desaturate: 0.0,
+                dim_surround: 0.0,
+            };
+
+            let layers = vec![
+                Layer {
+                    kind: LayerKind::Text,
+                    text: Some(headline.join(" ")),
+                    font: Some(FontToken::SansBlack),
+                    size: Some(44.0),
+                    color: Some(ColorToken::Accent),
+                    pos: [0.5, 0.72],
+                    anchor: Anchor::Center,
+                    anim_in: AnimIn::RiseFade,
+                    dur_ms: 350,
+                    ..Default::default()
+                }
+            ];
+
+            let content = BeatContent {
+                headline: headline.clone(),
+                emphasis_words: emphasis,
+                ..Default::default()
+            };
+
+            let family_cam = match card.family {
+                CompositionFamily::PortraitBrollDuotone => CameraAndLayout::CamPunchInSpeaker,
+                CompositionFamily::QuoteSerifOverBlur => CameraAndLayout::Motion12CreepingTensionPush,
+                CompositionFamily::InterludeIconRow => CameraAndLayout::CamStaticFull,
+                CompositionFamily::IconHeroZoom => CameraAndLayout::Motion11PunchInChinFocus,
+                CompositionFamily::HandCircleEmphasis => CameraAndLayout::CamPunchInSpeaker,
+                CompositionFamily::BadgePills => CameraAndLayout::Motion12CreepingTensionPush,
+                CompositionFamily::DuotoneFlashHit => CameraAndLayout::Motion14ImpactEarthquakeShake,
+                CompositionFamily::VignetteTitleCard => CameraAndLayout::CamStaticFull,
+            };
+
+            let typo = match card.family {
+                CompositionFamily::PortraitBrollDuotone => TypographyChoreography::Typo02Staircase2wordContrast,
+                CompositionFamily::QuoteSerifOverBlur => TypographyChoreography::Typo07BlackoutSingleSerifFlash,
+                CompositionFamily::InterludeIconRow => TypographyChoreography::Typo01ErgonomicChinKaraoke,
+                CompositionFamily::IconHeroZoom => TypographyChoreography::Typo13SlotMachineNumberRoll,
+                CompositionFamily::HandCircleEmphasis => TypographyChoreography::Typo14MarkerHighlightSwipe,
+                CompositionFamily::BadgePills => TypographyChoreography::Typo10PillBoxSlideTracker,
+                CompositionFamily::DuotoneFlashHit => TypographyChoreography::Typo21NeonGlowPulseKeyword,
+                CompositionFamily::VignetteTitleCard => TypographyChoreography::Typo01ErgonomicChinKaraoke,
+            };
+
+            beats.push(MotionBeat {
+                beat_id: b_id,
+                start_ms: s_ms,
+                end_ms: e_ms,
+                camera: family_cam,
+                typography: typo,
+                audio_sfx: Some(AudioSFXLayer::SfxWhooshSoft),
                 energy_level: Some(8),
-                semantic_intent: Some("climax_punch".to_string()),
-                overlay_widget: None,
-                primitives: vec![],
-                repairs_applied: vec!["climax_double_punch_assigned".to_string()],
-            },
-            MotionBeat {
-                beat_id: "beat_006".to_string(),
-                start_ms: b5_end,
-                end_ms: b6_end,
-                camera: b6_cam,
-                typography: b6_typo,
-                audio_sfx: Some(b6_sfx),
-                energy_level: Some(5),
-                semantic_intent: Some("outro_resolution".to_string()),
-                overlay_widget: None,
-                primitives: vec![],
-                repairs_applied: vec!["outro_endcard_assigned".to_string()],
-            },
-        ];
+                energy: 8,
+                semantic_intent: Some("generative_beat".to_string()),
+                family: Some(card.family),
+                mode: BeatMode::Custom,
+                axes: Some(MotionAxes {
+                    layout: Some(card.layout.clone()),
+                    reveal: Some(card.reveal.clone()),
+                    emphasis: Some(card.emphasis.clone()),
+                    camera: Some(card.camera.clone()),
+                    ..Default::default()
+                }),
+                constraint_card: Some(card.clone()),
+                why: Some(why),
+                content: Some(content),
+                custom: Some(CustomComposition {
+                    video: transform,
+                    layers,
+                    background: None,
+                }),
+                sfx: Some(SfxCue {
+                    id: sfx_id.to_string(),
+                    at_word: 0,
+                }),
+                seed: beat_seed,
+                repairs_applied: vec!["generative_card_assigned".to_string()],
+                ..Default::default()
+            });
+        }
 
         SemanticMotionPlan {
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
@@ -337,6 +368,7 @@ impl RuleBasedDirector {
             fallback_trace: vec![],
             usage: Default::default(),
             canvas_theme: theme,
+            style_pack_id: Some("editorial_light".to_string()),
             archetype: Some("ARCHETYPE_HORMOZI_HYPE".to_string()),
             primary_font: Some("Montserrat-ExtraBold".to_string()),
             secondary_font: Some("PlayfairDisplay-Italic".to_string()),
@@ -379,6 +411,7 @@ impl CreativeDirector for RuleBasedDirector {
             overlay_widget: None,
             primitives: vec![],
             repairs_applied: vec!["rule_based_revised".to_string()],
+            ..Default::default()
         };
         serde_json::to_value(beat)
             .map_err(|e| CoreError::Validation(format!("Gagal serialisasi revisi beat: {}", e)))

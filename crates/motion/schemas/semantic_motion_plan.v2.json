@@ -36,6 +36,32 @@
             ],
             "type": "string"
           },
+          "axes": {
+            "properties": {
+              "accent_choice": {
+                "type": "string"
+              },
+              "bg_tint": {
+                "type": "string"
+              },
+              "camera": {
+                "type": "string"
+              },
+              "emphasis": {
+                "type": "string"
+              },
+              "layout": {
+                "type": "string"
+              },
+              "reveal": {
+                "type": "string"
+              },
+              "transition": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
           "beat_id": {
             "type": "string"
           },
@@ -78,13 +104,376 @@
             ],
             "type": "string"
           },
+          "constraint_card": {
+            "properties": {
+              "camera": {
+                "type": "string"
+              },
+              "emphasis": {
+                "type": "string"
+              },
+              "family": {
+                "enum": [
+                  "portrait_broll_duotone",
+                  "quote_serif_over_blur",
+                  "interlude_icon_row",
+                  "icon_hero_zoom",
+                  "hand_circle_emphasis",
+                  "badge_pills",
+                  "duotone_flash_hit",
+                  "vignette_title_card"
+                ],
+                "type": "string"
+              },
+              "layout": {
+                "type": "string"
+              },
+              "reveal": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "camera",
+              "emphasis",
+              "family",
+              "layout",
+              "reveal"
+            ],
+            "type": "object"
+          },
+          "content": {
+            "properties": {
+              "emphasis_words": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "headline": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "list_items": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "number": {
+                "properties": {
+                  "from": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "prefix": {
+                    "type": "string"
+                  },
+                  "suffix": {
+                    "type": "string"
+                  },
+                  "value": {
+                    "format": "double",
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "value"
+                ],
+                "type": "object"
+              },
+              "word_flashes": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              }
+            },
+            "type": "object"
+          },
+          "custom": {
+            "properties": {
+              "background": {
+                "properties": {
+                  "color": {
+                    "enum": [
+                      "ink",
+                      "paper",
+                      "accent",
+                      "accent2",
+                      "good",
+                      "bad",
+                      "muted"
+                    ],
+                    "type": "string"
+                  },
+                  "grain": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "kind": {
+                    "type": "string"
+                  }
+                },
+                "type": "object"
+              },
+              "layers": {
+                "items": {
+                  "description": "Satu struct datar tanpa untagged union agar lolos sanitize_gemini_schema",
+                  "properties": {
+                    "anchor": {
+                      "enum": [
+                        "left",
+                        "center",
+                        "right"
+                      ],
+                      "type": "string"
+                    },
+                    "anim_in": {
+                      "enum": [
+                        "fade",
+                        "rise_fade",
+                        "slam",
+                        "pop",
+                        "draw",
+                        "typewriter",
+                        "slide_left",
+                        "slide_right",
+                        "blur_in",
+                        "mask_up"
+                      ],
+                      "type": "string"
+                    },
+                    "anim_out": {
+                      "enum": [
+                        "fade",
+                        "drop",
+                        "slide_out"
+                      ],
+                      "type": "string"
+                    },
+                    "at_word": {
+                      "format": "uint32",
+                      "type": "integer"
+                    },
+                    "color": {
+                      "enum": [
+                        "ink",
+                        "paper",
+                        "accent",
+                        "accent2",
+                        "good",
+                        "bad",
+                        "muted"
+                      ],
+                      "type": "string"
+                    },
+                    "dur_ms": {
+                      "format": "uint32",
+                      "type": "integer"
+                    },
+                    "ease": {
+                      "enum": [
+                        "linear",
+                        "out_cubic",
+                        "in_cubic",
+                        "in_out_sine",
+                        "out_back",
+                        "out_expo",
+                        "spring"
+                      ],
+                      "type": "string"
+                    },
+                    "font": {
+                      "enum": [
+                        "sans_black",
+                        "sans_bold",
+                        "serif_italic",
+                        "mono",
+                        "sans_black_caps",
+                        "sans_bold_caps"
+                      ],
+                      "type": "string"
+                    },
+                    "items": {
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
+                    "kind": {
+                      "enum": [
+                        "text",
+                        "shape",
+                        "icon",
+                        "card",
+                        "counter",
+                        "list"
+                      ],
+                      "type": "string"
+                    },
+                    "pos": {
+                      "items": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "type": "array"
+                    },
+                    "shape": {
+                      "enum": [
+                        "underline_scribble",
+                        "circle_hand",
+                        "arrow_curved",
+                        "box_outline",
+                        "pill",
+                        "strike",
+                        "bracket"
+                      ],
+                      "type": "string"
+                    },
+                    "size": {
+                      "format": "float",
+                      "type": "number"
+                    },
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ],
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              "video": {
+                "properties": {
+                  "desaturate": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "dim_surround": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "dur_ms": {
+                    "format": "uint32",
+                    "type": "integer"
+                  },
+                  "ease": {
+                    "enum": [
+                      "linear",
+                      "out_cubic",
+                      "in_cubic",
+                      "in_out_sine",
+                      "out_back",
+                      "out_expo",
+                      "spring"
+                    ],
+                    "type": "string"
+                  },
+                  "frame": {
+                    "enum": [
+                      "full",
+                      "card",
+                      "pip_circle",
+                      "split_left",
+                      "split_right",
+                      "top_half",
+                      "bottom_half"
+                    ],
+                    "type": "string"
+                  },
+                  "scale_from": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "scale_to": {
+                    "format": "float",
+                    "type": "number"
+                  },
+                  "shake": {
+                    "properties": {
+                      "amp": {
+                        "format": "float",
+                        "type": "number"
+                      },
+                      "decay_ms": {
+                        "format": "uint32",
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "amp",
+                      "decay_ms"
+                    ],
+                    "type": "object"
+                  },
+                  "tilt_deg": {
+                    "format": "float",
+                    "type": "number"
+                  }
+                },
+                "type": "object"
+              }
+            },
+            "type": "object"
+          },
           "end_ms": {
             "format": "uint32",
+            "type": "integer"
+          },
+          "end_word": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "energy": {
+            "format": "uint8",
             "type": "integer"
           },
           "energy_level": {
             "format": "uint8",
             "type": "integer"
+          },
+          "family": {
+            "enum": [
+              "portrait_broll_duotone",
+              "quote_serif_over_blur",
+              "interlude_icon_row",
+              "icon_hero_zoom",
+              "hand_circle_emphasis",
+              "badge_pills",
+              "duotone_flash_hit",
+              "vignette_title_card"
+            ],
+            "type": "string"
+          },
+          "intent": {
+            "enum": [
+              "hook",
+              "shock_number",
+              "myth_bust",
+              "list_points",
+              "step_by_step",
+              "contrast",
+              "reflection",
+              "story_flashback",
+              "warning",
+              "proof",
+              "cta",
+              "transition",
+              "plain_talk"
+            ],
+            "type": "string"
+          },
+          "mode": {
+            "enum": [
+              "custom",
+              "template",
+              "plain"
+            ],
+            "type": "string"
           },
           "overlay_widget": {},
           "primitives": {
@@ -129,9 +518,40 @@
           "semantic_intent": {
             "type": "string"
           },
+          "sfx": {
+            "properties": {
+              "at_word": {
+                "format": "uint32",
+                "type": "integer"
+              },
+              "id": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
+          },
           "start_ms": {
             "format": "uint32",
             "type": "integer"
+          },
+          "start_word": {
+            "format": "uint32",
+            "type": "integer"
+          },
+          "template": {
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "params": {}
+            },
+            "required": [
+              "id"
+            ],
+            "type": "object"
           },
           "typography": {
             "enum": [
@@ -166,14 +586,18 @@
               "TYPO25_BORING_BAD_EXAMPLE_MOCK"
             ],
             "type": "string"
+          },
+          "why": {
+            "type": "string"
           }
         },
         "required": [
           "beat_id",
-          "start_ms",
-          "end_ms",
-          "camera",
-          "typography"
+          "mode",
+          "intent",
+          "why",
+          "start_word",
+          "end_word"
         ],
         "type": "object"
       },
@@ -199,6 +623,9 @@
       "type": "string"
     },
     "secondary_font": {
+      "type": "string"
+    },
+    "style_pack_id": {
       "type": "string"
     }
   },

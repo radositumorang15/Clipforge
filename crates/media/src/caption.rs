@@ -657,25 +657,33 @@ pub fn group_caption_pages(
     pages
 }
 
-/// Ambil info (camera, typography) dari beat yang aktif pada waktu `time_s`
+/// Ambil info (camera, typography, family, why) dari beat yang aktif pada waktu `time_s`
 fn get_active_beat_info(
     motion_spec: Option<&serde_json::Value>,
     time_s: f64,
-) -> (String, String) {
+) -> (String, String, String, String) {
     let Some(beats) = motion_spec.and_then(|m| m.get("beats")).and_then(|b| b.as_array()) else {
-        return ("CAM_STATIC_FULL".to_string(), "TYPO_PILL_KARAOKE".to_string());
+        return ("CAM_STATIC_FULL".to_string(), "TYPO_PILL_KARAOKE".to_string(), String::new(), String::new());
     };
     let time_ms = (time_s * 1000.0) as i64;
-    for b in beats {
-        let s = b.get("start_ms").and_then(|v| v.as_i64()).unwrap_or(0);
-        let e = b.get("end_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+    let n = beats.len();
+    for (i, b) in beats.iter().enumerate() {
+        let mut s = b.get("start_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+        let mut e = b.get("end_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+        if s == 0 && e == 0 && n > 0 {
+            // Estimasi fallback pembagian beat jika start_ms belum terisi
+            s = (i as i64) * 6000;
+            e = ((i + 1) as i64) * 6000;
+        }
         if time_ms >= s && time_ms <= e {
             let cam = b.get("camera").and_then(|v| v.as_str()).unwrap_or("CAM_STATIC_FULL");
             let typo = b.get("typography").and_then(|v| v.as_str()).unwrap_or("TYPO_PILL_KARAOKE");
-            return (cam.to_string(), typo.to_string());
+            let family = b.get("family").and_then(|v| v.as_str()).unwrap_or("");
+            let why = b.get("why").and_then(|v| v.as_str()).unwrap_or("");
+            return (cam.to_string(), typo.to_string(), family.to_string(), why.to_string());
         }
     }
-    ("CAM_STATIC_FULL".to_string(), "TYPO_PILL_KARAOKE".to_string())
+    ("CAM_STATIC_FULL".to_string(), "TYPO_PILL_KARAOKE".to_string(), String::new(), String::new())
 }
 
 #[allow(dead_code)]
@@ -827,45 +835,68 @@ pub fn generate_ass_with_motion(
         }
 
         let mid_page_s = (page.start_s + page.end_s) / 2.0;
-        let (beat_cam, beat_typo) = get_active_beat_info(motion_spec, mid_page_s);
+        let (_beat_cam, beat_typo, beat_family, _beat_why) = get_active_beat_info(motion_spec, mid_page_s);
         let page_end_str = format_ass_time(page.end_s);
 
-        let is_interlude = beat_cam == "CAM_PAN_DOCUMENT" || beat_cam.contains("INTERLUDE");
-        let is_split = beat_cam == "CAM_SPLIT_SCREEN" || beat_cam.contains("SPLIT") || beat_cam.contains("BENTO");
-        let is_kinetic_slam = beat_typo == "TYPO_KINETIC_SLAM" || beat_typo == "TYPO_STICKER_WORD" || beat_typo.contains("STAIRCASE") || beat_typo.contains("SLAM") || beat_typo.contains("HERO") || beat_typo.contains("STACK") || beat_typo.contains("CONTRAST") || beat_typo.contains("ITALIC") || beat_typo.contains("SERIF") || beat_typo.contains("NUMBER") || beat_typo.contains("ROLL") || beat_typo.contains("ANTITHESIS") || beat_typo.contains("PULSE") || beat_typo.contains("HIGHLIGHT");
+        let is_kinetic_slam = beat_typo == "TYPO_KINETIC_SLAM"
+            || beat_typo == "TYPO_STICKER_WORD"
+            || beat_family == "duotone_flash_hit"
+            || beat_family == "icon_hero_zoom"
+            || beat_family == "badge_pills"
+            || beat_family == "hand_circle_emphasis"
+            || beat_family == "quote_serif_over_blur"
+            || beat_typo.contains("STAIRCASE")
+            || beat_typo.contains("SLAM")
+            || beat_typo.contains("HERO")
+            || beat_typo.contains("STACK")
+            || beat_typo.contains("CONTRAST")
+            || beat_typo.contains("ITALIC")
+            || beat_typo.contains("SERIF")
+            || beat_typo.contains("NUMBER")
+            || beat_typo.contains("ROLL")
+            || beat_typo.contains("ANTITHESIS")
+            || beat_typo.contains("PULSE")
+            || beat_typo.contains("HIGHLIGHT");
 
-        // ADEGAN A: CANVAS INTERLUDE (CAM_PAN_DOCUMENT / MOTION_06 / MOTION_07)
-        if is_interlude {
-            let base_y = 880;
-            for (w_i, w) in page.words.iter().enumerate() {
-                let w_start = format_ass_time(w.start_s);
-                let y = base_y + (w_i as i32) * 82;
-                let fs = if w_i == page.words.len() - 1 { 92 } else { 64 };
-                ass.push_str(&format!(
-                    "Dialogue: 3,{},{},InterludeBlack,,0,0,0,,{{\\an5\\pos(540,{})\\fs{}\\fscx80\\fscy80\\t(0,100,\\fscx100\\fscy100)}}{}\n",
-                    w_start, page_end_str, y, fs, w.text
-                ));
-            }
+        // Top Pill Badge untuk Generative Family
+        if !beat_family.is_empty() && (p_idx == 0 || p_idx % 2 == 0) {
+            let badge_title = match beat_family.as_str() {
+                "icon_hero_zoom" => "[ 📈 FORMULA COMPOUND ]",
+                "badge_pills" => "[ 🏷️ STRATEGI INVESTASI ]",
+                "hand_circle_emphasis" => "[ ⭕ FAKTA UTAMA ]",
+                "quote_serif_over_blur" => "[ “ PRINSIP PENTING ” ]",
+                "duotone_flash_hit" => "[ ⚡ PERHATIKAN INI ]",
+                "interlude_icon_row" => "[ 01 ── 02 ── 03 ]",
+                _ => "[ 💡 TIPS KUNCI ]",
+            };
+            let p_start = format_ass_time(page.start_s);
+            let p_end = format_ass_time(page.end_s);
+            ass.push_str(&format!(
+                "Dialogue: 4,{},{},KineticBold,,0,0,0,,{{\\an8\\pos(540,260)\\fs48\\c&H00FFFFFF&\\3c&H00000000&\\bord5\\t(0,100,\\fscx108\\fscy108)\\t(100,200,\\fscx100\\fscy100)}}{}\n",
+                p_start, p_end, badge_title
+            ));
+        }
+
+        // ADEGAN A: KHUSUS QUOTE SERIF (quote_serif_over_blur)
+        if beat_family == "quote_serif_over_blur" {
+            let p_start_str = format_ass_time(page.start_s);
+            let p_end_str = format_ass_time(page.end_s);
+            ass.push_str(&format!(
+                "Dialogue: 2,{},{},KineticSerif,,0,0,0,,{{\\an5\\pos(540,1180)\\fs76\\c&H00FFFFFF&\\3c&H00111111&\\bord4\\t(0,120,\\fscx106\\fscy106)\\t(120,220,\\fscx100\\fscy100)}}“ {} ”\n",
+                p_start_str, p_end_str, page.text
+            ));
             continue;
         }
 
-        // ADEGAN B: SPLIT-SCREEN POINT CARDS DI KANAN (CAM_SPLIT_SCREEN - Video di kiri, kartu bento muncul di kanan)
-        if is_split {
-            let slot_idx = (p_idx % 4) as i32;
-            let card_y = 680 + slot_idx * 160;
+        // ADEGAN B: HAND CIRCLE EMPHASIS
+        if beat_family == "hand_circle_emphasis" {
             let p_start_str = format_ass_time(page.start_s);
-            let hold_end_str = format_ass_time(page.end_s + 2.5);
-
-            // Kotak kartu putih ber-border gelap di sisi kanan (x = 640..1030)
+            let p_end_str = format_ass_time(page.end_s);
+            // Goresan lingkaran aksen merah melingkari area tengah bawah
             ass.push_str(&format!(
-                "Dialogue: 2,{},{},InterludeBlack,,0,0,0,,{{\\an7\\pos(640,{})\\p1\\c&H00F8FAFC&\\3c&H001E293B&\\bord3}}m 0 0 l 390 0 390 100 0 100{{\\p0}}\n",
-                p_start_str, hold_end_str, card_y - 50
+                "Dialogue: 1,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(540,1280)\\p1\\c&H002E1DE1&\\3c&H00000000&\\bord6}}m -160 0 b -160 -45 160 -45 160 0 b 160 45 -160 45 -160 0{{\\p0}}\n",
+                p_start_str, p_end_str
             ));
-            ass.push_str(&format!(
-                "Dialogue: 3,{},{},InterludeBlack,,0,0,0,,{{\\an5\\pos(835,{})\\fs32\\c&H000F172A&}}{}\n",
-                p_start_str, hold_end_str, card_y, page.text
-            ));
-            continue;
         }
 
         // ADEGAN C: PUZZLE KINETIC TYPOGRAPHY DI DALAM KARTU VIDEO (TYPO_KINETIC_SLAM / TYPO_STICKER_WORD)

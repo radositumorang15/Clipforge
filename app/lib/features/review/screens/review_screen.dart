@@ -2823,6 +2823,46 @@ class _ClipMotionDirectorCardState
     }
   }
 
+  Future<void> _handleSaveBeatAsTemplate(Map<String, dynamic> beatMap) async {
+    final beatId = beatMap['beat_id'] ?? 'beat';
+    final family = beatMap['family']?.toString() ?? beatMap['camera']?.toString() ?? 'portrait_broll_duotone';
+    final name = 'Template $family ($beatId)';
+    final signature = '${family}_${DateTime.now().millisecondsSinceEpoch}';
+
+    try {
+      final client = ref.read(apiClientProvider);
+      await client.post(
+        '/api/v1/motion/templates',
+        data: {
+          'name': name,
+          'signature': signature,
+          'family': family,
+          'status': 'saved',
+          'slots': beatMap['slots'] ?? {},
+          'custom': beatMap['custom'] ?? {},
+          'axes': beatMap['axes'] ?? {},
+        },
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('🎉 Berhasil menyimpan $name ke Library Template!'),
+            backgroundColor: CfColors.brand,
+          ),
+        );
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal menyimpan template: $e'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final motion = _generatedPlan ?? widget.clip.motionSpec;
@@ -2866,7 +2906,7 @@ class _ClipMotionDirectorCardState
               const SizedBox(width: 8),
               const Expanded(
                 child: Text(
-                  'AI Motion Director (PRD v3.0)',
+                  'AI Motion Director (v4.1 Generatif)',
                   style: TextStyle(
                     color: CfColors.textPrimary,
                     fontSize: 13,
@@ -2975,11 +3015,21 @@ class _ClipMotionDirectorCardState
                     children: beats.map((b) {
                       final bMap = b as Map<String, dynamic>;
                       final bId = bMap['beat_id'] ?? 'beat';
+                      final family = bMap['family']?.toString();
                       final cam = (bMap['camera'] ?? '')
                           .toString()
                           .replaceAll('MOTION_', '')
                           .replaceAll('CAM_', '')
                           .replaceAll('_', ' ');
+                      final displayName = (family != null && family.isNotEmpty)
+                          ? family.replaceAll('_', ' ').toUpperCase()
+                          : cam;
+                      final mode = bMap['mode']?.toString() ?? 'custom';
+                      final modeBadge = mode == 'template'
+                          ? '📋'
+                          : mode == 'plain'
+                              ? '🎙️'
+                              : '🎨';
                       final isSelected = _selectedBeatId == bId;
 
                       return InkWell(
@@ -3000,10 +3050,11 @@ class _ClipMotionDirectorCardState
                             ),
                           ),
                           child: Text(
-                            '$bId: $cam',
+                            '$modeBadge $bId: $displayName',
                             style: TextStyle(
                               color: isSelected ? CfColors.brand : CfColors.textSecondary,
                               fontSize: 10,
+                              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
                             ),
                           ),
                         ),
@@ -3012,6 +3063,74 @@ class _ClipMotionDirectorCardState
                   ),
                   if (_selectedBeatId != null) ...[
                     const SizedBox(height: 8),
+                    Builder(
+                      builder: (context) {
+                        final selectedBeatMap = beats.cast<Map<String, dynamic>?>().firstWhere(
+                              (b) => b?['beat_id'] == _selectedBeatId,
+                              orElse: () => null,
+                            );
+                        if (selectedBeatMap == null) return const SizedBox.shrink();
+
+                        final why = selectedBeatMap['why']?.toString();
+                        final repairs = (selectedBeatMap['repairs_applied'] as List<dynamic>?) ?? [];
+
+                        return Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            if (why != null && why.isNotEmpty) ...[
+                              Container(
+                                width: double.infinity,
+                                padding: const EdgeInsets.all(6),
+                                margin: const EdgeInsets.only(bottom: 6),
+                                decoration: BoxDecoration(
+                                  color: CfColors.surface,
+                                  borderRadius: BorderRadius.circular(4),
+                                  border: Border.all(color: CfColors.border),
+                                ),
+                                child: Text(
+                                  '💡 Konsep: $why',
+                                  style: const TextStyle(
+                                    color: CfColors.textSecondary,
+                                    fontSize: 10,
+                                    fontStyle: FontStyle.italic,
+                                  ),
+                                ),
+                              ),
+                            ],
+                            if (repairs.isNotEmpty) ...[
+                              Padding(
+                                padding: const EdgeInsets.only(bottom: 6),
+                                child: Wrap(
+                                  spacing: 4,
+                                  runSpacing: 2,
+                                  children: repairs.map((r) => Container(
+                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                                    decoration: BoxDecoration(
+                                      color: CfColors.brand.withValues(alpha: 0.15),
+                                      borderRadius: BorderRadius.circular(3),
+                                    ),
+                                    child: Text('🛡️ $r', style: const TextStyle(color: CfColors.brand, fontSize: 9)),
+                                  )).toList(),
+                                ),
+                              ),
+                            ],
+                            SizedBox(
+                              width: double.infinity,
+                              child: OutlinedButton.icon(
+                                icon: const Icon(LucideIcons.bookmarkPlus, size: 12),
+                                label: const Text('Simpan Beat ke Library Template', style: TextStyle(fontSize: 10)),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
+                                  side: const BorderSide(color: CfColors.border),
+                                ),
+                                onPressed: () => _handleSaveBeatAsTemplate(selectedBeatMap),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                          ],
+                        );
+                      },
+                    ),
                     Row(
                       children: [
                         Expanded(
@@ -4645,10 +4764,17 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
       }
     }
 
+    final family = activeBeat?['family']?.toString();
+    final customScale = (activeBeat?['custom']?['video']?['scale_to'] as num?)?.toDouble();
     final cameraType = activeBeat?['camera']?.toString() ?? 'CAM_STATIC_FULL';
-    final cameraScale = cameraType == 'CAM_PUNCH_IN_SPEAKER'
-        ? 1.25
-        : (cameraType == 'CAM_PAN_DOCUMENT' ? 1.12 : 1.0);
+    final cameraScale = customScale ?? (
+      family == 'portrait_broll_duotone' ? 1.25 :
+      family == 'icon_hero_zoom' ? 1.18 :
+      family == 'hand_circle_emphasis' ? 1.15 :
+      family == 'badge_pills' ? 1.12 :
+      family == 'duotone_flash_hit' ? 1.10 :
+      (cameraType == 'CAM_PUNCH_IN_SPEAKER' ? 1.25 : (cameraType == 'CAM_PAN_DOCUMENT' ? 1.12 : 1.0))
+    );
 
     final beatTypo = activeBeat?['typography']?.toString() ?? '';
     final effectivePreset = beatTypo == 'TYPO_KINETIC_SLAM'
@@ -4732,7 +4858,7 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                           Icon(LucideIcons.sparkles, size: 10, color: themeColor),
                           const SizedBox(width: 4),
                           Text(
-                            '${activeBeat['beat_id'] ?? 'BEAT'}: ${cameraType.replaceAll('CAM_', '')}',
+                            '${activeBeat['beat_id'] ?? 'BEAT'}: ${activeBeat['family'] != null ? activeBeat['family'].toString().replaceAll('_', ' ').toUpperCase() : cameraType.replaceAll('CAM_', '')}',
                             style: TextStyle(
                               color: themeColor,
                               fontSize: 9,
@@ -5045,7 +5171,7 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                         Icon(LucideIcons.sparkles, size: 10, color: themeColor),
                         const SizedBox(width: 4),
                         Text(
-                          '${activeBeat['beat_id'] ?? 'BEAT'}: ${cameraType.replaceAll('CAM_', '')}',
+                          '${activeBeat['beat_id'] ?? 'BEAT'}: ${activeBeat['family'] != null ? activeBeat['family'].toString().replaceAll('_', ' ').toUpperCase() : cameraType.replaceAll('CAM_', '')}',
                           style: TextStyle(
                             color: themeColor,
                             fontSize: 9,
@@ -5105,8 +5231,94 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
       }
     }
 
+    final family = activeBeat['family']?.toString();
+    if (family == 'icon_hero_zoom') {
+      hasFire = true;
+    } else if (family == 'hand_circle_emphasis') {
+      hasCircle = true;
+      hasUnderline = true;
+    } else if (family == 'badge_pills') {
+      hasArrow = true;
+    } else if (family == 'duotone_flash_hit') {
+      hasConfetti = true;
+    } else if (family == 'vignette_title_card') {
+      hasSubscribe = true;
+    }
+
     return Stack(
       children: [
+        // 0. Generative Family Floating Headline Badge
+        if (family != null)
+          Positioned(
+            top: 70,
+            left: 20,
+            right: 20,
+            child: Center(
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(begin: 0.0, end: 1.0),
+                duration: const Duration(milliseconds: 350),
+                curve: Curves.easeOutBack,
+                builder: (context, val, child) {
+                  return Transform.scale(
+                    scale: 0.85 + 0.15 * val,
+                    child: Opacity(
+                      opacity: val.clamp(0.0, 1.0),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.85),
+                          borderRadius: BorderRadius.circular(16),
+                          border: Border.all(color: themeColor, width: 1.5),
+                          boxShadow: [
+                            BoxShadow(
+                              color: themeColor.withValues(alpha: 0.45),
+                              blurRadius: 10,
+                              spreadRadius: 1,
+                            ),
+                          ],
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Text(
+                              family == 'icon_hero_zoom' ? '📈' :
+                              family == 'badge_pills' ? '🏷️' :
+                              family == 'hand_circle_emphasis' ? '⭕' :
+                              family == 'quote_serif_over_blur' ? '“' :
+                              family == 'duotone_flash_hit' ? '⚡' :
+                              family == 'interlude_icon_row' ? '✨' : '💡',
+                              style: const TextStyle(fontSize: 13),
+                            ),
+                            const SizedBox(width: 6),
+                            Flexible(
+                              child: Text(
+                                family == 'icon_hero_zoom' ? 'FORMULA COMPOUND' :
+                                family == 'badge_pills' ? 'STRATEGI INVESTASI' :
+                                family == 'hand_circle_emphasis' ? 'FAKTA KUNCI' :
+                                family == 'quote_serif_over_blur' ? 'PRINSIP PENTING' :
+                                family == 'duotone_flash_hit' ? 'PERHATIKAN INI!' :
+                                family == 'interlude_icon_row' ? 'LANGKAH UTAMA' :
+                                family.replaceAll('_', ' ').toUpperCase(),
+                                style: TextStyle(
+                                  color: themeColor,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w900,
+                                  letterSpacing: 0.6,
+                                  fontFamily: 'GeistMono',
+                                ),
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
         // 1. Arrow Bounce (Menunjuk ke teks hook di atas subtitle)
         if (hasArrow)
           Positioned(

@@ -396,6 +396,10 @@ function Build-Rust {
 
     Set-Location $ROOT_DIR
 
+    # Hentikan daemon lama jika sedang berjalan agar file biner target/release tidak terkunci
+    Get-Process -Name "clipforge-daemon" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Milliseconds 300
+
     if ($Clean) {
         Write-Info "Membersihkan build artifacts..."
         & cargo clean 2>&1 | Out-Null

@@ -415,6 +415,7 @@ name = "clipforge-media"
 version = "0.1.0"
 dependencies = [
  "clipforge-core",
+ "clipforge-motion",
  "serde",
  "serde_json",
  "thiserror",

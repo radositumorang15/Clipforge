@@ -7,6 +7,8 @@ use tokio::process::Command;
 use tracing::{info, warn};
 
 pub mod caption;
+pub mod overlay;
+pub mod transform;
 
 pub struct FfmpegMedia;
 
@@ -210,6 +212,35 @@ impl FfmpegMedia {
 
         Ok(())
 
+    }
+
+    /// Ekstrak contact sheet 6-8 frame dalam grid 4x2 untuk visual feedback Critic (Gemini B)
+    pub async fn extract_contact_sheet(
+        input_path: &Path,
+        output_path: &Path,
+        duration_s: f64,
+    ) -> Result<(), CoreError> {
+        let fps = (8.0 / duration_s.max(1.0)).min(2.0);
+        let filter = format!("fps={:.3},scale=270:480,tile=4x2", fps);
+
+        let output = Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+            .arg(input_path.as_os_str())
+            .args(["-vf", &filter, "-vframes", "1", "-q:v", "3"])
+            .arg(output_path.as_os_str())
+            .output()
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to run ffmpeg for contact sheet: {}", e)))?;
+
+        if !output.status.success() {
+            let err_text = String::from_utf8_lossy(&output.stderr);
+            return Err(CoreError::ExternalService(format!(
+                "FFmpeg contact sheet extraction failed: {}",
+                err_text
+            )));
+        }
+
+        Ok(())
     }
 
     /// FR-03: Buat proxy audio mono 16 kHz untuk transkripsi Whisper
@@ -928,38 +959,39 @@ impl FfmpegMedia {
             .map(|a| !a.is_empty())
             .unwrap_or(false);
 
-        let vf_filter = if has_motion {
+        // Coba parsing dan resolusi menggunakan Motion v4 ResolvedMotionPlan
+        let resolved_plan = motion_spec.and_then(|spec| {
+            let plan: Option<clipforge_motion::SemanticMotionPlan> = serde_json::from_value(spec.clone()).ok()
+                .or_else(|| clipforge_motion::SemanticMotionPlan::migrate_from_json(spec).ok());
+            let pack_id = spec.get("style_pack_id").and_then(|v| v.as_str()).unwrap_or("");
+            let theme = spec.get("canvas_theme").and_then(|v| v.as_str()).unwrap_or("");
+            let pack = if pack_id == "editorial_dark" || theme == "THEME_MINIMAL_DARK" || theme == "THEME_NEON_CYBER" {
+                clipforge_motion::resolve::StylePack::default_editorial_dark()
+            } else if pack_id == "paper_calm" || theme == "THEME_PAPER_DOC" {
+                clipforge_motion::resolve::StylePack::default_paper_calm()
+            } else {
+                clipforge_motion::resolve::StylePack::default_editorial_light()
+            };
+            plan.map(|p| clipforge_motion::resolve::resolve_motion_plan(&p, "clip", &[], &pack))
+        });
+
+        let (vf_filter, resolved_sfx) = if let Some(plan) = &resolved_plan {
+            let vf = crate::transform::build_ffmpeg_motion_filter(plan, target_w, target_h, duration, &ass_filter_suffix);
+            let sfx = crate::transform::build_ffmpeg_sfx_filter(plan);
+            (vf, sfx)
+        } else if has_motion {
             let punch_expr = Self::build_camera_expr(motion_spec, "CAM_PUNCH_IN_SPEAKER")
                 .unwrap_or_else(|| "0".to_string());
-            let split_expr = Self::build_camera_expr(motion_spec, "CAM_SPLIT_SCREEN")
-                .unwrap_or_else(|| "0".to_string());
-            let interlude_expr = Self::build_camera_expr(motion_spec, "CAM_PAN_DOCUMENT")
-                .unwrap_or_else(|| "0".to_string());
 
-            // Studio Canvas Background & Framed Video Card (Sesuai Konsep Teuku Habiibi):
-            // 1. Background: Kanvas gradien perak-putih 1080x1920 (0xE2E4E8 dengan drawbox vignette)
-            // 2. Video Card: 560x840 card dengan 12px border hitam (total 584x864)
-            // 3. Zoom Punch-In: 1.18x dynamic zoom saat CAM_PUNCH_IN_SPEAKER aktif
-            // 4. Split-Screen: Kartu video bergeser ke kiri (x=36) saat CAM_SPLIT_SCREEN aktif (ruang kartu bento di kanan)
-            // 5. White Interlude: Kartu video turun (y=H+500) saat CAM_PAN_DOCUMENT aktif (layar penuh putih dengan teks hitam besar)
-            // 6. Output selalu diberi label [vout]
-            format!(
-                "color=c=0xE2E4E8:s={w}x{h}:d={duration}:r=30,\
-                 drawbox=x=0:y=0:w={w}:h=320:color=0x9CA3AF@0.45:t=fill,\
-                 drawbox=x=0:y={h}-320:w={w}:h=320:color=0x9CA3AF@0.45:t=fill[bg];\
-                 [0:v]crop=w='min(iw\\,ih*560/840)':h='min(ih\\,iw*840/560)',scale=560:840,pad=584:864:12:12:color=0x0A0A0A[card];\
-                 [bg][card]overlay=x=36:y=(H-h)/2-40:enable='{split}'[v_split];\
-                 [0:v]crop=w='min(iw\\,ih*{w}/{h})/if({punch}\\,1.25\\,1.0)':h='min(ih\\,iw*{h}/{w})/if({punch}\\,1.25\\,1.0)',\
-                 scale={w}:{h}[v_full];\
-                 [v_full][v_split]overlay=enable='{split}+{interlude}'{ass_suffix}[vout]",
+            let vf = format!(
+                "[0:v]crop=w='min(iw\\,ih*{w}/{h})/if({punch}\\,1.25\\,1.0)':h='min(ih\\,iw*{h}/{w})/if({punch}\\,1.25\\,1.0)',\
+                 scale={w}:{h}{ass_suffix}[vout]",
                 w = target_w,
                 h = target_h,
-                duration = duration,
                 punch = punch_expr,
-                split = split_expr,
-                interlude = interlude_expr,
                 ass_suffix = ass_filter_suffix
-            )
+            );
+            (vf, None)
         } else {
             return Self::render_clip_with_ass(
                 input_path,
@@ -983,7 +1015,7 @@ impl FfmpegMedia {
             vec!["libx264"]
         };
 
-        let sfx_filter = Self::build_sfx_audio_filter(motion_spec);
+        let sfx_filter = resolved_sfx.or_else(|| Self::build_sfx_audio_filter(motion_spec));
         let (full_filter, map_args) = if let Some(sfx) = sfx_filter {
             (
                 format!("{};{}", vf_filter, sfx),

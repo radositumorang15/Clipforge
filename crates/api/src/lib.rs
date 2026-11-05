@@ -6,7 +6,7 @@ use axum::{
     },
     http::StatusCode,
     response::{IntoResponse, Json, Response},
-    routing::{get, post, put},
+    routing::{get, patch, post, put},
 };
 use clipforge_core::{AppConfig, Brief, CoreError, JobKind, SourceOptions};
 use clipforge_db::DbPool;
@@ -23,6 +23,7 @@ use tracing::info;
 use uuid::Uuid;
 
 pub mod ai;
+pub mod motion_templates;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -110,6 +111,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/clips/{id}/motion/concepts", post(ai::suggest_motion_concepts))
         .route("/api/v1/clips/{id}/motion/plan", post(ai::generate_motion_plan_handler))
         .route("/api/v1/clips/{id}/motion/beats/{beat_id}/revise", post(ai::revise_motion_beat_handler))
+        .route("/api/v1/motion/templates", get(motion_templates::list_motion_templates_handler).post(motion_templates::save_motion_template_handler))
+        .route("/api/v1/motion/templates/{id}", patch(motion_templates::update_motion_template_handler).delete(motion_templates::delete_motion_template_handler))
         .route("/api/v1/style-presets", get(get_style_presets_handler))
         .route("/api/v1/clips/{id}/approve", post(approve_clip))
         .route("/api/v1/clips/{id}/reject", post(reject_clip))

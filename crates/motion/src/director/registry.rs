@@ -116,12 +116,20 @@ pub struct ModelDef {
     pub model: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FeaturesDef {
+    #[serde(default)]
+    pub motion_v4: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelsConfig {
     pub schema: u32,
     pub defaults: DefaultsDef,
     pub roles: HashMap<String, RoleDef>,
     pub models: HashMap<String, ModelDef>,
+    #[serde(default)]
+    pub features: Option<FeaturesDef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

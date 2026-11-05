@@ -293,6 +293,7 @@ impl CreativeDirector for GeminiDirector {
                     overlay_widget: None,
                     primitives: vec![],
                     repairs_applied: vec![],
+                    ..Default::default()
                 });
 
                 cur_start = cur_end;

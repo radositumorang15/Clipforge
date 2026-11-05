@@ -53,12 +53,14 @@ class MotionBeatsTimelineStrip extends StatelessWidget {
                 final startMs = (map['start_ms'] as num?)?.toInt() ?? 0;
                 final endMs = (map['end_ms'] as num?)?.toInt() ?? 3000;
                 final dur = (endMs - startMs).clamp(500, 60000);
+                final family = map['family']?.toString().replaceAll('_', ' ').toUpperCase();
                 final cam = (map['camera'] ?? 'CAM_STATIC')
                     .toString()
                     .replaceAll('CAM_', '');
                 final typo = (map['typography'] ?? '')
                     .toString()
                     .replaceAll('TYPO_', '');
+                final label = family ?? '$cam · $typo';
                 final isActive = relMs >= startMs && relMs <= endMs;
 
                 final sfx = map['audio_sfx'] != null ? ' 🔊' : '';
@@ -82,7 +84,7 @@ class MotionBeatsTimelineStrip extends StatelessWidget {
                         borderRadius: BorderRadius.circular(4),
                       ),
                       child: Text(
-                        '$cam · $typo$sfx$hasPrims',
+                        '$label$sfx$hasPrims',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(

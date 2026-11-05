@@ -4,8 +4,8 @@ use serde_json::Value;
 
 use crate::director::{FallbackTraceEntry, UsageMetrics};
 
-pub const CURRENT_SCHEMA_VERSION: &str = "motion_plan/2";
-pub const CURRENT_PROMPT_VERSION: &str = "director/v3";
+pub const CURRENT_SCHEMA_VERSION: &str = "motion_plan/3";
+pub const CURRENT_PROMPT_VERSION: &str = "director/v4";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -19,6 +19,317 @@ pub enum CanvasTheme {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum BeatMode {
+    #[default]
+    Custom,
+    Template,
+    Plain,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Hash, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum CompositionFamily {
+    #[default]
+    PortraitBrollDuotone,
+    QuoteSerifOverBlur,
+    InterludeIconRow,
+    IconHeroZoom,
+    HandCircleEmphasis,
+    BadgePills,
+    DuotoneFlashHit,
+    VignetteTitleCard,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum SemanticIntent {
+    #[default]
+    Hook,
+    ShockNumber,
+    MythBust,
+    ListPoints,
+    StepByStep,
+    Contrast,
+    Reflection,
+    StoryFlashback,
+    Warning,
+    Proof,
+    Cta,
+    Transition,
+    PlainTalk,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FrameShape {
+    #[default]
+    Full,
+    Card,
+    PipCircle,
+    SplitLeft,
+    SplitRight,
+    TopHalf,
+    BottomHalf,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Ease {
+    Linear,
+    #[default]
+    OutCubic,
+    InCubic,
+    InOutSine,
+    OutBack,
+    OutExpo,
+    Spring,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LayerKind {
+    #[default]
+    Text,
+    Shape,
+    Icon,
+    Card,
+    Counter,
+    List,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum FontToken {
+    SansBlack,
+    #[default]
+    SansBold,
+    SerifItalic,
+    Mono,
+    SansBlackCaps,
+    SansBoldCaps,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorToken {
+    #[default]
+    Ink,
+    Paper,
+    Accent,
+    Accent2,
+    Good,
+    Bad,
+    Muted,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ShapeKind {
+    #[default]
+    UnderlineScribble,
+    CircleHand,
+    ArrowCurved,
+    BoxOutline,
+    Pill,
+    Strike,
+    Bracket,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Anchor {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimIn {
+    Fade,
+    #[default]
+    RiseFade,
+    Slam,
+    Pop,
+    Draw,
+    Typewriter,
+    SlideLeft,
+    SlideRight,
+    BlurIn,
+    MaskUp,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum AnimOut {
+    #[default]
+    Fade,
+    Drop,
+    SlideOut,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct Shake {
+    pub amp: f32,
+    pub decay_ms: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct Background {
+    #[serde(default)]
+    pub kind: String, // "vignette_radial" | "paper_grain" | "solid"
+    #[serde(default)]
+    pub color: Option<ColorToken>,
+    #[serde(default)]
+    pub grain: Option<f32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct SfxCue {
+    pub id: String,
+    #[serde(default)]
+    pub at_word: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct NumberSpec {
+    pub value: f64,
+    #[serde(default)]
+    pub prefix: Option<String>,
+    #[serde(default)]
+    pub suffix: Option<String>,
+    #[serde(default)]
+    pub from: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct TemplateRef {
+    pub id: String,
+    #[serde(default)]
+    pub params: Option<serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct BeatContent {
+    #[serde(default)]
+    pub headline: Vec<String>,
+    #[serde(default)]
+    pub emphasis_words: Vec<String>,
+    #[serde(default)]
+    pub number: Option<NumberSpec>,
+    #[serde(default)]
+    pub list_items: Vec<String>,
+    #[serde(default)]
+    pub word_flashes: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct VideoTransform {
+    #[serde(default)]
+    pub frame: FrameShape,
+    #[serde(default = "default_scale_one")]
+    pub scale_from: f32,
+    #[serde(default = "default_scale_one")]
+    pub scale_to: f32,
+    #[serde(default)]
+    pub ease: Ease,
+    #[serde(default = "default_dur_ms")]
+    pub dur_ms: u32,
+    #[serde(default)]
+    pub tilt_deg: f32,
+    #[serde(default)]
+    pub shake: Option<Shake>,
+    #[serde(default)]
+    pub desaturate: f32,
+    #[serde(default)]
+    pub dim_surround: f32,
+}
+
+fn default_scale_one() -> f32 {
+    1.0
+}
+fn default_dur_ms() -> u32 {
+    500
+}
+
+/// Satu struct datar tanpa untagged union agar lolos sanitize_gemini_schema
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct Layer {
+    pub kind: LayerKind,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub font: Option<FontToken>,
+    #[serde(default)]
+    pub size: Option<f32>,
+    #[serde(default)]
+    pub color: Option<ColorToken>,
+    #[serde(default)]
+    pub shape: Option<ShapeKind>,
+    #[serde(default)]
+    pub items: Option<Vec<String>>,
+    #[serde(default)]
+    pub pos: [f32; 2],
+    #[serde(default)]
+    pub anchor: Anchor,
+    #[serde(default)]
+    pub anim_in: AnimIn,
+    #[serde(default)]
+    pub anim_out: Option<AnimOut>,
+    #[serde(default)]
+    pub ease: Ease,
+    #[serde(default)]
+    pub at_word: u32,
+    #[serde(default = "default_layer_dur")]
+    pub dur_ms: u32,
+}
+
+fn default_layer_dur() -> u32 {
+    400
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct CustomComposition {
+    #[serde(default)]
+    pub video: VideoTransform,
+    #[serde(default)]
+    pub layers: Vec<Layer>,
+    #[serde(default)]
+    pub background: Option<Background>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct MotionAxes {
+    #[serde(default)]
+    pub layout: Option<String>,
+    #[serde(default)]
+    pub reveal: Option<String>,
+    #[serde(default)]
+    pub emphasis: Option<String>,
+    #[serde(default)]
+    pub camera: Option<String>,
+    #[serde(default)]
+    pub transition: Option<String>,
+    #[serde(default)]
+    pub bg_tint: Option<String>,
+    #[serde(default)]
+    pub accent_choice: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
+pub struct ConstraintCard {
+    pub family: CompositionFamily,
+    pub layout: String,
+    pub reveal: String,
+    pub emphasis: String,
+    pub camera: String,
+}
+
+// --- Kompatibilitas Legacy v1 / v2 Preset Enums ---
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, JsonSchema, PartialEq, Eq, Default)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum CameraAndLayout {
     #[default]
@@ -26,7 +337,6 @@ pub enum CameraAndLayout {
     CamPunchInSpeaker,
     CamSplitScreen,
     CamPanDocument,
-    // --- Modern 30 Creative Motions ---
     Motion01FloatingSilverCard,
     Motion02FloatingDarkBokeh3d,
     Motion03PodcastPhoneFrame,
@@ -67,7 +377,6 @@ pub enum TypographyChoreography {
     TypoKineticSlam,
     TypoHighlightBox,
     TypoStickerWord,
-    // --- Modern 25 Spatial & Kinetic Typography ---
     Typo01ErgonomicChinKaraoke,
     Typo02Staircase2wordContrast,
     Typo03Staircase3wordSerifClimax,
@@ -102,7 +411,6 @@ pub enum AudioSFXLayer {
     SfxClickMechanical,
     SfxPopBubble,
     SfxImpactLow,
-    // Extended Audio SFX
     SfxWhooshTransition,
     SfxSubBassDrop,
     SfxImpactPunch,
@@ -148,8 +456,42 @@ pub struct MotionPrimitive {
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
 pub struct MotionBeat {
     pub beat_id: String,
+    #[serde(default)]
+    pub start_word: u32,
+    #[serde(default)]
+    pub end_word: u32,
+    #[serde(default)]
     pub start_ms: u32,
+    #[serde(default)]
     pub end_ms: u32,
+    #[serde(default)]
+    pub intent: Option<SemanticIntent>,
+    #[serde(default)]
+    pub why: Option<String>,
+    #[serde(default = "default_energy")]
+    pub energy: u8,
+    #[serde(default)]
+    pub mode: BeatMode,
+    #[serde(default)]
+    pub family: Option<CompositionFamily>,
+    #[serde(default)]
+    pub axes: Option<MotionAxes>,
+    #[serde(default)]
+    pub constraint_card: Option<ConstraintCard>,
+    #[serde(default)]
+    pub template: Option<TemplateRef>,
+    #[serde(default)]
+    pub content: Option<BeatContent>,
+    #[serde(default)]
+    pub custom: Option<CustomComposition>,
+    #[serde(default)]
+    pub sfx: Option<SfxCue>,
+    #[serde(default)]
+    pub seed: u64,
+    #[serde(default)]
+    pub slots: Option<std::collections::HashMap<String, String>>,
+
+    // Kompatibilitas mundur dengan legacy v1 / v2:
     #[serde(default)]
     pub camera: CameraAndLayout,
     #[serde(default)]
@@ -166,6 +508,10 @@ pub struct MotionBeat {
     pub primitives: Vec<MotionPrimitive>,
     #[serde(default)]
     pub repairs_applied: Vec<String>,
+}
+
+fn default_energy() -> u8 {
+    6
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema, PartialEq, Default)]
@@ -185,6 +531,8 @@ pub struct SemanticMotionPlan {
     #[serde(default)]
     pub canvas_theme: CanvasTheme,
     #[serde(default)]
+    pub style_pack_id: Option<String>,
+    #[serde(default)]
     pub archetype: Option<String>,
     #[serde(default)]
     pub primary_font: Option<String>,
@@ -203,14 +551,17 @@ fn default_prompt_version() -> String {
 }
 
 impl SemanticMotionPlan {
-    /// Migrasi data plan lama (v1 / v2.1) ke format v2 (§8.1)
+    /// Migrasi data plan lama (v1 / v2) ke format v3
     pub fn migrate_from_json(val: &Value) -> Result<Self, clipforge_core::CoreError> {
         let mut plan: SemanticMotionPlan = serde_json::from_value(val.clone()).map_err(|e| {
             clipforge_core::CoreError::Validation(format!("Gagal deserialisasi motion plan: {}", e))
         })?;
 
-        // 1. Jika schema_version kosong atau "motion_plan/1", mutasikan ke v2
-        if plan.schema_version.is_empty() || plan.schema_version == "motion_plan/1" {
+        // 1. Jika schema_version lama atau kosong, mutasikan ke v3
+        if plan.schema_version.is_empty()
+            || plan.schema_version == "motion_plan/1"
+            || plan.schema_version == "motion_plan/2"
+        {
             plan.schema_version = CURRENT_SCHEMA_VERSION.to_string();
         }
 
@@ -225,6 +576,19 @@ impl SemanticMotionPlan {
             }
         } else if plan.director_tier.is_empty() {
             plan.director_tier = "cloud_primary".to_string();
+        }
+
+        // 3. Migrasi tiap beat lama ke BeatMode::Template bila custom belum ada
+        for beat in &mut plan.beats {
+            if beat.custom.is_none() && beat.mode != BeatMode::Plain {
+                beat.mode = BeatMode::Template;
+                if beat.template.is_none() {
+                    beat.template = Some(TemplateRef {
+                        id: format!("{:?}", beat.camera),
+                        params: None,
+                    });
+                }
+            }
         }
 
         Ok(plan)
@@ -310,6 +674,8 @@ impl SemanticMotionPlan {
                 object.remove("maxItems");
                 object.remove("minLength");
                 object.remove("maxLength");
+                object.remove("additionalProperties");
+                object.remove("pattern");
 
                 for child in object.values_mut() {
                     sanitize_gemini_schema(child);
@@ -326,8 +692,6 @@ impl SemanticMotionPlan {
 
         sanitize_gemini_schema(&mut val);
 
-        // Gemini responseSchema tidak menerima $ref/definitions/allOf dari schemars.
-        // Sesuai PRD v3.0 §8.2: enforce required fields dan batasan schema.
         if let Some(map) = val.as_object_mut() {
             map.insert(
                 "required".to_string(),
@@ -344,10 +708,12 @@ impl SemanticMotionPlan {
                     if let Some(items) = beats.get_mut("items").and_then(Value::as_object_mut) {
                         items.insert(
                             "required".to_string(),
-                            serde_json::json!(["beat_id", "start_ms", "end_ms", "camera", "typography"]),
+                            serde_json::json!(["beat_id", "mode", "intent", "why", "start_word", "end_word"]),
                         );
                         if let Some(item_props) = items.get_mut("properties").and_then(Value::as_object_mut) {
                             item_props.remove("repairs_applied");
+                            item_props.remove("seed");
+                            item_props.remove("slots");
                         }
                     }
                 }

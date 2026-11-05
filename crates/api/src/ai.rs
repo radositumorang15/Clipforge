@@ -678,7 +678,7 @@ pub async fn generate_motion_plan_handler(
         transcript
     };
 
-    let plan = service
+    let mut plan = service
         .director
         .generate_motion_plan(&transcript, payload.concept_id.as_deref())
         .await
@@ -688,6 +688,102 @@ pub async fn generate_motion_plan_handler(
                 Json(json!({ "error": format!("Gagal generate motion plan: {}", e) })),
             )
         })?;
+
+    // Query kata-kata Whisper untuk resolusi waktu beat dan slot
+    let word_rows = sqlx::query(
+        r#"
+        SELECT tw.word, tw.start_s::float8 as start_s, tw.end_s::float8 as end_s, c.start_s::float8 as clip_start_s
+        FROM transcript_words tw
+        JOIN clips c ON c.source_id = tw.source_id
+        WHERE c.id = $1::uuid
+          AND tw.start_s >= c.start_s
+          AND tw.end_s <= c.end_s
+        ORDER BY tw.start_s, tw.idx
+        "#,
+    )
+    .bind(&clip_id)
+    .fetch_all(&state.pool)
+    .await
+    .unwrap_or_default();
+
+    let clip_words: Vec<clipforge_motion::resolve::WordTimestamp> = word_rows
+        .iter()
+        .map(|r| {
+            let word: String = sqlx::Row::try_get(r, "word").unwrap_or_default();
+            let start_s: f64 = sqlx::Row::try_get(r, "start_s").unwrap_or(0.0);
+            let end_s: f64 = sqlx::Row::try_get(r, "end_s").unwrap_or(0.0);
+            let clip_start_s: f64 = sqlx::Row::try_get(r, "clip_start_s").unwrap_or(0.0);
+            let rel_start_ms = ((start_s - clip_start_s).max(0.0) * 1000.0).round() as u32;
+            let rel_end_ms = ((end_s - clip_start_s).max(0.0) * 1000.0).round() as u32;
+            clipforge_motion::resolve::WordTimestamp {
+                word,
+                start_ms: rel_start_ms,
+                end_ms: rel_end_ms,
+            }
+        })
+        .collect();
+
+    // Resolusi waktu start_ms dan end_ms per beat dari indeks kata Whisper
+    let total_words = clip_words.len();
+    let num_beats = plan.beats.len();
+    for (i, beat) in plan.beats.iter_mut().enumerate() {
+        if beat.start_ms == 0 && beat.end_ms == 0 {
+            if total_words > 0 {
+                let s_idx = (beat.start_word as usize).min(total_words - 1);
+                let e_idx = (beat.end_word as usize).max(s_idx + 1).min(total_words) - 1;
+                beat.start_ms = clip_words[s_idx].start_ms;
+                beat.end_ms = clip_words[e_idx].end_ms.max(beat.start_ms + 1200);
+            } else if num_beats > 0 {
+                let est_dur_per_beat = (45000 / num_beats) as u32;
+                beat.start_ms = (i as u32) * est_dur_per_beat;
+                beat.end_ms = ((i + 1) as u32) * est_dur_per_beat;
+            }
+        }
+
+        // Pastikan custom layers terisi agar visual tampil di preview player dan video
+        if beat.custom.is_none() {
+            let family = beat.family.clone().unwrap_or(clipforge_motion::spec::CompositionFamily::PortraitBrollDuotone);
+            let (frame, scale_to, dur_ms, ease, tilt_deg) = match family {
+                clipforge_motion::spec::CompositionFamily::PortraitBrollDuotone => (clipforge_motion::spec::FrameShape::Full, 1.25, 350, clipforge_motion::spec::Ease::OutCubic, 0.0),
+                clipforge_motion::spec::CompositionFamily::IconHeroZoom => (clipforge_motion::spec::FrameShape::Full, 1.18, 500, clipforge_motion::spec::Ease::InOutSine, -1.5),
+                clipforge_motion::spec::CompositionFamily::BadgePills => (clipforge_motion::spec::FrameShape::Full, 1.12, 300, clipforge_motion::spec::Ease::OutBack, -2.0),
+                clipforge_motion::spec::CompositionFamily::HandCircleEmphasis => (clipforge_motion::spec::FrameShape::Full, 1.15, 400, clipforge_motion::spec::Ease::OutCubic, 0.0),
+                clipforge_motion::spec::CompositionFamily::QuoteSerifOverBlur => (clipforge_motion::spec::FrameShape::Full, 1.08, 450, clipforge_motion::spec::Ease::OutCubic, 0.0),
+                clipforge_motion::spec::CompositionFamily::DuotoneFlashHit => (clipforge_motion::spec::FrameShape::Full, 1.10, 600, clipforge_motion::spec::Ease::InOutSine, 0.5),
+                _ => (clipforge_motion::spec::FrameShape::Full, 1.05, 350, clipforge_motion::spec::Ease::Linear, 0.0),
+            };
+
+            let label = beat.why.clone().unwrap_or_else(|| format!("{:?}", family));
+            let layers = vec![
+                clipforge_motion::spec::Layer {
+                    kind: clipforge_motion::spec::LayerKind::Text,
+                    text: Some(label),
+                    font: Some(clipforge_motion::spec::FontToken::SansBold),
+                    size: Some(40.0),
+                    color: Some(clipforge_motion::spec::ColorToken::Accent),
+                    pos: [0.5, 0.22],
+                    anchor: clipforge_motion::spec::Anchor::Center,
+                    anim_in: clipforge_motion::spec::AnimIn::RiseFade,
+                    dur_ms: 350,
+                    ..Default::default()
+                }
+            ];
+
+            beat.custom = Some(clipforge_motion::spec::CustomComposition {
+                video: clipforge_motion::spec::VideoTransform {
+                    frame,
+                    scale_from: 1.0,
+                    scale_to,
+                    dur_ms,
+                    ease,
+                    tilt_deg,
+                    ..Default::default()
+                },
+                layers,
+                background: None,
+            });
+        }
+    }
 
     service.record_usage(
         "generate_motion_plan",

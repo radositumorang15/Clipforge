@@ -1,0 +1,41 @@
+{
+  "id": "editorial_dark",
+  "version": 1,
+  "name": "Editorial Dark",
+  "palette": {
+    "paper": "#0D0D11",
+    "ink": "#F8FAFC",
+    "accent": "#F59E0B",
+    "accent2": "#EC4899",
+    "muted": "#94A3B8"
+  },
+  "background": {
+    "kind": "vignette_radial",
+    "center": "#1E1E24",
+    "edge": "#0A0A0C",
+    "grain": 0.03
+  },
+  "fonts": {
+    "title": "sans_black_caps",
+    "label": "sans_bold_caps",
+    "quote": "serif_italic"
+  },
+  "scale": {
+    "title": 0.030,
+    "label": 0.022,
+    "quote": 0.034,
+    "badge": 0.020
+  },
+  "motion": {
+    "ease_default": "out_expo",
+    "stagger_ms": [60, 110],
+    "dur_ms": [260, 520],
+    "max_simultaneous": 4
+  },
+  "rules": {
+    "one_hero_per_beat": true,
+    "icon_style": "flat_color",
+    "emphasis": ["hand_circle", "underline", "zoom_hero"]
+  }
+}
+

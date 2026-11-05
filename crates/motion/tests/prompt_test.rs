@@ -14,7 +14,7 @@ fn test_prompt_version_and_manifest_digest() {
 
     let prompts = PromptManager::with_manifest(manifest);
     let version = prompts.prompt_version();
-    assert!(version.starts_with("director/v3:"));
+    assert!(version.starts_with("director/v4:"));
 }
 
 #[test]

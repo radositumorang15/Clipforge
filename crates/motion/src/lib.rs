@@ -1,18 +1,28 @@
 //! ClipForge Motion Engine & Gemini AI Director
 //!
 //! Provides the model-agnostic, role-based AI Director, Semantic Motion Plan,
-//! and validator pipeline specified in PRD v3.0.
+//! Style Packs, and validator pipeline specified in PRD v4 & v4.1.
 
 pub mod director;
+pub mod resolve;
 pub mod spec;
+pub mod validate;
 pub mod validator;
 
 pub use director::{
     CreativeConceptPitch, CreativeDirector, GeminiDirector, HookTextResult, OllamaDirector,
     RuleBasedDirector, SemanticMotionPlan,
 };
+pub use resolve::{
+    compute_seed, expand_slots, resolve_color, resolve_font, resolve_motion_plan,
+    ResolvedBackground, ResolvedBeat, ResolvedLayer, ResolvedMotionPlan, ResolvedSfx, StylePack,
+    StylePackBackground, StylePackFonts, StylePackPalette, WordTimestamp,
+};
 pub use spec::{
-    AudioSFXLayer, CURRENT_PROMPT_VERSION, CURRENT_SCHEMA_VERSION, CameraAndLayout, CanvasTheme,
-    MotionBeat, MotionPrimitive, TypographyChoreography,
+    Anchor, AnimIn, AnimOut, AudioSFXLayer, BeatContent, BeatMode, CURRENT_PROMPT_VERSION,
+    CURRENT_SCHEMA_VERSION, CameraAndLayout, CanvasTheme, ColorToken, CompositionFamily,
+    ConstraintCard, CustomComposition, Ease, FontToken, FrameShape, Layer, LayerKind, MotionAxes,
+    MotionBeat, MotionPrimitive, NumberSpec, SemanticIntent, SfxCue, ShapeKind, TemplateRef,
+    TypographyChoreography, VideoTransform,
 };
 pub use validator::{MotionValidator, SCREEN_HEIGHT, SCREEN_WIDTH, ValidationResult};

@@ -10,7 +10,7 @@ use clipforge_motion::director::router::DirectorRouter;
 use clipforge_motion::director::rule_based::RuleBasedDirector;
 use clipforge_motion::director::ResponseCache;
 use clipforge_motion::director::CreativeDirector;
-use clipforge_motion::spec::CanvasTheme;
+use clipforge_motion::spec::{CanvasTheme, CURRENT_SCHEMA_VERSION};
 
 #[tokio::test]
 async fn test_rule_based_director_methods() {
@@ -29,7 +29,7 @@ async fn test_rule_based_director_methods() {
         .generate_motion_plan("Transkrip video uji coba", Some("concept_clean_studio"))
         .await
         .expect("Plan failed");
-    assert_eq!(plan.schema_version, "motion_plan/2");
+    assert_eq!(plan.schema_version, CURRENT_SCHEMA_VERSION);
     assert_eq!(plan.director_engine, "rule_based");
     assert_eq!(plan.director_tier, "rule_based");
     assert_eq!(plan.canvas_theme, CanvasTheme::ThemeCleanStudio);
@@ -110,7 +110,7 @@ async fn test_gemini_director_fallback_chain_to_rule_based_when_cloud_offline() 
 
     assert_eq!(plan.director_tier, "rule_based");
     assert_eq!(plan.director_engine, "rule_based");
-    assert_eq!(plan.schema_version, "motion_plan/2");
+    assert_eq!(plan.schema_version, CURRENT_SCHEMA_VERSION);
     assert!(!plan.fallback_trace.is_empty());
 
     let hook = director
