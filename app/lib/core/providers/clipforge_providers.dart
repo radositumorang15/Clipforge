@@ -369,6 +369,22 @@ Future<Map<String, dynamic>?> generateClipMotionPlan(
   }
 }
 
+/// Status tahapan generate motion yang sedang berjalan di backend.
+Future<Map<String, dynamic>?> fetchMotionProgress(
+  WidgetRef ref,
+  String clipId,
+) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.get<Map<String, dynamic>>(
+      '/clips/$clipId/motion/progress',
+    );
+    return res.data;
+  } catch (_) {
+    return null;
+  }
+}
+
 Future<String?> renderMotionPreview(
   WidgetRef ref,
   String clipId,
@@ -606,16 +622,39 @@ Future<bool> trimClipBoundaries(
 
 
 /// Merender klip menjadi file MP4 1080p final dengan subtitle dan crop (PRD Ã‚Â§5.3 & FR-12)
+/// Render final. [variant]: `motion` (dengan motion graphics AI) atau `plain` (video biasa).
 Future<Map<String, dynamic>?> renderClipVideo(
   WidgetRef ref,
+  String clipId, {
+  String variant = 'motion',
+}) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>(
+      '/clips/$clipId/render',
+      data: {'variant': variant},
+    );
+    return res.data;
+  } catch (e) {
+    debugPrint('Error rendering clip $clipId ($variant): $e');
+    return null;
+  }
+}
+
+/// Progres render final yang sedang berjalan (`stage`, `percent`).
+Future<Map<String, dynamic>?> fetchRenderProgress(
+  WidgetRef ref,
   String clipId,
+  String variant,
 ) async {
   final api = ref.read(apiClientProvider);
   try {
-    final res = await api.post<Map<String, dynamic>>('/clips/$clipId/render');
+    final res = await api.get<Map<String, dynamic>>(
+      '/clips/$clipId/render/progress',
+      queryParameters: {'variant': variant},
+    );
     return res.data;
-  } catch (e) {
-    debugPrint('Error rendering clip $clipId: $e');
+  } catch (_) {
     return null;
   }
 }

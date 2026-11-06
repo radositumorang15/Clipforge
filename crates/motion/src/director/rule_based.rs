@@ -161,6 +161,51 @@ impl RuleBasedDirector {
 
         let total_ms = self.extract_max_ms(transcript).unwrap_or(45000).max(12000);
 
+        let timed = timed_words(&raw_text);
+        let rotate = timed.len() >= 6;
+        let (segments, beat_timings) = if rotate {
+            timed_segments(&timed, total_ms)
+        } else {
+            self.untimed_segments(&raw_text, total_ms)
+        };
+        let num_beats = segments.len();
+
+        let seed = compute_seed(&raw_text, "clip_plan");
+        let mut sampler = ConstraintSampler::default().with_seed(seed);
+        let cards = sampler.sample_clip_plan(num_beats);
+
+        let mut beats = Vec::new();
+        for (i, seg) in segments.iter().enumerate() {
+            let card = &cards[i % cards.len()];
+            let (s_ms, e_ms) = beat_timings[i];
+            // Kartu dan video bersih bergantian supaya tidak ada grafis yang menutup layar terus-menerus
+            if rotate && i % 2 == 1 {
+                let mut b = crate::pacing::breather(s_ms, e_ms, i);
+                b.beat_id = format!("beat_{:03}", i + 1);
+                beats.push(b);
+                continue;
+            }
+            self.push_card_beat(&mut beats, i, seg, card, s_ms, e_ms);
+        }
+
+        SemanticMotionPlan {
+            schema_version: CURRENT_SCHEMA_VERSION.to_string(),
+            prompt_version: CURRENT_PROMPT_VERSION.to_string(),
+            director_engine: "rule_based".to_string(),
+            director_tier: "rule_based".to_string(),
+            fallback_trace: vec![],
+            usage: Default::default(),
+            canvas_theme: theme,
+            style_pack_id: Some("editorial_light".to_string()),
+            archetype: Some("ARCHETYPE_HORMOZI_HYPE".to_string()),
+            primary_font: Some("Montserrat-ExtraBold".to_string()),
+            secondary_font: Some("PlayfairDisplay-Italic".to_string()),
+            beats,
+        }
+    }
+
+    /// Transkrip tanpa timestamp: bagi rata menjadi 6 segmen proporsional panjang teks.
+    fn untimed_segments(&self, raw_text: &str, total_ms: u32) -> (Vec<String>, Vec<(u32, u32)>) {
         // Pecah transkrip menjadi segmen kalimat atau frasa alami (PRD v4 §6 Aturan 4)
         let raw_sentences: Vec<String> = raw_text
             .split(['.', '!', '?', '\n'])
@@ -193,7 +238,6 @@ impl RuleBasedDirector {
         }
 
         segments.truncate(6);
-        let num_beats = segments.len();
 
         // Alokasikan start_ms & end_ms dinamis proporsional terhadap panjang teks tiap segmen
         let total_chars: usize = segments.iter().map(|s| s.chars().count().max(1)).sum();
@@ -210,15 +254,19 @@ impl RuleBasedDirector {
             beat_timings.push((current_ms, end_ms));
             current_ms = end_ms;
         }
+        (segments, beat_timings)
+    }
 
-        let seed = compute_seed(&raw_text, "clip_plan");
-        let mut sampler = ConstraintSampler::default().with_seed(seed);
-        let cards = sampler.sample_clip_plan(num_beats);
-
-        let mut beats = Vec::new();
-        for (i, seg) in segments.iter().enumerate() {
-            let card = &cards[i % cards.len()];
-            let (s_ms, e_ms) = beat_timings[i];
+    fn push_card_beat(
+        &self,
+        beats: &mut Vec<MotionBeat>,
+        i: usize,
+        seg: &str,
+        card: &crate::spec::ConstraintCard,
+        s_ms: u32,
+        e_ms: u32,
+    ) {
+        {
             let b_id = format!("beat_{:03}", i + 1);
             let beat_seed = compute_seed("rule_based", &b_id);
 
@@ -351,7 +399,7 @@ impl RuleBasedDirector {
                     ]
                 }
                 CompositionFamily::QuoteSerifOverBlur => {
-                    let quote_text = seg.clone();
+                    let quote_text = seg.to_string();
                     vec![
                         Layer {
                             kind: LayerKind::Card,
@@ -684,21 +732,93 @@ impl RuleBasedDirector {
                 ..Default::default()
             });
         }
+    }
+}
 
-        SemanticMotionPlan {
-            schema_version: CURRENT_SCHEMA_VERSION.to_string(),
-            prompt_version: CURRENT_PROMPT_VERSION.to_string(),
-            director_engine: "rule_based".to_string(),
-            director_tier: "rule_based".to_string(),
-            fallback_trace: vec![],
-            usage: Default::default(),
-            canvas_theme: theme,
-            style_pack_id: Some("editorial_light".to_string()),
-            archetype: Some("ARCHETYPE_HORMOZI_HYPE".to_string()),
-            primary_font: Some("Montserrat-ExtraBold".to_string()),
-            secondary_font: Some("PlayfairDisplay-Italic".to_string()),
-            beats,
+/// Kata bertimestamp dari format `[1200ms-1500ms] kata`.
+fn timed_words(text: &str) -> Vec<(u32, u32, String)> {
+    let mut out = Vec::new();
+    let mut pending: Option<(u32, u32)> = None;
+    for tok in text.split_whitespace() {
+        if let Some(inner) = tok.strip_prefix('[').and_then(|t| t.strip_suffix(']')) {
+            let parse = |s: &str| s.trim().trim_end_matches("ms").parse::<u32>().ok();
+            if let Some((a, b)) = inner.split_once('-') {
+                if let (Some(a), Some(b)) = (parse(a), parse(b)) {
+                    pending = Some((a, b));
+                    continue;
+                }
+            }
         }
+        if let Some((a, b)) = pending.take() {
+            out.push((a, b, tok.to_string()));
+        }
+    }
+    out
+}
+
+/// Segmen ~3.5 detik dari waktu ucapan asli, dipotong di akhir kalimat atau jeda bicara.
+fn timed_segments(words: &[(u32, u32, String)], total_ms: u32) -> (Vec<String>, Vec<(u32, u32)>) {
+    const TARGET_MS: u32 = 3500;
+    let mut segs: Vec<(u32, u32, Vec<&str>)> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    let mut seg_start = 0u32;
+    for (k, (s, e, w)) in words.iter().enumerate() {
+        if cur.is_empty() {
+            seg_start = if segs.is_empty() { 0 } else { *s };
+        }
+        cur.push(w);
+        let len = e.saturating_sub(seg_start);
+        let pause = words.get(k + 1).map(|n| n.0.saturating_sub(*e)).unwrap_or(0);
+        let sentence_end = w.ends_with(['.', '!', '?']);
+        if len >= crate::pacing::MAX_BEAT_MS
+            || (len >= TARGET_MS && (sentence_end || pause > 250 || w.ends_with(',')))
+            || (len >= crate::pacing::MIN_BEAT_MS * 2 && (sentence_end || pause > 600))
+        {
+            segs.push((seg_start, *e, std::mem::take(&mut cur)));
+        }
+    }
+    if !cur.is_empty() {
+        match segs.last_mut() {
+            Some(last) if words.last().map(|w| w.1).unwrap_or(0).saturating_sub(seg_start) < crate::pacing::MIN_BEAT_MS => {
+                last.2.extend(cur);
+            }
+            _ => segs.push((seg_start, words.last().map(|w| w.1).unwrap_or(total_ms), cur)),
+        }
+    }
+    // Sambungkan tanpa celah dan tutup sampai akhir klip
+    for k in 1..segs.len() {
+        segs[k].0 = segs[k - 1].1;
+    }
+    if let Some(last) = segs.last_mut() {
+        last.1 = last.1.max(total_ms);
+    }
+    segs.truncate(crate::validator::MAX_BEATS);
+    let texts = segs.iter().map(|(_, _, w)| w.join(" ")).collect();
+    let timings = segs.iter().map(|(s, e, _)| (*s, *e)).collect();
+    (texts, timings)
+}
+
+#[cfg(test)]
+mod timed_tests {
+    use super::*;
+
+    #[test]
+    fn timed_transcript_gives_short_clean_beats() {
+        let transcript: String = (0..120)
+            .map(|i| {
+                let w = if i % 10 == 9 { "investasi." } else { "bunga" };
+                format!("[{}ms-{}ms] {} ", i * 370, i * 370 + 300, w)
+            })
+            .collect();
+        let plan = RuleBasedDirector::new().create_default_plan(&transcript, None);
+        assert!(plan.beats.len() >= 10, "{}", plan.beats.len());
+        for b in &plan.beats {
+            assert!(b.end_ms - b.start_ms <= crate::pacing::MAX_BEAT_MS + 1500, "{} {}-{}", b.beat_id, b.start_ms, b.end_ms);
+            let text = serde_json::to_string(b).unwrap().to_lowercase();
+            assert!(!text.contains("ms-"), "tag waktu bocor di {}", b.beat_id);
+        }
+        assert!(plan.beats.iter().any(crate::pacing::is_breather));
+        assert!(plan.beats.windows(2).all(|w| w[0].end_ms == w[1].start_ms));
     }
 }
 

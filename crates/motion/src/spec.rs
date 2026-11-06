@@ -22,6 +22,7 @@ pub enum CanvasTheme {
 #[serde(rename_all = "snake_case")]
 pub enum BeatMode {
     #[default]
+    #[serde(alias = "generative", alias = "GENERATIVE", alias = "CUSTOM")]
     Custom,
     Template,
     Plain,
@@ -466,6 +467,7 @@ pub struct TransitionSpec {
 pub struct CameraKeyframe {
     pub t: f32, // detik relatif dalam klip, misal 5.8
     pub zoom: f32, // skala zoom, misal 1.85
+    /// Geseran fokus dari wajah pembicara (-0.5..0.5, 0 = tepat di wajah/tengah).
     #[serde(default)]
     pub x: f32,
     #[serde(default)]

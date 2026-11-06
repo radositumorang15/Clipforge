@@ -295,15 +295,20 @@ impl DirectorRouter {
                 let remaining = hard_timeout.saturating_sub(start_time.elapsed());
                 if remaining.is_zero() {
                     last_error_outcome = "deadline_exceeded".to_string();
-                    fallback_trace.push(FallbackTraceEntry {
-                        model: model_id.clone(),
-                        outcome: "deadline_exceeded".to_string(),
-                    });
-                    continue;
+                    break;
                 }
+                // Sisakan waktu untuk kandidat cloud berikutnya bila model ini lambat
+                let has_next_cloud = candidates[idx + 1..]
+                    .iter()
+                    .any(|c| c.family != "ollama" && c.family != "rule_based");
+                let per_call = if has_next_cloud {
+                    remaining.min(hard_timeout * 3 / 5)
+                } else {
+                    remaining
+                };
 
                 let result = tokio::time::timeout(
-                    remaining,
+                    per_call,
                     self.client
                         .generate_content(model_id, key, &call_req, adapter.as_ref()),
                 )
@@ -390,10 +395,13 @@ impl DirectorRouter {
                             break;
                         }
 
-                        // Timeout hanya boleh dicoba ulang sekali sesuai §7.1.
-                        // Tanpa batas ini satu klik dapat menunggu beberapa kali
-                        // timeout pada model yang sama sebelum fallback.
-                        let retry_limit = if e.is_timeout() { 1 } else { max_retries };
+                        // Timeout dicoba ulang sekali hanya bila tidak ada kandidat cloud lain;
+                        // bila ada, lebih cepat pindah ke model berikutnya.
+                        let retry_limit = if e.is_timeout() {
+                            if has_next_cloud { 0 } else { 1 }
+                        } else {
+                            max_retries
+                        };
                         if e.is_retryable() && attempt < retry_limit {
                             let retry_after =
                                 if let GeminiError::RateLimited { retry_after_s, .. } = e {

@@ -703,7 +703,122 @@ pub fn generate_ass(
     generate_ass_with_motion(pages, preset, edit_spec, res_x, res_y, fonts_dir, None)
 }
 
-/// Pembuatan file ASS yang mendukung koreografi per-beat dan grafis Skia / Rive dari motion_spec
+/// Overlay teks buatan pengguna dari editor (`edit_spec.text_overlays`).
+/// x/y = titik tengah 0..1, `size` = ukuran font pada kanvas referensi lebar 360px.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UserTextOverlay {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub start_ms: u64,
+    #[serde(default)]
+    pub end_ms: u64,
+    #[serde(default = "default_overlay_x")]
+    pub x: f64,
+    #[serde(default = "default_overlay_y")]
+    pub y: f64,
+    #[serde(default = "default_overlay_size")]
+    pub size: f64,
+    #[serde(default)]
+    pub color: String,
+    #[serde(default = "default_overlay_template")]
+    pub template: String,
+    #[serde(default = "default_overlay_anim")]
+    pub anim: String,
+    #[serde(default)]
+    pub font: String,
+}
+
+fn default_overlay_x() -> f64 {
+    0.5
+}
+fn default_overlay_y() -> f64 {
+    0.45
+}
+fn default_overlay_size() -> f64 {
+    18.0
+}
+fn default_overlay_template() -> String {
+    "plain".to_string()
+}
+fn default_overlay_anim() -> String {
+    "pop".to_string()
+}
+
+/// Ambil `text_overlays` dari edit_spec mentah klip.
+pub fn parse_user_overlays(edit_spec: &serde_json::Value) -> Vec<UserTextOverlay> {
+    edit_spec
+        .get("text_overlays")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|o| serde_json::from_value::<UserTextOverlay>(o.clone()).ok())
+                .filter(|o| !o.text.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn user_overlay_events(overlays: &[UserTextOverlay], res_x: u32, res_y: u32) -> String {
+    let mut out = String::new();
+    for o in overlays {
+        let start = o.start_ms;
+        let end = if o.end_ms > start { o.end_ms } else { start + 3000 };
+        let size = (o.size * res_x as f64 / 360.0).clamp(12.0, 260.0);
+        let x = o.x.clamp(0.0, 1.0) * res_x as f64;
+        let y = o.y.clamp(0.0, 1.0) * res_y as f64;
+        let tpl = o.template.as_str();
+        let custom_color = (!o.color.trim().is_empty()).then(|| o.color.trim().to_string());
+        let (style, font, bold, italic, fg, outline, box_color, upper) = match tpl {
+            "blocky_fill" => ("UBox", "Montserrat Black", 0, 0, "#111111", 0.0, Some("#FFE600"), true),
+            "netflix" => ("UBox", "Montserrat Black", 0, 0, "#FFFFFF", 0.0, Some("#E50914"), true),
+            "news" => ("UBox", "Montserrat", 1, 0, "#FFFFFF", 0.0, Some("#1D4ED8"), false),
+            "classy" | "classy_2" => ("MG", "Playfair Display", 0, 1, "#FFFFFF", 0.0, None, false),
+            "meme_style" | "meme_barat" => ("MG", "Impact", 0, 0, "#FFFFFF", size * 0.09, None, true),
+            _ => ("MG", "Montserrat ExtraBold", 0, 0, "#FFFFFF", size * 0.07, None, false),
+        };
+        let (fg, box_color) = match (&custom_color, box_color) {
+            (Some(c), Some(_)) => (fg.to_string(), Some(c.clone())),
+            (Some(c), None) => (c.clone(), None),
+            (None, b) => (fg.to_string(), b.map(str::to_string)),
+        };
+        let text = if upper { o.text.to_uppercase() } else { o.text.clone() };
+        let text = text.replace('{', "(").replace('}', ")").replace('\n', "\\N");
+        let mut tags = format!(
+            "\\an5\\q2\\fn{}\\b{}\\i{}\\fs{:.0}\\c{}",
+            font,
+            bold,
+            italic,
+            size,
+            &rgb_to_ass_color(&fg)
+        );
+        match &box_color {
+            Some(bc) => tags.push_str(&format!("\\3c{}\\bord{:.0}\\shad0", rgb_to_ass_color(bc), size * 0.3)),
+            None if outline > 0.0 => tags.push_str(&format!("\\3c&H00000000&\\bord{:.1}\\shad{:.1}", outline, size * 0.04)),
+            None => tags.push_str(&format!("\\bord0\\shad{:.1}\\4a&H80&", size * 0.06)),
+        }
+        let anim = match o.anim.as_str() {
+            "pop" => format!("\\pos({x:.0},{y:.0})\\fad(60,120)\\fscx40\\fscy40\\t(0,170,0.5,\\fscx110\\fscy110)\\t(170,280,\\fscx100\\fscy100)"),
+            "fade" => format!("\\pos({x:.0},{y:.0})\\fad(280,200)"),
+            "slide_up" => format!("\\move({x:.0},{:.0},{x:.0},{y:.0},0,280)\\fad(200,150)", y + size * 1.2),
+            _ => format!("\\pos({x:.0},{y:.0})"),
+        };
+        out.push_str(&format!(
+            "Dialogue: 12,{},{},{},,0,0,0,,{{{}{}}}{}\n",
+            format_ass_time(start as f64 / 1000.0),
+            format_ass_time(end as f64 / 1000.0),
+            style,
+            tags,
+            anim,
+            text
+        ));
+    }
+    out
+}
+
+/// Pembuatan file ASS dengan koreografi motion dari motion_spec (scene dibangun otomatis).
 #[allow(clippy::too_many_arguments)]
 pub fn generate_ass_with_motion(
     pages: &[CaptionPage],
@@ -713,6 +828,26 @@ pub fn generate_ass_with_motion(
     res_y: u32,
     fonts_dir: Option<&str>,
     motion_spec: Option<&serde_json::Value>,
+) -> String {
+    let words = crate::motion_scene::words_from_pages(pages);
+    let scene = motion_spec
+        .and_then(|m| crate::motion_scene::resolve_motion_spec(m, &words))
+        .map(|plan| crate::motion_scene::build_motion_scene(&plan, res_x, res_y, &words));
+    generate_ass_full(pages, preset, edit_spec, res_x, res_y, fonts_dir, motion_spec, scene.as_ref(), &[])
+}
+
+/// Pembuatan file ASS lengkap: motion graphics dari scene, caption karaoke, dan overlay pengguna.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_ass_full(
+    pages: &[CaptionPage],
+    preset: &CaptionPresetSpec,
+    edit_spec: Option<&CaptionEditSpec>,
+    res_x: u32,
+    res_y: u32,
+    fonts_dir: Option<&str>,
+    motion_spec: Option<&serde_json::Value>,
+    scene: Option<&crate::motion_scene::MotionScene>,
+    user_overlays: &[UserTextOverlay],
 ) -> String {
     let active_color_hex = edit_spec
         .and_then(|e| e.active_word_color.as_deref())
@@ -727,6 +862,12 @@ pub fn generate_ass_with_motion(
         .and_then(|e| e.position_y)
         .unwrap_or(preset.position.y);
     let margin_v = ((1.0 - pos_y.clamp(0.1, 0.95)) * (res_y as f64)).round() as u32;
+    // Ukuran preset dirancang untuk sisi pendek 1080px
+    let k = (res_x.min(res_y) as f64) / 1080.0;
+    let cap_size = ((preset.font.size_px as f64) * k).round() as u32;
+    let cap_outline = ((preset.outline_px as f64) * k).round().max(1.0) as u32;
+    let cap_shadow = ((preset.shadow_px as f64) * k).round() as u32;
+    let cap_margin_x = ((preset.position.margin_x_px as f64) * k).round() as u32;
 
     let anim_type = edit_spec
         .and_then(|e| e.animation.as_deref())
@@ -782,220 +923,72 @@ pub fn generate_ass_with_motion(
     ass.push_str(&format!(
         "Style: Cap,{},{},{},{},{},{},-1,0,0,0,100,100,0,0,1,{},{},2,{},{},{},1\n",
         preset.font.family,
-        preset.font.size_px,
+        cap_size,
         text_color_ass,
         text_color_ass,
         outline_color_ass,
         shadow_color_ass,
-        preset.outline_px,
-        preset.shadow_px,
-        preset.position.margin_x_px,
-        preset.position.margin_x_px,
+        cap_outline,
+        cap_shadow,
+        cap_margin_x,
+        cap_margin_x,
         margin_v
     ));
 
-    // 2. Style untuk Stacked Kinetic Typography (Montserrat Bold + Georgia Italic)
+    // 2. Style Kinetic Typography (plan legacy v1/v2)
+    let kin = |v: f64| (v * k).round() as u32;
     ass.push_str(&format!(
-        "Style: KineticBold,Montserrat,96,{},{},&H00000000&,&H80000000&,-1,0,0,0,100,100,0,0,1,6,4,5,60,60,60,1\n",
-        text_color_ass, active_color_ass
+        "Style: KineticBold,Montserrat Black,{},{},{},&H00000000&,&H80000000&,0,0,0,0,100,100,0,0,1,{},{},5,{},{},{},1\n",
+        kin(96.0), text_color_ass, active_color_ass, kin(6.0), kin(4.0), kin(60.0), kin(60.0), kin(60.0)
     ));
     ass.push_str(&format!(
-        "Style: KineticSerif,Georgia,104,{},{},&H00000000&,&H80000000&,-1,-1,0,0,100,100,0,0,1,6,4,5,60,60,60,1\n",
-        active_color_ass, text_color_ass
-    ));
-
-    // 3. Style Highlight Box
-    ass.push_str(&format!(
-        "Style: BoxCap,{},{},&H00000000&,&H00000000&,{},{},-1,0,0,0,100,100,2,0,3,14,0,2,{},{},{},1\n",
-        preset.font.family,
-        preset.font.size_px,
-        active_color_ass,
-        active_color_ass,
-        preset.position.margin_x_px,
-        preset.position.margin_x_px,
-        margin_v
+        "Style: KineticSerif,Playfair Display,{},{},{},&H00000000&,&H80000000&,0,-1,0,0,100,100,0,0,1,{},{},5,{},{},{},1\n",
+        kin(104.0), active_color_ass, text_color_ass, kin(6.0), kin(4.0), kin(60.0), kin(60.0), kin(60.0)
     ));
 
-    // 4. Style tambahan untuk White Interlude & Split-Screen Point Cards (Sesuai Konsep Teuku Habiibi)
+    // 3. Style motion graphics & overlay pengguna (semua properti di-override per event)
+    ass.push_str(crate::motion_ass::MG_STYLE);
     ass.push_str(
-        "Style: InterludeBg,Arial,10,&H00F5F2F0&,&H00F5F2F0&,&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n",
-    );
-    ass.push_str(
-        "Style: InterludeCard,Arial,10,&H00FFFFFF&,&H00FFFFFF&,&H00D0D5DD&,&H80000000&,0,0,0,0,100,100,0,0,1,4,12,5,0,0,0,1\n",
-    );
-    ass.push_str(
-        "Style: InterludeBlack,Montserrat,64,&H00111111&,&H00111111&,&H00FFFFFF&,&H00FFFFFF&,-1,0,0,0,100,100,0,0,1,0,0,8,40,40,40,1\n",
-    );
-    ass.push_str(
-        "Style: SplitCard,Montserrat,40,&H00111111&,&H00111111&,&H002E1DE1&,&H40000000&,-1,0,0,0,100,100,0,0,3,14,4,5,20,20,20,1\n\n",
+        "Style: UBox,Montserrat Black,48,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,3,10,0,5,0,0,0,1\n\n",
     );
 
     // Events
     ass.push_str("[Events]\n");
     ass.push_str("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
 
+    if let Some(scene) = scene {
+        ass.push_str(&crate::motion_ass::scene_events(scene));
+    }
 
-    for (p_idx, page) in pages.iter().enumerate() {
+
+    for page in pages.iter() {
         if page.words.is_empty() {
             continue;
         }
 
         let mid_page_s = (page.start_s + page.end_s) / 2.0;
+        if scene.is_some_and(|s| s.caption_muted_at((mid_page_s * 1000.0) as u32)) {
+            continue;
+        }
         let (_beat_cam, beat_typo, beat_family, _beat_why) = get_active_beat_info(motion_spec, mid_page_s);
         let page_end_str = format_ass_time(page.end_s);
 
-        let is_kinetic_slam = beat_typo == "TYPO_KINETIC_SLAM"
-            || beat_typo == "TYPO_STICKER_WORD"
-            || beat_family == "duotone_flash_hit"
-            || beat_family == "icon_hero_zoom"
-            || beat_family == "badge_pills"
-            || beat_family == "hand_circle_emphasis"
-            || beat_family == "quote_serif_over_blur"
-            || beat_typo.contains("STAIRCASE")
-            || beat_typo.contains("SLAM")
-            || beat_typo.contains("HERO")
-            || beat_typo.contains("STACK")
-            || beat_typo.contains("CONTRAST")
-            || beat_typo.contains("ITALIC")
-            || beat_typo.contains("SERIF")
-            || beat_typo.contains("NUMBER")
-            || beat_typo.contains("ROLL")
-            || beat_typo.contains("ANTITHESIS")
-            || beat_typo.contains("PULSE")
-            || beat_typo.contains("HIGHLIGHT");
+        // Kinetic slam hanya untuk plan legacy (tanpa family) yang memintanya eksplisit
+        let is_kinetic_slam = beat_family.is_empty()
+            && (beat_typo == "TYPO_KINETIC_SLAM"
+                || beat_typo == "TYPO_STICKER_WORD"
+                || beat_typo.contains("STAIRCASE")
+                || beat_typo.contains("SLAM"));
 
-        // Top Pill Badge untuk Generative Family
-        if !beat_family.is_empty() && (p_idx == 0 || p_idx % 2 == 0) {
-            let badge_title = match beat_family.as_str() {
-                "icon_hero_zoom" => "[ FORMULA COMPOUND ]",
-                "badge_pills" => "[ STRATEGI INVESTASI ]",
-                "hand_circle_emphasis" => "[ FAKTA UTAMA ]",
-                "quote_serif_over_blur" => "[ PRINSIP PENTING ]",
-                "duotone_flash_hit" => "[ PERHATIKAN INI ]",
-                "interlude_icon_row" => "[ 01 ── 02 ── 03 ]",
-                _ => "[ TIPS KUNCI ]",
-            };
-            let p_start = format_ass_time(page.start_s);
-            let p_end = format_ass_time(page.end_s);
-            ass.push_str(&format!(
-                "Dialogue: 4,{},{},KineticBold,,0,0,0,,{{\\an8\\pos(540,260)\\fs48\\c&H00FFFFFF&\\3c&H00000000&\\bord5\\t(0,100,\\fscx108\\fscy108)\\t(100,200,\\fscx100\\fscy100)}}{}\n",
-                p_start, p_end, badge_title
-            ));
-        }
-
-        let w_texts: Vec<String> = page.words.iter().map(|w| w.text.trim_matches(|c: char| !c.is_alphanumeric()).to_uppercase()).filter(|s| !s.is_empty()).collect();
-        let (p1, p2, p3) = if w_texts.len() >= 3 {
-            (w_texts[0].clone(), w_texts[1].clone(), w_texts[2].clone())
-        } else if w_texts.len() == 2 {
-            (w_texts[0].clone(), w_texts[1].clone(), "SUKSES".to_string())
-        } else if w_texts.len() == 1 {
-            (w_texts[0].clone(), "STRATEGI".to_string(), "HASIL".to_string())
-        } else {
-            ("MODAL".to_string(), "RETURN".to_string(), "HASIL".to_string())
-        };
-
-        // ADEGAN A: STUDIO INTERLUDE CANVAS (interlude_icon_row / vignette_title_card)
-        if beat_family == "interlude_icon_row" || beat_family == "vignette_title_card" {
-            let p_start_str = format_ass_time(page.start_s);
-            let p_end_str = format_ass_time(page.end_s);
-            // 1. Studio light background
-            ass.push_str(&format!(
-                "Dialogue: 1,{},{},InterludeBg,,0,0,0,,{{\\an7\\pos(0,0)\\p1}}m 0 0 l 1080 0 l 1080 1920 l 0 1920{{\\p0}}\n",
-                p_start_str, p_end_str
-            ));
-            // 2. White elevated studio card in center (880x1200)
-            ass.push_str(&format!(
-                "Dialogue: 2,{},{},InterludeCard,,0,0,0,,{{\\an7\\pos(100,360)\\p1}}m 0 0 l 880 0 l 880 1200 l 0 1200{{\\p0}}\n",
-                p_start_str, p_end_str
-            ));
-            // 3. Headline in center top of card
-            ass.push_str(&format!(
-                "Dialogue: 3,{},{},InterludeBlack,,0,0,0,,{{\\an8\\pos(540,480)\\fs54\\c&H00111111&\\b1}}{}\n",
-                p_start_str, p_end_str, page.text
-            ));
-            // 4. 3 Staggered Icon Pill Badges
-            ass.push_str(&format!(
-                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,760)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 01 | {} ]\n",
-                p_start_str, p_end_str, p1
-            ));
-            ass.push_str(&format!(
-                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,940)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 02 | {} ]\n",
-                p_start_str, p_end_str, p2
-            ));
-            ass.push_str(&format!(
-                "Dialogue: 4,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(540,1120)\\fs42\\c&H00111111&\\3c&H002E1DE1&\\bord4}}[ 03 | {} ]\n",
-                p_start_str, p_end_str, p3
-            ));
-            continue;
-        }
-
-        // ADEGAN B: KHUSUS QUOTE SERIF (quote_serif_over_blur)
-        if beat_family == "quote_serif_over_blur" {
-            let p_start_str = format_ass_time(page.start_s);
-            let p_end_str = format_ass_time(page.end_s);
-            // 1. Center card container (860x680)
-            ass.push_str(&format!(
-                "Dialogue: 2,{},{},InterludeCard,,0,0,0,,{{\\an7\\pos(110,640)\\p1\\c&H00FFFFFF&\\3c&H002E1DE1&\\bord5\\shad12}}m 0 0 l 860 0 l 860 680 l 0 680{{\\p0}}\n",
-                p_start_str, p_end_str
-            ));
-            // 2. Top red badge tag
-            ass.push_str(&format!(
-                "Dialogue: 3,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(540,730)\\fs36\\c&H00FFFFFF&\\3c&H002E1DE1&\\bord4}}[ PRINSIP PENTING ]\n",
-                p_start_str, p_end_str
-            ));
-            // 3. Serif italic quotation inside card
-            ass.push_str(&format!(
-                "Dialogue: 4,{},{},KineticSerif,,0,0,0,,{{\\an5\\pos(540,960)\\fs62\\c&H00111111&\\3c&H00FFFFFF&\\bord2}}“ {} ”\n",
-                p_start_str, p_end_str, page.text
-            ));
-            continue;
-        }
-
-        // ADEGAN C: BADGE PILLS (SPLIT-SCREEN / SIDE CARD CASCADE)
-        if beat_family == "badge_pills" {
-            let p_start_str = format_ass_time(page.start_s);
-            let p_end_str = format_ass_time(page.end_s);
-            ass.push_str(&format!(
-                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,720)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ {} ]\n",
-                p_start_str, p_end_str, p1
-            ));
-            ass.push_str(&format!(
-                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,920)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ {} ]\n",
-                p_start_str, p_end_str, p2
-            ));
-            ass.push_str(&format!(
-                "Dialogue: 3,{},{},SplitCard,,0,0,0,,{{\\an5\\pos(820,1120)\\fs38\\c&H00111111&\\3c&H002E1DE1&\\bord3}}[ {} ]\n",
-                p_start_str, p_end_str, p3
-            ));
-            ass.push_str(&format!(
-                "Dialogue: 4,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(580,920)\\fs54\\c&H002E1DE1&\\bord3\\3c&H00FFFFFF&}}<<\n",
-                p_start_str, p_end_str
-            ));
-            continue;
-        }
-
-        // ADEGAN D: HAND CIRCLE EMPHASIS
-        if beat_family == "hand_circle_emphasis" {
-            let p_start_str = format_ass_time(page.start_s);
-            let p_end_str = format_ass_time(page.end_s);
-            // Goresan lingkaran aksen merah melingkari area tengah bawah
-            ass.push_str(&format!(
-                "Dialogue: 3,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(540,1280)\\p1\\c&H002E1DE1&\\3c&H00000000&\\bord8}}m -220 0 b -220 -60 220 -60 220 0 b 220 60 -220 60 -220 0{{\\p0}}\n",
-                p_start_str, p_end_str
-            ));
-            ass.push_str(&format!(
-                "Dialogue: 4,{},{},KineticBold,,0,0,0,,{{\\an5\\pos(540,1160)\\fs52\\c&H002E1DE1&}}👇\n",
-                p_start_str, p_end_str
-            ));
-        }
-
-        // ADEGAN C: PUZZLE KINETIC TYPOGRAPHY DI DALAM KARTU VIDEO (TYPO_KINETIC_SLAM / TYPO_STICKER_WORD)
+        // Kinetic slam legacy: kata menumpuk bergaya poster, posisi relatif resolusi
         if is_kinetic_slam {
-            let puzzle_slots: &[(i32, i32, u32, &str)] = &[
-                (440, 1110, 68, "KineticBold"),   // Kata 1: kiri atas
-                (450, 1185, 76, "KineticBold"),   // Kata 2: kiri tengah
-                (630, 1180, 106, "KineticSerif"), // Kata 3: KANAN BESAR (Serif Italic)
-                (520, 1265, 86, "KineticBold"),   // Kata 4: tengah bawah
+            let sx = res_x as f64 / 1080.0;
+            let sy = res_y as f64 / 1920.0;
+            let puzzle_slots: &[(f64, f64, f64, &str)] = &[
+                (440.0, 1110.0, 68.0, "KineticBold"),
+                (450.0, 1185.0, 76.0, "KineticBold"),
+                (630.0, 1180.0, 106.0, "KineticSerif"),
+                (520.0, 1265.0, 86.0, "KineticBold"),
             ];
 
             for (w_i, w) in page.words.iter().enumerate() {
@@ -1003,46 +996,49 @@ pub fn generate_ass_with_motion(
                 let (x_pos, y_pos, fs, style_name) = puzzle_slots[w_i % puzzle_slots.len()];
 
                 ass.push_str(&format!(
-                    "Dialogue: 2,{},{},{},,0,0,0,,{{\\an5\\pos({},{})\\fs{}\\fscx75\\fscy75\\t(0,100,\\fscx110\\fscy110)\\t(100,160,\\fscx100\\fscy100)}}{}\n",
-                    word_start_str, page_end_str, style_name, x_pos, y_pos, fs, w.text
+                    "Dialogue: 10,{},{},{},,0,0,0,,{{\\an5\\pos({:.0},{:.0})\\fs{:.0}\\fscx75\\fscy75\\t(0,100,\\fscx110\\fscy110)\\t(100,160,\\fscx100\\fscy100)}}{}\n",
+                    word_start_str, page_end_str, style_name, x_pos * sx, y_pos * sy, fs * k, w.text
                 ));
             }
             continue;
         }
 
-        // ADEGAN D: SUBTITLE KARAOKE KUNING DI DALAM KARTU (TYPO_PILL_KARAOKE / default)
+        // Karaoke: kata aktif berganti warna dan "pop" (membesar lalu menetap)
+        let settle_pct = (100 + scale_pct) / 2;
         for (active_idx, active_word) in page.words.iter().enumerate() {
             let start_str = format_ass_time(active_word.start_s);
             let end_str = format_ass_time(active_word.end_s);
 
             let mut line_text = String::new();
+            if active_idx == 0 && motion_spec.is_some() {
+                line_text.push_str("{\\fad(70,0)}");
+            }
             for (w_i, w) in page.words.iter().enumerate() {
                 if w_i > 0 {
                     line_text.push(' ');
                 }
                 if w_i == active_idx {
-                    line_text.push_str(&format!(
-                        "{{\\c{}\\fscx{}\\fscy{}}}{}{{\\r}}",
-                        active_color_ass, scale_pct, scale_pct, w.text
-                    ));
+                    if scale_pct > 100 {
+                        line_text.push_str(&format!(
+                            "{{\\c{}\\fscx100\\fscy100\\t(0,90,\\fscx{}\\fscy{})\\t(90,180,\\fscx{}\\fscy{})}}{}{{\\r}}",
+                            active_color_ass, scale_pct, scale_pct, settle_pct, settle_pct, w.text
+                        ));
+                    } else {
+                        line_text.push_str(&format!("{{\\c{}}}{}{{\\r}}", active_color_ass, w.text));
+                    }
                 } else {
                     line_text.push_str(&w.text);
                 }
             }
 
-            if motion_spec.is_some() {
-                ass.push_str(&format!(
-                    "Dialogue: 1,{},{},Cap,,0,0,0,,{{\\an2\\pos(540,1280)\\fs60}}{}\n",
-                    start_str, end_str, line_text
-                ));
-            } else {
-                ass.push_str(&format!(
-                    "Dialogue: 0,{},{},Cap,,0,0,0,,{}\n",
-                    start_str, end_str, line_text
-                ));
-            }
+            ass.push_str(&format!(
+                "Dialogue: 10,{},{},Cap,,0,0,0,,{}\n",
+                start_str, end_str, line_text
+            ));
         }
     }
+
+    ass.push_str(&user_overlay_events(user_overlays, res_x, res_y));
 
     ass
 }
@@ -1119,8 +1115,8 @@ mod tests {
         assert!(ass.contains("PlayResX: 1080"));
         assert!(ass.contains("PlayResY: 1920"));
         assert!(ass.contains("Style: Cap,Montserrat,88"));
-        assert!(ass.contains("Dialogue: 0,0:00:00.20,0:00:00.50,Cap,,0,0,0,,{\\c&H0000E6FF&\\fscx112\\fscy112}INI{\\r} CARA KAYA"));
-        assert!(ass.contains("Dialogue: 0,0:00:00.60,0:00:00.90,Cap,,0,0,0,,INI {\\c&H0000E6FF&\\fscx112\\fscy112}CARA{\\r} KAYA"));
+        assert!(ass.contains("Dialogue: 10,0:00:00.20,0:00:00.50,Cap,,0,0,0,,{\\c&H0000E6FF&\\fscx100\\fscy100\\t(0,90,\\fscx112\\fscy112)\\t(90,180,\\fscx106\\fscy106)}INI{\\r} CARA KAYA"));
+        assert!(ass.contains("Dialogue: 10,0:00:00.60,0:00:00.90,Cap,,0,0,0,,INI {\\c&H0000E6FF&\\fscx100\\fscy100\\t(0,90,\\fscx112\\fscy112)\\t(90,180,\\fscx106\\fscy106)}CARA{\\r} KAYA"));
     }
     #[test]
     fn test_motion_kinetic_slam_ass_generation() {
@@ -1144,12 +1140,58 @@ mod tests {
         });
 
         let ass = generate_ass_with_motion(&pages, &preset, None, 1080, 1920, None, Some(&motion_spec));
-        assert!(ass.contains("Style: KineticBold,Montserrat,96"));
-        assert!(ass.contains("Style: KineticSerif,Georgia,104"));
-        assert!(ass.contains("Dialogue: 2,"));
+        assert!(ass.contains("Style: KineticBold,Montserrat Black,96"));
+        assert!(ass.contains("Style: KineticSerif,Playfair Display,104"));
+        assert!(ass.contains("Dialogue: 10,"));
         assert!(ass.contains(r"\an5\pos("));
         assert!(ass.contains("STOP"));
         assert!(ass.contains("SCROLLING"));
+        assert!(!ass.contains("PortraitBrollDuotone"), "nama enum tidak boleh tampil di layar");
+    }
+
+    #[test]
+    fn motion_plan_layers_replace_hardcoded_badges() {
+        let sample_words = vec![
+            TranscriptWord { idx: 1, start_s: 0.2, end_s: 0.6, word: "bunga".to_string(), interpolated: false },
+            TranscriptWord { idx: 2, start_s: 0.7, end_s: 1.2, word: "majemuk".to_string(), interpolated: false },
+            TranscriptWord { idx: 3, start_s: 4.2, end_s: 4.8, word: "rutin".to_string(), interpolated: false },
+        ];
+        let preset = get_builtin_preset("futuristic");
+        let pages = group_caption_pages(&sample_words, 0.0, 8.0, &preset, None);
+        let motion_spec = serde_json::json!({
+            "schema_version": "motion_plan/3",
+            "beats": [
+                {
+                    "beat_id": "b1", "start_ms": 0, "end_ms": 4000, "family": "icon_hero_zoom",
+                    "custom": { "layers": [
+                        { "kind": "text", "text": "BUNGA MAJEMUK", "font": "sans_black", "size": 44,
+                          "color": "accent", "pos": [0.5, 0.22], "anim_in": "slam", "ease": "out_back", "dur_ms": 350 }
+                    ]}
+                },
+                { "beat_id": "b2", "start_ms": 4000, "end_ms": 8000, "family": "interlude_icon_row" }
+            ]
+        });
+        let ass = generate_ass_with_motion(&pages, &preset, None, 1080, 1920, None, Some(&motion_spec));
+        assert!(ass.contains("}BUNGA MAJEMUK"));
+        assert!(ass.contains("\\fscx170"), "anim slam dari plan");
+        assert!(!ass.contains("STRATEGI INVESTASI"));
+        assert!(!ass.contains("PRINSIP PENTING"));
+        // Halaman di beat interlude disembunyikan karena kanvas penuh menutupi video
+        assert!(!ass.contains("RUTIN"));
+    }
+
+    #[test]
+    fn user_overlays_are_rendered() {
+        let spec = serde_json::json!({ "text_overlays": [
+            { "id": "t1", "text": "Hook keren", "start_ms": 500, "end_ms": 2500, "x": 0.5, "y": 0.3, "size": 20, "template": "netflix", "anim": "slide_up" }
+        ]});
+        let overlays = parse_user_overlays(&spec);
+        assert_eq!(overlays.len(), 1);
+        let preset = get_builtin_preset("futuristic");
+        let ass = generate_ass_full(&[], &preset, None, 1080, 1920, None, None, None, &overlays);
+        assert!(ass.contains("UBox"));
+        assert!(ass.contains("HOOK KEREN"));
+        assert!(ass.contains("\\move(540,"));
     }
 
     }

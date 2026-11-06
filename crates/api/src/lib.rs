@@ -12,7 +12,7 @@ use clipforge_core::{AppConfig, Brief, CoreError, JobKind, SourceOptions};
 use clipforge_db::DbPool;
 use clipforge_llm::{Llm, OllamaLlm};
 use clipforge_media::{FfmpegMedia, caption::{CaptionEditSpec, get_builtin_preset}};
-use clipforge_pipeline::PipelineOrchestrator;
+use clipforge_pipeline::{PipelineOrchestrator, PreviewStage, RenderVariant};
 use clipforge_queue::JobQueue;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -30,6 +30,8 @@ pub struct AppState {
     pub pool: DbPool,
     pub config: AppConfig,
     pub ai: Arc<ai::AiService>,
+    /// Progres generate motion per clip_id, dibaca UI lewat polling.
+    pub motion_progress: Arc<std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>>,
 }
 
 impl AppState {
@@ -38,6 +40,7 @@ impl AppState {
             pool,
             config,
             ai: Arc::new(ai::AiService::new()),
+            motion_progress: Default::default(),
         }
     }
 }
@@ -99,6 +102,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/clips/{id}/edit", get(get_clip_edit_handler).put(update_clip_edit_handler))
         .route("/api/v1/clips/{id}/preview-render", post(preview_render_handler))
         .route("/api/v1/clips/{id}/render", post(render_clip_handler))
+        .route("/api/v1/clips/{id}/render/progress", get(render_progress_handler))
         .route("/api/v1/clips/{id}/download", get(download_clip_handler))
         .route("/api/v1/clips/{id}/generate-text", post(generate_clip_text))
         .route("/api/v1/ai/status", get(ai::get_ai_status))
@@ -110,6 +114,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/clips/{id}/text/generate", post(ai::generate_clip_text_v3))
         .route("/api/v1/clips/{id}/motion/concepts", post(ai::suggest_motion_concepts))
         .route("/api/v1/clips/{id}/motion/plan", post(ai::generate_motion_plan_handler))
+        .route("/api/v1/clips/{id}/motion/progress", get(ai::get_motion_progress_handler))
         .route("/api/v1/clips/{id}/motion/beats/{beat_id}/revise", post(ai::revise_motion_beat_handler))
         .route("/api/v1/motion/templates", get(motion_templates::list_motion_templates_handler).post(motion_templates::save_motion_template_handler))
         .route("/api/v1/motion/templates/{id}", patch(motion_templates::update_motion_template_handler).delete(motion_templates::delete_motion_template_handler))
@@ -1190,17 +1195,17 @@ async fn preview_render_handler(
     })))
 }
 
-async fn render_clip_handler(
-    State(state): State<Arc<AppState>>,
-    Path(clip_id): Path<Uuid>,
-) -> Result<impl IntoResponse, ApiError> {
-    info!("Starting direct render for clip {}", clip_id);
-    let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
-    let output_clip_path = orchestrator
-        .process_render(clip_id)
-        .await
-        .map_err(ApiError)?;
+#[derive(Deserialize, Default)]
+pub struct RenderRequest {
+    /// "motion" (default) atau "plain".
+    pub variant: Option<String>,
+}
 
+fn render_progress_key(clip_id: Uuid, variant: RenderVariant) -> String {
+    format!("render:{}:{}", variant.as_str(), clip_id)
+}
+
+async fn render_file_name(state: &AppState, clip_id: Uuid, variant: RenderVariant) -> Result<String, ApiError> {
     let clip_row = sqlx::query("SELECT title, edit_spec FROM clips WHERE id = $1")
         .bind(clip_id)
         .fetch_optional(&state.pool)
@@ -1210,11 +1215,10 @@ async fn render_clip_handler(
     let raw_title = clip_row
         .as_ref()
         .and_then(|r| {
-            r.get::<Option<String>, _>("title")
-                .or_else(|| {
-            r.get::<Option<serde_json::Value>, _>("edit_spec")
-                .and_then(|spec| spec.get("hook_headline").and_then(|h| h.as_str().map(|s| s.to_string())))
-        })
+            r.get::<Option<String>, _>("title").or_else(|| {
+                r.get::<Option<serde_json::Value>, _>("edit_spec")
+                    .and_then(|spec| spec.get("hook_headline").and_then(|h| h.as_str().map(|s| s.to_string())))
+            })
         })
         .unwrap_or_else(|| format!("clip_{}", &clip_id.to_string()[..8]));
 
@@ -1222,54 +1226,88 @@ async fn render_clip_handler(
         .chars()
         .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
         .collect();
-    let file_name = format!("{}.mp4", safe_title);
+    let suffix = match variant {
+        RenderVariant::Motion => "motion",
+        RenderVariant::Plain => "biasa",
+    };
+    Ok(format!("{}_{}.mp4", safe_title, suffix))
+}
+
+async fn render_clip_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+    body: Option<Json<RenderRequest>>,
+) -> Result<impl IntoResponse, ApiError> {
+    let variant = RenderVariant::parse(body.and_then(|b| b.0.variant).as_deref().unwrap_or("motion"));
+    info!("Starting direct {} render for clip {}", variant.as_str(), clip_id);
+    let key = render_progress_key(clip_id, variant);
+    let set = |stage: &str, percent: f64| {
+        if let Ok(mut m) = state.motion_progress.lock() {
+            m.insert(
+                key.clone(),
+                serde_json::json!({ "stage": stage, "percent": percent, "done": stage == "done" || stage == "error" }),
+            );
+        }
+    };
+    set("prepare", 2.0);
+    let on_progress = |stage: PreviewStage, frac: f64| match stage {
+        PreviewStage::Prepare => set("prepare", 5.0),
+        PreviewStage::Render => set("render", 10.0 + 89.0 * frac),
+    };
+    let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
+    let result = orchestrator
+        .process_render_variant(clip_id, variant, Some(&on_progress))
+        .await;
+    set(if result.is_ok() { "done" } else { "error" }, 100.0);
+    let output_clip_path = result.map_err(ApiError)?;
+
+    let file_name = render_file_name(&state, clip_id, variant).await?;
 
     Ok(Json(serde_json::json!({
         "clip_id": clip_id,
         "status": "rendered",
+        "variant": variant.as_str(),
         "render_path": output_clip_path.to_string_lossy().to_string(),
-        "download_url": format!("/media/renders/{}.mp4", clip_id),
-        "api_download_url": format!("/api/v1/clips/{}/download", clip_id),
+        "download_url": format!("/media/renders/{}", variant.file_name(clip_id)),
+        "api_download_url": format!("/api/v1/clips/{}/download?variant={}", clip_id, variant.as_str()),
         "file_name": file_name,
     })))
+}
+
+async fn render_progress_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+    Query(q): Query<RenderRequest>,
+) -> Json<serde_json::Value> {
+    let variant = RenderVariant::parse(q.variant.as_deref().unwrap_or("motion"));
+    let entry = state
+        .motion_progress
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&render_progress_key(clip_id, variant)).cloned());
+    Json(entry.unwrap_or_else(|| serde_json::json!({ "stage": "idle", "percent": 0.0, "done": false })))
 }
 
 async fn download_clip_handler(
     State(state): State<Arc<AppState>>,
     Path(clip_id): Path<Uuid>,
+    Query(q): Query<RenderRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let variant = RenderVariant::parse(q.variant.as_deref().unwrap_or("motion"));
     let renders_dir = state.config.work_dir.join("renders");
-    let clip_mp4 = renders_dir.join(format!("{}.mp4", clip_id));
+    let clip_mp4 = renders_dir.join(variant.file_name(clip_id));
 
     let file_path = if clip_mp4.exists() {
         clip_mp4
     } else {
         let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
-        orchestrator.process_render(clip_id).await.map_err(ApiError)?
+        orchestrator
+            .process_render_variant(clip_id, variant, None)
+            .await
+            .map_err(ApiError)?
     };
 
-    let clip_row = sqlx::query("SELECT title, edit_spec FROM clips WHERE id = $1")
-        .bind(clip_id)
-        .fetch_optional(&state.pool)
-        .await
-        .map_err(|e| CoreError::ExternalService(e.to_string()))?;
-
-    let raw_title = clip_row
-        .as_ref()
-        .and_then(|r| {
-            r.get::<Option<String>, _>("title")
-                .or_else(|| {
-            r.get::<Option<serde_json::Value>, _>("edit_spec")
-                .and_then(|spec| spec.get("hook_headline").and_then(|h| h.as_str().map(|s| s.to_string())))
-        })
-        })
-        .unwrap_or_else(|| format!("clip_{}", &clip_id.to_string()[..8]));
-
-    let safe_title: String = raw_title
-        .chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
-        .collect();
-    let file_name = format!("{}.mp4", safe_title);
+    let file_name = render_file_name(&state, clip_id, variant).await?;
 
     let bytes = tokio::fs::read(&file_path)
         .await

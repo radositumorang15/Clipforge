@@ -106,7 +106,7 @@ fn test_property_validator_limits_and_cooldown() {
     assets.insert("valid_widget.riv".to_string());
 
     let mut beats = Vec::new();
-    for i in 0..15 {
+    for i in 0..(clipforge_motion::validator::MAX_BEATS as u32 + 5) {
         beats.push(MotionBeat {
             beat_id: format!("b{}", i),
             start_ms: i * 2000,
@@ -133,8 +133,7 @@ fn test_property_validator_limits_and_cooldown() {
 
     let res = MotionValidator::sanitize_and_validate(&mut plan, Some(&assets));
 
-    // Maksimal 12 beats
-    assert_eq!(plan.beats.len(), 12);
+    assert_eq!(plan.beats.len(), clipforge_motion::validator::MAX_BEATS);
     // Maksimal 20 primitif per beat
     assert_eq!(plan.beats[0].primitives.len(), 20);
     assert!(!res.repairs_applied.is_empty());

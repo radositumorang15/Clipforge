@@ -654,10 +654,93 @@ pub struct MotionPlanRequest {
     pub concept_id: Option<String>,
 }
 
+fn motion_stage_label(stage: &str) -> &'static str {
+    match stage {
+        "transcript" => "Membaca transkrip klip",
+        "director" => "AI Director merancang motion",
+        "timing" => "Menyelaraskan beat dengan kata",
+        "layers" => "Menyusun layer, ikon & transisi",
+        "save" => "Menyimpan motion plan",
+        "prepare" => "Menganalisis wajah & menyiapkan render",
+        "render" => "Merender preview motion",
+        "done" => "Selesai",
+        "error" => "Gagal",
+        _ => "Memproses",
+    }
+}
+
+fn set_motion_progress(
+    state: &AppState,
+    clip_id: &str,
+    stage: &str,
+    percent: f64,
+    detail: Option<String>,
+) {
+    let now = chrono::Utc::now().timestamp_millis();
+    let Ok(mut map) = state.motion_progress.lock() else { return };
+    let prev = map.get(clip_id);
+    let started = match prev {
+        Some(p) if stage != "transcript" => p["started_at_ms"].as_i64().unwrap_or(now),
+        _ => now,
+    };
+    let stage_started = match prev {
+        Some(p) if p["stage"].as_str() == Some(stage) => p["stage_started_at_ms"].as_i64().unwrap_or(now),
+        _ => now,
+    };
+    let detail = detail.or_else(|| {
+        prev.filter(|p| p["stage"].as_str() == Some(stage))
+            .and_then(|p| p["detail"].as_str().map(str::to_string))
+    });
+    map.insert(
+        clip_id.to_string(),
+        json!({
+            "clip_id": clip_id,
+            "stage": stage,
+            "label": motion_stage_label(stage),
+            "percent": percent.clamp(0.0, 100.0),
+            "detail": detail,
+            "done": stage == "done" || stage == "error",
+            "error": if stage == "error" { detail.clone() } else { None },
+            "started_at_ms": started,
+            "stage_started_at_ms": stage_started,
+            "updated_at_ms": now,
+        }),
+    );
+}
+
+pub async fn get_motion_progress_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<String>,
+) -> Json<serde_json::Value> {
+    let entry = state
+        .motion_progress
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&clip_id).cloned());
+    Json(entry.unwrap_or_else(|| json!({ "clip_id": clip_id, "stage": "idle", "percent": 0.0, "done": false })))
+}
+
 pub async fn generate_motion_plan_handler(
     State(state): State<Arc<AppState>>,
     Path(clip_id): Path<String>,
     Json(payload): Json<MotionPlanRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    set_motion_progress(&state, &clip_id, "transcript", 2.0, None);
+    let res = generate_motion_plan_inner(state.clone(), clip_id.clone(), payload).await;
+    match &res {
+        Ok(_) => set_motion_progress(&state, &clip_id, "done", 100.0, None),
+        Err((_, body)) => {
+            let msg = body.0["error"].as_str().unwrap_or("Gagal generate motion").to_string();
+            set_motion_progress(&state, &clip_id, "error", 100.0, Some(msg));
+        }
+    }
+    res
+}
+
+async fn generate_motion_plan_inner(
+    state: Arc<AppState>,
+    clip_id: String,
+    payload: MotionPlanRequest,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
     refresh_ai_settings(&state).await?;
     let service = &state.ai;
@@ -678,6 +761,8 @@ pub async fn generate_motion_plan_handler(
         transcript
     };
 
+    let word_count = transcript.split_whitespace().count();
+    set_motion_progress(&state, &clip_id, "director", 8.0, Some(format!("{word_count} kata dikirim ke AI")));
     let mut plan = service
         .director
         .generate_motion_plan(&transcript, payload.concept_id.as_deref())
@@ -688,6 +773,13 @@ pub async fn generate_motion_plan_handler(
                 Json(json!({ "error": format!("Gagal generate motion plan: {}", e) })),
             )
         })?;
+    set_motion_progress(
+        &state,
+        &clip_id,
+        "timing",
+        45.0,
+        Some(format!("{} beat dari {}", plan.beats.len(), plan.director_engine)),
+    );
 
     // Query kata-kata Whisper untuk resolusi waktu beat dan slot
     let word_rows = sqlx::query(
@@ -723,6 +815,7 @@ pub async fn generate_motion_plan_handler(
         })
         .collect();
 
+    set_motion_progress(&state, &clip_id, "layers", 50.0, None);
     // Resolusi waktu start_ms dan end_ms per beat dari indeks kata Whisper
     let total_words = clip_words.len();
     let num_beats = plan.beats.len();
@@ -739,9 +832,34 @@ pub async fn generate_motion_plan_handler(
                 beat.end_ms = ((i + 1) as u32) * est_dur_per_beat;
             }
         }
+    }
 
-        // Pastikan family terisi secara beragam (anti-klise / anti-template 4-beat)
-        if beat.family.is_none() || (beat.family == Some(clipforge_motion::spec::CompositionFamily::PortraitBrollDuotone) && i > 0 && (i % 2 == 1 || i % 3 == 0)) {
+    let clip_total_ms = clip_words
+        .last()
+        .map(|w| w.end_ms)
+        .unwrap_or(0)
+        .max(plan.beats.iter().map(|b| b.end_ms).max().unwrap_or(0));
+    let pacing = clipforge_motion::pacing::enforce_pacing(&mut plan.beats, &clip_words, clip_total_ms);
+    tracing::info!(
+        "Pacing clip {}: {} beat (dipecah {}, napas +{}, kartu +{}, rusak -{})",
+        clip_id,
+        plan.beats.len(),
+        pacing.split_beats,
+        pacing.breathers_added,
+        pacing.content_beats_added,
+        pacing.dropped_invalid
+    );
+
+    let mut content_idx = 0usize;
+    for beat in plan.beats.iter_mut() {
+        if clipforge_motion::pacing::is_breather(beat) {
+            continue;
+        }
+        let i = content_idx;
+        content_idx += 1;
+
+        // Family hanya diisi bila Gemini tidak memilih; pilihan kreatif Gemini tidak ditimpa
+        if beat.family.is_none() {
             let assigned_family = match i % 6 {
                 0 => clipforge_motion::spec::CompositionFamily::InterludeIconRow,
                 1 => clipforge_motion::spec::CompositionFamily::BadgePills,
@@ -767,19 +885,43 @@ pub async fn generate_motion_plan_handler(
             _ => clipforge_motion::spec::CameraAndLayout::CamStaticFull,
         };
 
-        let h_words = beat.content.as_ref().map(|c| c.headline.clone()).unwrap_or_default();
-        let p1 = h_words.get(0).cloned().unwrap_or_else(|| "MODAL".to_string());
-        let p2 = h_words.get(1).cloned().unwrap_or_else(|| "RETURN".to_string());
-        let p3 = h_words.get(2).cloned().unwrap_or_else(|| "HASIL".to_string());
-        let headline_str = if !h_words.is_empty() { h_words.join(" ") } else { beat.why.clone().unwrap_or_else(|| format!("{:?}", family)) };
+        // Label on-screen selalu dari headline Gemini atau kata penting transkrip beat (bukan placeholder)
+        let h_words: Vec<String> = beat
+            .content
+            .as_ref()
+            .map(|c| c.headline.iter().map(|w| w.trim().to_uppercase()).filter(|w| !w.is_empty()).collect())
+            .unwrap_or_default();
+        let spoken = salient_words(&clip_words, beat.start_ms, beat.end_ms, 3);
+        let mut labels: Vec<String> = h_words.clone();
+        for w in &spoken {
+            if labels.len() >= 3 {
+                break;
+            }
+            if !labels.iter().any(|l| l == w) {
+                labels.push(w.clone());
+            }
+        }
+        let headline_str = if !h_words.is_empty() { h_words.join(" ") } else { spoken.join(" ") };
+        let fallback_icons = ["chart_growth", "money_stack", "target_bullseye"];
+        let item_specs: Vec<(String, String)> = labels
+            .iter()
+            .enumerate()
+            .map(|(k, l)| (icon_for_word(l, fallback_icons[k % fallback_icons.len()]), l.clone()))
+            .collect();
+        let p1 = labels.first().cloned().unwrap_or_default();
 
         let needs_layers = match &beat.custom {
             None => true,
             Some(c) => c.layers.is_empty() || (c.layers.len() == 1 && c.layers[0].kind == clipforge_motion::spec::LayerKind::Text),
         };
+        // Bila kita sendiri yang menulis daftar item ke layer, jangan ulangi sebagai micro_items
+        let mut layers_have_items = beat
+            .custom
+            .as_ref()
+            .is_some_and(|c| c.layers.iter().any(|l| l.items.as_ref().is_some_and(|it| !it.is_empty())));
 
         // Pastikan custom layers terisi dengan kartu, ikon, dan stiker jika belum lengkap
-        if needs_layers {
+        if needs_layers && !headline_str.is_empty() {
             let (frame, scale_to, dur_ms, ease, tilt_deg) = match family {
                 clipforge_motion::spec::CompositionFamily::PortraitBrollDuotone => (clipforge_motion::spec::FrameShape::Full, 1.25, 350, clipforge_motion::spec::Ease::OutCubic, 0.0),
                 clipforge_motion::spec::CompositionFamily::IconHeroZoom => (clipforge_motion::spec::FrameShape::Full, 1.18, 500, clipforge_motion::spec::Ease::InOutSine, -1.5),
@@ -792,11 +934,8 @@ pub async fn generate_motion_plan_handler(
 
             let layers = match family {
                 clipforge_motion::spec::CompositionFamily::InterludeIconRow => {
-                    let items = vec![
-                        format!("deal_handshake:{}", p1),
-                        format!("money_stack:{}", p2),
-                        format!("chart_growth:{}", p3),
-                    ];
+                    let items: Vec<String> = item_specs.iter().map(|(icon, l)| format!("{icon}:{l}")).collect();
+                    layers_have_items = !items.is_empty();
                     vec![
                         clipforge_motion::spec::Layer {
                             kind: clipforge_motion::spec::LayerKind::Card,
@@ -822,11 +961,8 @@ pub async fn generate_motion_plan_handler(
                     ]
                 }
                 clipforge_motion::spec::CompositionFamily::BadgePills => {
-                    let items = vec![
-                        format!("check_verified:{}", p1),
-                        format!("target_bullseye:{}", p2),
-                        format!("chart_growth:{}", p3),
-                    ];
+                    let items: Vec<String> = item_specs.iter().map(|(icon, l)| format!("{icon}:{l}")).collect();
+                    layers_have_items = !items.is_empty();
                     vec![
                         clipforge_motion::spec::Layer {
                             kind: clipforge_motion::spec::LayerKind::Shape,
@@ -857,18 +993,6 @@ pub async fn generate_motion_plan_handler(
                             anchor: clipforge_motion::spec::Anchor::Center,
                             anim_in: clipforge_motion::spec::AnimIn::RiseFade,
                             dur_ms: 400,
-                            ..Default::default()
-                        },
-                        clipforge_motion::spec::Layer {
-                            kind: clipforge_motion::spec::LayerKind::Text,
-                            text: Some("PRINSIP UTAMA".to_string()),
-                            font: Some(clipforge_motion::spec::FontToken::SansBold),
-                            size: Some(24.0),
-                            color: Some(clipforge_motion::spec::ColorToken::Accent),
-                            pos: [0.5, 0.38],
-                            anchor: clipforge_motion::spec::Anchor::Center,
-                            anim_in: clipforge_motion::spec::AnimIn::RiseFade,
-                            dur_ms: 300,
                             ..Default::default()
                         },
                         clipforge_motion::spec::Layer {
@@ -955,6 +1079,20 @@ pub async fn generate_motion_plan_handler(
         }
 
         let start_sec = (beat.start_ms as f32) / 1000.0;
+        let make_items = |prefix: &str, first: f32, step: f32, numbered: bool| -> Vec<clipforge_motion::spec::ChoreographyItem> {
+            item_specs
+                .iter()
+                .enumerate()
+                .map(|(k, (icon, label))| clipforge_motion::spec::ChoreographyItem {
+                    id: format!("{prefix}_{}", k + 1),
+                    label: label.clone(),
+                    icon: icon.clone(),
+                    appear_t: start_sec + first + step * k as f32,
+                    sfx: Some("pop_bubble".to_string()),
+                    badge: numbered.then(|| (k + 1).to_string()),
+                })
+                .collect()
+        };
         if beat.enter_transition.is_none() {
             if let Some(family) = &beat.family {
                 match family {
@@ -969,33 +1107,8 @@ pub async fn generate_motion_plan_handler(
                             duration: 0.35,
                             sfx: Some("film_burn".to_string()),
                         });
-                        if beat.micro_items.is_empty() {
-                            beat.micro_items = vec![
-                                clipforge_motion::spec::ChoreographyItem {
-                                    id: "item_1".to_string(),
-                                    label: p1.clone(),
-                                    icon: "deal_handshake".to_string(),
-                                    appear_t: start_sec + 0.3,
-                                    sfx: Some("pop_bubble".to_string()),
-                                    badge: None,
-                                },
-                                clipforge_motion::spec::ChoreographyItem {
-                                    id: "item_2".to_string(),
-                                    label: p2.clone(),
-                                    icon: "money_stack".to_string(),
-                                    appear_t: start_sec + 0.8,
-                                    sfx: Some("pop_bubble".to_string()),
-                                    badge: None,
-                                },
-                                clipforge_motion::spec::ChoreographyItem {
-                                    id: "item_3".to_string(),
-                                    label: p3.clone(),
-                                    icon: "chart_growth".to_string(),
-                                    appear_t: start_sec + 1.3,
-                                    sfx: Some("pop_bubble".to_string()),
-                                    badge: None,
-                                },
-                            ];
+                        if beat.micro_items.is_empty() && !layers_have_items {
+                            beat.micro_items = make_items("item", 0.3, 0.5, false);
                         }
                     }
                     clipforge_motion::spec::CompositionFamily::BadgePills => {
@@ -1004,27 +1117,10 @@ pub async fn generate_motion_plan_handler(
                             duration: 0.30,
                             sfx: Some("paper_slide_02".to_string()),
                         });
-                        if beat.micro_items.is_empty() {
-                            beat.micro_items = vec![
-                                clipforge_motion::spec::ChoreographyItem {
-                                    id: "pill_1".to_string(),
-                                    label: p1.clone(),
-                                    icon: "check_verified".to_string(),
-                                    appear_t: start_sec + 0.2,
-                                    sfx: Some("pop_bubble".to_string()),
-                                    badge: Some("1".to_string()),
-                                },
-                                clipforge_motion::spec::ChoreographyItem {
-                                    id: "pill_2".to_string(),
-                                    label: p2.clone(),
-                                    icon: "target_bullseye".to_string(),
-                                    appear_t: start_sec + 0.6,
-                                    sfx: Some("pop_bubble".to_string()),
-                                    badge: Some("2".to_string()),
-                                },
-                            ];
+                        if beat.micro_items.is_empty() && !layers_have_items {
+                            beat.micro_items = make_items("pill", 0.2, 0.4, true);
                         }
-                        if beat.annotations.is_empty() {
+                        if beat.annotations.is_empty() && !p1.is_empty() {
                             beat.annotations = vec![
                                 clipforge_motion::spec::EmphasisAnnotation {
                                     annotation_type: "SKETCH_ARROW_CURVED".to_string(),
@@ -1042,7 +1138,7 @@ pub async fn generate_motion_plan_handler(
                             duration: 0.25,
                             sfx: Some("paper_slide".to_string()),
                         });
-                        if beat.annotations.is_empty() {
+                        if beat.annotations.is_empty() && !p1.is_empty() {
                             beat.annotations = vec![
                                 clipforge_motion::spec::EmphasisAnnotation {
                                     annotation_type: "HAND_DRAWN_RED_OVAL".to_string(),
@@ -1060,17 +1156,9 @@ pub async fn generate_motion_plan_handler(
                             duration: 0.25,
                             sfx: Some("whoosh_fast".to_string()),
                         });
-                        if beat.micro_items.is_empty() {
-                            beat.micro_items = vec![
-                                clipforge_motion::spec::ChoreographyItem {
-                                    id: "hero_icon".to_string(),
-                                    label: p1.clone(),
-                                    icon: "chart_growth".to_string(),
-                                    appear_t: start_sec + 0.2,
-                                    sfx: Some("pop_bubble".to_string()),
-                                    badge: None,
-                                },
-                            ];
+                        if beat.micro_items.is_empty() && !layers_have_items {
+                            beat.micro_items = make_items("hero", 0.2, 0.0, false);
+                            beat.micro_items.truncate(1);
                         }
                     }
                     clipforge_motion::spec::CompositionFamily::DuotoneFlashHit => {
@@ -1086,6 +1174,7 @@ pub async fn generate_motion_plan_handler(
         }
     }
 
+    set_motion_progress(&state, &clip_id, "save", 55.0, None);
     service.record_usage(
         "generate_motion_plan",
         &plan.director_engine,
@@ -1123,14 +1212,27 @@ pub async fn generate_motion_plan_handler(
         "error": format!("Gagal menyimpan motion plan: {}", e)
     }))))?;
 
-    let preview_url = match PipelineOrchestrator::new(state.pool.clone(), state.config.clone())
-    .process_preview_render(clip_id.parse().map_err(|e| {
+    let clip_uuid = clip_id.parse().map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
             Json(json!({ "error": format!("ID klip tidak valid: {}", e) })),
         )
-    })?, None, true)
-    .await
+    })?;
+    let on_progress = |stage: clipforge_pipeline::PreviewStage, frac: f64| match stage {
+        clipforge_pipeline::PreviewStage::Prepare => {
+            set_motion_progress(&state, &clip_id, "prepare", 58.0, None)
+        }
+        clipforge_pipeline::PreviewStage::Render => set_motion_progress(
+            &state,
+            &clip_id,
+            "render",
+            65.0 + 33.0 * frac,
+            Some(format!("{:.0}% ter-encode", frac * 100.0)),
+        ),
+    };
+    let preview_url = match PipelineOrchestrator::new(state.pool.clone(), state.config.clone())
+        .process_preview_render_with_progress(clip_uuid, None, true, Some(&on_progress))
+        .await
     {
     Ok(_) => Some(format!("/media/previews/{}_preview.mp4", clip_id)),
     Err(error) => {
@@ -1262,9 +1364,97 @@ pub async fn get_ai_usage_handler(
     Ok(Json(json!({ "usage": logs })))
 }
 
+/// Kata pengisi bahasa Indonesia/Inggris yang tidak layak jadi label on-screen.
+const STOPWORDS: &[&str] = &[
+    "yang", "dan", "atau", "ini", "itu", "ada", "akan", "dari", "untuk", "dengan", "pada", "dalam", "kita", "kamu",
+    "saya", "aku", "mereka", "dia", "kalau", "jadi", "juga", "tidak", "nggak", "gak", "enggak", "sudah", "udah",
+    "bisa", "harus", "lagi", "karena", "sama", "seperti", "tapi", "tetapi", "biar", "supaya", "gitu", "begitu",
+    "kayak", "banget", "sih", "dong", "nih", "deh", "lah", "kan", "yaitu", "adalah", "punya", "terus", "lalu",
+    "the", "and", "that", "this", "with", "for", "you", "are", "have", "just", "like", "what", "they", "your",
+    "orang", "hal", "cara", "bagaimana", "kenapa", "mana", "apa", "siapa", "kapan", "semua", "setiap", "masih",
+    "sangat", "lebih", "paling", "hanya", "cuma", "baru", "mau", "ingin", "perlu", "buat", "bikin", "tahu", "tau",
+];
+
+/// Kata paling menonjol (huruf kapital, urutan kemunculan) di rentang waktu beat, untuk label & item.
+fn salient_words(
+    words: &[clipforge_motion::resolve::WordTimestamp],
+    start_ms: u32,
+    end_ms: u32,
+    n: usize,
+) -> Vec<String> {
+    let mut cands: Vec<(usize, String, usize)> = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        if w.start_ms + 50 < start_ms || w.start_ms >= end_ms {
+            continue;
+        }
+        let clean: String = w.word.chars().filter(|c| c.is_alphanumeric()).collect();
+        let lower = clean.to_lowercase();
+        let numeric = clean.chars().any(|c| c.is_ascii_digit());
+        if (!numeric && clean.chars().count() < 4) || STOPWORDS.contains(&lower.as_str()) {
+            continue;
+        }
+        if cands.iter().any(|(_, c, _)| c.to_lowercase() == lower) {
+            continue;
+        }
+        let score = clean.chars().count() + if numeric { 6 } else { 0 };
+        cands.push((i, clean.to_uppercase(), score));
+    }
+    let mut top = cands.clone();
+    top.sort_by(|a, b| b.2.cmp(&a.2).then(a.0.cmp(&b.0)));
+    top.truncate(n);
+    top.sort_by_key(|c| c.0);
+    top.into_iter().map(|c| c.1).collect()
+}
+
+/// Ikon manifest yang paling cocok dengan kata; `fallback` bila tidak ada yang cocok.
+fn icon_for_word(word: &str, fallback: &str) -> String {
+    const MAP: &[(&[&str], &str)] = &[
+        (&["uang", "modal", "duit", "gaji", "rupiah", "rp", "invest", "tabung", "nabung", "harga", "money", "bayar", "cuan", "profit"], "money_stack"),
+        (&["naik", "tumbuh", "untung", "return", "hasil", "growth", "majemuk", "bunga", "meningkat"], "chart_growth"),
+        (&["turun", "rugi", "jatuh", "loss", "krisis", "bangkrut", "utang", "hutang"], "chart_drop"),
+        (&["waktu", "jam", "menit", "tahun", "bulan", "hari", "time", "umur", "usia"], "clock_time"),
+        (&["kerja", "kantor", "laptop", "work", "karir", "karier", "kerjaan"], "laptop_work"),
+        (&["kuliah", "kampus", "sekolah", "belajar", "pendidikan", "ilmu"], "university"),
+        (&["tidur", "istirahat", "malas", "sleep", "rebahan"], "sleeping"),
+        (&["sehat", "sakit", "dokter", "kesehatan", "obat"], "medical_health"),
+        (&["ide", "solusi", "kreatif", "idea", "inovasi"], "lightbulb_idea"),
+        (&["target", "tujuan", "fokus", "goal", "sasaran"], "target_bullseye"),
+        (&["rumah", "kpr", "properti", "house", "tanah"], "house"),
+        (&["bisnis", "usaha", "toko", "jualan", "dagang", "jual", "shop"], "storefront_shop"),
+        (&["sosmed", "hp", "ponsel", "tiktok", "instagram", "scroll", "konten", "youtube"], "smartphone_scroll"),
+        (&["menang", "juara", "sukses", "berhasil", "prestasi"], "trophy_winner"),
+        (&["salah", "gagal", "keliru", "mitos", "jangan"], "cross_wrong"),
+        (&["benar", "betul", "terbukti", "fakta", "pasti"], "check_verified"),
+        (&["otak", "pikir", "mindset", "mental", "pola"], "brain_mindset"),
+        (&["baca", "buku", "membaca", "reading"], "reading"),
+        (&["olahraga", "gym", "latihan", "fisik"], "dumbbell_gym"),
+        (&["kopi", "energi", "semangat"], "coffee_energy"),
+        (&["game", "main", "hiburan"], "gamepad_play"),
+        (&["kerjakeras", "usaha", "berjuang", "konsisten", "disiplin", "effort"], "fire_effort"),
+        (&["bahaya", "risiko", "resiko", "waspada", "hati"], "warning_alert"),
+        (&["deal", "kerjasama", "partner", "kesepakatan", "kolaborasi"], "deal_handshake"),
+    ];
+    let lower = word.to_lowercase();
+    MAP.iter()
+        .find(|(keys, _)| keys.iter().any(|k| lower.contains(k)))
+        .map(|(_, icon)| icon.to_string())
+        .unwrap_or_else(|| fallback.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn salient_words_come_from_beat_transcript() {
+        let w = |word: &str, s: u32| clipforge_motion::resolve::WordTimestamp { word: word.into(), start_ms: s, end_ms: s + 300 };
+        let words = vec![w("jadi", 0), w("kalau", 300), w("investasi", 600), w("bunga", 900), w("majemuk,", 1200), w("tidur", 5000)];
+        assert_eq!(salient_words(&words, 0, 2000, 3), vec!["INVESTASI", "BUNGA", "MAJEMUK"]);
+        assert!(salient_words(&words, 0, 2000, 3).iter().all(|s| s != "JADI"));
+        assert_eq!(icon_for_word("INVESTASI", "x"), "money_stack");
+        assert_eq!(icon_for_word("MAJEMUK", "x"), "chart_growth");
+        assert_eq!(icon_for_word("APAPUN", "x"), "x");
+    }
 
     #[test]
     fn test_ai_settings_default() {

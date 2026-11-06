@@ -2,6 +2,7 @@
 // Lihat DESIGN.md §5.2 dan PRD Bagian 12.
 
 import 'dart:ui' as ui;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
@@ -20,6 +21,8 @@ import '../../../core/theme/cf_space.dart';
 import '../../../core/theme/cf_track_colors.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/capcut_caption_overlay.dart';
+import '../../../core/models/timeline_effects.dart';
+import '../../../core/widgets/motion_generation_progress.dart';
 import '../../../core/widgets/motion_preview_player.dart';
 import '../../../core/widgets/motion_beats_timeline_strip.dart';
 import '../../../core/widgets/cf_thumbnail.dart';
@@ -43,7 +46,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   String? _loadedSourceId;
   bool _isPlayerLoading = false;
   bool _hasPlayerError = false;
-  int _currentPlaybackMs = 0;
+  /// Posisi playback di luar setState: hanya widget yang memakainya yang dibangun ulang.
+  final ValueNotifier<int> _playbackMs = ValueNotifier<int>(0);
   bool _showProjectsOverview = false;
   bool _isTrimming = false;
   final Map<String, Clip> _trimOverrides = {};
@@ -70,6 +74,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   @override
   void dispose() {
     _videoController?.dispose();
+    _playbackMs.dispose();
     super.dispose();
   }
 
@@ -98,8 +103,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           setState(() {
             _isPlaying = false;
             _isPlayerLoading = false;
-            _currentPlaybackMs = clip.startMs;
           });
+          _playbackMs.value = clip.startMs;
         }
         return;
       }
@@ -141,10 +146,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           });
         }
 
-        if ((pos.inMilliseconds - _currentPlaybackMs).abs() > 40) {
-          setState(() {
-            _currentPlaybackMs = pos.inMilliseconds;
-          });
+        if ((pos.inMilliseconds - _playbackMs.value).abs() > 15) {
+          _playbackMs.value = pos.inMilliseconds;
         }
       });
 
@@ -154,8 +157,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           _isPlayerLoading = false;
           _hasPlayerError = false;
           _isPlaying = false;
-          _currentPlaybackMs = clip.startMs;
         });
+        _playbackMs.value = clip.startMs;
       }
     } catch (e) {
       debugPrint('Error loading clip video preview: $e');
@@ -242,8 +245,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         _boundsClip = updated;
         setState(() {
           _trimOverrides[clip.id] = updated;
-          _currentPlaybackMs = newStart;
         });
+        _playbackMs.value = newStart;
         ref.invalidate(clipsProvider(ref.read(activeSourceIdProvider)));
         ref.invalidate(allClipsProvider);
         _setupVideoForClip(updated);
@@ -833,7 +836,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             videoController: _videoController,
             isPlayerLoading: _isPlayerLoading,
             hasPlayerError: _hasPlayerError,
-            currentPlaybackMs: _currentPlaybackMs,
+            playback: _playbackMs,
             onRefresh: handleRefresh,
             onPlayToggle: () => _togglePlay(clip),
             onRetryVideo: () => _setupVideoForClip(clip, forceReload: true),
@@ -856,7 +859,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             videoController: _videoController,
             isPlayerLoading: _isPlayerLoading,
             hasPlayerError: _hasPlayerError,
-            currentPlaybackMs: _currentPlaybackMs,
+            playback: _playbackMs,
             onRefresh: handleRefresh,
             onSelectCandidate: (i) {
               setState(() => _currentIndex = i);
@@ -1377,7 +1380,7 @@ class _ReviewCompactView extends StatelessWidget {
     this.videoController,
     this.isPlayerLoading = false,
     this.hasPlayerError = false,
-    this.currentPlaybackMs = 0,
+    required this.playback,
     required this.onRefresh,
     required this.onPlayToggle,
     this.onRetryVideo,
@@ -1398,7 +1401,7 @@ class _ReviewCompactView extends StatelessWidget {
   final VideoPlayerController? videoController;
   final bool isPlayerLoading;
   final bool hasPlayerError;
-  final int currentPlaybackMs;
+  final ValueListenable<int> playback;
   final Future<void> Function() onRefresh;
   final VoidCallback onPlayToggle;
   final VoidCallback? onRetryVideo;
@@ -1445,47 +1448,56 @@ class _ReviewCompactView extends StatelessWidget {
               children: [
                 // 1. Video Preview 9:16
                 Center(
-                  child: _VideoPreviewBox(
-                    clip: clip,
-                    isPlaying: isPlaying,
-                    videoController: videoController,
-                    isLoading: isPlayerLoading,
-                    hasError: hasPlayerError,
-                    currentPlaybackMs: currentPlaybackMs,
-                    onPlayToggle: onPlayToggle,
-                    onRetryVideo: onRetryVideo,
-                    durationLabel: clip.durationLabel,
-                    motionPreviewUrl: motionPreviewUrl,
-                    isMotionPreviewMode: isMotionPreviewMode,
-                    onTogglePreviewMode: onTogglePreviewMode,
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: playback,
+                    builder: (context, ms, _) => _VideoPreviewBox(
+                      clip: clip,
+                      isPlaying: isPlaying,
+                      videoController: videoController,
+                      isLoading: isPlayerLoading,
+                      hasError: hasPlayerError,
+                      currentPlaybackMs: ms,
+                      onPlayToggle: onPlayToggle,
+                      onRetryVideo: onRetryVideo,
+                      durationLabel: clip.durationLabel,
+                      motionPreviewUrl: motionPreviewUrl,
+                      isMotionPreviewMode: isMotionPreviewMode,
+                      onTogglePreviewMode: onTogglePreviewMode,
+                    ),
                   ),
                 ),
                 const SizedBox(height: CfSpace.s3),
 
                 // 2. Kontrol waktu dan playhead
-                _TimecodePlaybackBar(
-                  clip: clip,
-                  isPlaying: isPlaying,
-                  currentMs: currentPlaybackMs,
-                  onPlayToggle: onPlayToggle,
+                ValueListenableBuilder<int>(
+                  valueListenable: playback,
+                  builder: (context, ms, _) => _TimecodePlaybackBar(
+                    clip: clip,
+                    isPlaying: isPlaying,
+                    currentMs: ms,
+                    onPlayToggle: onPlayToggle,
+                  ),
                 ),
                 const SizedBox(height: CfSpace.s2),
                 if (clip.motionSpec != null) ...[
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: MotionBeatsTimelineStrip(
-                      clip: clip,
-                      currentPlaybackMs: currentPlaybackMs,
-                      onSeek: onSeek ?? (_) {},
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: playback,
+                      builder: (context, ms, _) => MotionBeatsTimelineStrip(
+                        clip: clip,
+                        currentPlaybackMs: ms,
+                        onSeek: onSeek ?? (_) {},
+                      ),
                     ),
                   ),
                   const SizedBox(height: CfSpace.s2),
                 ],
 
-                // 3. Timeline CapCut Multi-Track
+                // 3. Timeline CapCut Multi-Track (memantau videoController sendiri per frame)
                 ClipTimeline(
                   clip: clip,
-                  currentPlaybackMs: currentPlaybackMs,
+                  currentPlaybackMs: playback.value,
                   videoController: videoController,
                   existingClips: candidates,
                   onSeek: onSeek ?? (_) {},
@@ -1571,12 +1583,15 @@ class _ReviewCompactView extends StatelessWidget {
                 const SizedBox(height: CfSpace.s4),
 
                 // 7. Transkrip Kata-Kata Whisper & Generator Teks AI
-                _ClipTranscriptCard(
-                  clip: clip,
-                  currentPlaybackMs: currentPlaybackMs,
-                  onSeekWord: (ms) =>
-                      videoController?.seekTo(Duration(milliseconds: ms)),
-                  onMotionPlanUpdated: onMotionPlanUpdated,
+                _ActiveWordListenable(
+                  playback: playback,
+                  builder: (ms) => _ClipTranscriptCard(
+                    clip: clip,
+                    currentPlaybackMs: ms,
+                    onSeekWord: (ms) =>
+                        videoController?.seekTo(Duration(milliseconds: ms)),
+                    onMotionPlanUpdated: onMotionPlanUpdated,
+                  ),
                 ),
                 const SizedBox(height: CfSpace.s5),
               ],
@@ -1626,7 +1641,7 @@ class _ReviewDesktopView extends StatelessWidget {
     this.videoController,
     this.isPlayerLoading = false,
     this.hasPlayerError = false,
-    this.currentPlaybackMs = 0,
+    required this.playback,
     required this.onRefresh,
     required this.onSelectCandidate,
     required this.onPlayToggle,
@@ -1649,7 +1664,7 @@ class _ReviewDesktopView extends StatelessWidget {
   final VideoPlayerController? videoController;
   final bool isPlayerLoading;
   final bool hasPlayerError;
-  final int currentPlaybackMs;
+  final ValueListenable<int> playback;
   final Future<void> Function() onRefresh;
   final ValueChanged<int> onSelectCandidate;
   final VoidCallback onPlayToggle;
@@ -1772,44 +1787,53 @@ class _ReviewDesktopView extends StatelessWidget {
               children: [
                 Expanded(
                   child: Center(
-                    child: _VideoPreviewBox(
-                      clip: clip,
-                      isPlaying: isPlaying,
-                      videoController: videoController,
-                      isLoading: isPlayerLoading,
-                      hasError: hasPlayerError,
-                      currentPlaybackMs: currentPlaybackMs,
-                      onPlayToggle: onPlayToggle,
-                      onRetryVideo: onRetryVideo,
-                      durationLabel: clip.durationLabel,
-                      motionPreviewUrl: motionPreviewUrl,
-                      isMotionPreviewMode: isMotionPreviewMode,
-                      onTogglePreviewMode: onTogglePreviewMode,
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: playback,
+                      builder: (context, ms, _) => _VideoPreviewBox(
+                        clip: clip,
+                        isPlaying: isPlaying,
+                        videoController: videoController,
+                        isLoading: isPlayerLoading,
+                        hasError: hasPlayerError,
+                        currentPlaybackMs: ms,
+                        onPlayToggle: onPlayToggle,
+                        onRetryVideo: onRetryVideo,
+                        durationLabel: clip.durationLabel,
+                        motionPreviewUrl: motionPreviewUrl,
+                        isMotionPreviewMode: isMotionPreviewMode,
+                        onTogglePreviewMode: onTogglePreviewMode,
+                      ),
                     ),
                   ),
                 ),
                 const SizedBox(height: CfSpace.s3),
-                _TimecodePlaybackBar(
-                  clip: clip,
-                  isPlaying: isPlaying,
-                  currentMs: currentPlaybackMs,
-                  onPlayToggle: onPlayToggle,
+                ValueListenableBuilder<int>(
+                  valueListenable: playback,
+                  builder: (context, ms, _) => _TimecodePlaybackBar(
+                    clip: clip,
+                    isPlaying: isPlaying,
+                    currentMs: ms,
+                    onPlayToggle: onPlayToggle,
+                  ),
                 ),
                 const SizedBox(height: CfSpace.s2),
                 if (clip.motionSpec != null) ...[
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: MotionBeatsTimelineStrip(
-                      clip: clip,
-                      currentPlaybackMs: currentPlaybackMs,
-                      onSeek: onSeek ?? (_) {},
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: playback,
+                      builder: (context, ms, _) => MotionBeatsTimelineStrip(
+                        clip: clip,
+                        currentPlaybackMs: ms,
+                        onSeek: onSeek ?? (_) {},
+                      ),
                     ),
                   ),
                   const SizedBox(height: CfSpace.s2),
                 ],
                 ClipTimeline(
                   clip: clip,
-                  currentPlaybackMs: currentPlaybackMs,
+                  currentPlaybackMs: playback.value,
                   videoController: videoController,
                   existingClips: candidates,
                   onSeek: onSeek ?? (_) {},
@@ -1876,12 +1900,15 @@ class _ReviewDesktopView extends StatelessWidget {
                 const SizedBox(height: CfSpace.s4),
                 _ClipCaptionSettingsCard(clip: clip),
                 const SizedBox(height: CfSpace.s4),
-                _ClipTranscriptCard(
-                  clip: clip,
-                  currentPlaybackMs: currentPlaybackMs,
-                  onSeekWord: (ms) =>
-                      videoController?.seekTo(Duration(milliseconds: ms)),
-                  onMotionPlanUpdated: onMotionPlanUpdated,
+                _ActiveWordListenable(
+                  playback: playback,
+                  builder: (ms) => _ClipTranscriptCard(
+                    clip: clip,
+                    currentPlaybackMs: ms,
+                    onSeekWord: (ms) =>
+                        videoController?.seekTo(Duration(milliseconds: ms)),
+                    onMotionPlanUpdated: onMotionPlanUpdated,
+                  ),
                 ),
                 const SizedBox(height: CfSpace.s5),
                 const Text(
@@ -1901,6 +1928,51 @@ class _ReviewDesktopView extends StatelessWidget {
       ],
     );
   }
+}
+
+/// Membangun ulang anak berat (mis. transkrip) maksimal ~8x/detik saat playback, langsung saat seek.
+class _ActiveWordListenable extends StatefulWidget {
+  const _ActiveWordListenable({required this.playback, required this.builder});
+
+  final ValueListenable<int> playback;
+  final Widget Function(int ms) builder;
+
+  @override
+  State<_ActiveWordListenable> createState() => _ActiveWordListenableState();
+}
+
+class _ActiveWordListenableState extends State<_ActiveWordListenable> {
+  late int _ms = widget.playback.value;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.playback.addListener(_onChange);
+  }
+
+  @override
+  void didUpdateWidget(covariant _ActiveWordListenable old) {
+    super.didUpdateWidget(old);
+    if (old.playback != widget.playback) {
+      old.playback.removeListener(_onChange);
+      widget.playback.addListener(_onChange);
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.playback.removeListener(_onChange);
+    super.dispose();
+  }
+
+  void _onChange() {
+    final v = widget.playback.value;
+    final d = (v - _ms).abs();
+    if (d >= 120) setState(() => _ms = v);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_ms);
 }
 
 /// Editor Judul & Metadata Klip (Hook Headline, Judul, Deskripsi) dengan controller persisten (PRD §5.2).
@@ -2971,6 +3043,10 @@ class _ClipMotionDirectorCardState
                 onPressed: _isGenerating ? null : _handleGenerateMotion,
               ),
             ),
+            if (_isGenerating) ...[
+              const SizedBox(height: CfSpace.s3),
+              MotionGenerationProgress(clipId: widget.clip.id),
+            ],
           ] else ...[
             Container(
               padding: const EdgeInsets.all(CfSpace.s3),
@@ -3254,6 +3330,10 @@ class _ClipMotionDirectorCardState
                 ),
               ],
             ),
+            if (_isGenerating) ...[
+              const SizedBox(height: CfSpace.s3),
+              MotionGenerationProgress(clipId: widget.clip.id),
+            ],
           ],
         ],
       ),
@@ -3770,6 +3850,7 @@ class _ClipTranscriptCard extends ConsumerStatefulWidget {
 
 class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
   bool _isGenerating = false;
+  bool _isGeneratingText = false;
   bool _isParagraphMode = false;
   final TextEditingController _paragraphController = TextEditingController();
   bool _isApplyingParagraph = false;
@@ -3899,10 +3980,14 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
   }
 
   Future<void> _handleGenerateTextAndMotion() async {
-    setState(() => _isGenerating = true);
+    setState(() {
+      _isGenerating = true;
+      _isGeneratingText = true;
+    });
     try {
       // 1. Generate Teks Judul & Hook Headline
       final textRes = await generateClipText(ref, widget.clip.id);
+      if (mounted) setState(() => _isGeneratingText = false);
 
       // 2. Generate Semantic Motion Plan (Framing Kamera 1.22x, Tipografi Kinetic Slam, Foley SFX, Primitif Rive)
       final motionRes = await generateClipMotionPlan(ref, widget.clip.id);
@@ -3953,7 +4038,12 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
         }
       }
     } finally {
-      if (mounted) setState(() => _isGenerating = false);
+      if (mounted) {
+        setState(() {
+          _isGenerating = false;
+          _isGeneratingText = false;
+        });
+      }
     }
   }
 
@@ -4488,6 +4578,13 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
               onPressed: _isGenerating ? null : _handleGenerateTextAndMotion,
             ),
           ),
+          if (_isGenerating) ...[
+            const SizedBox(height: CfSpace.s3),
+            MotionGenerationProgress(
+              clipId: widget.clip.id,
+              prefixStage: _isGeneratingText ? 'Membuat judul & hook dengan AI' : null,
+            ),
+          ],
         ],
       ),
     );
@@ -5072,15 +5169,22 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                   ),
                 ),
 
-              // Filter Tint Sinematik
-              if (clip.editSpec?['filter'] != null &&
-                  clip.editSpec?['filter'] != 'Normal')
+              // Efek dari track Efek timeline yang aktif di posisi playback
+              if (TimelineEffect.activeAt(clip.editSpec, widget.currentPlaybackMs)
+                  case final fx when fx.isNotEmpty)
                 Positioned.fill(
                   child: IgnorePointer(
-                    child: Container(
-                      color: _getFilterColor(
-                        clip.editSpec?['filter'] as String,
-                      ).withValues(alpha: 0.2),
+                    child: ClipRect(
+                      child: BackdropFilter(
+                        filter: ui.ImageFilter.compose(
+                          outer: ui.ImageFilter.blur(
+                            sigmaX: combinedBlurSigma(fx) + 0.001,
+                            sigmaY: combinedBlurSigma(fx) + 0.001,
+                          ),
+                          inner: ColorFilter.matrix(combinedEffectMatrix(fx)),
+                        ),
+                        child: const SizedBox.expand(),
+                      ),
                     ),
                   ),
                 ),
@@ -5766,28 +5870,6 @@ class _TimecodePlaybackBar extends StatelessWidget {
     );
   }
 }
-
-Color _getFilterColor(String filter) {
-  switch (filter) {
-    case 'Vibrant':
-      return const Color(0xFFFF5252);
-    case 'Warm':
-      return const Color(0xFFFF9800);
-    case 'Cool':
-      return const Color(0xFF2196F3);
-    case 'Mono':
-      return const Color(0xFF9E9E9E);
-    case 'Fade':
-      return const Color(0xFF78909C);
-    case 'Cyberpunk':
-      return const Color(0xFFE040FB);
-    case 'Cinematic':
-      return const Color(0xFF00E676);
-    default:
-      return Colors.transparent;
-  }
-}
-
 
 // ==========================================
 // Generative Studio Canvases & Visual Primitives (v4 / v4.1)

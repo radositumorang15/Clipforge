@@ -1,41 +1,58 @@
+use crate::motion_scene::{ImageEl, MotionScene};
 use clipforge_motion::resolve::{ResolvedBeat, ResolvedMotionPlan};
-use clipforge_motion::spec::{CompositionFamily, Ease};
-use std::path::Path;
+use clipforge_motion::spec::{AnimIn, Ease};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
-/// Menghasilkan ekspresi FFmpeg per-frame untuk easing fungsi f(t) in [0, 1]
-pub fn build_easing_expr(ease: Ease, t_start: f64, dur_s: f64) -> String {
-    let d = dur_s.max(0.05);
-    let u = format!("clip((t-{:.3})/{:.3}\\,0\\,1)", t_start, d);
+const MAX_TILT_DEG: f64 = 3.0;
+/// Margin ekstra saat ada rotasi agar sudut frame tidak memperlihatkan area hitam.
+const TILT_MARGIN: f64 = 1.10;
 
+/// Satu sampel posisi wajah (dinormalisasi 0..1 terhadap frame sumber), `t` relatif awal klip.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+pub struct FaceSample {
+    pub t: f64,
+    pub cx: f64,
+    pub cy: f64,
+    #[serde(default)]
+    pub w: f64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct FaceTrack {
+    pub samples: Vec<FaceSample>,
+}
+
+fn ease_of(ease: Ease, u: &str) -> String {
     match ease {
-        Ease::Linear => u,
-        Ease::OutCubic => format!("(1-pow(1-{},3))", u),
-        Ease::InCubic => format!("pow({},3)", u),
-        Ease::InOutSine => format!("(0.5*(1-cos(3.14159265*{})))", u),
-        Ease::OutBack => {
-            format!("(1+2.70158*pow({}-1,3)+1.70158*pow({}-1,2))", u, u)
-        }
-        Ease::OutExpo => {
-            format!("if(gte({}\\,1)\\,1\\,1-pow(2\\,-10*{}))", u, u)
-        }
-        Ease::Spring => {
-            format!("(1-cos({}*12.56637)*exp(-{}*4))", u, u)
-        }
+        Ease::Linear => u.to_string(),
+        Ease::OutCubic => format!("(1-pow(1-{u}\\,3))"),
+        Ease::InCubic => format!("pow({u}\\,3)"),
+        Ease::InOutSine => format!("(0.5*(1-cos(PI*{u})))"),
+        Ease::OutBack => format!("(1+2.70158*pow({u}-1\\,3)+1.70158*pow({u}-1\\,2))"),
+        Ease::OutExpo => format!("(1-pow(2\\,-10*{u}))"),
+        Ease::Spring => format!("(1-cos({u}*4.5*PI)*exp(-{u}*5))"),
     }
 }
 
-/// Menghasilkan ekspresi FFmpeg scale factor S(t) untuk beat tertentu
+/// Ekspresi FFmpeg per-frame untuk easing f(t) di [0, 1] mulai `t_start` selama `dur_s`.
+pub fn build_easing_expr(ease: Ease, t_start: f64, dur_s: f64) -> String {
+    let d = dur_s.max(0.05);
+    let u = format!("clip((t-{:.3})/{:.3}\\,0\\,1)", t_start, d);
+    ease_of(ease, &u)
+}
+
+/// Ekspresi faktor zoom S(t) untuk satu beat (scale_from -> scale_to dengan easing).
 pub fn build_beat_scale_expr(beat: &ResolvedBeat) -> String {
     let t_start = beat.start_ms as f64 / 1000.0;
     let dur_s = (beat.video_transform.dur_ms as f64 / 1000.0).max(0.1);
     let s_from = beat.video_transform.scale_from;
     let s_to = beat.video_transform.scale_to;
-
     let ease_expr = build_easing_expr(beat.video_transform.ease, t_start, dur_s);
     format!("({:.3}+({:.3}-{:.3})*{})", s_from, s_to, s_from, ease_expr)
 }
 
-/// Menghasilkan ekspresi tilt/rotasi sudut dalam radian untuk beat tertentu
+/// Ekspresi sudut tilt (radian) untuk satu beat.
 pub fn build_beat_rotation_expr(beat: &ResolvedBeat) -> Option<String> {
     if beat.video_transform.tilt_deg.abs() < 0.1 {
         return None;
@@ -44,169 +61,947 @@ pub fn build_beat_rotation_expr(beat: &ResolvedBeat) -> Option<String> {
     let dur_s = (beat.video_transform.dur_ms as f64 / 1000.0).max(0.1);
     let rad = (beat.video_transform.tilt_deg as f64) * std::f64::consts::PI / 180.0;
     let ease_expr = build_easing_expr(beat.video_transform.ease, t_start, dur_s);
-
     Some(format!("({:.4}*{})", rad, ease_expr))
 }
 
-/// Menghasilkan rantai filter video kompleks lengkap FFmpeg untuk seluruh ResolvedMotionPlan
-pub fn build_ffmpeg_motion_filter(
-    plan: &ResolvedMotionPlan,
-    target_w: u32,
-    target_h: u32,
-    _duration_s: f64,
-    ass_suffix: &str,
-) -> String {
-    let w = target_w;
-    let h = target_h;
-
-    // Evaluasi ekspresi dinamis zoom scale S(t) untuk full 9:16 portrait video
-    // S(t) = if(between(t, s1, e1), S1(t), if(between(t, s2, e2), S2(t), ... 1.0))
-    let mut full_scale_pieces = Vec::new();
-    let mut blur_pieces = Vec::new();
-
-    for beat in &plan.beats {
-        let s = beat.start_ms as f64 / 1000.0;
-        let e = beat.end_ms as f64 / 1000.0;
-        if e <= s {
-            continue;
-        }
-
-        let scale_expr = build_beat_scale_expr(beat);
-        full_scale_pieces.push(format!("if(between(t\\,{:.2}\\,{:.2})\\,{}\\", s, e, scale_expr));
-
-        if beat.family == CompositionFamily::QuoteSerifOverBlur {
-            blur_pieces.push(format!("between(t\\,{:.2}\\,{:.2})", s, e));
-        }
-    }
-
-    // Bangun nested IF untuk scale S(t)
-    let mut full_scale_expr = "1.0".to_string();
-    for piece in full_scale_pieces.into_iter().rev() {
-        full_scale_expr = format!("{},{})", piece, full_scale_expr);
-    }
-
-    let blur_filter = if !blur_pieces.is_empty() {
-        format!(",boxblur=18:enable='{}'", blur_pieces.join("+"))
-    } else {
-        "".to_string()
-    };
-
-    // Seluruh beat dirender full-bleed 9:16 dengan kamera dinamis & ekspresi easing per frame (PRD v4 §5 & v4.1 §2)
-    format!(
-        "[0:v]crop=w='min(iw\\,ih*{w}/{h})/{scale}':h='min(ih\\,iw*{h}/{w})/{scale}',\
-         scale={w}:{h}{blur}{ass_suffix}[vout]",
-        w = w,
-        h = h,
-        scale = full_scale_expr,
-        blur = blur_filter,
-        ass_suffix = ass_suffix
-    )
+#[derive(Debug, Clone)]
+struct Seg {
+    t0: f64,
+    t1: f64,
+    v0: f64,
+    v1: f64,
+    ease: Ease,
 }
 
-/// Membangun rantai audio filter untuk sinkronisasi SFX
-pub fn build_ffmpeg_sfx_filter(plan: &ResolvedMotionPlan) -> Option<String> {
-    let mut sfx_chains = Vec::new();
-    let mut inputs_count = 1usize; // [0:a] adalah ucapan utama
+/// Track nilai kamera piecewise: sebelum segmen pertama bernilai `initial`, di antara segmen
+/// menahan nilai akhir segmen sebelumnya, di dalam segmen diinterpolasi dengan easing.
+#[derive(Debug, Clone)]
+struct Track {
+    initial: f64,
+    segs: Vec<Seg>,
+}
 
-    for beat in &plan.beats {
-        for sfx in &beat.sfx {
-            let at_ms = beat.start_ms + sfx.at_ms;
-            let sfx_idx = inputs_count;
-            inputs_count += 1;
+impl Track {
+    fn new(initial: f64) -> Self {
+        Self { initial, segs: Vec::new() }
+    }
 
-            // Periksa apakah file audio wav nyata tersedia di assets
-            let file_candidate = sfx.file_path.as_ref().and_then(|p| {
-                let norm = p.replace('\\', "/");
-                if Path::new(&norm).exists() {
-                    Some(norm)
-                } else if Path::new(&format!("../{}", norm)).exists() {
-                    Some(format!("../{}", norm))
-                } else if Path::new(&format!("../../{}", norm)).exists() {
-                    Some(format!("../../{}", norm))
-                } else {
-                    None
-                }
-            });
+    fn push(&mut self, t0: f64, t1: f64, v0: f64, v1: f64, ease: Ease) {
+        let t0 = t0.max(self.segs.last().map(|s| s.t1).unwrap_or(0.0));
+        let t1 = t1.max(t0 + 0.001);
+        self.segs.push(Seg { t0, t1, v0, v1, ease });
+    }
 
-            if let Some(real_file) = file_candidate {
-                sfx_chains.push(format!(
-                    "amovie='{}':loop=0,volume={:.2},adelay={}|{}[sfx{}]",
-                    real_file, sfx.vol, at_ms, at_ms, sfx_idx
-                ));
+    fn jump(&mut self, t: f64, v: f64) {
+        self.push(t, t + 0.001, v, v, Ease::Linear);
+    }
+
+    fn is_constant(&self) -> bool {
+        self.segs
+            .iter()
+            .all(|s| (s.v0 - self.initial).abs() < 1e-4 && (s.v1 - self.initial).abs() < 1e-4)
+    }
+
+    fn value_at(&self, t: f64) -> f64 {
+        let mut v = self.initial;
+        for s in &self.segs {
+            if t < s.t0 {
+                return v;
+            }
+            if t < s.t1 {
+                let u = ((t - s.t0) / (s.t1 - s.t0)).clamp(0.0, 1.0);
+                return s.v0 + (s.v1 - s.v0) * ease_value(s.ease, u);
+            }
+            v = s.v1;
+        }
+        v
+    }
+
+    fn expr(&self) -> String {
+        if self.is_constant() {
+            return format!("{:.4}", self.initial);
+        }
+        let mut e = format!("{:.4}", self.segs.last().map(|s| s.v1).unwrap_or(self.initial));
+        for i in (0..self.segs.len()).rev() {
+            let s = &self.segs[i];
+            let hold = if i == 0 { self.initial } else { self.segs[i - 1].v1 };
+            let seg = if (s.v1 - s.v0).abs() < 1e-5 {
+                format!("{:.4}", s.v1)
             } else {
-                let sfx_upper = sfx.id.to_uppercase();
-                let synth = match sfx_upper.as_str() {
-                    s if s.contains("WHOOSH") || s.contains("RISER") || s.contains("TRANSITION") => {
-                        "anoisesrc=d=0.3:c=pink:r=44100,afade=t=in:ss=0:d=0.08,afade=t=out:st=0.15:d=0.15,bandpass=f=800:w=600,volume=0.3"
-                    }
-                    s if s.contains("POP") || s.contains("BUBBLE") => {
-                        "sine=f=580:d=0.12:r=44100,afade=t=out:st=0.03:d=0.09,volume=0.3"
-                    }
-                    s if s.contains("CLICK") || s.contains("TICK") || s.contains("KEYBOARD") => {
-                        "sine=f=1200:d=0.05:r=44100,afade=t=out:st=0.01:d=0.04,volume=0.35"
-                    }
-                    s if s.contains("IMPACT") || s.contains("DROP") || s.contains("SLAM") || s.contains("BOOM") => {
-                        "sine=f=85:d=0.4:r=44100,afade=t=out:st=0.05:d=0.35,volume=0.45"
-                    }
-                    s if s.contains("CASH") || s.contains("CHIME") || s.contains("DING") => {
-                        "sine=f=1850:d=0.3:r=44100,afade=t=out:st=0.05:d=0.25,volume=0.35"
-                    }
-                    s if s.contains("SCRATCH") || s.contains("BUZZER") || s.contains("WRONG") => {
-                        "anoisesrc=d=0.25:c=brown:r=44100,bandpass=f=1300:w=800,volume=0.35"
-                    }
-                    _ => "anoisesrc=d=0.2:c=pink:r=44100,volume=0.25",
-                };
+                let u = format!("clip((t-{:.3})/{:.3}\\,0\\,1)", s.t0, s.t1 - s.t0);
+                format!("({:.4}+({:.4})*{})", s.v0, s.v1 - s.v0, ease_of(s.ease, &u))
+            };
+            e = format!(
+                "if(lt(t\\,{:.3})\\,{:.4}\\,if(lt(t\\,{:.3})\\,{}\\,{}))",
+                s.t0, hold, s.t1, seg, e
+            );
+        }
+        e
+    }
+}
 
-                sfx_chains.push(format!(
-                    "{},adelay={}|{}[sfx{}]",
-                    synth, at_ms, at_ms, sfx_idx
-                ));
+pub fn ease_value(ease: Ease, u: f64) -> f64 {
+    let u = u.clamp(0.0, 1.0);
+    match ease {
+        Ease::Linear => u,
+        Ease::OutCubic => 1.0 - (1.0 - u).powi(3),
+        Ease::InCubic => u.powi(3),
+        Ease::InOutSine => 0.5 * (1.0 - (std::f64::consts::PI * u).cos()),
+        Ease::OutBack => 1.0 + 2.70158 * (u - 1.0).powi(3) + 1.70158 * (u - 1.0).powi(2),
+        Ease::OutExpo => 1.0 - 2f64.powf(-10.0 * u),
+        Ease::Spring => 1.0 - (u * 4.5 * std::f64::consts::PI).cos() * (-u * 5.0).exp(),
+    }
+}
+
+/// Jalur kamera virtual lengkap untuk satu klip.
+#[derive(Debug, Clone)]
+pub struct CameraPath {
+    zoom: Track,
+    focus_x: Track,
+    focus_y: Track,
+    tilt: Track,
+    zoom_bumps: Vec<(f64, f64, f64)>,
+    shakes: Vec<(f64, f64, f64)>,
+    base_x: Track,
+    base_y: Track,
+}
+
+impl CameraPath {
+    pub fn has_tilt(&self) -> bool {
+        !self.tilt.is_constant() || self.tilt.initial.abs() > 1e-4
+    }
+
+    /// Nilai zoom efektif pada waktu t (untuk uji & debug).
+    pub fn zoom_at(&self, t: f64) -> f64 {
+        let mut z = self.zoom.value_at(t);
+        for (t0, d, a) in &self.zoom_bumps {
+            if t >= *t0 && t <= t0 + d {
+                z *= 1.0 + a * (std::f64::consts::PI * (t - t0) / d).sin();
+            }
+        }
+        z
+    }
+
+    fn zoom_expr(&self) -> String {
+        let mut e = self.zoom.expr();
+        for (t0, d, a) in &self.zoom_bumps {
+            e = format!(
+                "({})*(1+{:.3}*between(t\\,{:.3}\\,{:.3})*sin(PI*clip((t-{:.3})/{:.3}\\,0\\,1)))",
+                e, a, t0, t0 + d, t0, d
+            );
+        }
+        e
+    }
+
+    fn shake_expr(&self, px_per_amp: f64, freq: f64, phase: f64) -> Option<String> {
+        if self.shakes.is_empty() {
+            return None;
+        }
+        let parts: Vec<String> = self
+            .shakes
+            .iter()
+            .map(|(t0, amp, decay)| {
+                let a = amp * px_per_amp;
+                format!(
+                    "{:.2}*exp(-(t-{:.3})/{:.3})*sin(2*PI*{:.1}*(t-{:.3})+{:.2})*between(t\\,{:.3}\\,{:.3})",
+                    a, t0, decay, freq, t0, phase, t0, t0 + decay * 4.0
+                )
+            })
+            .collect();
+        Some(parts.join("+"))
+    }
+}
+
+/// Ringkas face track menjadi keyframe fokus ala operator kamera: hanya bergerak bila subjek
+/// berpindah melewati deadzone, lalu meluncur halus ke posisi baru.
+/// `deadzone` dalam satuan frame sumber; sebaiknya proporsional terhadap jendela crop.
+fn face_keyframes(track: &FaceTrack, axis_x: bool, deadzone: f64) -> Vec<(f64, f64)> {
+    let mut samples: Vec<(f64, f64)> = track
+        .samples
+        .iter()
+        .filter(|s| s.t.is_finite() && s.cx.is_finite() && s.cy.is_finite())
+        .map(|s| (s.t.max(0.0), if axis_x { s.cx } else { s.cy }.clamp(0.0, 1.0)))
+        .collect();
+    samples.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    if samples.is_empty() {
+        return Vec::new();
+    }
+    // Median filter 5 sampel untuk membuang deteksi meleset
+    let vals: Vec<f64> = samples.iter().map(|s| s.1).collect();
+    let smoothed: Vec<(f64, f64)> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, s)| {
+            let lo = i.saturating_sub(2);
+            let hi = (i + 3).min(vals.len());
+            let mut win: Vec<f64> = vals[lo..hi].to_vec();
+            win.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            (s.0, win[win.len() / 2])
+        })
+        .collect();
+
+    let mut out = vec![(0.0, smoothed[0].1)];
+    let mut current = smoothed[0].1;
+    let mut pending: Option<(f64, usize)> = None;
+    for (i, (t, v)) in smoothed.iter().enumerate() {
+        if (v - current).abs() > deadzone {
+            match pending {
+                Some((_, start_i)) if i - start_i >= 1 => {
+                    out.push((*t, *v));
+                    current = *v;
+                    pending = None;
+                }
+                None => pending = Some((*t, i)),
+                _ => {}
+            }
+        } else {
+            pending = None;
+        }
+    }
+    if out.len() > 48 {
+        let step = out.len() as f64 / 48.0;
+        out = (0..48).map(|i| out[(i as f64 * step) as usize]).collect();
+    }
+    out
+}
+
+fn track_from_keyframes(kfs: &[(f64, f64)], initial: f64, move_s: f64) -> Track {
+    let mut tr = Track::new(kfs.first().map(|k| k.1).unwrap_or(initial));
+    let mut prev = tr.initial;
+    for (t, v) in kfs.iter().skip(1) {
+        tr.push((*t - move_s * 0.3).max(0.0), *t + move_s * 0.7, prev, *v, Ease::InOutSine);
+        prev = *v;
+    }
+    tr
+}
+
+/// Bangun jalur kamera dari plan + face track. `src_aspect` = lebar/tinggi video sumber.
+pub fn build_camera_path(
+    plan: &ResolvedMotionPlan,
+    face: Option<&FaceTrack>,
+    src_aspect: Option<f64>,
+    target_w: u32,
+    target_h: u32,
+) -> CameraPath {
+    let target_aspect = target_w as f64 / target_h as f64;
+    let mut zoom = Track::new(1.0);
+    let mut tilt = Track::new(0.0);
+    let mut off_x = Track::new(0.0);
+    let mut off_y = Track::new(0.0);
+    let mut zoom_bumps = Vec::new();
+    let mut shakes = Vec::new();
+
+    let mut beats: Vec<&ResolvedBeat> = plan.beats.iter().filter(|b| b.end_ms > b.start_ms).collect();
+    beats.sort_by_key(|b| b.start_ms);
+
+    // Lebar jendela crop sumber relatif frame sumber (1.0 = tidak di-crop horizontal)
+    let crop_win_w = match src_aspect {
+        Some(a) if a > target_aspect => target_aspect / a,
+        _ => 1.0,
+    };
+    // Batasi zoom agar wajah yang sudah besar setelah reframe tidak terpotong
+    let zoom_cap = face
+        .and_then(|f| {
+            let mut ws: Vec<f64> = f.samples.iter().map(|s| s.w).filter(|w| w.is_finite() && *w > 0.0).collect();
+            if ws.is_empty() {
+                return None;
+            }
+            ws.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let rel = ws[ws.len() / 2] / crop_win_w;
+            Some((0.65 / rel).clamp(1.0, 2.4))
+        })
+        .unwrap_or(2.4);
+    let cz = |z: f32| (z as f64).clamp(1.0, zoom_cap);
+    let co = |o: f32| (o as f64).clamp(-0.5, 0.5);
+
+    for beat in beats {
+        let bs = beat.start_ms as f64 / 1000.0;
+        let be = beat.end_ms as f64 / 1000.0;
+        let vt = &beat.video_transform;
+        let mut kfs: Vec<_> = beat
+            .camera_keyframes
+            .iter()
+            .filter(|k| k.t.is_finite() && (k.t as f64) >= bs - 0.25 && (k.t as f64) <= be + 0.05)
+            .collect();
+        kfs.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+
+        if !kfs.is_empty() {
+            // Kamera bergerak dari scale_from beat dan TIBA di tiap keyframe tepat pada waktunya
+            let (mut pz, mut px, mut py, mut pt) = (cz(vt.scale_from), 0.0, 0.0, bs);
+            zoom.jump(bs, pz);
+            off_x.jump(bs, 0.0);
+            off_y.jump(bs, 0.0);
+            for k in kfs {
+                let target = (k.t as f64).clamp(bs, be);
+                let dur = (target - pt).clamp(0.2, 0.9);
+                let ts = (target - dur).max(pt);
+                let tb = target.max(ts + 0.2).min(be.max(ts + 0.05));
+                let (z, x, y) = (cz(k.zoom), co(k.x), co(k.y));
+                zoom.push(ts, tb, pz, z, Ease::InOutSine);
+                off_x.push(ts, tb, px, x, Ease::InOutSine);
+                off_y.push(ts, tb, py, y, Ease::InOutSine);
+                (pz, px, py, pt) = (z, x, y, tb);
+            }
+        } else {
+            let from = cz(vt.scale_from);
+            let to = cz(vt.scale_to);
+            let dur = (vt.dur_ms as f64 / 1000.0).clamp(0.1, (be - bs).max(0.1));
+            zoom.push(bs, bs + dur, from, to, vt.ease);
+            // Dorongan pelan (Ken Burns) sepanjang sisa beat agar frame tidak mati
+            if be - (bs + dur) > 0.6 {
+                zoom.push(bs + dur, be, to, (to * 1.035).min(2.5), Ease::Linear);
+            }
+            off_x.jump(bs, 0.0);
+            off_y.jump(bs, 0.0);
+        }
+
+        let tilt_deg = (vt.tilt_deg as f64).clamp(-MAX_TILT_DEG, MAX_TILT_DEG);
+        if tilt_deg.abs() >= 0.3 {
+            let dur = (vt.dur_ms as f64 / 1000.0).clamp(0.15, 0.8);
+            tilt.push(bs, bs + dur, 0.0, tilt_deg.to_radians(), vt.ease);
+            tilt.jump(be, 0.0);
+        }
+
+        for tr in [&beat.enter_transition].into_iter().flatten() {
+            let kind = tr.transition_type.to_uppercase();
+            if kind.contains("ZOOM") || kind.contains("BOUNCE") || kind.contains("PUNCH") {
+                zoom_bumps.push((bs, (tr.duration as f64).clamp(0.15, 0.6), 0.08));
+            }
+        }
+        if let Some(sh) = &vt.shake {
+            if sh.amp > 0.5 {
+                shakes.push((bs, (sh.amp as f64).min(30.0), (sh.decay_ms as f64 / 1000.0).clamp(0.08, 1.0)));
             }
         }
     }
 
-    if sfx_chains.is_empty() {
+    // Fokus wajah: dipakai untuk reframe sumber (base) dan target zoom.
+    let mut base_x = Track::new(0.5);
+    let mut base_y = Track::new(0.5);
+    let mut face_fx = Track::new(0.5);
+    let mut face_fy = Track::new(0.5);
+    if let (Some(face), Some(src_aspect)) = (face, src_aspect) {
+        if face.samples.len() >= 2 {
+            // Lebar/tinggi jendela crop sumber relatif terhadap frame sumber
+            let (cw, ch) = if src_aspect > target_aspect {
+                (target_aspect / src_aspect, 1.0)
+            } else {
+                (1.0, src_aspect / target_aspect)
+            };
+            // Deadzone ±10% (x) / ±12% (y) dari frame hasil reframe
+            let kx = face_keyframes(face, true, 0.10 * cw);
+            let ky = face_keyframes(face, false, 0.12 * ch);
+            let to_base = |c: f64, win: f64| -> f64 {
+                if win >= 0.999 { 0.5 } else { ((c - win / 2.0) / (1.0 - win)).clamp(0.0, 1.0) }
+            };
+            let bx: Vec<(f64, f64)> = kx.iter().map(|(t, c)| (*t, to_base(*c, cw))).collect();
+            // Vertikal: arahkan sedikit di atas wajah agar headroom wajar
+            let by: Vec<(f64, f64)> = ky.iter().map(|(t, c)| (*t, to_base((*c + 0.05).min(1.0), ch))).collect();
+            base_x = track_from_keyframes(&bx, 0.5, 0.7);
+            base_y = track_from_keyframes(&by, 0.5, 0.7);
+
+            // Fokus zoom mengikuti posisi wajah aktual di dalam jendela crop yang stabil,
+            // sehingga wajah tetap di frame saat zoom walau base crop belum bergeser.
+            let to_focus = |t: f64, c: f64, win: f64, base: &Track| -> f64 {
+                if win >= 0.999 {
+                    c
+                } else {
+                    let x0 = base.value_at(t) * (1.0 - win);
+                    ((c - x0) / win).clamp(0.1, 0.9)
+                }
+            };
+            let fx: Vec<(f64, f64)> = face_keyframes(face, true, 0.03 * cw)
+                .into_iter()
+                .map(|(t, c)| (t, to_focus(t, c, cw, &base_x)))
+                .collect();
+            let fy: Vec<(f64, f64)> = face_keyframes(face, false, 0.04 * ch)
+                .into_iter()
+                .map(|(t, c)| (t, to_focus(t, c, ch, &base_y)))
+                .collect();
+            face_fx = track_from_keyframes(&fx, 0.5, 0.5);
+            face_fy = track_from_keyframes(&fy, 0.5, 0.5);
+        }
+    }
+
+    // Fokus zoom = posisi wajah dalam frame hasil reframe + offset dari keyframe Gemini
+    let focus_x = combine_tracks(&face_fx, &off_x);
+    let focus_y = combine_tracks(&face_fy, &off_y);
+
+    CameraPath { zoom, focus_x, focus_y, tilt, zoom_bumps, shakes, base_x, base_y }
+}
+
+/// Jumlahkan dua track menjadi satu track bersampel (fokus + offset), dibatasi 0..1.
+fn combine_tracks(a: &Track, b: &Track) -> Track {
+    if b.is_constant() && b.initial.abs() < 1e-4 {
+        return a.clone();
+    }
+    let mut times: Vec<f64> = a.segs.iter().chain(b.segs.iter()).flat_map(|s| [s.t0, s.t1]).collect();
+    times.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+    times.dedup_by(|x, y| (*x - *y).abs() < 0.02);
+    let mut tr = Track::new((a.value_at(0.0) + b.value_at(0.0)).clamp(0.0, 1.0));
+    let mut prev_t = 0.0;
+    let mut prev_v = tr.initial;
+    for t in times {
+        if t <= prev_t {
+            continue;
+        }
+        let v = (a.value_at(t) + b.value_at(t)).clamp(0.0, 1.0);
+        if (v - prev_v).abs() > 1e-4 {
+            tr.push(prev_t, t, prev_v, v, Ease::Linear);
+        }
+        prev_t = t;
+        prev_v = v;
+    }
+    tr
+}
+
+/// Hasil graph FFmpeg: filter_complex + input tambahan (gambar overlay & file SFX).
+#[derive(Debug, Clone, Default)]
+pub struct MotionGraph {
+    pub filter_complex: String,
+    /// Input gambar (PNG) berurutan setelah input video utama.
+    pub image_inputs: Vec<PathBuf>,
+    /// Input audio SFX berurutan setelah input gambar.
+    pub audio_inputs: Vec<PathBuf>,
+    pub has_audio_mix: bool,
+}
+
+/// Cara sumber ditempatkan ke kanvas target sebelum kamera virtual.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BaseFill {
+    /// Crop memenuhi frame (mengikuti wajah bila ada face track).
+    Crop,
+    /// Video utuh di tengah di atas salinan blur yang memenuhi frame.
+    BlurFill,
+    /// Video utuh di atas warna polos.
+    Pad(&'static str),
+    /// Video dimuat dalam kotak persegi selebar kanvas di atas hitam.
+    SquareFrame,
+}
+
+impl BaseFill {
+    pub fn from_crop_mode(mode: &str) -> Self {
+        match mode {
+            "blur_fill" | "blur" | "blur_bg" => BaseFill::BlurFill,
+            "white" | "white_bg" => BaseFill::Pad("white"),
+            "black" | "black_bg" => BaseFill::Pad("black"),
+            "square_frame" | "square" | "gaming" => BaseFill::SquareFrame,
+            _ => BaseFill::Crop,
+        }
+    }
+}
+
+/// Efek warna/blur dari track Efek di timeline editor; waktu relatif awal klip (detik).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimedEffect {
+    pub preset: String,
+    pub intensity: f64,
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+impl TimedEffect {
+    /// Baca `edit_spec.timeline_segments.effect` (ms absolut sumber) menjadi efek relatif klip.
+    /// Segmen tanpa field `filter` (segmen otomatis versi lama) diabaikan.
+    pub fn from_edit_spec(spec: &serde_json::Value, clip_start_s: f64, clip_dur_s: f64) -> Vec<Self> {
+        if spec.get("effects_enabled").and_then(|v| v.as_bool()) == Some(false) {
+            return Vec::new();
+        }
+        let Some(list) = spec
+            .get("timeline_segments")
+            .and_then(|t| t.get("effect"))
+            .and_then(|e| e.as_array())
+        else {
+            return Vec::new();
+        };
+        list.iter()
+            .filter_map(|seg| {
+                let preset = seg.get("filter")?.as_str()?.trim().to_string();
+                if preset.is_empty() || preset.eq_ignore_ascii_case("normal") {
+                    return None;
+                }
+                let intensity = seg.get("intensity").and_then(|v| v.as_f64()).unwrap_or(0.8).clamp(0.0, 1.0);
+                let a = seg.get("start_ms")?.as_f64()? / 1000.0 - clip_start_s;
+                let b = seg.get("end_ms")?.as_f64()? / 1000.0 - clip_start_s;
+                let (a, b) = (a.max(0.0), b.min(clip_dur_s));
+                (b - a > 0.05 && intensity > 0.0).then_some(Self { preset, intensity, start_s: a, end_s: b })
+            })
+            .collect()
+    }
+
+    /// Rantai filter FFmpeg (diawali koma) yang hanya aktif di rentang efek.
+    pub fn filter_chain(&self) -> String {
+        let i = self.intensity;
+        let en = format!("enable='between(t\\,{:.3}\\,{:.3})'", self.start_s, self.end_s);
+        let parts: Vec<String> = match self.preset.to_ascii_lowercase().as_str() {
+            "vibrant" => vec![format!("eq=saturation={:.3}:contrast={:.3}", 1.0 + 0.6 * i, 1.0 + 0.08 * i)],
+            "dramatic" => vec![format!(
+                "eq=contrast={:.3}:brightness={:.3}:saturation={:.3}",
+                1.0 + 0.35 * i,
+                -0.04 * i,
+                1.0 - 0.15 * i
+            )],
+            "detailing" => vec![format!("unsharp=5:5:{:.3}:5:5:0", 1.5 * i)],
+            "teal & orange" | "teal_orange" => vec![format!(
+                "colorbalance=rs={:.3}:bs={:.3}:rh={:.3}:bh={:.3}",
+                -0.15 * i,
+                0.15 * i,
+                0.15 * i,
+                -0.15 * i
+            )],
+            "vintage" => vec![
+                format!("eq=saturation={:.3}:contrast={:.3}", 1.0 - 0.35 * i, 1.0 - 0.1 * i),
+                format!("colorbalance=rm={:.3}:gm={:.3}:bm={:.3}", 0.12 * i, 0.04 * i, -0.12 * i),
+            ],
+            "noir" => vec![format!("hue=s={:.3}", 1.0 - i), format!("eq=contrast={:.3}", 1.0 + 0.25 * i)],
+            "warm" => vec![format!(
+                "colorbalance=rm={:.3}:bm={:.3}:rh={:.3}:bh={:.3}",
+                0.15 * i,
+                -0.15 * i,
+                0.1 * i,
+                -0.1 * i
+            )],
+            "cool" => vec![format!("colorbalance=rm={:.3}:bm={:.3}:bh={:.3}", -0.12 * i, 0.15 * i, 0.1 * i)],
+            "blur" => vec![format!("boxblur={}", ((20.0 * i).round() as u32).max(1))],
+            _ => Vec::new(),
+        };
+        parts.iter().map(|p| format!(",{p}:{en}")).collect()
+    }
+}
+
+pub struct GraphParams<'a> {
+    pub plan: &'a ResolvedMotionPlan,
+    /// Efek dari track Efek timeline (bukan dari motion plan).
+    pub effects: &'a [TimedEffect],
+    pub fill: BaseFill,
+    pub scene: Option<&'a MotionScene>,
+    pub face: Option<&'a FaceTrack>,
+    pub src_size: Option<(u32, u32)>,
+    pub target_w: u32,
+    pub target_h: u32,
+    pub duration_s: f64,
+    /// Akhiran filter ASS (",ass='...'") atau string kosong.
+    pub ass_suffix: &'a str,
+    /// Posisi awal render relatif awal klip (detik). Waktu plan/scene/ASS tetap relatif awal klip.
+    pub time_offset_s: f64,
+}
+
+fn even(v: f64) -> u32 {
+    ((v / 2.0).round() as u32).max(1) * 2
+}
+
+/// Bangun graph video + audio lengkap untuk satu render motion.
+pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
+    let w = p.target_w;
+    let h = p.target_h;
+    let src_aspect = p.src_size.map(|(sw, sh)| sw as f64 / sh.max(1) as f64);
+    let cam = build_camera_path(p.plan, p.face, src_aspect, w, h);
+    let mut chains: Vec<String> = Vec::new();
+
+    // 1. Reframe sumber ke rasio target (mengikuti wajah bila ada)
+    let base_crop = match p.src_size {
+        Some((sw, sh)) => {
+            let ta = w as f64 / h as f64;
+            let (cw, ch) = if (sw as f64 / sh as f64) > ta {
+                (even(sh as f64 * ta).min(sw), sh - sh % 2)
+            } else {
+                (sw - sw % 2, even(sw as f64 / ta).min(sh))
+            };
+            let x = if sw > cw { format!("({}*{})", sw - cw, cam.base_x.expr()) } else { "0".into() };
+            let y = if sh > ch { format!("({}*{})", sh - ch, cam.base_y.expr()) } else { "0".into() };
+            format!("crop={cw}:{ch}:x='{x}':y='{y}'")
+        }
+        None => format!("crop=w='min(iw\\,ih*{w}/{h})':h='min(ih\\,iw*{h}/{w})'"),
+    };
+
+    // 2. Zoom + pan per frame (posisi crop dihitung dari ekspresi zoom yang sama)
+    let margin = if cam.has_tilt() { TILT_MARGIN } else { 1.0 };
+    let wm = even(w as f64 * margin);
+    let hm = even(h as f64 * margin);
+    let z = cam.zoom_expr();
+    let zw = format!("(trunc({wm}*({z})/2)*2)");
+    let zh = format!("(trunc({hm}*({z})/2)*2)");
+    let fx = cam.focus_x.expr();
+    let fy = cam.focus_y.expr();
+    let sx = cam.shake_expr(w as f64 / 1080.0, 17.0, 0.0);
+    let sy = cam.shake_expr(w as f64 / 1080.0, 13.0, 1.3);
+    // Titik fokus digeser ke tengah frame seiring zoom (dibatasi tepi gambar)
+    let cx = format!(
+        "clip({zw}*{fx}-{}{}\\,0\\,{zw}-{wm})",
+        wm / 2,
+        sx.as_ref().map(|s| format!("+{s}")).unwrap_or_default()
+    );
+    let cy = format!(
+        "clip({zh}*{fy}-{}{}\\,0\\,{zh}-{hm})",
+        hm / 2,
+        sy.as_ref().map(|s| format!("+{s}")).unwrap_or_default()
+    );
+    let off = p.time_offset_s.max(0.0);
+    let shift = if off > 0.0005 { format!("setpts=PTS-STARTPTS+{:.4}/TB,", off) } else { String::new() };
+    let even_fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+    let base = match p.fill {
+        BaseFill::Crop => format!("[0:v]{shift}{base_crop},scale={wm}:{hm}:flags=bicubic,setsar=1"),
+        BaseFill::BlurFill => {
+            chains.push(format!("[0:v]{shift}split[bsrc][fsrc]"));
+            chains.push(format!(
+                "[bsrc]scale={wm}:{hm}:force_original_aspect_ratio=increase,crop={wm}:{hm},boxblur=20:2[bblur]"
+            ));
+            chains.push(format!(
+                "[fsrc]scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit}[bfg]"
+            ));
+            "[bblur][bfg]overlay=(W-w)/2:(H-h)/2,setsar=1".to_string()
+        }
+        BaseFill::Pad(color) => format!(
+            "[0:v]{shift}scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit},\
+             pad={wm}:{hm}:(ow-iw)/2:(oh-ih)/2:color={color},setsar=1"
+        ),
+        BaseFill::SquareFrame => format!(
+            "[0:v]{shift}scale={wm}:{wm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit},\
+             pad={wm}:{hm}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
+        ),
+    };
+    let mut v = format!(
+        "{base},scale=w='{zw}':h='{zh}':eval=frame:flags=bicubic,crop={wm}:{hm}:x='{cx}':y='{cy}':exact=1"
+    );
+    if cam.has_tilt() {
+        v.push_str(&format!(",rotate=a='{}':ow={w}:oh={h}:c=black", cam.tilt.expr()));
+    }
+
+    // 3. Efek video dari scene: desaturasi & blur
+    if let Some(scene) = p.scene {
+        if !scene.desaturate.is_empty() {
+            let terms: Vec<String> = scene
+                .desaturate
+                .iter()
+                .map(|(a, b, amt)| format!("{:.2}*between(t\\,{:.3}\\,{:.3})", amt, *a as f64 / 1000.0, *b as f64 / 1000.0))
+                .collect();
+            v.push_str(&format!(",hue=s='max(0\\,1-({}))'", terms.join("+")));
+        }
+        if !scene.blur.is_empty() {
+            let en: Vec<String> = scene
+                .blur
+                .iter()
+                .map(|(a, b)| format!("between(t\\,{:.3}\\,{:.3})", *a as f64 / 1000.0, *b as f64 / 1000.0))
+                .collect();
+            v.push_str(&format!(",boxblur=16:enable='{}'", en.join("+")));
+        }
+    }
+    for fx in p.effects {
+        v.push_str(&fx.filter_chain());
+    }
+    v.push_str("[vcam]");
+    chains.push(v);
+
+    // 4. Overlay gambar (ikon, stiker, anotasi) dengan animasi per frame
+    let mut last = "vcam".to_string();
+    let mut image_inputs: Vec<PathBuf> = Vec::new();
+    if let Some(scene) = p.scene {
+        let mut uses: Vec<Vec<&ImageEl>> = Vec::new();
+        for img in &scene.images {
+            match image_inputs.iter().position(|q| q == &img.path) {
+                Some(i) => uses[i].push(img),
+                None => {
+                    image_inputs.push(img.path.clone());
+                    uses.push(vec![img]);
+                }
+            }
+        }
+        let mut n = 0usize;
+        for (i, group) in uses.iter().enumerate() {
+            let input_idx = i + 1;
+            let labels: Vec<String> = (0..group.len()).map(|k| format!("im{}_{}", i, k)).collect();
+            if group.len() > 1 {
+                chains.push(format!(
+                    "[{}:v]{shift}format=rgba,split={}{}",
+                    input_idx,
+                    group.len(),
+                    labels.iter().map(|l| format!("[{l}]")).collect::<String>()
+                ));
+            } else {
+                chains.push(format!("[{}:v]{shift}format=rgba[{}]", input_idx, labels[0]));
+            }
+            for (k, img) in group.iter().enumerate() {
+                let out = format!("ov{n}");
+                let (prep, ox, oy) = image_overlay(img, &labels[k]);
+                chains.push(prep);
+                let t0 = img.t0 as f64 / 1000.0;
+                let t1 = img.t1 as f64 / 1000.0;
+                chains.push(format!(
+                    "[{last}][{}p]overlay=x='{ox}':y='{oy}':eval=frame:eof_action=pass:enable='between(t\\,{:.3}\\,{:.3})'[{out}]",
+                    labels[k], t0, t1
+                ));
+                last = out;
+                n += 1;
+            }
+        }
+    }
+
+    // 5. ASS (teks, kartu, caption) paling atas
+    let ass = p.ass_suffix.trim_start_matches(',');
+    let unshift = if shift.is_empty() { "" } else { ",setpts=PTS-STARTPTS" };
+    if ass.is_empty() {
+        chains.push(format!("[{last}]null{unshift}[vout]"));
+    } else {
+        chains.push(format!("[{last}]{ass}{unshift}[vout]"));
+    }
+
+    // 6. Audio: SFX dari plan + scene
+    let mut audio_inputs = Vec::new();
+    let first_audio_input = 1 + image_inputs.len();
+    let sfx = build_sfx_chains(
+        p.plan,
+        p.scene,
+        first_audio_input,
+        (off * 1000.0).round() as u32,
+        ((off + p.duration_s) * 1000.0).round() as u32,
+        &mut audio_inputs,
+    );
+    let has_audio_mix = sfx.is_some();
+    if let Some(a) = sfx {
+        chains.push(a);
+    }
+
+    MotionGraph {
+        filter_complex: chains.join(";\n"),
+        image_inputs,
+        audio_inputs,
+        has_audio_mix,
+    }
+}
+
+/// Rantai persiapan satu gambar overlay: hasilnya berlabel "<label>p" + ekspresi x/y overlay.
+fn image_overlay(img: &ImageEl, label: &str) -> (String, String, String) {
+    let t0 = img.t0 as f64 / 1000.0;
+    let t1 = img.t1 as f64 / 1000.0;
+    let d = (img.in_ms.max(80) as f64) / 1000.0;
+    let size = even(img.w.max(8.0));
+    let u = format!("clip((t-{:.3})/{:.3}\\,0\\,1)", t0, d);
+    let mut f = format!("[{label}]scale={size}:-2:flags=bicubic");
+    let mut x = format!("{:.1}-{}/2", img.x, size);
+    let mut y = format!("{:.1}-overlay_h/2", img.y);
+    match img.anim_in {
+        AnimIn::Pop | AnimIn::Slam => {
+            let p = if img.anim_in == AnimIn::Slam {
+                format!("(1.6-0.6*{})", ease_of(Ease::OutCubic, &u))
+            } else {
+                format!("max(0.02\\,{})", ease_of(Ease::OutBack, &u))
+            };
+            f.push_str(&format!(",scale=w='max(2\\,trunc({size}*{p}/2)*2)':h=-2:eval=frame"));
+            x = format!("{:.1}-{size}*{p}/2", img.x);
+            y = format!("{:.1}-{:.1}*{p}", img.y, img.w / 2.0);
+            if img.anim_in == AnimIn::Slam {
+                f.push_str(&format!(",fade=t=in:st={:.3}:d={:.3}:alpha=1", t0, (d * 0.5).max(0.04)));
+            }
+        }
+        AnimIn::Draw | AnimIn::MaskUp => {
+            f.push_str(&format!(
+                ",geq=r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)':a='alpha(X\\,Y)*lte(X\\,W*{})'",
+                ease_of(img.ease, &format!("clip((T-{:.3})/{:.3}\\,0\\,1)", t0, d))
+            ));
+        }
+        AnimIn::RiseFade | AnimIn::SlideLeft | AnimIn::SlideRight => {
+            f.push_str(&format!(",fade=t=in:st={:.3}:d={:.3}:alpha=1", t0, d));
+            let e = ease_of(Ease::OutCubic, &u);
+            match img.anim_in {
+                AnimIn::RiseFade => y = format!("{}+{:.1}*(1-{})", y, img.w * 0.25, e),
+                AnimIn::SlideLeft => x = format!("{}+{:.1}*(1-{})", x, img.w * 0.6, e),
+                _ => x = format!("{}-{:.1}*(1-{})", x, img.w * 0.6, e),
+            }
+        }
+        _ => {
+            f.push_str(&format!(",fade=t=in:st={:.3}:d={:.3}:alpha=1", t0, d));
+        }
+    }
+    if img.anim_out.is_some() && t1 - t0 > 0.5 {
+        f.push_str(&format!(",fade=t=out:st={:.3}:d=0.18:alpha=1", (t1 - 0.18).max(t0)));
+    }
+    f.push_str(&format!("[{label}p]"));
+    (f, x, y)
+}
+
+/// Rantai audio SFX (plan + scene). File nyata dijadikan input agar aman dari escaping path.
+fn build_sfx_chains(
+    plan: &ResolvedMotionPlan,
+    scene: Option<&MotionScene>,
+    first_input: usize,
+    window_start_ms: u32,
+    window_end_ms: u32,
+    audio_inputs: &mut Vec<PathBuf>,
+) -> Option<String> {
+    struct Cue {
+        id: String,
+        at_ms: u32,
+        vol: f32,
+        file: Option<PathBuf>,
+    }
+    let mut cues: Vec<Cue> = Vec::new();
+    for beat in &plan.beats {
+        for s in &beat.sfx {
+            cues.push(Cue {
+                id: s.id.clone(),
+                at_ms: beat.start_ms + s.at_ms,
+                vol: s.vol,
+                file: s.file_path.as_deref().and_then(crate::motion_scene::resolve_asset_file),
+            });
+        }
+    }
+    if let Some(scene) = scene {
+        for s in &scene.sfx {
+            cues.push(Cue { id: s.id.clone(), at_ms: s.at_ms, vol: s.vol, file: s.file.clone() });
+        }
+    }
+    cues.retain(|c| c.at_ms >= window_start_ms && c.at_ms < window_end_ms);
+    for c in &mut cues {
+        c.at_ms -= window_start_ms;
+    }
+    cues.sort_by_key(|c| c.at_ms);
+    // Hindari tumpukan SFX identik dalam 120 ms
+    let mut deduped: Vec<Cue> = Vec::new();
+    for c in cues {
+        if deduped.iter().any(|d| d.id == c.id && c.at_ms.abs_diff(d.at_ms) < 120) {
+            continue;
+        }
+        deduped.push(c);
+    }
+    deduped.truncate(40);
+    if deduped.is_empty() {
         return None;
     }
 
-    let mut mix_inputs = "[0:a]".to_string();
-    for i in 1..inputs_count {
-        mix_inputs.push_str(&format!("[sfx{}]", i));
+    let mut chains = Vec::new();
+    let mut labels = Vec::new();
+    for (i, c) in deduped.iter().enumerate() {
+        let label = format!("sfx{}", i);
+        let delay = format!("adelay={}|{}", c.at_ms, c.at_ms);
+        match &c.file {
+            Some(file) => {
+                let idx = match audio_inputs.iter().position(|q| q == file) {
+                    Some(pos) => pos,
+                    None => {
+                        audio_inputs.push(file.clone());
+                        audio_inputs.len() - 1
+                    }
+                };
+                // Satu input bisa dipakai beberapa kali: asplit dibuat terpisah di bawah
+                labels.push((label.clone(), Some(first_input + idx)));
+                chains.push(format!("{{IN{}}}aformat=sample_rates=44100:channel_layouts=stereo,volume={:.2},{delay}[{label}]", first_input + idx, c.vol));
+            }
+            None => {
+                let synth = synth_sfx(&c.id);
+                labels.push((label.clone(), None));
+                chains.push(format!("{synth},aformat=sample_rates=44100:channel_layouts=stereo,{delay}[{label}]"));
+            }
+        }
     }
 
-    Some(format!(
-        "{};{}amix=inputs={}:duration=first[aout]",
-        sfx_chains.join(";"),
-        mix_inputs,
-        inputs_count
-    ))
+    // Pecah input audio yang dipakai berulang dengan asplit
+    let mut prefix = Vec::new();
+    for (k, _) in audio_inputs.iter().enumerate() {
+        let idx = first_input + k;
+        let users: Vec<usize> = labels
+            .iter()
+            .enumerate()
+            .filter(|(_, (_, inp))| *inp == Some(idx))
+            .map(|(i, _)| i)
+            .collect();
+        if users.len() == 1 {
+            let u = users[0];
+            chains[u] = chains[u].replace(&format!("{{IN{}}}", idx), &format!("[{}:a]", idx));
+        } else if users.len() > 1 {
+            let outs: Vec<String> = users.iter().map(|u| format!("a{}_{}", idx, u)).collect();
+            prefix.push(format!(
+                "[{}:a]asplit={}{}",
+                idx,
+                users.len(),
+                outs.iter().map(|o| format!("[{o}]")).collect::<String>()
+            ));
+            for (u, o) in users.iter().zip(outs.iter()) {
+                chains[*u] = chains[*u].replace(&format!("{{IN{}}}", idx), &format!("[{o}]"));
+            }
+        }
+    }
+
+    let mix_inputs: String = std::iter::once("[0:a]".to_string())
+        .chain(labels.iter().map(|(l, _)| format!("[{l}]")))
+        .collect();
+    let mut all = prefix;
+    all.extend(chains);
+    all.push(format!(
+        "{mix_inputs}amix=inputs={}:duration=first:normalize=0:dropout_transition=0,alimiter=limit=0.95[aout]",
+        labels.len() + 1
+    ));
+    Some(all.join(";\n"))
+}
+
+fn synth_sfx(id: &str) -> &'static str {
+    let s = id.to_uppercase();
+    if s.contains("WHOOSH") || s.contains("RISER") || s.contains("TRANSITION") || s.contains("SLIDE") {
+        "anoisesrc=d=0.3:c=pink:r=44100,afade=t=in:ss=0:d=0.08,afade=t=out:st=0.15:d=0.15,bandpass=f=800:w=600,volume=0.3"
+    } else if s.contains("POP") || s.contains("BUBBLE") {
+        "sine=f=580:d=0.12:r=44100,afade=t=out:st=0.03:d=0.09,volume=0.3"
+    } else if s.contains("CLICK") || s.contains("TICK") || s.contains("KEYBOARD") {
+        "sine=f=1200:d=0.05:r=44100,afade=t=out:st=0.01:d=0.04,volume=0.35"
+    } else if s.contains("IMPACT") || s.contains("DROP") || s.contains("SLAM") || s.contains("BOOM") || s.contains("BASS") {
+        "sine=f=85:d=0.4:r=44100,afade=t=out:st=0.05:d=0.35,volume=0.45"
+    } else if s.contains("CASH") || s.contains("CHIME") || s.contains("DING") {
+        "sine=f=1850:d=0.3:r=44100,afade=t=out:st=0.05:d=0.25,volume=0.35"
+    } else if s.contains("SCRATCH") || s.contains("BUZZER") || s.contains("WRONG") {
+        "anoisesrc=d=0.25:c=brown:r=44100,bandpass=f=1300:w=800,volume=0.35"
+    } else {
+        "anoisesrc=d=0.2:c=pink:r=44100,afade=t=out:st=0.05:d=0.15,volume=0.2"
+    }
+}
+
+/// Kompatibilitas: filter video motion tanpa scene/face (dipakai test & jalur lama).
+pub fn build_ffmpeg_motion_filter(
+    plan: &ResolvedMotionPlan,
+    target_w: u32,
+    target_h: u32,
+    duration_s: f64,
+    ass_suffix: &str,
+) -> String {
+    let g = build_motion_graph(&GraphParams {
+        plan,
+        effects: &[],
+        fill: BaseFill::Crop,
+        scene: None,
+        face: None,
+        src_size: None,
+        target_w,
+        target_h,
+        duration_s,
+        ass_suffix,
+        time_offset_s: 0.0,
+    });
+    g.filter_complex
+        .split(";\n")
+        .filter(|c| !c.contains("[aout]") && !c.contains("[sfx"))
+        .collect::<Vec<_>>()
+        .join(";")
+}
+
+/// Kompatibilitas: rantai audio SFX dari plan saja (file nyata via amovie tidak lagi dipakai).
+pub fn build_ffmpeg_sfx_filter(plan: &ResolvedMotionPlan) -> Option<String> {
+    let mut inputs = Vec::new();
+    build_sfx_chains(plan, None, 1, 0, u32::MAX, &mut inputs)
+}
+
+pub fn escape_filter_path(p: &Path) -> String {
+    p.to_string_lossy().replace('\\', "/").replace(':', "\\:").replace('\'', "\\'")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use clipforge_motion::resolve::{ResolvedBackground, ResolvedSfx};
-    use clipforge_motion::spec::{CompositionFamily, FrameShape, VideoTransform};
+    use clipforge_motion::spec::{CameraKeyframe, CompositionFamily, FrameShape, Shake, TransitionSpec, VideoTransform};
 
-    #[test]
-    fn test_easing_expressions() {
-        let linear = build_easing_expr(Ease::Linear, 0.0, 1.0);
-        assert!(linear.contains("clip("));
-
-        let out_cubic = build_easing_expr(Ease::OutCubic, 1.5, 0.5);
-        assert!(out_cubic.contains("pow(1-"));
-
-        let in_out_sine = build_easing_expr(Ease::InOutSine, 2.0, 1.2);
-        assert!(in_out_sine.contains("cos(3.14159265*"));
-    }
-
-    #[test]
-    fn test_motion_filter_generation() {
-        let beat = ResolvedBeat {
+    fn beat(start: u32, end: u32) -> ResolvedBeat {
+        ResolvedBeat {
             beat_id: "beat_001".to_string(),
-            start_ms: 0,
-            end_ms: 3000,
-            duration_ms: 3000,
+            start_ms: start,
+            end_ms: end,
+            duration_ms: end - start,
             family: CompositionFamily::PortraitBrollDuotone,
             axes: Default::default(),
             video_transform: VideoTransform {
@@ -240,23 +1035,143 @@ mod tests {
             annotations: vec![],
             why: None,
             seed: 42,
-        };
+        }
+    }
 
-        let plan = ResolvedMotionPlan {
+    fn plan(beats: Vec<ResolvedBeat>) -> ResolvedMotionPlan {
+        ResolvedMotionPlan {
             schema_version: "motion_plan/3".to_string(),
             style_pack_id: "editorial_light".to_string(),
-            total_duration_ms: 3000,
-            beats: vec![beat],
-        };
+            total_duration_ms: beats.iter().map(|b| b.end_ms).max().unwrap_or(0),
+            beats,
+        }
+    }
 
-        let vf = build_ffmpeg_motion_filter(&plan, 1080, 1920, 3.0, "");
+    #[test]
+    fn test_easing_expressions() {
+        let linear = build_easing_expr(Ease::Linear, 0.0, 1.0);
+        assert!(linear.contains("clip("));
+        let out_cubic = build_easing_expr(Ease::OutCubic, 1.5, 0.5);
+        assert!(out_cubic.contains("pow(1-"));
+        let in_out_sine = build_easing_expr(Ease::InOutSine, 2.0, 1.2);
+        assert!(in_out_sine.contains("cos(PI*"));
+    }
+
+    #[test]
+    fn zoom_track_animates_per_beat() {
+        let p = plan(vec![beat(0, 3000), beat(3000, 6000)]);
+        let cam = build_camera_path(&p, None, None, 1080, 1920);
+        assert!((cam.zoom_at(0.0) - 1.0).abs() < 1e-3);
+        assert!((cam.zoom_at(0.4) - 1.25).abs() < 1e-2);
+        assert!(cam.zoom_at(2.9) > 1.25, "ken burns drift");
+        assert!((cam.zoom_at(3.0) - 1.0).abs() < 2e-2, "reset di beat berikutnya");
+    }
+
+    #[test]
+    fn camera_keyframes_drive_zoom() {
+        let mut b = beat(2000, 8000);
+        b.camera_keyframes = vec![
+            CameraKeyframe { t: 2.1, zoom: 1.0, ..Default::default() },
+            CameraKeyframe { t: 5.0, zoom: 1.8, ..Default::default() },
+        ];
+        let cam = build_camera_path(&plan(vec![b]), None, None, 1080, 1920);
+        assert!((cam.zoom_at(3.0) - 1.0).abs() < 1e-3);
+        assert!((cam.zoom_at(5.0) - 1.8).abs() < 1e-2);
+        assert!((cam.zoom_at(7.0) - 1.8).abs() < 1e-2);
+    }
+
+    #[test]
+    fn zoom_bounce_transition_adds_bump() {
+        let mut b = beat(1000, 4000);
+        b.video_transform.scale_to = 1.0;
+        b.enter_transition = Some(TransitionSpec { transition_type: "ZOOM_IN_BOUNCE".into(), duration: 0.3, sfx: None });
+        let cam = build_camera_path(&plan(vec![b]), None, None, 1080, 1920);
+        assert!(cam.zoom_at(1.15) > 1.05);
+        assert!((cam.zoom_at(2.0) - 1.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn face_track_pans_landscape_source() {
+        let face = FaceTrack {
+            samples: (0..20)
+                .map(|i| FaceSample { t: i as f64 * 0.5, cx: if i < 10 { 0.3 } else { 0.7 }, cy: 0.4, w: 0.1 })
+                .collect(),
+        };
+        let cam = build_camera_path(&plan(vec![beat(0, 10000)]), Some(&face), Some(16.0 / 9.0), 1080, 1920);
+        let early = cam.base_x.value_at(1.0);
+        let late = cam.base_x.value_at(9.5);
+        assert!(early < 0.4, "awal mengikuti wajah kiri: {early}");
+        assert!(late > 0.6, "akhir mengikuti wajah kanan: {late}");
+    }
+
+    #[test]
+    fn graph_contains_per_frame_zoom_and_mix_without_normalize() {
+        let mut b = beat(0, 3000);
+        b.video_transform.tilt_deg = 2.0;
+        b.video_transform.shake = Some(Shake { amp: 8.0, decay_ms: 200 });
+        let p = plan(vec![b]);
+        let g = build_motion_graph(&GraphParams {
+            plan: &p,
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 3.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+        });
+        assert!(g.filter_complex.contains("eval=frame"));
+        assert!(g.filter_complex.contains("rotate=a="));
+        assert!(g.filter_complex.contains("[vout]"));
+        assert!(g.filter_complex.contains("normalize=0"));
+        assert!(g.filter_complex.contains("adelay=100|100"));
+    }
+
+    #[test]
+    fn timeline_effects_parse_and_apply_only_in_range() {
+        let spec = serde_json::json!({
+            "timeline_segments": { "effect": [
+                { "id": "e1", "start_ms": 11000, "end_ms": 13000, "filter": "Vibrant", "intensity": 0.5 },
+                { "id": "old", "start_ms": 10000, "end_ms": 40000, "label": "Filter: Vibrant (80%)" },
+                { "id": "e2", "start_ms": 9000, "end_ms": 10500, "filter": "Noir" },
+                { "id": "e3", "start_ms": 12000, "end_ms": 14000, "filter": "Normal" }
+            ]}
+        });
+        let fx = TimedEffect::from_edit_spec(&spec, 10.0, 20.0);
+        assert_eq!(fx.len(), 2, "segmen lama tanpa filter & Normal diabaikan");
+        assert_eq!(fx[0].preset, "Vibrant");
+        assert!((fx[0].start_s - 1.0).abs() < 1e-9 && (fx[0].end_s - 3.0).abs() < 1e-9);
+        assert!((fx[1].start_s - 0.0).abs() < 1e-9, "dipotong ke awal klip");
+
+        let p = plan(vec![beat(0, 3000)]);
+        let g = build_motion_graph(&GraphParams {
+            plan: &p,
+            effects: &fx,
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 20.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+        });
+        assert!(g.filter_complex.contains("eq=saturation=1.300:contrast=1.040:enable='between(t\\,1.000\\,3.000)'"));
+        assert!(g.filter_complex.contains("hue=s=0.200:enable='between(t\\,0.000\\,0.500)'"));
+    }
+
+    #[test]
+    fn legacy_filter_helpers_still_work() {
+        let p = plan(vec![beat(0, 3000)]);
+        let vf = build_ffmpeg_motion_filter(&p, 1080, 1920, 3.0, "");
         assert!(vf.contains("crop="));
         assert!(vf.contains("[vout]"));
-
-        let sfx = build_ffmpeg_sfx_filter(&plan);
-        assert!(sfx.is_some());
-        let sfx_str = sfx.unwrap();
-        assert!(sfx_str.contains("adelay=100|100"));
-        assert!(sfx_str.contains("amix=inputs=2"));
+        let sfx = build_ffmpeg_sfx_filter(&p).unwrap();
+        assert!(sfx.contains("adelay=100|100"));
+        assert!(sfx.contains("amix=inputs=2"));
     }
 }

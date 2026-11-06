@@ -5,10 +5,12 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
 import '../models/clip.dart';
+import '../models/timeline_effects.dart';
 import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
 import '../theme/cf_track_colors.dart';
@@ -41,18 +43,26 @@ class _Seg {
     required this.label,
     required this.start,
     required this.end,
-  });
+    Map<String, dynamic>? data,
+  }) : data = data ?? {};
 
   final String id;
   String label;
   int start;
   int end;
 
+  /// Field tambahan per segmen (mis. efek: `filter`, `intensity`).
+  final Map<String, dynamic> data;
+
   int get dur => end - start;
 
-  _Seg clone() => _Seg(id: id, label: label, start: start, end: end);
+  _Seg clone() => _Seg(id: id, label: label, start: start, end: end, data: {...data});
+
+  _Seg copyAs(String newId, {String? label, required int start, required int end}) =>
+      _Seg(id: newId, label: label ?? this.label, start: start, end: end, data: {...data});
 
   Map<String, dynamic> toJson() => {
+        ...data,
         'id': id,
         'label': label,
         'start_ms': start,
@@ -68,8 +78,36 @@ class _Seg {
       label: j['label'] as String? ?? 'Segmen',
       start: s,
       end: e,
+      data: {
+        for (final en in j.entries)
+          if (!const {'id', 'label', 'start_ms', 'end_ms'}.contains(en.key)) en.key: en.value,
+      },
     );
   }
+}
+
+String _effectLabel(String filter, double intensity) =>
+    '$filter ${(intensity * 100).round()}%';
+
+/// Akses dari luar (panel Effects editor) ke segmen timeline.
+class ClipTimelineController {
+  _ClipTimelineState? _state;
+
+  /// ID segmen yang sedang dipilih di timeline.
+  final ValueNotifier<String?> selectedId = ValueNotifier<String?>(null);
+
+  /// Tambah efek di posisi playhead (mengisi slot kosong berikutnya).
+  void addEffect(String filter, {double intensity = 0.8, int durMs = 3000}) =>
+      _state?._addEffect(filter, intensity, durMs);
+
+  void updateEffect(String id, {String? filter, double? intensity}) =>
+      _state?._updateEffect(id, filter: filter, intensity: intensity);
+
+  void removeSegment(String id) => _state?._removeById(id);
+
+  void select(String id) => _state?._selectById(id);
+
+  void dispose() => selectedId.dispose();
 }
 
 class _Hit {
@@ -121,8 +159,10 @@ class ClipTimeline extends StatefulWidget {
     this.existingClips = const [],
     this.onTrackTap,
     this.onEditSpecChanged,
+    this.controller,
   });
 
+  final ClipTimelineController? controller;
   final Clip clip;
   final int currentPlaybackMs;
   final ValueChanged<int> onSeek;
@@ -139,25 +179,39 @@ class ClipTimeline extends StatefulWidget {
   State<ClipTimeline> createState() => _ClipTimelineState();
 }
 
-class _ClipTimelineState extends State<ClipTimeline> {
+class _ClipTimelineState extends State<ClipTimeline>
+    with SingleTickerProviderStateMixin {
   // --- konstanta layout ---
   static const double _pad = 24.0;
   static const double _rulerH = 26.0;
   static const double _minPps = 6.0;
-  static const double _maxPps = 240.0;
+  static const double _maxPps = 320.0;
   static const double _snapPx = 8.0;
   static const int _minDur = 500;
   static const int _gapTolMs = 140;
+  static const double _edgeZone = 48.0;
+  /// Posisi playhead (fraksi lebar viewport) saat auto-follow ala CapCut.
+  static const double _followAnchor = 0.4;
+  static const List<double> _trackScales = [0.75, 1.0, 1.4];
 
-  double _topOf(_Track t) => switch (t) {
-        _Track.video => 30.0,
-        _Track.audio => 84.0,
-        _Track.text => 124.0,
-        _Track.effect => 164.0,
-        _Track.caption => 204.0,
-      };
-  double _heightOf(_Track t) => t == _Track.video ? 48.0 : 34.0;
-  double get _contentH => widget.showTracks ? 248.0 : 84.0;
+  List<_Track> get _visibleTracks =>
+      widget.showTracks ? _Track.values : const [_Track.video];
+
+  double get _trackGap => 6.0 * _trackScale;
+  double _heightOf(_Track t) => (t == _Track.video ? 48.0 : 34.0) * _trackScale;
+  double _topOf(_Track t) {
+    var y = _rulerH + 4;
+    for (final tr in _visibleTracks) {
+      if (tr == t) return y;
+      y += _heightOf(tr) + _trackGap;
+    }
+    return y;
+  }
+
+  double get _contentH {
+    final last = _visibleTracks.last;
+    return _topOf(last) + _heightOf(last) + 10;
+  }
 
   // --- controller & state ---
   final ScrollController _scroll = ScrollController();
@@ -188,6 +242,28 @@ class _ClipTimelineState extends State<ClipTimeline> {
   bool _textVisible = true;
   bool _effectEnabled = true;
   bool _captionVisible = true;
+
+  // --- playback halus (interpolasi antar laporan posisi video_player) ---
+  late final Ticker _ticker;
+  int _anchorPos = 0;
+  final Stopwatch _sinceAnchor = Stopwatch();
+
+  // --- preferensi pengguna ---
+  bool _snapOn = true;
+  bool _effectEditing = false;
+  bool _followOn = true;
+  double _trackScale = 1.0;
+
+  // --- interaksi ---
+  bool _pointerDown = false;
+  int _userScrollUntil = 0;
+  Timer? _edgeTimer;
+  double _edgeVelocity = 0;
+  _Track? _dragTrack;
+  _DragMode? _dragMode;
+  final Map<int, Offset> _touches = {};
+  double? _pinchStartDist;
+  double _pinchStartPps = 0;
 
   // ---------------------------------------------------------------------------
   // Getter dasar
@@ -228,16 +304,6 @@ class _ClipTimelineState extends State<ClipTimeline> {
     return (h != null && h.trim().isNotEmpty) ? h : 'Hook Headline';
   }
 
-  String get _filterLabel {
-    final f = widget.clip.editSpec?['filter'] as String? ?? 'Vibrant';
-    final i = (((widget.clip.editSpec?['filter_intensity'] as num?)
-                    ?.toDouble() ??
-                0.8) *
-            100)
-        .round();
-    return 'Filter: $f ($i%)';
-  }
-
   String get _captionLabel {
     final cap =
         widget.clip.editSpec?['captions'] as Map<String, dynamic>? ?? {};
@@ -251,7 +317,7 @@ class _ClipTimelineState extends State<ClipTimeline> {
         _Track.video => _clipTitle,
         _Track.audio => 'SFX / BGM',
         _Track.text => 'Teks Hook Baru',
-        _Track.effect => _filterLabel,
+        _Track.effect => 'Efek',
         _Track.caption => _captionLabel,
       };
 
@@ -265,6 +331,8 @@ class _ClipTimelineState extends State<ClipTimeline> {
     _syncFlags();
     _loadSegments();
     _playhead.value = _initialPlayhead();
+    _ticker = createTicker(_onFrame);
+    widget.controller?._state = this;
     widget.videoController?.addListener(_onTick);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _jumpTo(_xOf(_playhead.value) - _viewportW * 0.25);
@@ -280,6 +348,9 @@ class _ClipTimelineState extends State<ClipTimeline> {
   @override
   void dispose() {
     _commitTimer?.cancel();
+    _edgeTimer?.cancel();
+    _ticker.dispose();
+    if (widget.controller?._state == this) widget.controller?._state = null;
     widget.videoController?.removeListener(_onTick);
     _scroll.dispose();
     _focus.dispose();
@@ -291,6 +362,11 @@ class _ClipTimelineState extends State<ClipTimeline> {
   @override
   void didUpdateWidget(covariant ClipTimeline old) {
     super.didUpdateWidget(old);
+
+    if (old.controller != widget.controller) {
+      if (old.controller?._state == this) old.controller?._state = null;
+      widget.controller?._state = this;
+    }
 
     if (old.videoController != widget.videoController) {
       old.videoController?.removeListener(_onTick);
@@ -345,7 +421,7 @@ class _ClipTimelineState extends State<ClipTimeline> {
     final spec = widget.clip.editSpec ?? {};
     _audioMuted = ((spec['volume'] as num?)?.toDouble() ?? 1.0) <= 0.0;
     _textVisible = spec['show_headline'] as bool? ?? true;
-    _effectEnabled = (spec['filter'] as String? ?? 'Vibrant') != 'Normal';
+    _effectEnabled = spec['effects_enabled'] as bool? ?? true;
     _captionVisible = spec['show_captions'] as bool? ?? true;
   }
 
@@ -361,6 +437,8 @@ class _ClipTimelineState extends State<ClipTimeline> {
                 .toList()
             : <_Seg>[];
       }
+      // Segmen efek otomatis versi lama (tanpa preset) tidak diterapkan lagi
+      _segs[_Track.effect]!.removeWhere((s) => s.data['filter'] is! String);
       if (_segs[_Track.video]!.isNotEmpty) {
         _sortAll();
         _selectedId = _segs[_Track.video]!.first.id;
@@ -379,7 +457,8 @@ class _ClipTimelineState extends State<ClipTimeline> {
     _segs[_Track.video] = [mk('video', _clipTitle)];
     _segs[_Track.audio] = [mk('audio', 'Audio Master')];
     _segs[_Track.text] = _textVisible ? [mk('text', _hookLabel)] : [];
-    _segs[_Track.effect] = _effectEnabled ? [mk('effect', _filterLabel)] : [];
+    // Efek tidak pernah otomatis: ditambahkan sendiri oleh pengguna
+    _segs[_Track.effect] = [];
     _segs[_Track.caption] =
         _captionVisible ? [mk('caption', _captionLabel)] : [];
     _selectedId = 'video_0';
@@ -485,9 +564,9 @@ class _ClipTimelineState extends State<ClipTimeline> {
       'volume': (_audioMuted || _segs[_Track.audio]!.isEmpty) ? 0.0 : 1.0,
     };
     if (texts.isNotEmpty) patch['hook_headline'] = texts.first.label;
-    if (!_effectEnabled || _segs[_Track.effect]!.isEmpty) {
-      patch['filter'] = 'Normal';
-    }
+    patch['effects_enabled'] = _effectEnabled;
+    // Filter global lama dinonaktifkan: efek hanya dari segmen track Efek
+    patch['filter'] = 'Normal';
     cb(patch);
   }
 
@@ -522,10 +601,22 @@ class _ClipTimelineState extends State<ClipTimeline> {
     if (DateTime.now().millisecondsSinceEpoch < _ignoreTickUntil) return;
 
     final pos = c.value.position.inMilliseconds;
+    final playing = c.value.isPlaying;
     final v = _segs[_Track.video]!;
 
+    // Titik acuan interpolasi: ticker memperkirakan posisi di antara laporan video_player
+    _anchorPos = pos;
+    _sinceAnchor
+      ..reset()
+      ..start();
+    if (playing && !_ticker.isActive) {
+      _ticker.start();
+    } else if (!playing && _ticker.isActive) {
+      _ticker.stop();
+    }
+
     // Lewati celah antar segmen video & loop di akhir
-    if (c.value.isPlaying && v.isNotEmpty) {
+    if (playing && v.isNotEmpty) {
       final sorted = [...v]..sort((a, b) => a.start.compareTo(b.start));
       final inside =
           sorted.any((s) => pos >= s.start - _gapTolMs && pos < s.end);
@@ -534,16 +625,34 @@ class _ClipTimelineState extends State<ClipTimeline> {
         final target = (next ?? sorted.first).start;
         c.seekTo(Duration(milliseconds: target));
         _ignoreTickUntil = DateTime.now().millisecondsSinceEpoch + 120;
+        _anchorPos = target;
         _playhead.value = target;
         _follow(target);
         return;
       }
     }
 
-    if ((pos - _playhead.value).abs() >= 12) {
+    if (!playing && (pos - _playhead.value).abs() >= 12) {
       _playhead.value = pos;
-      if (c.value.isPlaying) _follow(pos);
     }
+  }
+
+  /// Dipanggil tiap frame selama video diputar: playhead bergerak mulus 60fps.
+  void _onFrame(Duration _) {
+    final c = widget.videoController;
+    if (c == null || !c.value.isInitialized || !c.value.isPlaying) return;
+    if (_scrubbing || _dragging) return;
+    if (DateTime.now().millisecondsSinceEpoch < _ignoreTickUntil) return;
+
+    final speed = c.value.playbackSpeed;
+    final est = _anchorPos + (_sinceAnchor.elapsedMilliseconds * speed).round();
+    // Jangan mendahului laporan terakhir terlalu jauh (video bisa buffering)
+    var ms = math.min(est, _anchorPos + 400);
+    final cur = _playhead.value;
+    // Koreksi mundur kecil ditahan agar playhead tidak bergetar
+    if (ms < cur && cur - ms < 250) ms = cur;
+    if (ms != cur) _playhead.value = ms;
+    _follow(ms, smooth: true);
   }
 
   void _seek(int ms, {bool force = false}) {
@@ -562,24 +671,39 @@ class _ClipTimelineState extends State<ClipTimeline> {
     _scroll.jumpTo(_cd(offset, 0.0, _scroll.position.maxScrollExtent));
   }
 
-  /// Auto-follow saat play: hanya menggeser bila playhead keluar viewport.
-  void _follow(int ms) {
-    if (!_scroll.hasClients) return;
-    final vx = _xOf(ms) - _scroll.offset;
+  bool get _userInteracting =>
+      _pointerDown || DateTime.now().millisecondsSinceEpoch < _userScrollUntil;
+
+  /// Auto-follow. Mode follow (ala CapCut): playhead terkunci di ~40% layar dan
+  /// konten bergulir mulus di bawahnya. Tanpa follow: geser per halaman saat keluar layar.
+  void _follow(int ms, {bool smooth = false}) {
+    if (!_scroll.hasClients || _userInteracting) return;
+    final x = _xOf(ms);
+    final vx = x - _scroll.offset;
+    if (smooth && _followOn) {
+      final anchorX = _viewportW * _followAnchor;
+      if (vx > anchorX || vx < 0) _jumpTo(x - anchorX);
+      return;
+    }
     if (vx < 24 || vx > _viewportW - 48) {
-      _jumpTo(_xOf(ms) - _viewportW * 0.25);
+      _jumpTo(x - _viewportW * 0.25);
     }
   }
 
+  /// Zoom dengan titik jangkar tetap di posisi layar yang sama (kursor/pinch/playhead).
   void _zoomTo(double next, {int? anchorMs}) {
     final pps = _cd(next, _minPps, _maxPps);
+    if ((pps - _pps).abs() < 0.001) return;
     final anchor = anchorMs ?? _playhead.value;
     final vx = _scroll.hasClients
         ? _xOf(anchor) - _scroll.offset
         : _viewportW / 2;
     setState(() => _pps = pps);
+    final target = math.max(0.0, _xOf(anchor) - vx);
+    // Koreksi offset sebelum layout berikutnya agar tidak ada frame "loncat"
+    if (_scroll.hasClients) _scroll.position.correctPixels(target);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _jumpTo(_xOf(anchor) - vx);
+      if (mounted) _jumpTo(target);
     });
   }
 
@@ -621,6 +745,9 @@ class _ClipTimelineState extends State<ClipTimeline> {
 
   int get _snapThresholdMs => (_snapPx / _pps * 1000).round();
 
+  /// Snap aktif bila diaktifkan di toolbar dan Alt tidak ditahan.
+  bool get _snapActive => _snapOn && !HardwareKeyboard.instance.isAltPressed;
+
   List<int> _collectSnapPoints(String excludeId) {
     final pts = <int>[0, _totalMs, _playhead.value];
     for (final l in _segs.values) {
@@ -635,6 +762,10 @@ class _ClipTimelineState extends State<ClipTimeline> {
   }
 
   int _snapEdge(int v, List<int> pts) {
+    if (!_snapActive) {
+      _snapGuide.value = null;
+      return v;
+    }
     final thr = _snapThresholdMs;
     int? best;
     int bd = thr + 1;
@@ -650,6 +781,10 @@ class _ClipTimelineState extends State<ClipTimeline> {
   }
 
   int _snapMove(int start, int dur, List<int> pts) {
+    if (!_snapActive) {
+      _snapGuide.value = null;
+      return start;
+    }
     final thr = _snapThresholdMs;
     int bd = thr + 1;
     int result = start;
@@ -676,9 +811,13 @@ class _ClipTimelineState extends State<ClipTimeline> {
   // Drag (move / trim)
   // ---------------------------------------------------------------------------
 
-  void _dragStart(_Track t, _Seg seg) {
+  void _dragStart(_Track t, _Seg seg, _DragMode mode) {
     _dragging = true;
+    _dragTrack = t;
+    _dragMode = mode;
     _selectedId = seg.id;
+    final c = widget.videoController;
+    if (c != null && c.value.isInitialized && c.value.isPlaying) c.pause();
     int lo = 0;
     int hi = _totalMs;
     for (final o in _segs[t]!) {
@@ -733,7 +872,45 @@ class _ClipTimelineState extends State<ClipTimeline> {
     if (t == _Track.video) {
       _seek(mode == _DragMode.right ? seg.end : seg.start);
     }
-    _scrollIfNearEdge(mode == _DragMode.right ? seg.end : seg.start);
+    _updateEdgeScroll(mode == _DragMode.right ? seg.end : seg.start);
+  }
+
+  /// Auto-scroll saat tepi segmen didekatkan ke tepi layar; tetap berjalan walau pointer diam.
+  void _updateEdgeScroll(int ms) {
+    if (!_scroll.hasClients) return;
+    final vx = _xOf(ms) - _scroll.offset;
+    if (vx < _edgeZone) {
+      _edgeVelocity = -18 * (1 - _cd(vx, 0, _edgeZone) / _edgeZone) - 2;
+    } else if (vx > _viewportW - _edgeZone) {
+      _edgeVelocity = 18 * (1 - _cd(_viewportW - vx, 0, _edgeZone) / _edgeZone) + 2;
+    } else {
+      _edgeVelocity = 0;
+    }
+    if (_edgeVelocity != 0 && _edgeTimer == null) {
+      _edgeTimer = Timer.periodic(const Duration(milliseconds: 16), (_) {
+        final t = _dragTrack;
+        final m = _dragMode;
+        if (_drag == null || t == null || m == null || _edgeVelocity == 0 || !_scroll.hasClients) {
+          _stopEdgeScroll();
+          return;
+        }
+        final before = _scroll.offset;
+        _jumpTo(before + _edgeVelocity);
+        final moved = _scroll.offset - before;
+        if (moved == 0) {
+          _stopEdgeScroll();
+          return;
+        }
+        // Segmen ikut bergeser sejauh konten bergulir
+        _dragUpdate(t, moved, m);
+      });
+    }
+  }
+
+  void _stopEdgeScroll() {
+    _edgeTimer?.cancel();
+    _edgeTimer = null;
+    _edgeVelocity = 0;
   }
 
   /// Snapshot "sebelum drag": pakai nilai awal segmen yang di-drag.
@@ -750,20 +927,13 @@ class _ClipTimelineState extends State<ClipTimeline> {
     return snap;
   }
 
-  void _scrollIfNearEdge(int ms) {
-    if (!_scroll.hasClients) return;
-    final vx = _xOf(ms) - _scroll.offset;
-    if (vx < 20) {
-      _jumpTo(_scroll.offset - 10);
-    } else if (vx > _viewportW - 20) {
-      _jumpTo(_scroll.offset + 10);
-    }
-  }
-
   void _dragEnd(_Track t) {
     final d = _drag;
     _drag = null;
     _dragging = false;
+    _dragTrack = null;
+    _dragMode = null;
+    _stopEdgeScroll();
     _snapGuide.value = null;
     if (d != null && d.pushed) {
       setState(() {});
@@ -841,12 +1011,7 @@ class _ClipTimelineState extends State<ClipTimeline> {
       for (final h in targets) {
         final oldEnd = h.seg.end;
         h.seg.end = t;
-        final right = _Seg(
-          id: _newId(h.track.name),
-          label: h.seg.label,
-          start: t,
-          end: oldEnd,
-        );
+        final right = h.seg.copyAs(_newId(h.track.name), start: t, end: oldEnd);
         _segs[h.track]!.add(right);
         if (h.track == _Track.video || sel?.seg.id == h.seg.id) {
           _selectedId = right.id;
@@ -877,9 +1042,9 @@ class _ClipTimelineState extends State<ClipTimeline> {
     final start = _freeSlot(sel.track, sel.seg.end, sel.seg.dur);
     if (start == null) return;
     _push();
-    final seg = _Seg(
-      id: _newId(sel.track.name),
-      label: '${sel.seg.label} (salinan)',
+    final seg = sel.seg.copyAs(
+      _newId(sel.track.name),
+      label: sel.track == _Track.effect ? sel.seg.label : '${sel.seg.label} (salinan)',
       start: start,
       end: math.min(start + sel.seg.dur, _totalMs),
     );
@@ -890,7 +1055,180 @@ class _ClipTimelineState extends State<ClipTimeline> {
     _afterChange(video: sel.track == _Track.video);
   }
 
+  // --- API controller ---
+
+  void _addEffect(String filter, double intensity, int durMs) {
+    final start = _freeSlot(_Track.effect, _playhead.value, math.min(durMs, 1000));
+    if (start == null) return;
+    // Pakai durasi penuh bila muat sebelum segmen efek berikutnya
+    final next = _segs[_Track.effect]!
+        .where((s) => s.start >= start)
+        .map((s) => s.start)
+        .fold<int?>(null, (a, b) => a == null ? b : math.min(a, b));
+    final end = math.min(math.min(start + durMs, next ?? _totalMs), _totalMs);
+    if (end - start < _minDur) return;
+    _push();
+    final seg = _Seg(
+      id: _newId('effect'),
+      label: _effectLabel(filter, intensity),
+      start: start,
+      end: end,
+      data: {'filter': filter, 'intensity': intensity},
+    );
+    setState(() {
+      _segs[_Track.effect]!.add(seg);
+      _selectedId = seg.id;
+      _effectEnabled = true;
+    });
+    _afterChange();
+  }
+
+  void _updateEffect(String id, {String? filter, double? intensity}) {
+    final seg = _segs[_Track.effect]!.where((s) => s.id == id).firstOrNull;
+    if (seg == null) return;
+    final f = filter ?? seg.data['filter'] as String? ?? 'Vibrant';
+    final i = intensity ?? (seg.data['intensity'] as num?)?.toDouble() ?? 0.8;
+    if (f == seg.data['filter'] && i == seg.data['intensity']) return;
+    // Geser slider berturut-turut = satu langkah undo
+    if (!_effectEditing) {
+      _push();
+      _effectEditing = true;
+      Timer(const Duration(milliseconds: 600), () => _effectEditing = false);
+    }
+    setState(() {
+      seg.data['filter'] = f;
+      seg.data['intensity'] = i;
+      seg.label = _effectLabel(f, i);
+    });
+    _afterChange();
+  }
+
+  void _removeById(String id) {
+    if (_selected()?.seg.id != id) setState(() => _selectedId = id);
+    _deleteSelected();
+  }
+
+  void _selectById(String id) {
+    final hit = _Track.values
+        .expand((t) => _segs[t]!.map((s) => _Hit(t, s)))
+        .where((h) => h.seg.id == id)
+        .firstOrNull;
+    if (hit == null) return;
+    setState(() => _selectedId = id);
+    _seek(hit.seg.start, force: true);
+    final vx = _xOf(hit.seg.start) - (_scroll.hasClients ? _scroll.offset : 0);
+    if (vx < 0 || vx > _viewportW - 60) _jumpTo(_xOf(hit.seg.start) - _viewportW * 0.25);
+  }
+
+  Future<void> _showEffectDialog({_Seg? editing}) async {
+    var filter = editing?.data['filter'] as String? ?? kEffectPresets.first.id;
+    var intensity = (editing?.data['intensity'] as num?)?.toDouble() ?? 0.8;
+    var sec = 3.0;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => StatefulBuilder(
+        builder: (c, setD) => AlertDialog(
+          backgroundColor: CfColors.surface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
+            side: const BorderSide(color: CfColors.border),
+          ),
+          title: Text(
+            editing == null ? 'Tambah Efek di ${_fmt(_playhead.value)}' : 'Edit Efek',
+            style: const TextStyle(
+              color: CfColors.textPrimary,
+              fontSize: 15,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          content: SizedBox(
+            width: 360,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final p in kEffectPresets)
+                      ChoiceChip(
+                        avatar: Icon(p.icon, size: 14, color: p.color),
+                        label: Text(p.id, style: const TextStyle(fontSize: 11.5)),
+                        tooltip: p.hint,
+                        selected: filter == p.id,
+                        selectedColor: p.color.withValues(alpha: 0.25),
+                        backgroundColor: CfColors.surfaceRaised,
+                        onSelected: (_) => setD(() => filter = p.id),
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Text(
+                  'Intensitas: ${(intensity * 100).round()}%',
+                  style: const TextStyle(color: CfColors.textSecondary, fontSize: 12),
+                ),
+                Slider(
+                  value: intensity,
+                  min: 0.1,
+                  max: 1,
+                  divisions: 9,
+                  activeColor: effectPreset(filter).color,
+                  onChanged: (v) => setD(() => intensity = v),
+                ),
+                if (editing == null) ...[
+                  Text(
+                    'Durasi: ${sec.toStringAsFixed(1)} detik',
+                    style: const TextStyle(color: CfColors.textSecondary, fontSize: 12),
+                  ),
+                  Slider(
+                    value: sec,
+                    min: 0.5,
+                    max: 15,
+                    divisions: 29,
+                    activeColor: CfColors.brand,
+                    onChanged: (v) => setD(() => sec = v),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            if (editing != null)
+              TextButton(
+                onPressed: () {
+                  Navigator.pop(ctx);
+                  _removeById(editing.id);
+                },
+                child: const Text('Hapus', style: TextStyle(color: Colors.redAccent)),
+              ),
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: const Text('Batal'),
+            ),
+            ElevatedButton(
+              style: ElevatedButton.styleFrom(
+                backgroundColor: const Color(0xFF2563EB),
+                foregroundColor: Colors.white,
+              ),
+              onPressed: () => Navigator.pop(ctx, true),
+              child: Text(editing == null ? 'Tambahkan' : 'Simpan'),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (ok != true || !mounted) return;
+    if (editing == null) {
+      _addEffect(filter, intensity, (sec * 1000).round());
+    } else {
+      _effectEditing = false;
+      _updateEffect(editing.id, filter: filter, intensity: intensity);
+    }
+  }
+
   Future<void> _showAddDialog(_Track t) async {
+    if (t == _Track.effect) return _showEffectDialog();
     final ctrl = TextEditingController(text: _defaultLabel(t));
     double sec = 6.0;
     await showDialog<void>(
@@ -966,6 +1304,7 @@ class _ClipTimelineState extends State<ClipTimeline> {
   }
 
   Future<void> _showEditDialog(_Track t, _Seg seg) async {
+    if (t == _Track.effect) return _showEffectDialog(editing: seg);
     final ctrl = TextEditingController(text: seg.label);
     await showDialog<void>(
       context: context,
@@ -1053,6 +1392,22 @@ class _ClipTimelineState extends State<ClipTimeline> {
       _split();
       return KeyEventResult.handled;
     }
+    if (k == LogicalKeyboardKey.equal || k == LogicalKeyboardKey.numpadAdd) {
+      _zoomTo(_pps * 1.25);
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.minus || k == LogicalKeyboardKey.numpadSubtract) {
+      _zoomTo(_pps * 0.8);
+      return KeyEventResult.handled;
+    }
+    if (!ctrl && k == LogicalKeyboardKey.keyN) {
+      setState(() => _snapOn = !_snapOn);
+      return KeyEventResult.handled;
+    }
+    if (!ctrl && k == LogicalKeyboardKey.keyF) {
+      _fitClip();
+      return KeyEventResult.handled;
+    }
     if (k == LogicalKeyboardKey.space) {
       final c = widget.videoController;
       if (c != null && c.value.isInitialized) {
@@ -1088,19 +1443,72 @@ class _ClipTimelineState extends State<ClipTimeline> {
     return KeyEventResult.ignored;
   }
 
+  int _msAtViewport(double viewportX) =>
+      _msAt(viewportX + (_scroll.hasClients ? _scroll.offset : 0.0));
+
   void _onPointerSignal(PointerSignalEvent e) {
+    if (e is PointerScaleEvent) {
+      _zoomTo(_pps * e.scale, anchorMs: _msAtViewport(e.localPosition.dx));
+      return;
+    }
     if (e is! PointerScrollEvent) return;
     GestureBinding.instance.pointerSignalResolver.register(e, (ev) {
       final s = ev as PointerScrollEvent;
-      if (HardwareKeyboard.instance.isControlPressed) {
-        _zoomTo(_pps * (s.scrollDelta.dy > 0 ? 0.88 : 1.14));
+      final hw = HardwareKeyboard.instance;
+      if (hw.isControlPressed || hw.isMetaPressed) {
+        // Zoom halus proporsional terhadap besar scroll, berjangkar di kursor
+        final factor = math.exp(-s.scrollDelta.dy * 0.0018);
+        _zoomTo(_pps * factor, anchorMs: _msAtViewport(s.localPosition.dx));
       } else if (_scroll.hasClients) {
         final d = s.scrollDelta.dx.abs() > s.scrollDelta.dy.abs()
             ? s.scrollDelta.dx
             : s.scrollDelta.dy;
+        _userScrollUntil = DateTime.now().millisecondsSinceEpoch + 1200;
         _jumpTo(_scroll.offset + d);
       }
     });
+  }
+
+  // Pinch zoom trackpad (PointerPanZoom) dan layar sentuh (dua jari)
+  void _onPanZoomStart(PointerPanZoomStartEvent e) => _pinchStartPps = _pps;
+
+  void _onPanZoomUpdate(PointerPanZoomUpdateEvent e) {
+    if ((e.scale - 1).abs() > 0.01) {
+      _zoomTo(_pinchStartPps * e.scale, anchorMs: _msAtViewport(e.localPosition.dx));
+    }
+  }
+
+  void _onPointerDown(PointerDownEvent e) {
+    _focus.requestFocus();
+    _pointerDown = true;
+    if (e.kind == PointerDeviceKind.touch) {
+      _touches[e.pointer] = e.localPosition;
+      if (_touches.length == 2) {
+        final p = _touches.values.toList();
+        _pinchStartDist = (p[0] - p[1]).distance;
+        _pinchStartPps = _pps;
+      }
+    }
+  }
+
+  void _onPointerMove(PointerMoveEvent e) {
+    if (!_touches.containsKey(e.pointer)) return;
+    _touches[e.pointer] = e.localPosition;
+    final start = _pinchStartDist;
+    if (_touches.length == 2 && start != null && start > 10) {
+      final p = _touches.values.toList();
+      final mid = (p[0].dx + p[1].dx) / 2;
+      _zoomTo(_pinchStartPps * (p[0] - p[1]).distance / start, anchorMs: _msAtViewport(mid));
+    }
+  }
+
+  void _onPointerUp(PointerEvent e) {
+    _touches.remove(e.pointer);
+    if (_touches.length < 2) _pinchStartDist = null;
+    if (_touches.isEmpty) {
+      _pointerDown = false;
+      _userScrollUntil = DateTime.now().millisecondsSinceEpoch + 800;
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1109,6 +1517,13 @@ class _ClipTimelineState extends State<ClipTimeline> {
 
   @override
   Widget build(BuildContext context) {
+    final ctl = widget.controller;
+    if (ctl != null && ctl.selectedId.value != _selectedId) {
+      final id = _selectedId;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ctl.selectedId.value = id;
+      });
+    }
     return Focus(
       focusNode: _focus,
       onKeyEvent: _onKey,
@@ -1225,6 +1640,31 @@ class _ClipTimelineState extends State<ClipTimeline> {
               tooltip: 'Redo (Ctrl+Y)',
               onPressed: _redoStack.isNotEmpty ? _redo : null,
             ),
+            const SizedBox(width: 4),
+            Container(width: 1, height: 18, color: CfColors.border),
+            const SizedBox(width: 4),
+            _toggle(
+              _snapOn ? Icons.link_rounded : Icons.link_off_rounded,
+              _snapOn,
+              'Magnet/snap ${_snapOn ? "ON" : "OFF"} (N, tahan Alt untuk lepas sementara)',
+              () => setState(() => _snapOn = !_snapOn),
+            ),
+            _toggle(
+              Icons.center_focus_strong_outlined,
+              _followOn,
+              'Ikuti playhead saat play ${_followOn ? "ON" : "OFF"}',
+              () => setState(() => _followOn = !_followOn),
+            ),
+            _toggle(
+              Icons.height_rounded,
+              _trackScale != 1.0,
+              'Tinggi track: ${_trackScaleLabel()} (klik untuk ganti)',
+              () => setState(() {
+                final i = _trackScales.indexOf(_trackScale);
+                _trackScale = _trackScales[(i + 1) % _trackScales.length];
+              }),
+              label: _trackScaleLabel(),
+            ),
             TextButton(
               onPressed: _fitClip,
               style: TextButton.styleFrom(
@@ -1257,11 +1697,11 @@ class _ClipTimelineState extends State<ClipTimeline> {
                   overlayShape: SliderComponentShape.noOverlay,
                 ),
                 child: Slider(
-                  value: _cd(_pps, _minPps, _maxPps),
-                  min: _minPps,
-                  max: _maxPps,
+                  value: math.log(_cd(_pps, _minPps, _maxPps)),
+                  min: math.log(_minPps),
+                  max: math.log(_maxPps),
                   activeColor: CfColors.brand,
-                  onChanged: (v) => _zoomTo(v),
+                  onChanged: (v) => _zoomTo(math.exp(v)),
                 ),
               ),
             ),
@@ -1272,6 +1712,58 @@ class _ClipTimelineState extends State<ClipTimeline> {
               onPressed: () => _zoomTo(_pps * 1.25),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  String _trackScaleLabel() => switch (_trackScales.indexOf(_trackScale)) {
+        0 => 'S',
+        2 => 'L',
+        _ => 'M',
+      };
+
+  Widget _toggle(IconData icon, bool on, String tip, VoidCallback onTap,
+      {String? label}) {
+    return Tooltip(
+      message: tip,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(6),
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          margin: const EdgeInsets.symmetric(horizontal: 2),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+          decoration: BoxDecoration(
+            color: on
+                ? CfColors.brand.withValues(alpha: 0.18)
+                : Colors.transparent,
+            borderRadius: BorderRadius.circular(6),
+            border: Border.all(
+              color: on
+                  ? CfColors.brand.withValues(alpha: 0.6)
+                  : CfColors.border,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon,
+                  size: 13,
+                  color: on ? CfColors.brand : CfColors.textSecondary),
+              if (label != null) ...[
+                const SizedBox(width: 3),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w700,
+                    color: on ? CfColors.brand : CfColors.textSecondary,
+                  ),
+                ),
+              ],
+            ],
+          ),
         ),
       ),
     );
@@ -1323,7 +1815,6 @@ class _ClipTimelineState extends State<ClipTimeline> {
         _viewportW = constraints.maxWidth;
         final contentW =
             _pad + _totalMs / 1000.0 * _pps + _viewportW * 0.5;
-        final tracks = widget.showTracks ? _Track.values : [_Track.video];
         final others = <int>[];
         for (final c in widget.existingClips) {
           if (c.id == widget.clip.id) continue;
@@ -1333,8 +1824,13 @@ class _ClipTimelineState extends State<ClipTimeline> {
         }
 
         return Listener(
-          onPointerDown: (_) => _focus.requestFocus(),
+          onPointerDown: _onPointerDown,
+          onPointerMove: _onPointerMove,
+          onPointerUp: _onPointerUp,
+          onPointerCancel: _onPointerUp,
           onPointerSignal: _onPointerSignal,
+          onPointerPanZoomStart: _onPanZoomStart,
+          onPointerPanZoomUpdate: _onPanZoomUpdate,
           child: ScrollConfiguration(
             behavior: ScrollConfiguration.of(context).copyWith(
               dragDevices: {
@@ -1352,14 +1848,15 @@ class _ClipTimelineState extends State<ClipTimeline> {
                 height: _contentH,
                 child: Stack(
                   children: [
-                    // Latar: klik area kosong = batalkan pilihan
+                    // Latar: tap area kosong = batalkan pilihan + pindahkan playhead
                     Positioned.fill(
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
-                        onTapDown: (_) {
+                        onTapUp: (d) {
                           if (_selectedId != null) {
                             setState(() => _selectedId = null);
                           }
+                          _seek(_msAt(d.localPosition.dx), force: true);
                         },
                       ),
                     ),
@@ -1403,7 +1900,7 @@ class _ClipTimelineState extends State<ClipTimeline> {
                     ),
 
                     // Track
-                    for (final t in tracks) ...[
+                    for (final t in _visibleTracks) ...[
                       if (_segs[t]!.isEmpty)
                         _emptySlot(t)
                       else
@@ -1589,13 +2086,85 @@ class _ClipTimelineState extends State<ClipTimeline> {
         _Track.caption => 5,
       };
 
+  static const _precisePointers = {
+    PointerDeviceKind.mouse,
+    PointerDeviceKind.trackpad,
+    PointerDeviceKind.stylus,
+    PointerDeviceKind.invertedStylus,
+  };
+
+  Future<void> _showSegMenu(_Track t, _Seg seg, Offset global) async {
+    _focus.requestFocus();
+    if (_selectedId != seg.id) setState(() => _selectedId = seg.id);
+    final overlay =
+        Overlay.of(context).context.findRenderObject() as RenderBox?;
+    if (overlay == null) return;
+    final ph = _playhead.value;
+    final canSplit = ph > seg.start + _minDur && ph < seg.end - _minDur;
+    final trailing = _trailingIcon(t);
+
+    PopupMenuItem<String> item(String v, IconData icon, String label,
+            {bool enabled = true, Color? color}) =>
+        PopupMenuItem<String>(
+          value: v,
+          enabled: enabled,
+          height: 34,
+          child: Row(
+            children: [
+              Icon(icon, size: 15, color: color ?? CfColors.textSecondary),
+              const SizedBox(width: 10),
+              Text(label, style: TextStyle(fontSize: 12, color: color)),
+            ],
+          ),
+        );
+
+    final v = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromRect(
+        global & const Size(1, 1),
+        Offset.zero & overlay.size,
+      ),
+      color: CfColors.surfaceHigh,
+      items: [
+        item('split', Icons.content_cut, 'Split di playhead (S)',
+            enabled: canSplit),
+        item('dup', Icons.copy_rounded, 'Duplikat (Ctrl+D)'),
+        item('edit', Icons.edit_outlined, 'Edit label / durasi'),
+        item('jump', Icons.my_location, 'Pindah playhead ke awal'),
+        if (trailing != null)
+          item('toggle', trailing,
+              _trackOn(t) ? 'Sembunyikan / mute track' : 'Tampilkan track'),
+        item('del', Icons.delete_outline, 'Hapus (Del)',
+            color: Colors.redAccent),
+      ],
+    );
+    if (!mounted || v == null) return;
+    switch (v) {
+      case 'split':
+        _split();
+      case 'dup':
+        _duplicateSelected();
+      case 'edit':
+        _showEditDialog(t, seg);
+      case 'jump':
+        _seek(seg.start, force: true);
+      case 'toggle':
+        _toggleTrack(t);
+      case 'del':
+        _deleteSelected();
+    }
+  }
+
   Widget _segWidget(_Track t, _Seg seg) {
     final sel = seg.id == _selectedId;
     final isVideo = t == _Track.video;
     final on = _trackOn(t);
     final w = math.max(seg.dur / 1000.0 * _pps, 24.0);
-    final hw = math.min(14.0, w / 3);
-    final base = _trackColor(t);
+    final hw = _cd(w / 4, 10.0, 18.0);
+    final fxFilter = seg.data['filter'];
+    final base = t == _Track.effect && fxFilter is String
+        ? effectPreset(fxFilter).color
+        : _trackColor(t);
     final textColor = isVideo ? Colors.white : CfColors.onAccent;
     final trailing = _trailingIcon(t);
 
@@ -1623,7 +2192,16 @@ class _ClipTimelineState extends State<ClipTimeline> {
                   if (tab != null) widget.onTrackTap?.call(tab);
                 },
                 onDoubleTap: () => _showEditDialog(t, seg),
-                onHorizontalDragStart: (_) => _dragStart(t, seg),
+                onSecondaryTapDown: (d) =>
+                    _showSegMenu(t, seg, d.globalPosition),
+                onLongPressStart: (d) =>
+                    _showSegMenu(t, seg, d.globalPosition),
+                child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                // Sentuhan pada segmen yang belum dipilih = gulir timeline
+                supportedDevices: sel ? null : _precisePointers,
+                onHorizontalDragStart: (_) =>
+                    _dragStart(t, seg, _DragMode.move),
                 onHorizontalDragUpdate: (d) =>
                     _dragUpdate(t, d.delta.dx, _DragMode.move),
                 onHorizontalDragEnd: (_) => _dragEnd(t),
@@ -1770,6 +2348,7 @@ class _ClipTimelineState extends State<ClipTimeline> {
                     ],
                   ),
                 ),
+                ),
               ),
             ),
           ),
@@ -1791,7 +2370,11 @@ class _ClipTimelineState extends State<ClipTimeline> {
         cursor: SystemMouseCursors.resizeLeftRight,
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onHorizontalDragStart: (_) => _dragStart(t, seg),
+          onHorizontalDragStart: (_) => _dragStart(
+            t,
+            seg,
+            left ? _DragMode.left : _DragMode.right,
+          ),
           onHorizontalDragUpdate: (d) => _dragUpdate(
             t,
             d.delta.dx,

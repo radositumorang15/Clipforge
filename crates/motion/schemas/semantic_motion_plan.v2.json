@@ -86,6 +86,7 @@
                   "type": "array"
                 },
                 "x": {
+                  "description": "Geseran fokus dari wajah pembicara (-0.5..0.5, 0 = tepat di wajah/tengah).",
                   "format": "float",
                   "type": "number"
                 },

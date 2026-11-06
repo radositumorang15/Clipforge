@@ -4,6 +4,7 @@
 //! Style Packs, and validator pipeline specified in PRD v4 & v4.1.
 
 pub mod director;
+pub mod pacing;
 pub mod resolve;
 pub mod spec;
 pub mod validate;

@@ -9,6 +9,8 @@ faster-whisper==1.1.0
 torchaudio==2.5.1
 transformers==4.46.3
 numpy==1.26.4
+# Face tracking (/v1/faces) untuk crop & zoom kamera virtual yang mengikuti wajah
+opencv-python>=4.9,<5
 # NVIDIA CUDA Runtime Libraries for Faster-Whisper (Windows/Linux CUDA acceleration)
 nvidia-cublas-cu12>=12.1.0
 nvidia-cudnn-cu12>=9.1.0

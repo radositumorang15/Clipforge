@@ -336,10 +336,95 @@ def visual_score(req: VisualScoreRequest):
     validate_safe_path(req.video_path)
     return {"scores": [{"start_s": w.start_s, "end_s": w.end_s, "score": 0.5} for w in req.windows]}
 
+_FACE_CASCADES = None
+
+def _face_cascades():
+    global _FACE_CASCADES
+    if _FACE_CASCADES is None:
+        import cv2
+        base = cv2.data.haarcascades
+        _FACE_CASCADES = (
+            cv2.CascadeClassifier(os.path.join(base, "haarcascade_frontalface_default.xml")),
+            cv2.CascadeClassifier(os.path.join(base, "haarcascade_profileface.xml")),
+        )
+    return _FACE_CASCADES
+
+def _detect_faces(gray, frontal, profile):
+    """Kotak wajah (x, y, w, h, skor) dalam piksel; profil dicari di dua arah."""
+    h, w = gray.shape[:2]
+    min_size = (max(24, w // 20), max(24, w // 20))
+    found = [(*b, 1.0) for b in frontal.detectMultiScale(gray, 1.1, 5, minSize=min_size)]
+    if not found:
+        found += [(*b, 0.7) for b in profile.detectMultiScale(gray, 1.1, 5, minSize=min_size)]
+        flipped = gray[:, ::-1].copy()
+        for (x, y, bw, bh) in profile.detectMultiScale(flipped, 1.1, 5, minSize=min_size):
+            found.append((w - x - bw, y, bw, bh, 0.7))
+    return found
+
 @app.post("/v1/faces", dependencies=[Depends(verify_token)])
 def faces(req: FacesRequest):
+    """Track wajah utama: sampel `fps` per detik di [start, end], koordinat dinormalisasi 0..1, `t` detik absolut."""
     validate_safe_path(req.video_path)
-    return {"boxes": []}
+    try:
+        import cv2
+    except ImportError:
+        raise HTTPException(status_code=501, detail="opencv-python belum terpasang")
+
+    cap = cv2.VideoCapture(req.video_path)
+    if not cap.isOpened():
+        raise HTTPException(status_code=400, detail="Video tidak bisa dibuka")
+    frontal, profile = _face_cascades()
+    src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    fps = max(0.5, min(req.fps or 2.0, 10.0))
+    step = 1.0 / fps
+    boxes = []
+    prev = None
+    try:
+        cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, req.start) * 1000.0)
+        next_t = req.start
+        frame_t = req.start
+        while frame_t <= req.end:
+            if not cap.grab():
+                break
+            pos = cap.get(cv2.CAP_PROP_POS_MSEC)
+            frame_t = pos / 1000.0 if pos > 0 else frame_t + 1.0 / src_fps
+            if frame_t + 1e-3 < next_t:
+                continue
+            next_t = frame_t + step
+            ok, frame = cap.retrieve()
+            if not ok:
+                continue
+            fh, fw = frame.shape[:2]
+            scale = 480.0 / fw if fw > 480 else 1.0
+            small = cv2.resize(frame, (int(fw * scale), int(fh * scale))) if scale < 1.0 else frame
+            gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+            sh, sw = gray.shape[:2]
+            found = _detect_faces(gray, frontal, profile)
+            if not found:
+                continue
+
+            def rank(b):
+                x, y, bw, bh, score = b
+                area = (bw * bh) / float(sw * sh)
+                if prev is None:
+                    return area * score
+                cx, cy = (x + bw / 2) / sw, (y + bh / 2) / sh
+                dist = ((cx - prev[0]) ** 2 + (cy - prev[1]) ** 2) ** 0.5
+                return area * score - dist * 0.05
+
+            x, y, bw, bh, score = max(found, key=rank)
+            prev = ((x + bw / 2) / sw, (y + bh / 2) / sh)
+            boxes.append({
+                "t": round(frame_t, 3),
+                "x": round(x / sw, 4),
+                "y": round(y / sh, 4),
+                "w": round(bw / sw, 4),
+                "h": round(bh / sh, 4),
+                "score": score,
+            })
+    finally:
+        cap.release()
+    return {"boxes": boxes}
 
 @app.post("/v1/diarize", dependencies=[Depends(verify_token)])
 def diarize(req: DiarizeRequest):

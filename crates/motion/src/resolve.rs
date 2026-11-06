@@ -431,7 +431,37 @@ pub fn expand_slots(template_str: &str, content: &BeatContent) -> String {
         result = result.replace(&format!("{{{{flash.{}}}}}", i), item);
     }
 
-    result
+    strip_timing_tags(&result)
+}
+
+/// Transkrip dikirim ke director sebagai `[1200ms-1500ms] kata`; LLM kadang menyalin tag itu
+/// ke teks layar. Buang tag-nya, dan kosongkan teks bila sisanya bukan kata yang bermakna.
+pub fn strip_timing_tags(text: &str) -> String {
+    fn is_tag(tok: &str) -> bool {
+        let t = tok.trim_matches(|c: char| "[](),.;:".contains(c)).to_ascii_lowercase();
+        let Some((a, b)) = t.split_once('-') else { return false };
+        let is_ms = |s: &str| {
+            s.strip_suffix("ms")
+                .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+        };
+        is_ms(a) && is_ms(b)
+    }
+    if !text.to_ascii_lowercase().contains("ms") {
+        return text.to_string();
+    }
+    let had_tag = text.split_whitespace().any(is_tag);
+    if !had_tag {
+        return text.to_string();
+    }
+    let kept: Vec<&str> = text
+        .lines()
+        .flat_map(|l| l.split_whitespace().filter(|t| !is_tag(t)))
+        .collect();
+    let cleaned = kept.join(" ");
+    if cleaned.chars().filter(|c| c.is_alphanumeric()).count() < 3 {
+        return String::new();
+    }
+    cleaned
 }
 
 /// Resolve ColorToken ke kode Hex warna
@@ -602,8 +632,10 @@ pub fn resolve_motion_plan(
             &empty_layers
         };
 
-        let fallback_layers = if layers_source.is_empty() {
-            let label = beat.why.clone().unwrap_or_else(|| format!("{:?}", family));
+        // Fallback hanya dari headline konten; `why` adalah alasan internal director, bukan teks layar.
+        let headline = strip_timing_tags(content.headline.join(" ").trim());
+        let fallback_layers = if layers_source.is_empty() && !headline.is_empty() {
+            let label = headline;
             match family {
                 CompositionFamily::IconHeroZoom => vec![
                     Layer {
@@ -757,6 +789,16 @@ pub fn resolve_motion_plan(
             });
         }
 
+        // Kartu tanpa isi (mis. teksnya ternyata tag waktu yang dibuang) tampil sebagai kotak putih kosong.
+        let card_has_content = resolved_layers.iter().any(|l| {
+            let has_text = matches!(l.kind, LayerKind::Text | LayerKind::Counter | LayerKind::List)
+                && l.text.as_deref().is_some_and(|t| !t.trim().is_empty());
+            has_text || l.raw.items.as_ref().is_some_and(|it| it.iter().any(|i| !i.trim().is_empty()))
+        }) || beat.micro_items.iter().any(|m| !strip_timing_tags(&m.label).trim().is_empty());
+        if !card_has_content {
+            resolved_layers.retain(|l| l.kind != LayerKind::Card);
+        }
+
         // Resolusi SFX
         let mut resolved_sfx = Vec::new();
         if let Some(cue) = &beat.sfx {
@@ -812,7 +854,15 @@ pub fn resolve_motion_plan(
             enter_transition: beat.enter_transition.clone(),
             exit_transition: beat.exit_transition.clone(),
             camera_keyframes: beat.camera_keyframes.clone(),
-            micro_items: beat.micro_items.clone(),
+            micro_items: beat
+                .micro_items
+                .iter()
+                .map(|m| ChoreographyItem {
+                    label: strip_timing_tags(&m.label),
+                    badge: m.badge.as_deref().map(strip_timing_tags).filter(|b| !b.is_empty()),
+                    ..m.clone()
+                })
+                .collect(),
             annotations: beat.annotations.clone(),
             why: beat.why.clone(),
             seed,
@@ -824,5 +874,19 @@ pub fn resolve_motion_plan(
         style_pack_id: style_pack.id.clone(),
         total_duration_ms: total_duration,
         beats: resolved_beats,
+    }
+}
+
+#[cfg(test)]
+mod timing_tag_tests {
+    use super::strip_timing_tags;
+
+    #[test]
+    fn strips_leaked_transcript_timing_tags() {
+        assert_eq!(strip_timing_tags("[15840ms-16420ms] n [16420ms-16700ms]"), "");
+        assert_eq!(strip_timing_tags("15840MS-16420MS"), "");
+        assert_eq!(strip_timing_tags("[24160ms-24740ms] karena hasilnya"), "karena hasilnya");
+        assert_eq!(strip_timing_tags("BUNGA MAJEMUK"), "BUNGA MAJEMUK");
+        assert_eq!(strip_timing_tags("5 JAM"), "5 JAM");
     }
 }

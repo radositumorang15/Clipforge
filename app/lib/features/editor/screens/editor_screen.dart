@@ -18,6 +18,8 @@ import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/capcut_caption_overlay.dart';
+import '../../../core/models/timeline_effects.dart';
+import '../widgets/export_dialog.dart';
 import '../../../core/widgets/motion_preview_player.dart';
 import '../../../core/widgets/motion_beats_timeline_strip.dart';
 import '../../../core/widgets/clip_timeline.dart';
@@ -37,7 +39,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _isPlaying = false;
   bool _isPlayerLoading = false;
   bool _hasPlayerError = false;
-  int _currentPlaybackMs = 0;
+  /// Posisi playback di luar setState: hanya widget yang memakainya yang dibangun ulang.
+  final ValueNotifier<int> _playbackMs = ValueNotifier<int>(0);
   String? _loadedVideoUrl;
   VideoPlayerController? _motionPreviewController;
   bool _showMotionPreview = false;
@@ -79,9 +82,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _showTimerBar = true;
   bool _showIntroOutro = false;
 
-  // --- State Tab 3: Effects / Filter (7 Preset Sesuai PRD §16) ---
-  String _selectedFilter = 'Vibrant';
-  double _filterIntensity = 0.8;
+  // --- State Tab 3: Effects (segmen di track Efek timeline, tidak pernah otomatis) ---
+  final ClipTimelineController _timelineCtl = ClipTimelineController();
+  double _newEffectSec = 3.0;
 
   // --- State Tab 5: Captions Animasi CapCut (PRD §16.1) ---
   bool _showCaptions = true;
@@ -158,8 +161,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _watermarkController.text = _watermarkText;
     _watermarkOutlinePx = (spec['watermark_outline'] as num?)?.toInt() ?? 1;
     _showTimerBar = spec['timer_bar'] as bool? ?? true;
-    _selectedFilter = spec['filter'] as String? ?? 'Vibrant';
-    _filterIntensity = (spec['filter_intensity'] as num?)?.toDouble() ?? 0.8;
     _showCaptions = spec['show_captions'] as bool? ?? true;
     _exportResolution = spec['resolution'] as String? ?? '1080p';
   }
@@ -198,8 +199,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       'watermark_text': _watermarkText,
       'watermark_outline': _watermarkOutlinePx,
       'timer_bar': _showTimerBar,
-      'filter': _selectedFilter,
-      'filter_intensity': _filterIntensity,
+      'filter': 'Normal',
       'show_captions': _showCaptions,
       'caption_style': _captionPreset,
       'resolution': _exportResolution,
@@ -219,6 +219,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _motionPreviewController?.dispose();
     _headlineController.dispose();
     _watermarkController.dispose();
+    _playbackMs.dispose();
+    _timelineCtl.dispose();
     super.dispose();
   }
 
@@ -348,8 +350,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           setState(() {
             _isPlayerLoading = false;
             _hasPlayerError = false;
-            _currentPlaybackMs = clip.startMs;
           });
+          _playbackMs.value = clip.startMs;
         })
         .catchError((err) {
           if (!mounted) return;
@@ -371,8 +373,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
 
     final posMs = controller.value.position.inMilliseconds;
-    if ((posMs - _currentPlaybackMs).abs() >= 25) {
-      setState(() => _currentPlaybackMs = posMs);
+    if ((posMs - _playbackMs.value).abs() >= 15) {
+      _playbackMs.value = posMs;
     }
 
     if (controller.value.isPlaying && posMs >= clip.endMs) {
@@ -483,8 +485,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             endMs: endMs,
             durationMs: endMs - startMs,
           );
-          _currentPlaybackMs = startMs;
         });
+        _playbackMs.value = startMs;
         ref.invalidate(clipsProvider(ref.read(activeSourceIdProvider)));
         ref.invalidate(allClipsProvider);
         _setupVideoForClip(_currentClip!);
@@ -494,440 +496,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
-  Future<void> _executeExportAndDownload(Clip clip) async {
-    // 1. Simpan pengaturan terbaru
+  Future<void> _handleExport() async {
+    final clip = _liveSyncedClip ?? _currentClip;
+    if (clip == null) return;
+    final effects = TimelineEffect.fromEditSpec(clip.editSpec);
+    final variants = await showExportChoiceDialog(
+      context,
+      clip: clip,
+      summary: [
+        ('Resolusi Output', '$_exportResolution · 9:16'),
+        ('Format Kanvas', _selectedCropMode.toUpperCase()),
+        ('Template Hook', _hookTemplateDisplayName(_hookTemplate)),
+        ('Gaya Captions', _showCaptions ? _presetDisplayName(_captionPreset) : 'Mati'),
+        ('Efek Timeline', effects.isEmpty ? 'Tidak ada' : '${effects.length} segmen'),
+      ],
+    );
+    if (variants.isEmpty || !mounted) return;
     await _handleApplySettings(showToast: false);
     if (!mounted) return;
-
-    // 2. Tampilkan dialog proses render & download
-    String progressTitle = 'Merender Video Full HD 1080p...';
-    String progressSubtitle =
-        'Engine FFmpeg sedang membakar subtitle karaoke, crop 9:16, dan filter sinematik...';
-    double? downloadFraction;
-
-    StateSetter? updateModalState;
-
-    showDialog<void>(
-      context: context,
-      barrierDismissible: false,
-      builder: (dlgContext) {
-        return StatefulBuilder(
-          builder: (context, setModalState) {
-            updateModalState = setModalState;
-            return PopScope(
-              canPop: false,
-              child: AlertDialog(
-                backgroundColor: CfColors.surface,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(16),
-                  side: const BorderSide(color: CfColors.border),
-                ),
-                content: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(
-                        padding: const EdgeInsets.all(16),
-                        decoration: BoxDecoration(
-                          color: const Color(
-                            0xFF2563EB,
-                          ).withValues(alpha: 0.15),
-                          shape: BoxShape.circle,
-                        ),
-                        child: const Icon(
-                          LucideIcons.sparkles,
-                          color: Color(0xFF3B82F6),
-                          size: 32,
-                        ),
-                      ),
-                      const SizedBox(height: 18),
-                      Text(
-                        progressTitle,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: CfColors.textPrimary,
-                          fontSize: 15,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        progressSubtitle,
-                        textAlign: TextAlign.center,
-                        style: const TextStyle(
-                          color: CfColors.textSecondary,
-                          fontSize: 12,
-                        ),
-                      ),
-                      const SizedBox(height: 20),
-                      if (downloadFraction != null) ...[
-                        LinearProgressIndicator(
-                          value: downloadFraction,
-                          color: CfColors.brand,
-                          backgroundColor: CfColors.surfaceRaised,
-                          minHeight: 6,
-                          borderRadius: BorderRadius.circular(4),
-                        ),
-                        const SizedBox(height: 6),
-                        Text(
-                          '${(downloadFraction! * 100).toInt()}%',
-                          style: const TextStyle(
-                            color: CfColors.brand,
-                            fontSize: 11,
-                            fontWeight: FontWeight.bold,
-                            fontFamily: 'GeistMono',
-                          ),
-                        ),
-                      ] else ...[
-                        const SizedBox(
-                          width: 28,
-                          height: 28,
-                          child: CircularProgressIndicator(
-                            color: Color(0xFF3B82F6),
-                            strokeWidth: 2.5,
-                          ),
-                        ),
-                      ],
-                    ],
-                  ),
-                ),
-              ),
-            );
-          },
-        );
-      },
-    );
-
-    try {
-      // 3. Panggil API Render
-      final renderRes = await renderClipVideo(ref, clip.id);
-      if (renderRes == null || !mounted) {
-        if (mounted) Navigator.of(context, rootNavigator: true).pop();
-        if (mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Gagal merender video. Periksa koneksi backend ClipForge.',
-              ),
-              backgroundColor: CfColors.error,
-            ),
-          );
-        }
-        return;
-      }
-
-      final downloadUrl =
-          renderRes['download_url'] as String? ??
-          '/media/renders/${clip.id}.mp4';
-      final fileName =
-          renderRes['file_name'] as String? ?? '${clip.title ?? "clip"}.mp4';
-
-      // 4. Update status modal ke mengunduh
-      updateModalState?.call(() {
-        progressTitle = 'Mengunduh ke Folder Downloads...';
-        progressSubtitle =
-            'Menyimpan file MP4 1080p ke penyimpanan komputer lokal Anda...';
-        downloadFraction = 0.0;
-      });
-
-      final savedPath = await downloadRenderedClip(
-        ref,
-        downloadUrl: downloadUrl,
-        fileName: fileName,
-        onProgress: (received, total) {
-          if (total > 0) {
-            updateModalState?.call(() {
-              downloadFraction = (received / total).clamp(0.0, 1.0);
-            });
-          }
-        },
-      );
-
-      // Tutup dialog progress
-      if (mounted) Navigator.of(context, rootNavigator: true).pop();
-
-      if (savedPath != null && mounted) {
-        // Invalidate provider agar state clip berubah menjadi rendered
-        ref.invalidate(clipsProvider);
-        ref.invalidate(allClipsProvider);
-
-        // 5. Tampilkan Dialog Sukses
-        showDialog<void>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            backgroundColor: CfColors.surface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: const BorderSide(color: CfColors.border),
-            ),
-            title: const Row(
-              children: [
-                Icon(
-                  LucideIcons.checkCircle2,
-                  color: Colors.greenAccent,
-                  size: 22,
-                ),
-                SizedBox(width: 8),
-                Text(
-                  'Video Berhasil Diekspor!',
-                  style: TextStyle(
-                    color: CfColors.textPrimary,
-                    fontSize: 16,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ],
-            ),
-            content: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Klip video 1080p berhasil dirender dan otomatis diunduh ke komputer Anda:',
-                  style: TextStyle(color: CfColors.textSecondary, fontSize: 13),
-                ),
-                const SizedBox(height: 12),
-                Container(
-                  width: double.infinity,
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                    color: CfColors.surfaceRaised,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: CfColors.border),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          const Icon(
-                            LucideIcons.film,
-                            size: 14,
-                            color: CfColors.brand,
-                          ),
-                          const SizedBox(width: 6),
-                          Expanded(
-                            child: Text(
-                              fileName,
-                              style: const TextStyle(
-                                color: CfColors.textPrimary,
-                                fontWeight: FontWeight.bold,
-                                fontSize: 13,
-                              ),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ),
-                        ],
-                      ),
-                      const SizedBox(height: 6),
-                      Text(
-                        savedPath,
-                        style: const TextStyle(
-                          color: CfColors.textTertiary,
-                          fontSize: 11,
-                          fontFamily: 'GeistMono',
-                        ),
-                        maxLines: 2,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.greenAccent.withValues(alpha: 0.15),
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                      child: const Text(
-                        '1080×1920 (9:16) • 60 FPS',
-                        style: TextStyle(
-                          color: Colors.greenAccent,
-                          fontSize: 11,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ],
-            ),
-            actions: [
-              TextButton.icon(
-                icon: const Icon(LucideIcons.folderOpen, size: 14),
-                label: const Text('Buka Folder'),
-                style: TextButton.styleFrom(
-                  foregroundColor: CfColors.textSecondary,
-                ),
-                onPressed: () {
-                  if (Platform.isWindows) {
-                    Process.run('explorer.exe', ['/select,', savedPath]);
-                  }
-                },
-              ),
-              ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF2563EB),
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(8),
-                  ),
-                ),
-                icon: const Icon(LucideIcons.play, size: 14),
-                label: const Text('Buka Video'),
-                onPressed: () {
-                  if (Platform.isWindows) {
-                    Process.run('explorer.exe', [savedPath]);
-                  }
-                },
-              ),
-              TextButton(
-                onPressed: () => Navigator.pop(ctx),
-                child: const Text(
-                  'Tutup',
-                  style: TextStyle(color: CfColors.brand),
-                ),
-              ),
-            ],
-          ),
-        );
-      } else if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text(
-              'Render selesai tetapi gagal menyimpan ke folder Downloads.',
-            ),
-            backgroundColor: Colors.orangeAccent,
-          ),
-        );
-      }
-    } catch (e) {
-      if (mounted) Navigator.of(context, rootNavigator: true).pop();
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Terjadi kesalahan saat render: $e'),
-            backgroundColor: CfColors.error,
-          ),
-        );
-      }
-    }
-  }
-
-  void _handleExport() {
-    showDialog<void>(
-      context: context,
-      builder: (ctx) => AlertDialog(
-        backgroundColor: CfColors.surface,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(16),
-          side: const BorderSide(color: CfColors.border),
-        ),
-        title: const Row(
-          children: [
-            Icon(LucideIcons.downloadCloud, color: Color(0xFF3B82F6), size: 20),
-            SizedBox(width: 8),
-            Text(
-              'Export Video Klip',
-              style: TextStyle(
-                color: CfColors.textPrimary,
-                fontSize: 16,
-                fontWeight: FontWeight.bold,
-              ),
-            ),
-          ],
-        ),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Text(
-              'Klip ini akan dirender menjadi file MP4 siap unggah sesuai pengaturan editor Anda:',
-              style: TextStyle(color: CfColors.textSecondary, fontSize: 12.5),
-            ),
-            const SizedBox(height: 12),
-            _exportSummaryRow(
-              'Resolusi Output',
-              '$_exportResolution (9:16) · 60 FPS',
-            ),
-            _exportSummaryRow('Format Kanvas', _selectedCropMode.toUpperCase()),
-            _exportSummaryRow(
-              'Template Hook',
-              _hookTemplateDisplayName(_hookTemplate),
-            ),
-            _exportSummaryRow(
-              'Gaya Captions',
-              _presetDisplayName(_captionPreset),
-            ),
-            _exportSummaryRow(
-              'Filter Warna',
-              '$_selectedFilter (${(_filterIntensity * 100).round()}%)',
-            ),
-          ],
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: const Text(
-              'Batal',
-              style: TextStyle(color: CfColors.textTertiary),
-            ),
-          ),
-          ElevatedButton.icon(
-            style: ElevatedButton.styleFrom(
-              backgroundColor: const Color(0xFF2563EB),
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(10),
-              ),
-            ),
-            icon: const Icon(LucideIcons.download, size: 15),
-            label: Text(
-              'Render MP4 ($_exportResolution)',
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-            onPressed: () {
-              Navigator.pop(ctx);
-              final clip = _liveSyncedClip ?? _currentClip;
-              if (clip != null) {
-                _executeExportAndDownload(clip);
-              }
-            },
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _exportSummaryRow(String label, String value) {
-    return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [
-          Text(
-            label,
-            style: const TextStyle(color: CfColors.textTertiary, fontSize: 12),
-          ),
-          Text(
-            value,
-            style: const TextStyle(
-              color: CfColors.textPrimary,
-              fontSize: 12,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-        ],
-      ),
-    );
+    await runExportJobs(context, clip: clip, variants: variants);
   }
 
   String _getTabName(int index) {
@@ -1272,7 +859,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               fit: StackFit.expand,
               children: [
                 if (controller != null && controller.value.isInitialized)
-                  _buildVideoLayer(controller)
+                  ValueListenableBuilder<int>(
+                    valueListenable: _playbackMs,
+                    builder: (_, ms, child) => TimelineEffectLayer(
+                      active: TimelineEffect.activeAt(_currentClip?.editSpec, ms),
+                      child: child!,
+                    ),
+                    child: _buildVideoLayer(controller),
+                  )
                 else if (_isPlayerLoading)
                   const Center(
                     child: CircularProgressIndicator(color: CfColors.brand),
@@ -1283,16 +877,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       LucideIcons.film,
                       size: 48,
                       color: CfColors.textTertiary,
-                    ),
-                  ),
-
-                // Filter Tint
-                if (_selectedFilter != 'Normal')
-                  IgnorePointer(
-                    child: Container(
-                      color: _getFilterColor(
-                        _selectedFilter,
-                      ).withValues(alpha: _filterIntensity * 0.25),
                     ),
                   ),
 
@@ -1462,15 +1046,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       left: 12,
                       right: 12,
                       child: Center(
-                        child: CapCutCaptionOverlay(
-                          words: displayWords,
-                          currentPlaybackMs: _currentPlaybackMs,
-                          style: _captionPreset,
-                          activeColorHex: _captionActiveColor,
-                          fontFamily: _selectedFont,
-                          isUppercase: _captionUppercase,
-                          fontSize: _captionFontSize,
-                          animationType: _captionAnimation,
+                        child: ValueListenableBuilder<int>(
+                          valueListenable: _playbackMs,
+                          builder: (context, ms, _) => CapCutCaptionOverlay(
+                            words: displayWords,
+                            currentPlaybackMs: ms,
+                            style: _captionPreset,
+                            activeColorHex: _captionActiveColor,
+                            fontFamily: _selectedFont,
+                            isUppercase: _captionUppercase,
+                            fontSize: _captionFontSize,
+                            animationType: _captionAnimation,
+                          ),
                         ),
                       ),
                     );
@@ -1482,13 +1069,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     top: 0,
                     left: 0,
                     right: 0,
-                    child: LinearProgressIndicator(
-                      value: _getClipProgress(clip),
-                      backgroundColor: Colors.white.withValues(alpha: 0.2),
-                      valueColor: const AlwaysStoppedAnimation<Color>(
-                        Color(0xFF3B82F6),
+                    child: ValueListenableBuilder<int>(
+                      valueListenable: _playbackMs,
+                      builder: (context, ms, _) => LinearProgressIndicator(
+                        value: _getClipProgress(clip, ms),
+                        backgroundColor: Colors.white.withValues(alpha: 0.2),
+                        valueColor: const AlwaysStoppedAnimation<Color>(
+                          Color(0xFF3B82F6),
+                        ),
+                        minHeight: 3,
                       ),
-                      minHeight: 3,
                     ),
                   ),
               ],
@@ -1598,36 +1188,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
-  double _getClipProgress(Clip clip) {
-    final cur = _currentPlaybackMs - clip.startMs;
+  double _getClipProgress(Clip clip, int playbackMs) {
+    final cur = playbackMs - clip.startMs;
     final dur = clip.durationMs;
     if (dur <= 0) return 0.0;
     return (cur / dur).clamp(0.0, 1.0);
-  }
-
-  Color _getFilterColor(String filter) {
-    switch (filter) {
-      case 'Dramatic':
-        return const Color(0xFF3B82F6);
-      case 'Detailing':
-        return const Color(0xFFF59E0B);
-      case 'Vibrant':
-        return const Color(0xFFEC4899);
-      case 'Teal & Orange':
-        return const Color(0xFF06B6D4);
-      case 'Vintage':
-        return const Color(0xFF8B5CF6);
-      case 'Noir':
-        return const Color(0xFF64748B);
-      case 'Warm':
-        return const Color(0xFFFF9800);
-      case 'Cool':
-        return const Color(0xFF2196F3);
-      case 'Mono':
-        return const Color(0xFF9E9E9E);
-      default:
-        return Colors.transparent;
-    }
   }
 
   Alignment _getTextAlignment() {
@@ -1668,9 +1233,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   Widget _buildPlaybackControlBar(Clip? clip) {
-    final curSec = (_currentPlaybackMs / 1000).floor();
     final durSec = ((clip?.durationMs ?? 30000) / 1000).floor();
-    final timeStr = '${_formatDuration(curSec)} / ${_formatDuration(durSec)}';
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: CfSpace.s3),
@@ -1713,14 +1276,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   color: Color(0xFF3B82F6),
                 ),
                 const SizedBox(width: 5),
-                Text(
-                  timeStr,
-                  style: const TextStyle(
-                    color: CfColors.textPrimary,
-                    fontSize: 11,
-                    fontWeight: FontWeight.w600,
-                    fontFamily: 'GeistMono',
-                  ),
+                ValueListenableBuilder<int>(
+                  valueListenable: _playbackMs,
+                  builder: (context, ms, _) {
+                    // Waktu relatif awal klip (bukan posisi absolut video sumber)
+                    final curSec = ((ms - (clip?.startMs ?? 0)) / 1000).floor().clamp(0, durSec);
+                    return Text(
+                      '${_formatDuration(curSec)} / ${_formatDuration(durSec)}',
+                      style: const TextStyle(
+                        color: CfColors.textPrimary,
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        fontFamily: 'GeistMono',
+                      ),
+                    );
+                  },
                 ),
               ],
             ),
@@ -2606,63 +2176,249 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
+  String _fmtMs(int ms) {
+    final s = (ms / 1000).floor();
+    final frac = ((ms % 1000) / 100).floor();
+    return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}.$frac';
+  }
+
   Widget _buildFilterPanel(bool isDesktop) {
-    final filters = [
-      'Normal',
-      'Dramatic',
-      'Detailing',
-      'Vibrant',
-      'Teal & Orange',
-      'Vintage',
-      'Noir',
-    ];
+    final spec = _currentClip?.editSpec;
+    final effects = TimelineEffect.fromEditSpec(
+      spec == null ? null : {...spec, 'effects_enabled': true},
+    );
+    final clipStart = _currentClip?.startMs ?? 0;
 
     return Column(
       children: [
-        _panelHeader('Preset Filter & Efek', isDesktop: isDesktop),
+        _panelHeader('Efek Timeline', isDesktop: isDesktop),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.all(CfSpace.s4),
             children: [
-              const Text(
-                '7 Preset Warna Sinematik (PRD §16):',
-                style: TextStyle(color: CfColors.textSecondary, fontSize: 13),
-              ),
-              const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: filters.map((f) {
-                  final isSelected = _selectedFilter == f;
-                  return ChoiceChip(
-                    label: Text(f),
-                    selected: isSelected,
-                    selectedColor: CfColors.brand.withValues(alpha: 0.2),
-                    backgroundColor: CfColors.surfaceRaised,
-                    onSelected: (_) => setState(() => _selectedFilter = f),
-                  );
-                }).toList(),
-              ),
-              const SizedBox(height: 16),
-              Text(
-                'Intensitas Efek: ${(_filterIntensity * 100).toInt()}%',
-                style: const TextStyle(
-                  color: CfColors.textSecondary,
-                  fontSize: 13,
+              ValueListenableBuilder<int>(
+                valueListenable: _playbackMs,
+                builder: (_, ms, _) => Text(
+                  'Efek tidak diterapkan otomatis. Pilih preset untuk menaruhnya '
+                  'di playhead (${_fmtMs(ms < clipStart ? 0 : ms - clipStart)}), lalu atur '
+                  'panjangnya dengan menyeret ujung segmen di track Efek.',
+                  style: const TextStyle(color: CfColors.textSecondary, fontSize: 12),
                 ),
               ),
-              Slider(
-                value: _filterIntensity,
-                min: 0.0,
-                max: 1.0,
-                divisions: 10,
-                activeColor: CfColors.brand,
-                onChanged: (v) => setState(() => _filterIntensity = v),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  Text(
+                    'Durasi awal: ${_newEffectSec.toStringAsFixed(1)} dtk',
+                    style: const TextStyle(color: CfColors.textTertiary, fontSize: 11.5),
+                  ),
+                  Expanded(
+                    child: Slider(
+                      value: _newEffectSec,
+                      min: 0.5,
+                      max: 10,
+                      divisions: 19,
+                      activeColor: CfColors.brand,
+                      onChanged: (v) => setState(() => _newEffectSec = v),
+                    ),
+                  ),
+                ],
+              ),
+              GridView.count(
+                crossAxisCount: isDesktop ? 3 : 3,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                childAspectRatio: 1.35,
+                children: [
+                  for (final p in kEffectPresets)
+                    Tooltip(
+                      message: '${p.hint} — klik untuk tambah di playhead',
+                      child: InkWell(
+                        borderRadius: CfRadius.bMd,
+                        onTap: () => _timelineCtl.addEffect(
+                          p.id,
+                          durMs: (_newEffectSec * 1000).round(),
+                        ),
+                        child: Container(
+                          decoration: BoxDecoration(
+                            borderRadius: CfRadius.bMd,
+                            border: Border.all(color: p.color.withValues(alpha: 0.5)),
+                            gradient: LinearGradient(
+                              begin: Alignment.topLeft,
+                              end: Alignment.bottomRight,
+                              colors: [
+                                p.color.withValues(alpha: 0.28),
+                                CfColors.surfaceRaised,
+                              ],
+                            ),
+                          ),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(p.icon, size: 18, color: p.color),
+                              const SizedBox(height: 4),
+                              Text(
+                                p.id,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: CfColors.textPrimary,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const Icon(Icons.add, size: 12, color: CfColors.textTertiary),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Text(
+                'Efek di timeline (${effects.length})',
+                style: const TextStyle(
+                  color: CfColors.textPrimary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
+              const SizedBox(height: 8),
+              if (effects.isEmpty)
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    borderRadius: CfRadius.bMd,
+                    border: Border.all(color: CfColors.border),
+                  ),
+                  child: const Text(
+                    'Belum ada efek. Video dirender tanpa filter.',
+                    style: TextStyle(color: CfColors.textTertiary, fontSize: 12),
+                  ),
+                ),
+              ValueListenableBuilder<String?>(
+                valueListenable: _timelineCtl.selectedId,
+                builder: (_, selId, _) => Column(
+                  children: [
+                    for (final fx in effects)
+                      _effectCard(fx, fx.id == selId, clipStart),
+                  ],
+                ),
               ),
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Widget _effectCard(TimelineEffect fx, bool selected, int clipStart) {
+    final p = effectPreset(fx.filter);
+    return AnimatedContainer(
+      duration: const Duration(milliseconds: 160),
+      margin: const EdgeInsets.only(bottom: 8),
+      decoration: BoxDecoration(
+        color: selected ? p.color.withValues(alpha: 0.12) : CfColors.surfaceRaised,
+        borderRadius: CfRadius.bMd,
+        border: Border.all(
+          color: selected ? p.color : CfColors.border,
+          width: selected ? 1.5 : 1,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          InkWell(
+            borderRadius: CfRadius.bMd,
+            onTap: () => _timelineCtl.select(fx.id),
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+              child: Row(
+                children: [
+                  Icon(p.icon, size: 16, color: p.color),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${fx.filter} · ${(fx.intensity * 100).round()}%',
+                          style: const TextStyle(
+                            color: CfColors.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        Text(
+                          '${_fmtMs(fx.startMs - clipStart)} – ${_fmtMs(fx.endMs - clipStart)}'
+                          '  (${((fx.endMs - fx.startMs) / 1000).toStringAsFixed(1)} dtk)',
+                          style: const TextStyle(
+                            color: CfColors.textTertiary,
+                            fontSize: 10.5,
+                            fontFamily: 'GeistMono',
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Hapus efek',
+                    icon: const Icon(Icons.delete_outline, size: 17, color: Colors.redAccent),
+                    onPressed: () => _timelineCtl.removeSegment(fx.id),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          if (selected)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(10, 0, 10, 8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Wrap(
+                    spacing: 5,
+                    runSpacing: 5,
+                    children: [
+                      for (final o in kEffectPresets)
+                        ChoiceChip(
+                          visualDensity: VisualDensity.compact,
+                          label: Text(o.id, style: const TextStyle(fontSize: 10.5)),
+                          selected: o.id == fx.filter,
+                          selectedColor: o.color.withValues(alpha: 0.25),
+                          backgroundColor: CfColors.surface,
+                          onSelected: (_) => _timelineCtl.updateEffect(fx.id, filter: o.id),
+                        ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      const Text(
+                        'Intensitas',
+                        style: TextStyle(color: CfColors.textSecondary, fontSize: 11),
+                      ),
+                      Expanded(
+                        child: Slider(
+                          value: fx.intensity.clamp(0.1, 1.0),
+                          min: 0.1,
+                          max: 1,
+                          activeColor: p.color,
+                          onChanged: (v) => _timelineCtl.updateEffect(
+                            fx.id,
+                            intensity: (v * 100).round() / 100,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
     );
   }
 
@@ -2933,16 +2689,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (clip.motionSpec != null)
-          MotionBeatsTimelineStrip(
-            clip: clip,
-            currentPlaybackMs: _currentPlaybackMs,
-            onSeek: (ms) =>
-                _videoController?.seekTo(Duration(milliseconds: ms)),
+          ValueListenableBuilder<int>(
+            valueListenable: _playbackMs,
+            builder: (context, ms, _) => MotionBeatsTimelineStrip(
+              clip: clip,
+              currentPlaybackMs: ms,
+              onSeek: (ms) =>
+                  _videoController?.seekTo(Duration(milliseconds: ms)),
+            ),
           ),
         ClipTimeline(
+          controller: _timelineCtl,
           clip: clip,
           existingClips: allClips,
-          currentPlaybackMs: _currentPlaybackMs,
+          currentPlaybackMs: _playbackMs.value,
           videoController: _videoController,
           onTrackTap: (tabIdx) => setState(() {
             _activeTabIndex = tabIdx;
@@ -2958,9 +2718,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               }
               if (patch.containsKey('show_captions')) {
                 _showCaptions = patch['show_captions'] as bool;
-              }
-              if (patch.containsKey('filter')) {
-                _selectedFilter = patch['filter'] as String;
               }
               if (patch.containsKey('volume')) {
                 _volumeLevel = (patch['volume'] as num).toDouble();

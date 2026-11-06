@@ -10,13 +10,79 @@ use clipforge_llm::{Llm, OllamaLlm};
 
 use clipforge_media::caption::{
 
-    CaptionEditSpec, CaptionPage, CaptionPresetSpec, TranscriptWord, generate_ass, generate_ass_with_motion,
+    CaptionEditSpec, CaptionPage, CaptionPresetSpec, TranscriptWord, generate_ass, generate_ass_full,
 
-    get_builtin_preset, group_caption_pages,
+    get_builtin_preset, group_caption_pages, parse_user_overlays,
 
 };
 
-use clipforge_media::FfmpegMedia;
+use clipforge_media::motion_scene::{build_motion_scene, resolve_motion_spec, words_from_pages};
+use clipforge_media::transform::BaseFill;
+use clipforge_media::{
+    FaceSample, FaceTrack, FfmpegMedia, MotionRenderOptions, MotionScene, ResolvedMotionPlan, TimedEffect,
+};
+
+/// Data motion siap render untuk satu klip.
+struct PreparedMotion {
+    plan: Option<ResolvedMotionPlan>,
+    scene: Option<MotionScene>,
+    face: Option<FaceTrack>,
+    effects: Vec<TimedEffect>,
+    ass_written: bool,
+}
+
+impl PreparedMotion {
+    fn options(&self, time_offset_s: f64) -> MotionRenderOptions<'_> {
+        MotionRenderOptions {
+            resolved: self.plan.as_ref(),
+            scene: self.scene.as_ref(),
+            face_track: self.face.as_ref(),
+            time_offset_s,
+            progress: None,
+            effects: &self.effects,
+        }
+    }
+}
+
+/// Jenis hasil export: dengan motion graphics AI, atau video biasa (caption, hook, efek timeline saja).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderVariant {
+    Motion,
+    Plain,
+}
+
+impl RenderVariant {
+    pub fn parse(s: &str) -> Self {
+        match s {
+            "plain" | "biasa" | "normal" => Self::Plain,
+            _ => Self::Motion,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Motion => "motion",
+            Self::Plain => "plain",
+        }
+    }
+
+    /// Nama file render di folder `renders/`.
+    pub fn file_name(self, clip_id: Uuid) -> String {
+        match self {
+            Self::Motion => format!("{clip_id}.mp4"),
+            Self::Plain => format!("{clip_id}_plain.mp4"),
+        }
+    }
+}
+
+/// Tahap render preview yang dilaporkan ke pemanggil (mis. UI progres).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PreviewStage {
+    /// Analisis wajah, ASS, scene motion.
+    Prepare,
+    /// Encode FFmpeg; fraksi 0..1 nyata dari `-progress`.
+    Render,
+}
 
 use clipforge_queue::JobQueue;
 
@@ -1762,20 +1828,179 @@ impl PipelineOrchestrator {
 
 
 
+    /// Track wajah klip dari sidecar (`/v1/faces`), di-cache per klip & rentang. `None` bila gagal.
+    async fn fetch_face_track(
+        &self,
+        clip_id: Uuid,
+        video_path: &Path,
+        start_s: f64,
+        end_s: f64,
+    ) -> Option<FaceTrack> {
+        let cache_dir = self.config.work_dir.join("faces");
+        let cache_path = cache_dir.join(format!(
+            "{}_{}_{}.json",
+            clip_id,
+            (start_s * 1000.0).round() as i64,
+            (end_s * 1000.0).round() as i64
+        ));
+        if let Ok(bytes) = tokio::fs::read(&cache_path).await {
+            if let Ok(track) = serde_json::from_slice::<FaceTrack>(&bytes) {
+                return Some(track);
+            }
+        }
+
+        let url = format!("{}/v1/faces", self.config.sidecar_url.trim_end_matches('/'));
+        let res = reqwest::Client::new()
+            .post(&url)
+            .header("X-Sidecar-Token", &self.config.sidecar_token)
+            .timeout(std::time::Duration::from_secs(120))
+            .json(&serde_json::json!({
+                "video_path": video_path.to_string_lossy(),
+                "start": start_s,
+                "end": end_s,
+                "fps": 3.0
+            }))
+            .send()
+            .await;
+        let body: serde_json::Value = match res {
+            Ok(r) if r.status().is_success() => r.json().await.ok()?,
+            Ok(r) => {
+                warn!("Face tracking sidecar returned {}", r.status());
+                return None;
+            }
+            Err(e) => {
+                warn!("Face tracking sidecar unreachable: {}", e);
+                return None;
+            }
+        };
+        let samples: Vec<FaceSample> = body
+            .get("boxes")?
+            .as_array()?
+            .iter()
+            .filter_map(|b| {
+                let t = b.get("t")?.as_f64()?;
+                let x = b.get("x")?.as_f64()?;
+                let y = b.get("y")?.as_f64()?;
+                let w = b.get("w")?.as_f64()?;
+                let h = b.get("h")?.as_f64()?;
+                Some(FaceSample {
+                    t: (t - start_s).max(0.0),
+                    cx: (x + w / 2.0).clamp(0.0, 1.0),
+                    cy: (y + h / 2.0).clamp(0.0, 1.0),
+                    w: w.clamp(0.0, 1.0),
+                })
+            })
+            .collect();
+        if samples.is_empty() {
+            return None;
+        }
+        let track = FaceTrack { samples };
+        if tokio::fs::create_dir_all(&cache_dir).await.is_ok() {
+            if let Ok(json) = serde_json::to_vec(&track) {
+                let _ = tokio::fs::write(&cache_path, json).await;
+            }
+        }
+        Some(track)
+    }
+
+    /// Siapkan plan motion ter-resolve, scene motion graphics, ASS (caption opsional + motion + overlay
+    /// teks pengguna), dan track wajah untuk satu render.
+    #[allow(clippy::too_many_arguments)]
+    async fn prepare_motion_render(
+        &self,
+        clip_id: Uuid,
+        video_path: &Path,
+        start_s: f64,
+        end_s: f64,
+        crop_mode: &str,
+        motion_spec: &serde_json::Value,
+        raw_edit_spec: &serde_json::Value,
+        show_captions: bool,
+        target_w: u32,
+        target_h: u32,
+        ass_path: &Path,
+    ) -> Result<PreparedMotion, CoreError> {
+        let captions = self.get_clip_captions(clip_id).await;
+        let (pages, preset, edit_spec) = match captions {
+            Ok(c) => c,
+            Err(e) if !show_captions => {
+                warn!("Captions unavailable for clip {} ({}), motion uses no word timing", clip_id, e);
+                (Vec::new(), get_builtin_preset("clean_minimal"), CaptionEditSpec::default())
+            }
+            Err(e) => return Err(e),
+        };
+        let words = words_from_pages(&pages);
+        let plan = resolve_motion_spec(motion_spec, &words);
+        let scene = plan
+            .as_ref()
+            .map(|p| build_motion_scene(p, target_w, target_h, &words));
+        let overlays = parse_user_overlays(raw_edit_spec);
+
+        let caption_pages: &[CaptionPage] = if show_captions { &pages } else { &[] };
+        let has_ass_content = !caption_pages.is_empty()
+            || !overlays.is_empty()
+            || scene.as_ref().is_some_and(|s| !s.texts.is_empty() || !s.shapes.is_empty() || !s.flashes.is_empty());
+        let ass_written = if has_ass_content {
+            let ass = generate_ass_full(
+                caption_pages,
+                &preset,
+                Some(&edit_spec),
+                target_w,
+                target_h,
+                None,
+                Some(motion_spec),
+                scene.as_ref(),
+                &overlays,
+            );
+            tokio::fs::write(ass_path, ass).await?;
+            true
+        } else {
+            false
+        };
+
+        let face = if BaseFill::from_crop_mode(crop_mode) == BaseFill::Crop {
+            self.fetch_face_track(clip_id, video_path, start_s, end_s).await
+        } else {
+            None
+        };
+        let effects = TimedEffect::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
+        info!(
+            "Motion prep clip {}: plan={} scene_texts={} scene_images={} overlays={} face_samples={} effects={}",
+            clip_id,
+            plan.as_ref().map(|p| p.beats.len()).unwrap_or(0),
+            scene.as_ref().map(|s| s.texts.len()).unwrap_or(0),
+            scene.as_ref().map(|s| s.images.len()).unwrap_or(0),
+            overlays.len(),
+            face.as_ref().map(|f| f.samples.len()).unwrap_or(0),
+            effects.len()
+        );
+        Ok(PreparedMotion { plan, scene, face, effects, ass_written })
+    }
+
     /// Mode Akurat: Render potongan pendek dengan caption terbakar untuk preview (FR-67)
 
     pub async fn process_preview_render(
-
         &self,
-
         clip_id: Uuid,
-
         range_s: Option<[f64; 2]>,
-
         with_captions: bool,
-
     ) -> Result<PathBuf, CoreError> {
+        self.process_preview_render_with_progress(clip_id, range_s, with_captions, None)
+            .await
+    }
 
+    pub async fn process_preview_render_with_progress(
+        &self,
+        clip_id: Uuid,
+        range_s: Option<[f64; 2]>,
+        with_captions: bool,
+        progress: Option<&(dyn Fn(PreviewStage, f64) + Send + Sync)>,
+    ) -> Result<PathBuf, CoreError> {
+        let report = |stage: PreviewStage, frac: f64| {
+            if let Some(cb) = progress {
+                cb(stage, frac);
+            }
+        };
         info!("Starting preview render for clip {}", clip_id);
 
 
@@ -1918,81 +2143,44 @@ impl PipelineOrchestrator {
 
 
 
-        if with_captions {
-
-            let (pages, preset, edit_spec) = self.get_clip_captions(clip_id).await?;
-
-            let ass_content = generate_ass_with_motion(
-                &pages,
-                &preset,
-                Some(&edit_spec),
-                target_w,
-                target_h,
-                None,
-                Some(&motion_spec),
-            );
-
-            let ass_path = previews_dir.join(format!("{}_preview.ass", clip_id));
-
-            tokio::fs::write(&ass_path, ass_content).await?;
-
-
-
-            FfmpegMedia::render_clip_with_motion(
-
+        let ass_path = previews_dir.join(format!("{}_preview.ass", clip_id));
+        report(PreviewStage::Prepare, 0.0);
+        let prepared = self
+            .prepare_motion_render(
+                clip_id,
                 &source_path,
-
-                &output_path,
-
-                preview_start,
-
-                preview_end,
-
+                start_s,
+                end_s,
                 crop_mode,
-
+                &motion_spec,
+                &raw_edit_spec,
+                with_captions,
                 target_w,
-
                 target_h,
-
-                true,
-
-                Some(&ass_path),
-
-                Some(&motion_spec),
-
+                &ass_path,
             )
-
             .await?;
 
-        } else {
-
-            FfmpegMedia::render_clip_with_motion(
-
-                &source_path,
-
-                &output_path,
-
-                preview_start,
-
-                preview_end,
-
-                crop_mode,
-
-                target_w,
-
-                target_h,
-
-                true,
-
-                None,
-
-                Some(&motion_spec),
-
-            )
-
-            .await?;
-
+        report(PreviewStage::Render, 0.0);
+        let render_cb = |f: f64| report(PreviewStage::Render, f);
+        let mut opts = prepared.options(preview_start - start_s);
+        if progress.is_some() {
+            opts.progress = Some(&render_cb);
         }
+        FfmpegMedia::render_clip_with_motion(
+            &source_path,
+            &output_path,
+            preview_start,
+            preview_end,
+            crop_mode,
+            target_w,
+            target_h,
+            true,
+            prepared.ass_written.then_some(ass_path.as_path()),
+            Some(&motion_spec),
+            opts,
+        )
+        .await?;
 
 
 
@@ -2007,8 +2195,22 @@ impl PipelineOrchestrator {
     /// Tahap 3: Render clip final yang telah disetujui beserta pembakaran auto-caption (FR-12, FR-47, FR-48, FR-64)
 
     pub async fn process_render(&self, clip_id: Uuid) -> Result<PathBuf, CoreError> {
+        self.process_render_variant(clip_id, RenderVariant::Motion, None).await
+    }
 
-        info!("Starting render for clip {}", clip_id);
+    /// Render final. `Plain` mengabaikan motion plan AI (tetap caption, hook, overlay, efek timeline).
+    pub async fn process_render_variant(
+        &self,
+        clip_id: Uuid,
+        variant: RenderVariant,
+        progress: Option<&(dyn Fn(PreviewStage, f64) + Send + Sync)>,
+    ) -> Result<PathBuf, CoreError> {
+        let report = |stage: PreviewStage, frac: f64| {
+            if let Some(cb) = progress {
+                cb(stage, frac);
+            }
+        };
+        info!("Starting {} render for clip {}", variant.as_str(), clip_id);
 
 
 
@@ -2047,27 +2249,28 @@ impl PipelineOrchestrator {
         let end_s: f64 = row.get("end_s");
 
         let raw_edit_spec: serde_json::Value = row.get("edit_spec");
-        let motion_spec: serde_json::Value = row
-            .try_get("motion_spec")
-            .unwrap_or_else(|_| serde_json::json!({}));
+        let motion_spec: serde_json::Value = match variant {
+            RenderVariant::Motion => row
+                .try_get::<Option<serde_json::Value>, _>("motion_spec")
+                .ok()
+                .flatten()
+                .unwrap_or_else(|| serde_json::json!({})),
+            RenderVariant::Plain => serde_json::json!({}),
+        };
 
         let source_path_str: String = row.get("source_path");
 
         let source_path = PathBuf::from(&source_path_str);
 
-
-
         let renders_dir = self.config.work_dir.join("renders");
 
         tokio::fs::create_dir_all(&renders_dir).await?;
 
-
-
-        let output_clip_path = renders_dir.join(format!("{}.mp4", clip_id));
+        let output_clip_path = renders_dir.join(variant.file_name(clip_id));
 
 
 
-        let (pages, preset, edit_spec) = self.get_clip_captions(clip_id).await?;
+        let (_, _, edit_spec) = self.get_clip_captions(clip_id).await?;
 
         let show_captions = raw_edit_spec
 
@@ -2117,79 +2320,44 @@ impl PipelineOrchestrator {
 
 
 
-        if !is_caption_disabled {
-
-            let ass_content = generate_ass_with_motion(
-                &pages,
-                &preset,
-                Some(&edit_spec),
-                target_w,
-                target_h,
-                None,
-                Some(&motion_spec),
-            );
-
-            let ass_path = renders_dir.join(format!("{}.ass", clip_id));
-
-            tokio::fs::write(&ass_path, ass_content).await?;
-
-
-
-            FfmpegMedia::render_clip_with_motion(
-
+        let ass_path = renders_dir.join(format!("{}_{}.ass", clip_id, variant.as_str()));
+        report(PreviewStage::Prepare, 0.0);
+        let prepared = self
+            .prepare_motion_render(
+                clip_id,
                 &source_path,
-
-                &output_clip_path,
-
                 start_s,
-
                 end_s,
-
                 background_mode,
-
+                &motion_spec,
+                &raw_edit_spec,
+                !is_caption_disabled,
                 target_w,
-
                 target_h,
-
-                true,
-
-                Some(&ass_path),
-
-                Some(&motion_spec),
-
+                &ass_path,
             )
-
             .await?;
 
-        } else {
-
-            FfmpegMedia::render_clip_with_motion(
-
-                &source_path,
-
-                &output_clip_path,
-
-                start_s,
-
-                end_s,
-
-                background_mode,
-
-                target_w,
-
-                target_h,
-
-                true,
-
-                None,
-
-                Some(&motion_spec),
-
-            )
-
-            .await?;
-
+        report(PreviewStage::Render, 0.0);
+        let render_cb = |f: f64| report(PreviewStage::Render, f);
+        let mut opts = prepared.options(0.0);
+        if progress.is_some() {
+            opts.progress = Some(&render_cb);
         }
+        FfmpegMedia::render_clip_with_motion(
+            &source_path,
+            &output_clip_path,
+            start_s,
+            end_s,
+            background_mode,
+            target_w,
+            target_h,
+            true,
+            prepared.ass_written.then_some(ass_path.as_path()),
+            Some(&motion_spec),
+            opts,
+        )
+        .await?;
 
 
 

@@ -7,6 +7,7 @@ pub const SCREEN_HEIGHT: f32 = 1920.0;
 pub const SAFE_MARGIN_X: f32 = 60.0;
 pub const SAFE_MARGIN_Y: f32 = 180.0;
 pub const WIDGET_COOLDOWN_MS: u32 = 5000;
+pub const MAX_BEATS: usize = 30;
 
 #[derive(Debug, Default)]
 pub struct ValidationResult {
@@ -29,13 +30,14 @@ impl MotionValidator {
             errors: Vec::new(),
         };
 
-        // 1. Batas maksimal beat <= 12
-        if plan.beats.len() > 12 {
-            let removed = plan.beats.len() - 12;
-            plan.beats.truncate(12);
+        // 1. Batas maksimal beat (ritme 2–4.5s untuk klip ~90s)
+        if plan.beats.len() > MAX_BEATS {
+            let removed = plan.beats.len() - MAX_BEATS;
+            plan.beats.truncate(MAX_BEATS);
             let msg = format!(
-                "Memotong jumlah beat berlebih dari {} menjadi 12",
-                12 + removed
+                "Memotong jumlah beat berlebih dari {} menjadi {}",
+                MAX_BEATS + removed,
+                MAX_BEATS
             );
             result.repairs_applied.push(msg.clone());
         }

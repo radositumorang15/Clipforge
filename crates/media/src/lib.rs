@@ -7,8 +7,79 @@ use tokio::process::Command;
 use tracing::{info, warn};
 
 pub mod caption;
+pub mod motion_ass;
+pub mod motion_scene;
 pub mod overlay;
 pub mod transform;
+
+pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
+pub use motion_scene::MotionScene;
+pub use transform::{FaceSample, FaceTrack, TimedEffect};
+
+/// Data motion yang sudah disiapkan pipeline untuk satu render.
+#[derive(Default, Clone, Copy)]
+pub struct MotionRenderOptions<'a> {
+    pub resolved: Option<&'a ResolvedMotionPlan>,
+    pub scene: Option<&'a MotionScene>,
+    pub face_track: Option<&'a FaceTrack>,
+    /// Awal render relatif awal klip (detik), mis. preview sebagian. Waktu plan/ASS relatif awal klip.
+    pub time_offset_s: f64,
+    /// Dipanggil dengan fraksi 0..1 selama FFmpeg encode (dari `-progress`).
+    pub progress: Option<&'a (dyn Fn(f64) + Send + Sync)>,
+    /// Efek warna/blur dari track Efek timeline editor.
+    pub effects: &'a [transform::TimedEffect],
+}
+
+/// Jalankan FFmpeg; bila `progress` ada, baca `-progress pipe:1` dan laporkan fraksi waktu ter-encode.
+/// Mengembalikan (sukses, stderr).
+async fn run_ffmpeg(
+    mut cmd: Command,
+    duration_s: f64,
+    progress: Option<&(dyn Fn(f64) + Send + Sync)>,
+) -> std::io::Result<(bool, String)> {
+    use std::process::Stdio;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
+
+    let Some(cb) = progress else {
+        let out = cmd.output().await?;
+        return Ok((out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned()));
+    };
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = cmd.spawn()?;
+    let stdout = child.stdout.take().expect("stdout piped");
+    let mut stderr = child.stderr.take().expect("stderr piped");
+    let err_task = tokio::spawn(async move {
+        let mut s = String::new();
+        let _ = stderr.read_to_string(&mut s).await;
+        s
+    });
+    let mut lines = BufReader::new(stdout).lines();
+    let mut last = -1.0;
+    while let Some(line) = lines.next_line().await? {
+        // out_time_ms di FFmpeg sebenarnya juga mikrodetik
+        let v = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms="));
+        if let Some(us) = v.and_then(|v| v.trim().parse::<f64>().ok()) {
+            let frac = if duration_s > 0.0 { (us / 1e6 / duration_s).clamp(0.0, 1.0) } else { 0.0 };
+            if frac != last {
+                last = frac;
+                cb(frac);
+            }
+        } else if line == "progress=end" {
+            cb(1.0);
+        }
+    }
+    let status = child.wait().await?;
+    let err = err_task.await.unwrap_or_default();
+    Ok((status.success(), err))
+}
+
+/// Akhiran filter `ass=` dengan fontsdir ke font bundel (assets/fonts) bila ada.
+pub fn ass_filter_suffix(ass_file: &Path) -> String {
+    let fonts = motion_scene::resolve_asset_file("assets/fonts")
+        .map(|p| transform::escape_filter_path(&p))
+        .unwrap_or_else(|| "C\\:/Windows/Fonts".to_string());
+    format!(",ass='{}':fontsdir='{}'", transform::escape_filter_path(ass_file), fonts)
+}
 
 pub struct FfmpegMedia;
 
@@ -162,6 +233,45 @@ impl FfmpegMedia {
 
         Ok(duration)
 
+    }
+
+    /// Dimensi video (lebar, tinggi) stream video pertama via ffprobe
+    pub async fn probe_dimensions(path: &Path) -> Result<(u32, u32), CoreError> {
+        let output = Command::new("ffprobe")
+            .args([
+                "-v",
+                "error",
+                "-select_streams",
+                "v:0",
+                "-show_entries",
+                "stream=width,height:stream_side_data=rotation",
+                "-of",
+                "default=noprint_wrappers=1",
+            ])
+            .arg(path.as_os_str())
+            .output()
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to run ffprobe: {}", e)))?;
+        let s = String::from_utf8_lossy(&output.stdout);
+        let mut w = 0u32;
+        let mut h = 0u32;
+        let mut rotation = 0i32;
+        for line in s.lines() {
+            if let Some(v) = line.strip_prefix("width=") {
+                w = v.trim().parse().unwrap_or(0);
+            } else if let Some(v) = line.strip_prefix("height=") {
+                h = v.trim().parse().unwrap_or(0);
+            } else if let Some(v) = line.strip_prefix("rotation=") {
+                rotation = v.trim().parse().unwrap_or(0);
+            }
+        }
+        if w == 0 || h == 0 {
+            return Err(CoreError::Validation(format!("Cannot read video dimensions: {}", s.trim())));
+        }
+        if rotation.abs() == 90 || rotation.abs() == 270 {
+            std::mem::swap(&mut w, &mut h);
+        }
+        Ok((w, h))
     }
 
     /// Ekstrak thumbnail JPEG dari video pada timestamp tertentu (scale 360:-1)
@@ -838,93 +948,8 @@ impl FfmpegMedia {
 
     }
 
-    /// Ekspresi waktu FFmpeg untuk beat tertentu (CAM_PUNCH_IN_SPEAKER, CAM_SPLIT_SCREEN, CAM_PAN_DOCUMENT)
-    pub fn build_camera_expr(
-        motion_spec: Option<&serde_json::Value>,
-        target_cam: &str,
-    ) -> Option<String> {
-        let beats = motion_spec?.get("beats")?.as_array()?;
-        let mut intervals = Vec::new();
-        for b in beats {
-            let cam = b.get("camera").and_then(|v| v.as_str()).unwrap_or("");
-            let matches = match target_cam {
-                "punch" => cam == "CAM_PUNCH_IN_SPEAKER" || cam.contains("PUNCH") || cam.contains("ZOOM") || cam.contains("SHAKE") || cam.contains("GLITCH") || cam.contains("CHIN") || cam.contains("TENSION") || cam.contains("SPOTLIGHT") || cam.contains("COMBO") || cam.contains("EARTHQUAKE"),
-                "split" => cam == "CAM_SPLIT_SCREEN" || cam.contains("SPLIT") || cam.contains("BENTO") || cam.contains("SIDE_BY_SIDE") || cam.contains("CARD_STACK") || cam.contains("PILL_CASCADE"),
-                "interlude" => cam == "CAM_PAN_DOCUMENT" || cam.contains("INTERLUDE") || cam.contains("BLACKOUT") || cam.contains("WHITE") || cam.contains("UI_"),
-                _ => cam == target_cam || (target_cam == "CAM_PUNCH_IN_SPEAKER" && (cam.contains("PUNCH") || cam.contains("ZOOM") || cam.contains("SHAKE")))
-                     || (target_cam == "CAM_SPLIT_SCREEN" && (cam.contains("SPLIT") || cam.contains("BENTO")))
-                     || (target_cam == "CAM_PAN_DOCUMENT" && cam.contains("INTERLUDE")),
-            };
-            if matches {
-                let s = b.get("start_ms").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0;
-                let e = b.get("end_ms").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0;
-                if e > s {
-                    intervals.push(format!("between(t\\,{:.2}\\,{:.2})", s, e));
-                }
-            }
-        }
-        if intervals.is_empty() {
-            None
-        } else {
-            Some(intervals.join("+"))
-        }
-    }
-
-    /// Alias kompatibilitas
-    #[allow(dead_code)]
-    fn build_punch_in_expr(motion_spec: Option<&serde_json::Value>) -> Option<String> {
-        Self::build_camera_expr(motion_spec, "CAM_PUNCH_IN_SPEAKER")
-    }
-
-    /// Membangun rantai audio filter kompleks untuk efek suara foley sinkron per beat (PRD v3.0 §8.1)
-    fn build_sfx_audio_filter(motion_spec: Option<&serde_json::Value>) -> Option<String> {
-        let beats = motion_spec?.get("beats")?.as_array()?;
-        let mut sfx_chains = Vec::new();
-        let mut inputs_count = 1usize; // [0:a] adalah stream ucapan utama
-
-        for b in beats {
-            let sfx = match b.get("audio_sfx").and_then(|v| v.as_str()) {
-                Some(s) if !s.is_empty() => s,
-                _ => continue,
-            };
-            let start_ms = b.get("start_ms").and_then(|v| v.as_u64()).unwrap_or(0);
-            let sfx_idx = inputs_count;
-            inputs_count += 1;
-
-            let synth = match sfx {
-                "SFX_WHOOSH_SOFT" | "SFX_WHOOSH_TRANSITION" | "SFX_WHOOSH_CHIME" => "anoisesrc=d=0.3:c=pink:r=44100,afade=t=in:ss=0:d=0.1,afade=t=out:st=0.15:d=0.15,bandpass=f=750:w=500,volume=0.25",
-                "SFX_POP_BUBBLE" | "SFX_MULTI_POP_CASCADE" | "SFX_POP_CLICK" => "sine=f=520:d=0.12:r=44100,afade=t=out:st=0.03:d=0.09,volume=0.25",
-                "SFX_CLICK_MECHANICAL" | "SFX_KEYBOARD_CLACK" | "SFX_MOUSE_CLICK" | "SFX_DIGITAL_TICK" => "sine=f=1200:d=0.05:r=44100,afade=t=out:st=0.01:d=0.04,volume=0.3",
-                "SFX_IMPACT_LOW" | "SFX_SUB_BASS_DROP" | "SFX_IMPACT_PUNCH" => "sine=f=80:d=0.4:r=44100,afade=t=out:st=0.05:d=0.35,volume=0.4",
-                "SFX_CASH_CHIME" | "SFX_DING_CORRECT" => "sine=f=1800:d=0.3:r=44100,afade=t=out:st=0.05:d=0.25,volume=0.3",
-                "SFX_RECORD_SCRATCH" | "SFX_BUZZER_WRONG" => "anoisesrc=d=0.25:c=brown:r=44100,bandpass=f=1200:w=800,volume=0.3",
-                _ => "anoisesrc=d=0.2:c=pink:r=44100,volume=0.2",
-            };
-
-            sfx_chains.push(format!(
-                "{},adelay={}|{}[sfx{}]",
-                synth, start_ms, start_ms, sfx_idx
-            ));
-        }
-
-        if sfx_chains.is_empty() {
-            return None;
-        }
-
-        let mut mix_inputs = "[0:a]".to_string();
-        for i in 1..inputs_count {
-            mix_inputs.push_str(&format!("[sfx{}]", i));
-        }
-
-        Some(format!(
-            "{};{}amix=inputs={}:duration=first[aout]",
-            sfx_chains.join(";"),
-            mix_inputs,
-            inputs_count
-        ))
-    }
-
-    /// Render clip dengan multi-beat dynamic camera zoom, pembakaran ASS, dan audio SFX tanpa bug pad [composed]
+    /// Render clip motion: kamera virtual per frame (zoom/pan/tilt/shake + face follow),
+    /// overlay ikon/stiker beranimasi, efek video, ASS (motion graphics + caption), dan SFX.
     #[allow(clippy::too_many_arguments)]
     pub async fn render_clip_with_motion(
         input_path: &Path,
@@ -937,122 +962,125 @@ impl FfmpegMedia {
         try_nvenc: bool,
         ass_path: Option<&Path>,
         motion_spec: Option<&serde_json::Value>,
+        opts: MotionRenderOptions<'_>,
     ) -> Result<(), CoreError> {
         let duration = end_s - start_s;
         if duration <= 0.0 {
             return Err(CoreError::Validation("Clip duration must be positive".to_string()));
         }
 
-        let ass_filter_suffix = if let Some(ass_file) = ass_path {
-            let ass_escaped = ass_file
-                .to_string_lossy()
-                .replace('\\', "/")
-                .replace(':', "\\:");
-            format!(",ass='{}':fontsdir='C\\:/Windows/Fonts'", ass_escaped)
-        } else {
-            String::new()
+        let ass_suffix = ass_path.map(ass_filter_suffix).unwrap_or_default();
+
+        let owned_plan;
+        let resolved_plan = match opts.resolved {
+            Some(p) => Some(p),
+            None => {
+                owned_plan = motion_spec.and_then(|s| motion_scene::resolve_motion_spec(s, &[]));
+                owned_plan.as_ref()
+            }
         };
 
-        let has_motion = motion_spec
-            .and_then(|m| m.get("beats"))
-            .and_then(|b| b.as_array())
-            .map(|a| !a.is_empty())
-            .unwrap_or(false);
+        let wants_face_follow = matches!(crop_mode, "face_follow" | "face" | "face_tracking" | "center" | "crop_9_16");
+        let empty_plan;
+        let plan = match resolved_plan {
+            Some(p) => p,
+            None if (opts.face_track.is_some() && wants_face_follow) || !opts.effects.is_empty() => {
+                empty_plan = ResolvedMotionPlan {
+                    schema_version: clipforge_motion::spec::CURRENT_SCHEMA_VERSION.to_string(),
+                    style_pack_id: String::new(),
+                    total_duration_ms: (duration * 1000.0) as u32,
+                    beats: Vec::new(),
+                };
+                &empty_plan
+            }
+            None => {
+                return Self::render_clip_with_ass(
+                    input_path,
+                    output_path,
+                    start_s,
+                    end_s,
+                    crop_mode,
+                    target_w,
+                    target_h,
+                    try_nvenc,
+                    ass_path,
+                )
+                .await;
+            }
+        };
 
-        // Coba parsing dan resolusi menggunakan Motion v4 ResolvedMotionPlan
-        let resolved_plan = motion_spec.and_then(|spec| {
-            let plan: Option<clipforge_motion::SemanticMotionPlan> = serde_json::from_value(spec.clone()).ok()
-                .or_else(|| clipforge_motion::SemanticMotionPlan::migrate_from_json(spec).ok());
-            let pack_id = spec.get("style_pack_id").and_then(|v| v.as_str()).unwrap_or("");
-            let theme = spec.get("canvas_theme").and_then(|v| v.as_str()).unwrap_or("");
-            let pack = if pack_id == "editorial_dark" || theme == "THEME_MINIMAL_DARK" || theme == "THEME_NEON_CYBER" {
-                clipforge_motion::resolve::StylePack::default_editorial_dark()
-            } else if pack_id == "paper_calm" || theme == "THEME_PAPER_DOC" {
-                clipforge_motion::resolve::StylePack::default_paper_calm()
-            } else {
-                clipforge_motion::resolve::StylePack::default_editorial_light()
-            };
-            plan.map(|p| clipforge_motion::resolve::resolve_motion_plan(&p, "clip", &[], &pack))
+        let src_size = Self::probe_dimensions(input_path).await.ok();
+        let graph = transform::build_motion_graph(&transform::GraphParams {
+            plan,
+            effects: opts.effects,
+            fill: transform::BaseFill::from_crop_mode(crop_mode),
+            scene: opts.scene,
+            face: opts.face_track,
+            src_size,
+            target_w,
+            target_h,
+            duration_s: duration,
+            ass_suffix: &ass_suffix,
+            time_offset_s: opts.time_offset_s,
         });
 
-        let (vf_filter, resolved_sfx) = if let Some(plan) = &resolved_plan {
-            let vf = crate::transform::build_ffmpeg_motion_filter(plan, target_w, target_h, duration, &ass_filter_suffix);
-            let sfx = crate::transform::build_ffmpeg_sfx_filter(plan);
-            (vf, sfx)
-        } else if has_motion {
-            let punch_expr = Self::build_camera_expr(motion_spec, "CAM_PUNCH_IN_SPEAKER")
-                .unwrap_or_else(|| "0".to_string());
-
-            let vf = format!(
-                "[0:v]crop=w='min(iw\\,ih*{w}/{h})/if({punch}\\,1.25\\,1.0)':h='min(ih\\,iw*{h}/{w})/if({punch}\\,1.25\\,1.0)',\
-                 scale={w}:{h}{ass_suffix}[vout]",
-                w = target_w,
-                h = target_h,
-                punch = punch_expr,
-                ass_suffix = ass_filter_suffix
-            );
-            (vf, None)
-        } else {
-            return Self::render_clip_with_ass(
-                input_path,
-                output_path,
-                start_s,
-                end_s,
-                crop_mode,
-                target_w,
-                target_h,
-                try_nvenc,
-                ass_path,
-            )
-            .await;
-        };
+        // Filter ditulis ke file: ekspresi kamera bisa melebihi batas panjang command line Windows
+        let filter_path = output_path.with_extension("filter.txt");
+        tokio::fs::write(&filter_path, &graph.filter_complex).await?;
+        info!(
+            "Motion render: {} beats, {} overlay images, {} sfx files, src {:?} -> {}x{}",
+            plan.beats.len(),
+            graph.image_inputs.len(),
+            graph.audio_inputs.len(),
+            src_size,
+            target_w,
+            target_h
+        );
 
         let start_str = format!("{:.3}", start_s);
         let duration_str = format!("{:.3}", duration);
+        let loop_str = format!("{:.3}", duration + opts.time_offset_s.max(0.0) + 0.5);
         let codecs = if try_nvenc {
             vec!["h264_nvenc", "libx264"]
         } else {
             vec!["libx264"]
         };
 
-        let sfx_filter = resolved_sfx.or_else(|| Self::build_sfx_audio_filter(motion_spec));
-        let (full_filter, map_args) = if let Some(sfx) = sfx_filter {
-            (
-                format!("{};{}", vf_filter, sfx),
-                vec!["-map".to_string(), "[vout]".to_string(), "-map".to_string(), "[aout]".to_string()],
-            )
-        } else {
-            (
-                vf_filter,
-                vec!["-map".to_string(), "[vout]".to_string(), "-map".to_string(), "0:a?".to_string()],
-            )
-        };
-
         let mut last_err = String::new();
         for vcodec in codecs {
-            let mut base_cmd = Command::new("ffmpeg");
-            base_cmd
-                .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss", &start_str, "-t", &duration_str, "-i"])
-                .arg(input_path.as_os_str())
-                .args(["-filter_complex", &full_filter]);
-
-            for m in &map_args {
-                base_cmd.arg(m);
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss", &start_str, "-t", &duration_str, "-i"])
+                .arg(input_path.as_os_str());
+            for img in &graph.image_inputs {
+                cmd.args(["-framerate", "30", "-loop", "1", "-t", &loop_str, "-i"]).arg(img.as_os_str());
             }
-
-            base_cmd.args([
+            for sfx in &graph.audio_inputs {
+                cmd.arg("-i").arg(sfx.as_os_str());
+            }
+            cmd.arg("-/filter_complex").arg(filter_path.as_os_str());
+            cmd.args(["-map", "[vout]", "-map", if graph.has_audio_mix { "[aout]" } else { "0:a?" }]);
+            cmd.args([
                 "-c:v", vcodec,
                 "-pix_fmt", "yuv420p",
+                "-r", "30",
                 "-movflags", "+faststart",
                 "-c:a", "aac",
                 "-b:a", "192k",
+                "-t", &duration_str,
             ]);
-            base_cmd.arg(output_path.as_os_str());
+            if opts.progress.is_some() {
+                cmd.args(["-progress", "pipe:1", "-nostats"]);
+            }
+            cmd.arg(output_path.as_os_str());
 
-            match base_cmd.output().await {
-                Ok(out) if out.status.success() => return Ok(()),
-                Ok(out) => {
-                    let err_text = String::from_utf8_lossy(&out.stderr);
+            match run_ffmpeg(cmd, duration, opts.progress).await {
+                Ok((true, _)) => {
+                    if std::env::var_os("CLIPFORGE_KEEP_FILTER").is_none() {
+                        let _ = tokio::fs::remove_file(&filter_path).await;
+                    }
+                    return Ok(());
+                }
+                Ok((false, err_text)) => {
                     warn!("FFmpeg motion render with {} failed: {}", vcodec, err_text);
                     last_err = err_text.trim().to_string();
                 }
@@ -1063,7 +1091,8 @@ impl FfmpegMedia {
         }
 
         Err(CoreError::ExternalService(format!(
-            "FFmpeg motion render failed for all codecs: {}",
+            "FFmpeg motion render failed for all codecs (filter: {}): {}",
+            filter_path.display(),
             last_err
         )))
     }
