@@ -766,14 +766,14 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         "[0:v]"
     };
     let base = match p.fill {
-        BaseFill::Crop => format!("{src}{shift}{base_crop},scale={wm}:{hm}:flags=bicubic,setsar=1"),
+        BaseFill::Crop => format!("{src}{shift}{base_crop},scale={wm}:{hm}:flags=lanczos,setsar=1"),
         BaseFill::BlurFill => {
             chains.push(format!("{src}{shift}split[bsrc][fsrc]"));
             chains.push(format!(
                 "[bsrc]scale={wm}:{hm}:force_original_aspect_ratio=increase,crop={wm}:{hm},boxblur=20:2[bblur]"
             ));
             chains.push(format!(
-                "[fsrc]scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit}[bfg]"
+                "[fsrc]scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit}[bfg]"
             ));
             "[bblur][bfg]overlay=(W-w)/2:(H-h)/2,setsar=1".to_string()
         }
@@ -787,8 +787,17 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         ),
     };
     let mut v = format!(
-        "{base},scale=w='{zw}':h='{zh}':eval=frame:flags=bicubic,crop={wm}:{hm}:x='{cx}':y='{cy}':exact=1"
+        "{base},scale=w='{zw}':h='{zh}':eval=frame:flags=lanczos,crop={wm}:{hm}:x='{cx}':y='{cy}':exact=1"
     );
+    // Sumber beresolusi rendah yang diperbesar (mis. crop 9:16 dari 1080p = 608px -> 1080px) terlihat lembek.
+    let upscale = p.src_size.map_or(1.0, |(sw, sh)| {
+        let (fx, fy) = (w as f64 / sw.max(1) as f64, h as f64 / sh.max(1) as f64);
+        if matches!(p.fill, BaseFill::Crop) { fx.max(fy) } else { fx.min(fy) }
+    });
+    if upscale > 1.15 {
+        let amount = ((upscale - 1.0) * 0.6).clamp(0.25, 0.7);
+        v.push_str(&format!(",unsharp=5:5:{amount:.2}:5:5:0"));
+    }
     if cam.has_tilt() {
         v.push_str(&format!(",rotate=a='{}':ow={w}:oh={h}:c=black", cam.tilt.expr()));
     }
@@ -828,7 +837,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             let x = (cx * sw - cw / 2.0).clamp(0.0, sw - cw);
             let y = (cy * sh - ch * 0.38).clamp(0.0, sh - ch);
             format!(
-                "[{label}]crop={}:{}:{}:{},scale={w}:{ph}:flags=bicubic,setsar=1[{label}o]",
+                "[{label}]crop={}:{}:{}:{},scale={w}:{ph}:flags=lanczos,setsar=1[{label}o]",
                 even(cw), even(ch), x.round(), y.round()
             )
         };

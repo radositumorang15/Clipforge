@@ -18,6 +18,8 @@ use uuid::Uuid;
 const DL_START: f32 = 0.02;
 const DL_END: f32 = 0.35;
 const PROXY_END: f32 = 0.49;
+/// Sisi pendek minimum sebelum mencoba klien YouTube lain (format progresif 360p = gejala klien dibatasi).
+const MIN_GOOD_SHORT_SIDE: u32 = 720;
 
 const YTDLP_FORMAT: &str =
     "bv*[height<=1080][vcodec^=avc1]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/b";
@@ -218,16 +220,41 @@ impl PipelineOrchestrator {
         let is_youtube = url.contains("youtube.com") || url.contains("youtu.be");
         let attempts: &[Option<&str>] = if is_youtube { &[None, Some("youtube:player_client=default,android")] } else { &[None] };
         let mut last_err = String::new();
+        let mut low_res: Option<(PathBuf, u32)> = None;
         for (i, extractor) in attempts.iter().enumerate() {
             if i > 0 {
                 self.log_step(job_id, "ingest", DL_START, "Mencoba Ulang Unduhan", &format!("Percobaan pertama gagal ({last_err}). Mencoba klien YouTube alternatif...")).await;
             }
             match self.run_ytdlp(url, &template, *extractor, job_id).await {
                 Ok(()) => match find_completed_download(downloads_dir, source_id).await {
-                    Some(f) => return Ok(f),
+                    Some(f) => {
+                        let short_side = FfmpegMedia::probe_dimensions(&f).await.map(|(w, h)| w.min(h)).unwrap_or(0);
+                        info!("Unduhan selesai: {:?} ({}p)", f, short_side);
+                        if short_side >= MIN_GOOD_SHORT_SIDE || short_side == 0 || i + 1 == attempts.len() {
+                            if short_side > 0 && short_side < MIN_GOOD_SHORT_SIDE {
+                                self.log_step(job_id, "ingest", DL_END, "Resolusi Rendah", &format!("Sumber hanya tersedia {short_side}p; hasil crop 9:16 akan terlihat kurang tajam.")).await;
+                            }
+                            if let Some((kept, _)) = &low_res {
+                                let _ = tokio::fs::remove_file(kept).await;
+                            }
+                            return Ok(f);
+                        }
+                        let kept = tmp_path(&f);
+                        let _ = tokio::fs::rename(&f, &kept).await;
+                        low_res = Some((kept, short_side));
+                        last_err = format!("YouTube hanya memberi {short_side}p");
+                    }
                     None => last_err = "file hasil unduhan tidak ditemukan".into(),
                 },
                 Err(e) => last_err = e,
+            }
+        }
+        if let Some((kept, short_side)) = low_res {
+            let ext = kept.extension().and_then(|e| e.to_str()).unwrap_or("mp4");
+            let final_path = downloads_dir.join(format!("{source_id}.{ext}"));
+            if tokio::fs::rename(&kept, &final_path).await.is_ok() {
+                self.log_step(job_id, "ingest", DL_END, "Resolusi Rendah", &format!("Sumber hanya tersedia {short_side}p; hasil crop 9:16 akan terlihat kurang tajam.")).await;
+                return Ok(final_path);
             }
         }
         Err(CoreError::ExternalService(format!("Gagal mengunduh video: {last_err}")))

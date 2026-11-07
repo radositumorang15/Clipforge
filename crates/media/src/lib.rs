@@ -31,6 +31,18 @@ pub struct MotionRenderOptions<'a> {
     pub effects: &'a [transform::TimedEffect],
 }
 
+/// Parameter kualitas encode klip final. Tanpa ini NVENC memakai bitrate default ~2 Mbps
+/// (blok/blur pada 1080x1920 yang penuh zoom & teks).
+fn video_quality_args(vcodec: &str) -> &'static [&'static str] {
+    match vcodec {
+        "h264_nvenc" => &[
+            "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
+            "-maxrate", "20M", "-bufsize", "40M", "-spatial-aq", "1", "-profile:v", "high",
+        ],
+        _ => &["-preset", "fast", "-crf", "18", "-profile:v", "high"],
+    }
+}
+
 /// Jalankan FFmpeg; bila `progress` ada, baca `-progress pipe:1` dan laporkan fraksi waktu ter-encode.
 /// Mengembalikan (sukses, stderr).
 async fn run_ffmpeg(
@@ -957,10 +969,8 @@ impl FfmpegMedia {
 
             }
 
+            base_cmd.args(["-c:v", vcodec]).args(video_quality_args(vcodec));
             base_cmd.args([
-
-                "-c:v", vcodec,
-
                 "-pix_fmt", "yuv420p",
 
                 "-movflags", "+faststart",
@@ -1122,8 +1132,8 @@ impl FfmpegMedia {
             }
             cmd.arg("-/filter_complex").arg(filter_path.as_os_str());
             cmd.args(["-map", "[vout]", "-map", if graph.has_audio_mix { "[aout]" } else { "0:a?" }]);
+            cmd.args(["-c:v", vcodec]).args(video_quality_args(vcodec));
             cmd.args([
-                "-c:v", vcodec,
                 "-pix_fmt", "yuv420p",
                 "-r", "30",
                 "-movflags", "+faststart",
