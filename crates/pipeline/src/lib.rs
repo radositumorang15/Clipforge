@@ -44,6 +44,16 @@ impl PreparedMotion {
     }
 }
 
+/// Mode crop yang dipaksa gaya klip (`clip_style.camera.framing`), bila ada.
+fn style_framing(motion_spec: &serde_json::Value) -> Option<&'static str> {
+    match motion_spec.pointer("/clip_style/camera/framing")?.as_str()? {
+        "letterbox" => Some("black"),
+        "crop" => Some("center"),
+        "blur_fill" => Some("blur_fill"),
+        _ => None,
+    }
+}
+
 /// Jenis hasil export: dengan motion graphics AI, atau video biasa (caption, hook, efek timeline saja).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderVariant {
@@ -97,6 +107,7 @@ use clipforge_scoring::{
 use sqlx::Row;
 
 use std::path::{Path, PathBuf};
+mod ingest;
 
 use tracing::{error, info, warn};
 
@@ -230,7 +241,7 @@ impl PipelineOrchestrator {
 
             "ingest",
 
-            0.05,
+            0.02,
 
             "Memulai Proses Video",
 
@@ -249,103 +260,7 @@ impl PipelineOrchestrator {
 
 
         let input_path = if is_url {
-
-            info!(
-
-                "Source is an online video URL: {}. Downloading via yt-dlp...",
-
-                input_path_str
-
-            );
-
-            let downloaded_file = downloads_dir.join(format!("{}.mp4", source_id));
-
-            let status = tokio::process::Command::new("python")
-
-                .args([
-
-                    "-m",
-
-                    "yt_dlp",
-
-                    "--extractor-args",
-
-                    "youtube:player_client=android",
-
-                    "--no-playlist",
-
-                    "-f",
-
-                    "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best[height<=1080]",
-
-                    "--merge-output-format",
-
-                    "mp4",
-
-                    "-o",
-
-                    &downloaded_file.to_string_lossy(),
-
-                    &input_path_str,
-
-                ])
-
-                .status()
-
-                .await
-
-                .map_err(|e| CoreError::ExternalService(format!("Failed to run yt-dlp: {}", e)))?;
-
-
-
-            if !status.success() || !downloaded_file.exists() {
-
-                let mut found = None;
-
-                if let Ok(mut entries) = tokio::fs::read_dir(&downloads_dir).await {
-
-                    while let Ok(Some(entry)) = entries.next_entry().await {
-
-                        let name = entry.file_name().to_string_lossy().to_string();
-
-                        if name.starts_with(&source_id.to_string()) && !name.ends_with(".part") {
-
-                            found = Some(entry.path());
-
-                            break;
-
-                        }
-
-                    }
-
-                }
-
-
-
-                match found {
-
-                    Some(f) => f,
-
-                    None => {
-
-                        return Err(CoreError::ExternalService(format!(
-
-                            "yt-dlp failed to download video from URL: {}",
-
-                            input_path_str
-
-                        )));
-
-                    }
-
-                }
-
-            } else {
-
-                downloaded_file
-
-            }
-
+            self.download_online_video(&input_path_str, &downloads_dir, source_id, job_id).await?
         } else {
 
             let p = PathBuf::from(&input_path_str);
@@ -414,101 +329,55 @@ impl PipelineOrchestrator {
 
 
 
-        // 1. Buat proxy audio 16 kHz mono
-
-        FfmpegMedia::generate_proxy_audio(&input_path, &audio_proxy).await?;
-
-
-
-        self.log_step(
-
-            job_id,
-
-            "ingest",
-
-            0.30,
-
-            "Ekstraksi Audio 16kHz Selesai",
-
-            "Audio proxy mono 16kHz siap untuk Whisper. Memulai render proxy video...",
-
-        ).await;
-
-
-
-        // 2. Buat proxy video untuk pratinjau & thumbnail
-
-        FfmpegMedia::generate_proxy_video(&input_path, &video_proxy).await?;
-
-
-
-        self.log_step(
-
-            job_id,
-
-            "ingest",
-
-            0.50,
-
-            "Proxy Video Siap",
-
-            &format!("Proxy video siap (durasi: {:.1}s). Memperbarui status database...", probed_duration),
-
-        ).await;
-
-
-
-        // Update database
+        self.build_audio_proxy(&input_path, &audio_proxy, job_id).await?;
 
         sqlx::query(
-
             r#"
-
             UPDATE sources
-
             SET path = $1,
-
                 proxy_audio_path = $2,
-
-                proxy_video_path = $3,
-
-                duration_s = $4::numeric,
-
+                proxy_video_path = NULL,
+                duration_s = $3::numeric,
                 status = 'analyzing'
-
-            WHERE id = $5
-
+            WHERE id = $4
             "#,
-
         )
-
         .bind(input_path.to_string_lossy().to_string())
-
         .bind(audio_proxy.to_string_lossy().to_string())
-
-        .bind(video_proxy.to_string_lossy().to_string())
-
         .bind(probed_duration)
-
         .bind(source_id)
-
         .execute(&self.pool)
-
         .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to update source proxies: {}", e)))?;
 
-        .map_err(|e| {
-
-            CoreError::ExternalService(format!("Failed to update source proxies: {}", e))
-
-        })?;
-
-
+        self.log_step(
+            job_id,
+            "ingest",
+            0.50,
+            "Audio Siap",
+            &format!(
+                "Audio 16 kHz siap (durasi video: {:.1}s). Transkripsi dimulai; proxy pratinjau 720p dibuat paralel.",
+                probed_duration
+            ),
+        ).await;
 
         info!("Ingest completed for source {}. Starting transcribe & analyze...", source_id);
 
-
-
-        self.process_transcribe_and_analyze(source_id, &audio_proxy, job_id).await?;
+        // Whisper hanya butuh audio, jadi proxy pratinjau (dipakai preview render) dibuat bersamaan.
+        let preview = async {
+            match self.build_video_proxy(&input_path, &video_proxy, probed_duration).await {
+                Ok(()) => {
+                    let _ = sqlx::query("UPDATE sources SET proxy_video_path = $1 WHERE id = $2")
+                        .bind(video_proxy.to_string_lossy().to_string())
+                        .bind(source_id)
+                        .execute(&self.pool)
+                        .await;
+                }
+                Err(e) => warn!("Proxy pratinjau gagal dibuat, preview memakai video asli: {}", e),
+            }
+        };
+        let (_, analyzed) = tokio::join!(preview, self.process_transcribe_and_analyze(source_id, &audio_proxy, job_id));
+        analyzed?;
 
 
 
@@ -658,84 +527,52 @@ impl PipelineOrchestrator {
 
 
 
-                    let mut delay_secs = 2u64;
-
-                    let mut attempts = 0;
-
-                    let max_attempts = 300;
-
-
+                    let mut sidecar_guard = ingest::SidecarJobGuard::new(client.clone(), &self.config.sidecar_url, &self.config.sidecar_token, job_id);
+                    let poll_every = tokio::time::Duration::from_millis(1500);
+                    let max_attempts = ((duration_s * 2.0).max(1800.0) / 1.5) as u32;
+                    let mut attempts = 0u32;
+                    let mut last_logged_bucket = -1i32;
 
                     while attempts < max_attempts {
-
-                        tokio::time::sleep(tokio::time::Duration::from_secs(delay_secs)).await;
-
+                        tokio::time::sleep(poll_every).await;
                         attempts += 1;
 
-                        if delay_secs < 8 {
-
-                            delay_secs += 1;
-
-                        }
-
-
-
-                        let check_url = format!(
-
-                            "{}/v1/jobs/{}",
-
-                            self.config.sidecar_url.trim_end_matches('/'),
-
-                            job_id
-
-                        );
-
+                        let check_url = format!("{}/v1/jobs/{}", self.config.sidecar_url.trim_end_matches('/'), job_id);
                         let chk_res = client
-
                             .get(&check_url)
-
                             .header("X-Sidecar-Token", &self.config.sidecar_token)
-
                             .send()
-
                             .await;
-
-
 
                         if let Ok(chk) = chk_res {
                             if chk.status() == reqwest::StatusCode::NOT_FOUND {
+                                sidecar_guard.disarm();
                                 warn!("Whisper job {} not found on sidecar (404), aborting poll", job_id);
                                 break;
                             }
-
                             if let Ok(data) = chk.json::<serde_json::Value>().await {
-
                                 let pct = data.get("pct").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-
-                                if pct > 0.0 && attempts % 2 == 0 {
-
-                                    let overall_p = 0.55 + (pct / 100.0) * 0.15;
-
+                                let dev_str = data.get("device").and_then(|v| v.as_str()).unwrap_or("cuda").to_uppercase();
+                                let overall_p = 0.55 + (pct / 100.0) * 0.15;
+                                let label = format!("Mentranskripsi audio ({}) {:.0}%", dev_str, pct);
+                                let bucket = (pct / 10.0).floor() as i32;
+                                if pct > 0.0 && bucket > last_logged_bucket {
+                                    last_logged_bucket = bucket;
                                     self.log_step(
-
                                         main_job_id,
-
                                         "transcribe",
-
                                         overall_p,
-
-                                        "Mentranskripsi Audio AI (Whisper)",
-
-                                        &{
-                                        let dev_str = data.get("device").and_then(|v| v.as_str()).unwrap_or("cuda").to_uppercase();
-                                        format!("Faster-Whisper {} sedang memproses audio ({:.0}%)...", dev_str, pct)
-                                    },
-
+                                        &label,
+                                        &format!("Faster-Whisper {} sedang memproses audio ({:.0}%)...", dev_str, pct),
                                     ).await;
-
+                                } else {
+                                    self.set_progress(main_job_id, "transcribe", overall_p, &label).await;
                                 }
 
                                 let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                                if status == "done" || status == "failed" {
+                                    sidecar_guard.disarm();
+                                }
 
                                 if status == "done" {
 
@@ -1838,7 +1675,7 @@ impl PipelineOrchestrator {
     ) -> Option<FaceTrack> {
         let cache_dir = self.config.work_dir.join("faces");
         let cache_path = cache_dir.join(format!(
-            "{}_{}_{}.json",
+            "{}_{}_{}_v2.json",
             clip_id,
             (start_s * 1000.0).round() as i64,
             (end_s * 1000.0).round() as i64
@@ -1873,28 +1710,33 @@ impl PipelineOrchestrator {
                 return None;
             }
         };
-        let samples: Vec<FaceSample> = body
-            .get("boxes")?
-            .as_array()?
-            .iter()
-            .filter_map(|b| {
-                let t = b.get("t")?.as_f64()?;
-                let x = b.get("x")?.as_f64()?;
-                let y = b.get("y")?.as_f64()?;
-                let w = b.get("w")?.as_f64()?;
-                let h = b.get("h")?.as_f64()?;
-                Some(FaceSample {
-                    t: (t - start_s).max(0.0),
-                    cx: (x + w / 2.0).clamp(0.0, 1.0),
-                    cy: (y + h / 2.0).clamp(0.0, 1.0),
-                    w: w.clamp(0.0, 1.0),
+        let parse = |key: &str| -> Vec<FaceSample> {
+            body.get(key)
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|b| {
+                            let t = b.get("t")?.as_f64()?;
+                            let x = b.get("x")?.as_f64()?;
+                            let y = b.get("y")?.as_f64()?;
+                            let w = b.get("w")?.as_f64()?;
+                            let h = b.get("h")?.as_f64()?;
+                            Some(FaceSample {
+                                t: (t - start_s).max(0.0),
+                                cx: (x + w / 2.0).clamp(0.0, 1.0),
+                                cy: (y + h / 2.0).clamp(0.0, 1.0),
+                                w: w.clamp(0.0, 1.0),
+                            })
+                        })
+                        .collect()
                 })
-            })
-            .collect();
+                .unwrap_or_default()
+        };
+        let samples = parse("boxes");
         if samples.is_empty() {
             return None;
         }
-        let track = FaceTrack { samples };
+        let track = FaceTrack { samples, second: parse("second") };
         if tokio::fs::create_dir_all(&cache_dir).await.is_ok() {
             if let Ok(json) = serde_json::to_vec(&track) {
                 let _ = tokio::fs::write(&cache_path, json).await;
@@ -1963,7 +1805,8 @@ impl PipelineOrchestrator {
         } else {
             None
         };
-        let effects = TimedEffect::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
+        let mut effects = TimedEffect::from_style_grade(motion_spec, end_s - start_s);
+        effects.extend(TimedEffect::from_edit_spec(raw_edit_spec, start_s, end_s - start_s));
         info!(
             "Motion prep clip {}: plan={} scene_texts={} scene_images={} overlays={} face_samples={} effects={}",
             clip_id,
@@ -2064,6 +1907,7 @@ impl PipelineOrchestrator {
             Some("CAM_STATIC_FULL") => edit_crop_mode,
             _ => edit_crop_mode,
         };
+        let crop_mode = style_framing(&motion_spec).unwrap_or(crop_mode);
 
 
 
@@ -2297,6 +2141,7 @@ impl PipelineOrchestrator {
             .and_then(|v| v.as_str())
 
             .unwrap_or(crop_mode);
+        let background_mode = style_framing(&motion_spec).unwrap_or(background_mode);
 
 
 

@@ -63,10 +63,83 @@ impl PromptManager {
         transcript: &str,
         brief: Option<&Value>,
     ) -> String {
+        self.build_styled_plan_prompt(concept_id, transcript, brief, None)
+    }
+
+    /// Prompt plan yang mengikuti aturan gaya klip (grafis, family, arahan kreatif).
+    pub fn build_styled_plan_prompt(
+        &self,
+        concept_id: Option<&str>,
+        transcript: &str,
+        brief: Option<&Value>,
+        style: Option<&crate::style::ClipStyle>,
+    ) -> String {
+        if let Some(style) = style.filter(|s| !s.graphics.enabled) {
+            return Self::build_no_graphics_prompt(transcript, style);
+        }
+        let mut prompt = self.build_graphics_plan_prompt(concept_id, transcript, brief);
+        if let Some(style) = style {
+            let mut extra = vec![format!("Gaya klip: {} — {}", style.name, style.description)];
+            if !style.director_notes.trim().is_empty() {
+                extra.push(format!("Arahan kreatif gaya: {}", style.director_notes.trim()));
+            }
+            if !style.graphics.families.is_empty() {
+                let fams: Vec<String> = style
+                    .graphics
+                    .families
+                    .iter()
+                    .filter_map(|f| serde_json::to_value(f).ok())
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+                extra.push(format!("Gaya ini HANYA boleh memakai family: {}. Beat lain biarkan mode 'plain' (video pembicara saja).", fams.join(", ")));
+            }
+            if !style.graphics.annotations {
+                extra.push("Gaya ini TIDAK memakai 'annotations'.".into());
+            }
+            if !style.graphics.micro_items {
+                extra.push("Gaya ini TIDAK memakai 'micro_items'.".into());
+            }
+            prompt["style"] = json!({ "id": style.id, "name": style.name });
+            if let Some(reqs) = prompt.get_mut("requirements").and_then(|r| r.as_array_mut()) {
+                reqs.extend(extra.into_iter().map(Value::String));
+            }
+        }
+        prompt.to_string()
+    }
+
+    fn build_no_graphics_prompt(transcript: &str, style: &crate::style::ClipStyle) -> String {
+        let mut requirements = vec![
+            "Gaya ini TANPA grafis. Setiap beat WAJIB mode 'plain' dan TIDAK berisi custom.layers, micro_items, annotations, maupun transisi.".to_string(),
+            "Bagi transkrip menjadi beat per frasa/kalimat 2–5 detik yang menyambung dari 0ms sampai akhir klip.".to_string(),
+            "Untuk SETIAP beat isi content.emphasis_words dengan TEPAT 1 kata yang paling bermakna atau emosional di frasa itu, ditulis persis seperti diucapkan (tanpa tag waktu). Renderer menampilkannya jauh lebih besar dari kata lain, jadi pilih yang membuat penonton merasakan maksudnya.".to_string(),
+            "Hindari kata fungsi (yang, dan, di, itu, ini, kalau, jadi) sebagai kata penekanan.".to_string(),
+            "Isi camera_keyframes HANYA pada momen emosional, pernyataan tegas, atau punchline (zoom 1.15–1.4, x/y 0).".to_string(),
+            "Field 'family' tetap diisi (wajib skema) tetapi diabaikan renderer; pakai 'portrait_broll_duotone'.".to_string(),
+        ];
+        if !style.director_notes.trim().is_empty() {
+            requirements.push(format!("Arahan kreatif gaya: {}", style.director_notes.trim()));
+        }
+        json!({
+            "task": "generate_motion_plan",
+            "style": { "id": style.id, "name": style.name, "description": style.description },
+            "transcript_words": transcript,
+            "requirements": requirements,
+            "constraints": { "min_beats": 3, "max_beats": crate::validator::MAX_BEATS }
+        })
+        .to_string()
+    }
+
+    fn build_graphics_plan_prompt(
+        &self,
+        concept_id: Option<&str>,
+        transcript: &str,
+        brief: Option<&Value>,
+    ) -> Value {
         let manifest_val = self.manifest.summary_value();
         let brief_val = brief.cloned().unwrap_or_else(|| json!({}));
 
-        let mut sampler = super::sampler::ConstraintSampler::default();
+        let mut sampler = super::sampler::ConstraintSampler::default()
+            .with_seed(crate::resolve::compute_seed(transcript, "prompt_cards"));
         let cards = sampler.sample_clip_plan(6);
 
         json!({
@@ -130,11 +203,10 @@ impl PromptManager {
             ],
             "constraints": {
                 "min_beats": 3,
-                "max_beats": 12,
+                "max_beats": crate::validator::MAX_BEATS,
                 "max_primitives_per_beat": 20
             }
         })
-        .to_string()
     }
 
     /// User prompt untuk revise_beat

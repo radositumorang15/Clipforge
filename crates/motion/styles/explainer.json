@@ -1,0 +1,23 @@
+{
+  "id": "explainer",
+  "name": "Explainer",
+  "description": "Motion graphics edukatif: kartu, ikon, anotasi tangan, dan transisi. Cocok untuk materi penjelasan dan angka.",
+  "graphics": { "enabled": true, "families": [], "annotations": true, "micro_items": true, "sfx": true },
+  "camera": { "mode": "smooth", "punch_zoom": 1.25, "cut_min_ms": 2200, "cut_max_ms": 4500, "framing": null },
+  "typography": {
+    "mode": "karaoke",
+    "emphasis_font": "Montserrat Black",
+    "support_font": "Montserrat",
+    "emphasis_size": 132.0,
+    "support_size": 50.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": false,
+    "emphasis_uppercase": false,
+    "position_y": 0.64,
+    "shadow": 0.6,
+    "outline": 0.0
+  },
+  "grade": { "preset": "none", "intensity": 0.6, "vignette": 0.0, "grain": 0.0 },
+  "director_notes": "Visualisasikan konsep yang diucapkan dengan kartu, ikon, dan anotasi. Satu ide visual per beat, jangan menumpuk grafis."
+}

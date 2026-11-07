@@ -24,6 +24,7 @@ use uuid::Uuid;
 
 pub mod ai;
 pub mod motion_templates;
+pub mod styles;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -119,10 +120,14 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/motion/templates", get(motion_templates::list_motion_templates_handler).post(motion_templates::save_motion_template_handler))
         .route("/api/v1/motion/templates/{id}", patch(motion_templates::update_motion_template_handler).delete(motion_templates::delete_motion_template_handler))
         .route("/api/v1/style-presets", get(get_style_presets_handler))
+        .route("/api/v1/styles", get(styles::list_styles_handler))
+        .route("/api/v1/styles/learn", post(styles::learn_style_handler))
+        .route("/api/v1/styles/{id}", axum::routing::delete(styles::delete_style_handler))
         .route("/api/v1/clips/{id}/approve", post(approve_clip))
         .route("/api/v1/clips/{id}/reject", post(reject_clip))
         .route("/api/v1/jobs/active", get(get_active_job))
         .route("/api/v1/jobs/{id}", get(get_job_status))
+        .route("/api/v1/jobs/{id}/cancel", post(cancel_job_handler))
         .route("/api/v1/settings", get(get_settings).put(update_settings))
         .route("/api/v1/analytics", get(get_analytics))
         .route("/ws", get(ws_handler))
@@ -618,6 +623,25 @@ async fn get_job_status(
         }
         None => Err(CoreError::NotFound(format!("Job {} not found", job_id)).into()),
     }
+}
+
+async fn cancel_job_handler(
+    State(state): State<Arc<AppState>>,
+    Path(job_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let Some(payload) = JobQueue::cancel_job(&state.pool, job_id).await? else {
+        return Err(CoreError::Validation("Job sudah tidak aktif (selesai, gagal, atau sudah dibatalkan)".into()).into());
+    };
+    if let Some(src) = payload.get("source_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()) {
+        let _ = sqlx::query(
+            "UPDATE sources SET status = 'cancelled' WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM clips WHERE source_id = $1)",
+        )
+        .bind(src)
+        .execute(&state.pool)
+        .await;
+    }
+    info!("Job {} dibatalkan oleh pengguna", job_id);
+    Ok(Json(serde_json::json!({ "job_id": job_id, "state": "cancelled" })))
 }
 
 async fn approve_clip(

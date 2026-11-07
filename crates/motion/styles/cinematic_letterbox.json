@@ -1,0 +1,23 @@
+{
+  "id": "cinematic_letterbox",
+  "name": "Cinematic Letterbox",
+  "description": "Video 16:9 utuh dengan bar hitam, grading hangat, dan lockup huruf kapital: kata kunci besar dengan keterangan kecil di sampingnya.",
+  "graphics": { "enabled": false, "families": [], "annotations": false, "micro_items": false, "sfx": false },
+  "camera": { "mode": "jump_cut", "punch_zoom": 1.12, "cut_min_ms": 2600, "cut_max_ms": 5200, "framing": "letterbox" },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Montserrat Black",
+    "support_font": "Montserrat",
+    "emphasis_size": 96.0,
+    "support_size": 34.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": true,
+    "emphasis_uppercase": true,
+    "position_y": 0.6,
+    "shadow": 0.5,
+    "outline": 0.0
+  },
+  "grade": { "preset": "warm_cinematic", "intensity": 0.6, "vignette": 0.25, "grain": 0.1 },
+  "director_notes": "Nuansa film dokumenter. Kata penekanan adalah kata kerja atau kata benda inti dari tiap frasa (1 kata). Potongan kamera jarang dan halus; utamakan kontinuitas."
+}

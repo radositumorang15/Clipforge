@@ -26,6 +26,7 @@ class PipelineCard extends StatelessWidget {
     required this.status,
     this.progress = 0.0,
     this.errorMessage,
+    this.detail,
     this.onRetry,
     this.onCancel,
   });
@@ -34,6 +35,9 @@ class PipelineCard extends StatelessWidget {
   final CfStatusType status;
   final double progress; // 0.0 sampai 1.0
   final String? errorMessage;
+
+  /// Rincian aktivitas saat berjalan, mis. kecepatan unduh dan sisa waktu.
+  final String? detail;
   final VoidCallback? onRetry;
   final VoidCallback? onCancel;
 
@@ -89,13 +93,31 @@ class PipelineCard extends StatelessWidget {
             const SizedBox(height: CfSpace.s3),
             ClipRRect(
               borderRadius: CfRadius.bPill,
-              child: LinearProgressIndicator(
-                value: progress > 0 ? progress : null,
-                minHeight: 6,
-                backgroundColor: CfColors.surfaceHigh,
-                valueColor: const AlwaysStoppedAnimation<Color>(CfColors.brand),
+              child: TweenAnimationBuilder<double>(
+                tween: Tween(end: progress),
+                duration: const Duration(milliseconds: 600),
+                curve: Curves.easeOut,
+                builder: (_, v, _) => LinearProgressIndicator(
+                  value: progress > 0 ? v : null,
+                  minHeight: 6,
+                  backgroundColor: CfColors.surfaceHigh,
+                  valueColor: const AlwaysStoppedAnimation<Color>(CfColors.brand),
+                ),
               ),
             ),
+            if (detail != null && detail!.isNotEmpty) ...[
+              const SizedBox(height: CfSpace.s2),
+              Text(
+                detail!,
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  color: CfColors.textSecondary,
+                  fontSize: 11,
+                  fontFamily: 'GeistMono',
+                ),
+              ),
+            ],
             const SizedBox(height: CfSpace.s2),
             Row(
               mainAxisAlignment: MainAxisAlignment.spaceBetween,

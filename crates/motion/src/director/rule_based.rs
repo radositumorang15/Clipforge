@@ -201,6 +201,7 @@ impl RuleBasedDirector {
             primary_font: Some("Montserrat-ExtraBold".to_string()),
             secondary_font: Some("PlayfairDisplay-Italic".to_string()),
             beats,
+            ..Default::default()
         }
     }
 

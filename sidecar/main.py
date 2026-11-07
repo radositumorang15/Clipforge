@@ -149,6 +149,18 @@ def get_job_status(job_id: str):
         raise HTTPException(status_code=404, detail="Job not found")
     return jobs_db[job_id]
 
+class JobCancelled(Exception):
+    pass
+
+@app.post("/v1/jobs/{job_id}/cancel", dependencies=[Depends(verify_token)])
+def cancel_job(job_id: str):
+    job = jobs_db.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Job not found")
+    if job["status"] in ("queued", "running"):
+        job["cancel_requested"] = True
+    return {"job_id": job_id, "status": job["status"], "cancel_requested": job.get("cancel_requested", False)}
+
 @app.post("/v1/transcribe", dependencies=[Depends(verify_token)])
 def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
     safe_path = validate_safe_path(req.audio_path)
@@ -246,15 +258,27 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
                     pass
 
                 resampler = av.AudioResampler(format='s16', layout='mono', rate=16000)
-                current_chunk = []
-                current_samples = 0
-                chunk_limit = 16000 * 60 # 60 detik per chunk
-                chunk_index = 0
+                # Offset chunk wajib dari jumlah sampel nyata: frame audio tidak pas membagi 60 dtk,
+                # sehingga asumsi chunk_index*60 menumpuk drift ~32 ms per menit. Chunk dipotong di
+                # titik paling hening dekat batas agar kata tidak terbelah.
+                chunk_limit = 16000 * 60
+                search = 16000 * 2
+                pending = []
+                pending_samples = 0
+                consumed = 0
 
-                def process_chunk(samples_list, offset_s):
-                    if not samples_list:
-                        return []
-                    chunk_arr = np.concatenate(samples_list, axis=1).flatten().astype(np.float32) / 32768.0
+                def quiet_cut(arr):
+                    lo, hi = chunk_limit - search, min(len(arr), chunk_limit + search)
+                    if hi - lo < 640:
+                        return min(len(arr), chunk_limit)
+                    win = 320
+                    seg = arr[lo:hi].astype(np.float32)
+                    n = len(seg) // win
+                    energy = (seg[: n * win].reshape(n, win) ** 2).mean(axis=1)
+                    return lo + int(np.argmin(energy)) * win + win // 2
+
+                def process_chunk(chunk_arr, offset_s):
+                    chunk_arr = chunk_arr.astype(np.float32) / 32768.0
                     if len(chunk_arr) < 1600:
                         return []
                     segs, _ = model.transcribe(chunk_arr, language=whisper_lang, word_timestamps=True)
@@ -279,21 +303,35 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
                     return res
 
                 for frame in container.decode(audio=0):
+                    if jobs_db[jid].get("cancel_requested"):
+                        raise JobCancelled()
                     for r_frame in resampler.resample(frame):
-                        current_chunk.append(r_frame.to_ndarray())
-                        current_samples += r_frame.samples
-                        if current_samples >= chunk_limit:
-                            offset_s = chunk_index * 60.0
-                            output_segments.extend(process_chunk(current_chunk, offset_s))
-                            current_chunk = []
-                            current_samples = 0
-                            chunk_index += 1
-                            if duration_s > 0:
-                                jobs_db[jid]["pct"] = min(99, int((chunk_index * 60.0) / duration_s * 100))
+                        pending.append(r_frame.to_ndarray().flatten())
+                        pending_samples += r_frame.samples
+                    if pending_samples >= chunk_limit + search:
+                        buf = np.concatenate(pending)
+                        cut = quiet_cut(buf)
+                        output_segments.extend(process_chunk(buf[:cut], consumed / 16000.0))
+                        consumed += cut
+                        rest = buf[cut:]
+                        pending = [rest]
+                        pending_samples = len(rest)
+                        if duration_s > 0:
+                            jobs_db[jid]["pct"] = min(99, int((consumed / 16000.0) / duration_s * 100))
 
-                if current_chunk:
-                    offset_s = chunk_index * 60.0
-                    output_segments.extend(process_chunk(current_chunk, offset_s))
+                try:
+                    for r_frame in resampler.resample(None):
+                        pending.append(r_frame.to_ndarray().flatten())
+                except Exception:
+                    pass
+                if pending:
+                    buf = np.concatenate(pending)
+                    while len(buf) > chunk_limit + search:
+                        cut = quiet_cut(buf)
+                        output_segments.extend(process_chunk(buf[:cut], consumed / 16000.0))
+                        consumed += cut
+                        buf = buf[cut:]
+                    output_segments.extend(process_chunk(buf, consumed / 16000.0))
 
                 info_dur = duration_s
 
@@ -306,6 +344,9 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
                 "duration": info_dur,
                 "segments": output_segments,
             }
+        except JobCancelled:
+            jobs_db[jid]["status"] = "cancelled"
+            jobs_db[jid]["error"] = "cancelled"
         except Exception as e:
             jobs_db[jid]["status"] = "failed"
             jobs_db[jid]["error"] = str(e)
@@ -378,6 +419,7 @@ def faces(req: FacesRequest):
     fps = max(0.5, min(req.fps or 2.0, 10.0))
     step = 1.0 / fps
     boxes = []
+    second = []
     prev = None
     try:
         cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, req.start) * 1000.0)
@@ -412,7 +454,8 @@ def faces(req: FacesRequest):
                 dist = ((cx - prev[0]) ** 2 + (cy - prev[1]) ** 2) ** 0.5
                 return area * score - dist * 0.05
 
-            x, y, bw, bh, score = max(found, key=rank)
+            main = max(found, key=rank)
+            x, y, bw, bh, score = main
             prev = ((x + bw / 2) / sw, (y + bh / 2) / sh)
             boxes.append({
                 "t": round(frame_t, 3),
@@ -422,9 +465,28 @@ def faces(req: FacesRequest):
                 "h": round(bh / sh, 4),
                 "score": score,
             })
+
+            # Pembicara kedua: wajah lain yang cukup besar dan berjauhan (untuk split-screen)
+            main_area = bw * bh
+            others = [
+                b for b in found
+                if b is not main
+                and b[2] * b[3] >= 0.3 * main_area
+                and abs((b[0] + b[2] / 2) - (x + bw / 2)) / sw > 0.18
+            ]
+            if others:
+                ox, oy, obw, obh, oscore = max(others, key=lambda b: b[2] * b[3] * b[4])
+                second.append({
+                    "t": round(frame_t, 3),
+                    "x": round(ox / sw, 4),
+                    "y": round(oy / sh, 4),
+                    "w": round(obw / sw, 4),
+                    "h": round(obh / sh, 4),
+                    "score": oscore,
+                })
     finally:
         cap.release()
-    return {"boxes": boxes}
+    return {"boxes": boxes, "second": second}
 
 @app.post("/v1/diarize", dependencies=[Depends(verify_token)])
 def diarize(req: DiarizeRequest):

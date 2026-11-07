@@ -604,6 +604,35 @@ pub struct SemanticMotionPlan {
     pub secondary_font: Option<String>,
     #[serde(default)]
     pub beats: Vec<MotionBeat>,
+    /// Kata penekanan per frasa untuk tipografi lockup (dikumpulkan dari beat Gemini).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub emphasis_words: Vec<String>,
+    /// Gaya yang dipakai saat plan dibuat; dibaca renderer untuk caption, kamera, dan grade.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub clip_style: Option<crate::style::ClipStyle>,
+    /// Momen "hit frame" (glitch + kata besar) yang dipilih dari gaya; ms relatif awal klip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub hit_moments: Vec<HitMoment>,
+    /// Rentang split-screen atas-bawah; hanya dirender bila sumber berisi dua wajah.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub split_moments: Vec<TimeRange>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct HitMoment {
+    pub start_ms: u32,
+    pub end_ms: u32,
+    pub word: String,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+pub struct TimeRange {
+    pub start_ms: u32,
+    pub end_ms: u32,
 }
 
 fn default_schema_version() -> String {

@@ -849,6 +849,11 @@ pub fn generate_ass_full(
     scene: Option<&crate::motion_scene::MotionScene>,
     user_overlays: &[UserTextOverlay],
 ) -> String {
+    let styled = crate::caption_lockup::karaoke_override(preset, edit_spec, motion_spec);
+    let (preset, edit_spec) = match &styled {
+        Some((p, e)) => (p, Some(e)),
+        None => (preset, edit_spec),
+    };
     let active_color_hex = edit_spec
         .and_then(|e| e.active_word_color.as_deref())
         .unwrap_or(&preset.colors.active);
@@ -949,8 +954,17 @@ pub fn generate_ass_full(
     // 3. Style motion graphics & overlay pengguna (semua properti di-override per event)
     ass.push_str(crate::motion_ass::MG_STYLE);
     ass.push_str(
-        "Style: UBox,Montserrat Black,48,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,3,10,0,5,0,0,0,1\n\n",
+        "Style: UBox,Montserrat Black,48,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,3,10,0,5,0,0,0,1\n",
     );
+    let lockup = crate::caption_lockup::lockup_style(motion_spec);
+    if let Some(style) = &lockup {
+        ass.push_str(&crate::caption_lockup::styles(&style.typography, res_x, res_y));
+    }
+    let hits = motion_spec.map(crate::transform::hit_ranges).unwrap_or_default();
+    if !hits.is_empty() {
+        ass.push_str(&crate::caption_lockup::hit_styles(res_x, res_y));
+    }
+    ass.push('\n');
 
     // Events
     ass.push_str("[Events]\n");
@@ -959,7 +973,16 @@ pub fn generate_ass_full(
     if let Some(scene) = scene {
         ass.push_str(&crate::motion_ass::scene_events(scene));
     }
+    ass.push_str(&crate::caption_lockup::hit_events(motion_spec, res_x, res_y));
 
+    if let Some(style) = &lockup {
+        let chosen = crate::caption_lockup::emphasis_words(motion_spec);
+        ass.push_str(&crate::caption_lockup::events(pages, style, &chosen, &hits, res_x, res_y, |mid_s| {
+            scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32))
+        }));
+        ass.push_str(&user_overlay_events(user_overlays, res_x, res_y));
+        return ass;
+    }
 
     for page in pages.iter() {
         if page.words.is_empty() {
@@ -967,7 +990,9 @@ pub fn generate_ass_full(
         }
 
         let mid_page_s = (page.start_s + page.end_s) / 2.0;
-        if scene.is_some_and(|s| s.caption_muted_at((mid_page_s * 1000.0) as u32)) {
+        if scene.is_some_and(|s| s.caption_muted_at((mid_page_s * 1000.0) as u32))
+            || hits.iter().any(|(a, b)| mid_page_s >= *a && mid_page_s <= *b)
+        {
             continue;
         }
         let (_beat_cam, beat_typo, beat_family, _beat_why) = get_active_beat_info(motion_spec, mid_page_s);

@@ -7,6 +7,7 @@ pub mod director;
 pub mod pacing;
 pub mod resolve;
 pub mod spec;
+pub mod style;
 pub mod validate;
 pub mod validator;
 

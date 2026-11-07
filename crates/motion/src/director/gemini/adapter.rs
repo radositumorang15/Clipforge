@@ -12,6 +12,27 @@ pub struct GenerateContentRequest {
     pub supports_response_schema: bool,
 }
 
+/// Gambar inline (base64) untuk permintaan multimodal.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InlineImage {
+    pub mime_type: String,
+    pub data_b64: String,
+}
+
+/// Menambahkan part `inline_data` ke pesan user pertama.
+pub fn attach_images(body: &mut Value, images: &[InlineImage]) {
+    if images.is_empty() {
+        return;
+    }
+    if let Some(parts) = body["contents"][0]["parts"].as_array_mut() {
+        for img in images {
+            parts.push(json!({
+                "inline_data": { "mime_type": img.mime_type, "data": img.data_b64 }
+            }));
+        }
+    }
+}
+
 pub trait ModelFamilyAdapter: Send + Sync {
     fn build_request_body(&self, req: &GenerateContentRequest) -> Value;
 }

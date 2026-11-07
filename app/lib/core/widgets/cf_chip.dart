@@ -33,6 +33,11 @@ enum CfStatusType {
     label: 'Peringatan',
     color: CfColors.warning,
     icon: LucideIcons.alertTriangle,
+  ),
+  cancelled(
+    label: 'Dibatalkan',
+    color: CfColors.textTertiary,
+    icon: LucideIcons.ban,
   );
 
   const CfStatusType({

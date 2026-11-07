@@ -6,7 +6,7 @@ use reqwest::{Client, StatusCode, header};
 use serde_json::Value;
 use tracing::debug;
 
-use super::adapter::{GenerateContentRequest, ModelFamilyAdapter};
+use super::adapter::{GenerateContentRequest, InlineImage, ModelFamilyAdapter, attach_images};
 use super::errors::GeminiError;
 use crate::director::capabilities::{Capabilities, ThinkingLevel};
 use crate::director::registry::ModelProbeClient;
@@ -54,13 +54,27 @@ impl GeminiClient {
         req: &GenerateContentRequest,
         adapter: &dyn ModelFamilyAdapter,
     ) -> Result<GeminiResponse, GeminiError> {
+        self.generate_content_with_images(model_id, api_key, req, adapter, &[])
+            .await
+    }
+
+    /// Sama seperti `generate_content`, dengan gambar inline tambahan (multimodal).
+    pub async fn generate_content_with_images(
+        &self,
+        model_id: &str,
+        api_key: &str,
+        req: &GenerateContentRequest,
+        adapter: &dyn ModelFamilyAdapter,
+        images: &[InlineImage],
+    ) -> Result<GeminiResponse, GeminiError> {
         let clean_model_id = model_id.trim_start_matches("models/");
         let url = format!(
             "{}/v1beta/models/{}:generateContent",
             self.base_url, clean_model_id
         );
 
-        let body = adapter.build_request_body(req);
+        let mut body = adapter.build_request_body(req);
+        attach_images(&mut body, images);
 
         debug!(
             "Calling Gemini generateContent for model: {} (url: {})",

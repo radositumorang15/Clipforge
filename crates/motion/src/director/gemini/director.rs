@@ -67,76 +67,69 @@ impl GeminiDirector {
     fn get_api_key(&self) -> Option<String> {
         (self.api_key_provider)()
     }
-}
 
-#[async_trait]
-impl CreativeDirector for GeminiDirector {
-    async fn suggest_concepts(
+    /// Pelajari gaya edit dari frame video referensi (Gemini multimodal, tanpa fallback lokal).
+    pub async fn learn_style(
         &self,
-        transcript: &str,
-    ) -> Result<Vec<CreativeConceptPitch>, CoreError> {
-        let system_instruction = Some(self.prompts.build_system_instruction());
-        let user_prompt = self.prompts.build_suggest_concepts_prompt(transcript, None);
-
+        stats: &crate::style::ReferenceStats,
+        images: &[crate::director::gemini::adapter::InlineImage],
+        name_hint: Option<&str>,
+        reference: Option<String>,
+    ) -> Result<crate::style::ClipStyle, CoreError> {
+        if images.is_empty() {
+            return Err(CoreError::Validation("Tidak ada frame referensi".into()));
+        }
+        let frames_digest: String = images.iter().map(|i| i.data_b64.as_str()).collect();
         let req = DirectorExecutionRequest {
-            task: "suggest_concepts".to_string(),
-            system_instruction,
-            user_prompt,
-            response_schema: None,
-            transcript_words_normalized: transcript.to_string(),
-            brief_json: "{}".to_string(),
-            manifest_hash: self.prompts.manifest().digest(),
+            task: "learn_style".to_string(),
+            system_instruction: Some(
+                "Kamu menganalisis gaya visual video dan menjawab hanya dengan JSON valid.".into(),
+            ),
+            user_prompt: crate::style::learn_style_prompt(stats, name_hint),
+            response_schema: Some(crate::style::learn_style_response_schema()),
+            transcript_words_normalized: String::new(),
+            brief_json: serde_json::json!({
+                "frames": crate::resolve::compute_seed(&frames_digest, "learn_style"),
+                "n": images.len(),
+                "name": name_hint,
+            })
+            .to_string(),
+            manifest_hash: String::new(),
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
-            prompt_version: self.prompts.prompt_version(),
+            prompt_version: "learn_style_v7".to_string(),
         };
-
         let res = self
             .router
-            .run(
+            .run_with_images(
                 Role::DirectorPrimary,
                 &req,
+                images,
                 self.get_api_key().as_deref(),
-                Some(self.fallback.as_ref()),
+                None,
             )
             .await?;
-
         let clean = RepairManager::clean_markdown_json(&res.content);
-        match serde_json::from_str::<Vec<CreativeConceptPitch>>(&clean) {
-            Ok(concepts) => Ok(concepts),
-            Err(e) => {
-                info!("Gagal parse konsep AI, mencoba parse perbaikan: {}", e);
-                // Jika berbentuk objek {"concepts": [...]}
-                if let Ok(val) = serde_json::from_str::<Value>(&clean) {
-                    let maybe_concepts = val
-                        .get("concepts")
-                        .and_then(|c| c.as_array())
-                        .and_then(|arr| {
-                            serde_json::from_value::<Vec<CreativeConceptPitch>>(Value::Array(
-                                arr.clone(),
-                            ))
-                            .ok()
-                        });
-                    if let Some(concepts) = maybe_concepts {
-                        return Ok(concepts);
-                    }
-                }
-                Err(CoreError::Validation(format!(
-                    "Gagal memvalidasi output konsep AI: {}",
-                    e
-                )))
-            }
-        }
+        let val: Value = serde_json::from_str(&clean)
+            .map_err(|e| CoreError::Validation(format!("JSON gaya tidak valid: {}", e)))?;
+        crate::style::style_from_learned_json(val, name_hint, reference).map_err(CoreError::Validation)
     }
 
-    async fn generate_motion_plan(
+    /// Plan motion yang mengikuti aturan gaya klip; `None` = perilaku bawaan.
+    pub async fn generate_motion_plan_styled(
         &self,
         transcript: &str,
         concept_id: Option<&str>,
+        style: Option<&crate::style::ClipStyle>,
     ) -> Result<SemanticMotionPlan, CoreError> {
         let system_instruction = Some(self.prompts.build_system_instruction());
         let user_prompt = self
             .prompts
-            .build_generate_plan_prompt(concept_id, transcript, None);
+            .build_styled_plan_prompt(concept_id, transcript, None, style);
+        let brief_json = serde_json::json!({
+            "concept_id": concept_id,
+            "style": style.map(|s| crate::resolve::compute_seed(&serde_json::to_string(s).unwrap_or_default(), "style")),
+        })
+        .to_string();
 
         let req = DirectorExecutionRequest {
             task: "generate_motion_plan".to_string(),
@@ -144,7 +137,7 @@ impl CreativeDirector for GeminiDirector {
             user_prompt,
             response_schema: Some(SemanticMotionPlan::generate_gemini_response_schema()),
             transcript_words_normalized: transcript.to_string(),
-            brief_json: "{}".to_string(),
+            brief_json,
             manifest_hash: self.prompts.manifest().digest(),
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             prompt_version: self.prompts.prompt_version(),
@@ -318,6 +311,74 @@ impl CreativeDirector for GeminiDirector {
         Ok(plan)
     }
 
+}
+
+#[async_trait]
+impl CreativeDirector for GeminiDirector {
+    async fn suggest_concepts(
+        &self,
+        transcript: &str,
+    ) -> Result<Vec<CreativeConceptPitch>, CoreError> {
+        let system_instruction = Some(self.prompts.build_system_instruction());
+        let user_prompt = self.prompts.build_suggest_concepts_prompt(transcript, None);
+
+        let req = DirectorExecutionRequest {
+            task: "suggest_concepts".to_string(),
+            system_instruction,
+            user_prompt,
+            response_schema: None,
+            transcript_words_normalized: transcript.to_string(),
+            brief_json: "{}".to_string(),
+            manifest_hash: self.prompts.manifest().digest(),
+            schema_version: CURRENT_SCHEMA_VERSION.to_string(),
+            prompt_version: self.prompts.prompt_version(),
+        };
+
+        let res = self
+            .router
+            .run(
+                Role::DirectorPrimary,
+                &req,
+                self.get_api_key().as_deref(),
+                Some(self.fallback.as_ref()),
+            )
+            .await?;
+
+        let clean = RepairManager::clean_markdown_json(&res.content);
+        match serde_json::from_str::<Vec<CreativeConceptPitch>>(&clean) {
+            Ok(concepts) => Ok(concepts),
+            Err(e) => {
+                info!("Gagal parse konsep AI, mencoba parse perbaikan: {}", e);
+                // Jika berbentuk objek {"concepts": [...]}
+                if let Ok(val) = serde_json::from_str::<Value>(&clean) {
+                    let maybe_concepts = val
+                        .get("concepts")
+                        .and_then(|c| c.as_array())
+                        .and_then(|arr| {
+                            serde_json::from_value::<Vec<CreativeConceptPitch>>(Value::Array(
+                                arr.clone(),
+                            ))
+                            .ok()
+                        });
+                    if let Some(concepts) = maybe_concepts {
+                        return Ok(concepts);
+                    }
+                }
+                Err(CoreError::Validation(format!(
+                    "Gagal memvalidasi output konsep AI: {}",
+                    e
+                )))
+            }
+        }
+    }
+
+    async fn generate_motion_plan(
+        &self,
+        transcript: &str,
+        concept_id: Option<&str>,
+    ) -> Result<SemanticMotionPlan, CoreError> {
+        self.generate_motion_plan_styled(transcript, concept_id, None).await
+    }
     async fn revise_beat(
         &self,
         beat_id: &str,

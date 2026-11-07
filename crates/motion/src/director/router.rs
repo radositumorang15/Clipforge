@@ -9,7 +9,8 @@ use tracing::{info, warn};
 
 use super::cache::ResponseCache;
 use super::gemini::adapter::{
-    GeminiFamilyAdapter, GemmaFamilyAdapter, GenerateContentRequest, ModelFamilyAdapter,
+    GeminiFamilyAdapter, GemmaFamilyAdapter, GenerateContentRequest, InlineImage,
+    ModelFamilyAdapter,
 };
 use super::gemini::client::GeminiClient;
 use super::gemini::errors::GeminiError;
@@ -92,8 +93,24 @@ impl DirectorRouter {
         api_key: Option<&str>,
         local_handler: Option<&dyn LocalFallbackHandler>,
     ) -> Result<DirectorExecutionResult, CoreError> {
+        self.run_with_images(role, req, &[], api_key, local_handler)
+            .await
+    }
+
+    /// Seperti `run`, dengan gambar inline. Bila ada gambar, kandidat lokal
+    /// (teks saja) dilewati.
+    pub async fn run_with_images(
+        &self,
+        role: Role,
+        req: &DirectorExecutionRequest,
+        images: &[InlineImage],
+        api_key: Option<&str>,
+        local_handler: Option<&dyn LocalFallbackHandler>,
+    ) -> Result<DirectorExecutionResult, CoreError> {
+        let local_handler = if images.is_empty() { local_handler } else { None };
         let start_time = Instant::now();
         let hard_timeout = match req.task.as_str() {
+            "learn_style" => Duration::from_secs(150),
             "generate_motion_plan" => Duration::from_secs(90),
             "suggest_concepts" => Duration::from_secs(30),
             "revise_beat" | "generate_hook_text" => Duration::from_secs(15),
@@ -277,7 +294,12 @@ impl DirectorRouter {
                 Box::new(GeminiFamilyAdapter)
             };
 
-            let mut thinking = candidate.default_thinking.clone();
+            // Analisis gambar cukup dengan thinking rendah; thinking tinggi + banyak frame sering timeout.
+            let mut thinking = if images.is_empty() {
+                candidate.default_thinking.clone()
+            } else {
+                candidate.default_thinking.as_ref().map(|_| "low".to_string())
+            };
             let mut attempt = 0;
             let mut last_error_outcome = String::new();
 
@@ -309,8 +331,13 @@ impl DirectorRouter {
 
                 let result = tokio::time::timeout(
                     per_call,
-                    self.client
-                        .generate_content(model_id, key, &call_req, adapter.as_ref()),
+                    self.client.generate_content_with_images(
+                        model_id,
+                        key,
+                        &call_req,
+                        adapter.as_ref(),
+                        images,
+                    ),
                 )
                 .await
                 .unwrap_or(Err(GeminiError::Timeout));

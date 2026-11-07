@@ -122,8 +122,42 @@ impl JobQueue {
         }
     }
 
+    /// Tandai job antre/berjalan sebagai dibatalkan. `None` bila job tidak aktif (sudah selesai/gagal/tidak ada).
+    pub async fn cancel_job(pool: &DbPool, job_id: Uuid) -> Result<Option<serde_json::Value>, CoreError> {
+        let entry = serde_json::json!([{
+            "time": chrono::Utc::now().format("%H:%M:%S").to_string(),
+            "stage": "cancelled",
+            "message": "Proses dibatalkan oleh pengguna."
+        }]);
+        let payload: Option<serde_json::Value> = sqlx::query_scalar(
+            r#"
+            UPDATE jobs
+            SET state = 'cancelled', stage = 'cancelled', stage_label = 'Dibatalkan oleh pengguna',
+                locked_at = NULL, last_error = 'Dibatalkan oleh pengguna', logs = logs || $2::jsonb
+            WHERE id = $1 AND state IN ('queued', 'running')
+            RETURNING payload
+            "#,
+        )
+        .bind(job_id)
+        .bind(entry)
+        .fetch_optional(pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to cancel job: {}", e)))?;
+        Ok(payload)
+    }
+
+    pub async fn is_cancelled(pool: &DbPool, job_id: Uuid) -> bool {
+        sqlx::query_scalar::<_, String>("SELECT state FROM jobs WHERE id = $1")
+            .bind(job_id)
+            .fetch_optional(pool)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|s| s == "cancelled")
+    }
+
     pub async fn finish_job(pool: &DbPool, job_id: Uuid) -> Result<(), CoreError> {
-        sqlx::query("UPDATE jobs SET state = 'done', stage = 'done', progress = 1.0, stage_label = 'Selesai', locked_at = NULL WHERE id = $1")
+        sqlx::query("UPDATE jobs SET state = 'done', stage = 'done', progress = 1.0, stage_label = 'Selesai', locked_at = NULL WHERE id = $1 AND state <> 'cancelled'")
             .bind(job_id)
             .execute(pool)
             .await
@@ -148,7 +182,7 @@ impl JobQueue {
                     locked_at = NULL,
                     last_error = $2,
                     run_at = now() + (interval '30 seconds' * attempts)
-                WHERE id = $1
+                WHERE id = $1 AND state <> 'cancelled'
                 "#,
             )
             .bind(job_id)
@@ -158,7 +192,7 @@ impl JobQueue {
             .map_err(|e| CoreError::ExternalService(format!("Failed to schedule retry: {}", e)))?;
         } else {
             sqlx::query(
-                "UPDATE jobs SET state = 'failed', stage = 'failed', stage_label = 'Pemrosesan Gagal', locked_at = NULL, last_error = $2 WHERE id = $1",
+                "UPDATE jobs SET state = 'failed', stage = 'failed', stage_label = 'Pemrosesan Gagal', locked_at = NULL, last_error = $2 WHERE id = $1 AND state <> 'cancelled'",
             )
             .bind(job_id)
             .bind(error_msg)
@@ -251,7 +285,7 @@ impl JobQueue {
                     stage_label = $4,
                     locked_at = now(),
                     logs = logs || $5::jsonb
-                WHERE id = $1
+                WHERE id = $1 AND state <> 'cancelled'
                 "#,
             )
             .bind(job_id)
@@ -270,7 +304,7 @@ impl JobQueue {
                     progress = $3,
                     stage_label = $4,
                     locked_at = now()
-                WHERE id = $1
+                WHERE id = $1 AND state <> 'cancelled'
                 "#,
             )
             .bind(job_id)

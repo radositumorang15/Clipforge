@@ -7,6 +7,7 @@ use tokio::process::Command;
 use tracing::{info, warn};
 
 pub mod caption;
+pub mod caption_lockup;
 pub mod motion_ass;
 pub mod motion_scene;
 pub mod overlay;
@@ -40,6 +41,7 @@ async fn run_ffmpeg(
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
+    cmd.kill_on_drop(true);
     let Some(cb) = progress else {
         let out = cmd.output().await?;
         return Ok((out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned()));
@@ -381,6 +383,8 @@ impl FfmpegMedia {
 
             .arg(output_path.as_os_str())
 
+            .kill_on_drop(true)
+
             .output()
 
             .await
@@ -475,6 +479,63 @@ impl FfmpegMedia {
 
         Ok(())
 
+    }
+
+    /// Proxy pratinjau 720p: NVENC bila tersedia (jauh lebih cepat untuk video panjang), fallback libx264.
+    /// `progress` menerima fraksi 0..1 dari `-progress` FFmpeg.
+    pub async fn generate_proxy_video_with_progress(
+        input_path: &Path,
+        output_path: &Path,
+        duration_s: f64,
+        progress: Option<&(dyn Fn(f64) + Send + Sync)>,
+    ) -> Result<(), CoreError> {
+        info!("Generating video preview proxy (progress): {:?} -> {:?}", input_path, output_path);
+        let encoders: [&[&str]; 2] = [
+            &["-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr", "-cq", "28", "-b:v", "0"],
+            &["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"],
+        ];
+        let mut last_err = String::new();
+        for enc in encoders {
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", "-i"])
+                .arg(input_path.as_os_str())
+                .args(["-vf", "scale=-2:'min(720,ih)'", "-fpsmax", "30"])
+                .args(enc)
+                .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"])
+                .arg(output_path.as_os_str());
+            let noop = |_: f64| {};
+            let cb: &(dyn Fn(f64) + Send + Sync) = progress.unwrap_or(&noop);
+            match run_ffmpeg(cmd, duration_s, Some(cb)).await {
+                Ok((true, _)) => return Ok(()),
+                Ok((false, err)) => {
+                    warn!("Proxy encoder {} gagal, mencoba fallback: {}", enc[1], err.trim());
+                    last_err = err;
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        Err(CoreError::ExternalService(format!("FFmpeg proxy video creation failed: {}", last_err)))
+    }
+
+    /// Proxy audio mono 16 kHz (Whisper) dengan laporan progres 0..1.
+    pub async fn generate_proxy_audio_with_progress(
+        input_path: &Path,
+        output_path: &Path,
+        duration_s: f64,
+        progress: Option<&(dyn Fn(f64) + Send + Sync)>,
+    ) -> Result<(), CoreError> {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", "-i"])
+            .arg(input_path.as_os_str())
+            .args(["-vn", "-acodec", "pcm_s16le", "-ar", "16000", "-ac", "1"])
+            .arg(output_path.as_os_str());
+        let noop = |_: f64| {};
+        let cb: &(dyn Fn(f64) + Send + Sync) = progress.unwrap_or(&noop);
+        match run_ffmpeg(cmd, duration_s, Some(cb)).await {
+            Ok((true, _)) => Ok(()),
+            Ok((false, err)) => Err(CoreError::ExternalService(format!("FFmpeg audio extraction failed: {}", err))),
+            Err(e) => Err(CoreError::ExternalService(format!("Failed to run ffmpeg: {}", e))),
+        }
     }
 
     /// Buat proxy video 720p/1080p untuk pratinjau Studio
@@ -1010,7 +1071,9 @@ impl FfmpegMedia {
         };
 
         let src_size = Self::probe_dimensions(input_path).await.ok();
+        let split = motion_spec.map(transform::split_ranges).unwrap_or_default();
         let graph = transform::build_motion_graph(&transform::GraphParams {
+            split: &split,
             plan,
             effects: opts.effects,
             fill: transform::BaseFill::from_crop_mode(crop_mode),

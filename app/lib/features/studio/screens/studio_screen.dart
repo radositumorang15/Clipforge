@@ -77,6 +77,13 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   bool _showTerminalLogs = true;
   final ScrollController _logScrollController = ScrollController();
 
+  /// Dinaikkan untuk menghentikan loop polling yang sedang berjalan (batal / dispose / job baru).
+  int _pollGeneration = 0;
+  bool _isCancelling = false;
+
+  /// Rincian aktivitas tahap aktif dari backend (mis. "Mengunduh video 42% · 3.2 MB/s · sisa 0:41").
+  String? _stageDetail;
+
   // Status kartu tahapan pipeline
   CfStatusType _ingestStatus = CfStatusType.queued;
   double _ingestProgress = 0.0;
@@ -100,6 +107,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
 
   @override
   void dispose() {
+    _pollGeneration++;
     _urlController.dispose();
     _localPathController.dispose();
     _audienceController.dispose();
@@ -121,74 +129,70 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     });
   }
 
+  /// Rentang progres keseluruhan backend per kartu (ingest 0-50%, transkripsi 50-70%, analisis 70-100%).
+  static const Map<String, (double, double)> _stageRanges = {
+    'ingest': (0.0, 0.5),
+    'transcribe': (0.5, 0.7),
+    'analyze': (0.7, 1.0),
+  };
+
+  double _localProgress(String stage, double overall) {
+    final r = _stageRanges[stage];
+    if (r == null) return overall.clamp(0.0, 1.0);
+    return ((overall - r.$1) / (r.$2 - r.$1)).clamp(0.0, 1.0);
+  }
+
+  void _setCards(List<CfStatusType> s, List<double> p) {
+    _ingestStatus = s[0];
+    _transcribeStatus = s[1];
+    _analyzeStatus = s[2];
+    _renderStatus = s[3];
+    _ingestProgress = p[0];
+    _transcribeProgress = p[1];
+    _analyzeProgress = p[2];
+    _renderProgress = p[3];
+  }
+
   /// Memperbarui visualisasi kartu 4 tahap pipeline berdasarkan stage & progress backend
   void _updateStageUI(String stage, double progress, String? stageLabel) {
+    const d = CfStatusType.done;
+    const q = CfStatusType.queued;
+    const r = CfStatusType.running;
     switch (stage) {
-      case 'ingest':
-        _ingestStatus = CfStatusType.running;
-        _ingestProgress = progress > 0.0 ? progress : 0.35;
-        _transcribeStatus = CfStatusType.queued;
-        _transcribeProgress = 0.0;
-        _analyzeStatus = CfStatusType.queued;
-        _analyzeProgress = 0.0;
-        _renderStatus = CfStatusType.queued;
-        _renderProgress = 0.0;
-        break;
       case 'transcribe':
-        _ingestStatus = CfStatusType.done;
-        _ingestProgress = 1.0;
-        _transcribeStatus = CfStatusType.running;
-        _transcribeProgress = progress > 0.0 ? progress : 0.45;
-        _analyzeStatus = CfStatusType.queued;
-        _analyzeProgress = 0.0;
-        _renderStatus = CfStatusType.queued;
-        _renderProgress = 0.0;
+        _setCards([d, r, q, q], [1, _localProgress('transcribe', progress), 0, 0]);
+        _stageDetail = stageLabel;
         break;
       case 'analyze':
       case 'scoring':
-        _ingestStatus = CfStatusType.done;
-        _ingestProgress = 1.0;
-        _transcribeStatus = CfStatusType.done;
-        _transcribeProgress = 1.0;
-        _analyzeStatus = CfStatusType.running;
-        _analyzeProgress = progress > 0.0 ? progress : 0.55;
-        _renderStatus = CfStatusType.queued;
-        _renderProgress = 0.0;
+        _setCards([d, d, r, q], [1, 1, _localProgress('analyze', progress), 0]);
+        _stageDetail = stageLabel;
         break;
       case 'render':
-        _ingestStatus = CfStatusType.done;
-        _ingestProgress = 1.0;
-        _transcribeStatus = CfStatusType.done;
-        _transcribeProgress = 1.0;
-        _analyzeStatus = CfStatusType.done;
-        _analyzeProgress = 1.0;
-        _renderStatus = CfStatusType.running;
-        _renderProgress = progress > 0.0 ? progress : 0.5;
+        _setCards([d, d, d, r], [1, 1, 1, progress.clamp(0.0, 1.0)]);
+        _stageDetail = stageLabel;
         break;
       case 'done':
-        _ingestStatus = CfStatusType.done;
-        _ingestProgress = 1.0;
-        _transcribeStatus = CfStatusType.done;
-        _transcribeProgress = 1.0;
-        _analyzeStatus = CfStatusType.done;
-        _analyzeProgress = 1.0;
-        _renderStatus = CfStatusType.done;
-        _renderProgress = 1.0;
+        _setCards([d, d, d, d], [1, 1, 1, 1]);
+        _stageDetail = null;
         break;
       case 'failed':
-        if (_renderStatus == CfStatusType.running) {
-          _renderStatus = CfStatusType.failed;
-        } else if (_analyzeStatus == CfStatusType.running) {
-          _analyzeStatus = CfStatusType.failed;
-        } else if (_transcribeStatus == CfStatusType.running) {
-          _transcribeStatus = CfStatusType.failed;
+      case 'cancelled':
+        final mark = stage == 'failed' ? CfStatusType.failed : CfStatusType.cancelled;
+        if (_renderStatus == r) {
+          _renderStatus = mark;
+        } else if (_analyzeStatus == r) {
+          _analyzeStatus = mark;
+        } else if (_transcribeStatus == r) {
+          _transcribeStatus = mark;
         } else {
-          _ingestStatus = CfStatusType.failed;
+          _ingestStatus = mark;
         }
+        _stageDetail = null;
         break;
       default:
-        _ingestStatus = CfStatusType.running;
-        _ingestProgress = progress > 0.0 ? progress : 0.2;
+        _setCards([r, q, q, q], [_localProgress('ingest', progress), 0, 0, 0]);
+        _stageDetail = stageLabel;
     }
     if (stageLabel != null && stageLabel.isNotEmpty) {
       _statusMessage = stageLabel;
@@ -348,12 +352,13 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
 
     setState(() {
       _isProcessing = true;
+      _isCancelling = false;
       _statusMessage = 'Menghubungi backend ClipForge...';
-      _ingestStatus = CfStatusType.running;
-      _ingestProgress = 0.2;
-      _transcribeStatus = CfStatusType.queued;
-      _analyzeStatus = CfStatusType.queued;
-      _renderStatus = CfStatusType.queued;
+      _stageDetail = null;
+      _setCards(
+        [CfStatusType.running, CfStatusType.queued, CfStatusType.queued, CfStatusType.queued],
+        [0, 0, 0, 0],
+      );
       _jobLogs = [
         {
           'timestamp': DateTime.now().toIso8601String(),
@@ -449,65 +454,65 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     }
   }
 
-  /// Melakukan polling status, stage, progress, dan log dari backend PostgreSQL
+  List<Map<String, dynamic>> _parseLogs(dynamic raw) {
+    final list = raw is List ? raw : const [];
+    return list.map((e) {
+      if (e is Map<String, dynamic>) return e;
+      return <String, dynamic>{'message': e.toString()};
+    }).toList();
+  }
+
+  /// Polling status job dari backend. Loop berhenti bila job selesai/gagal/dibatalkan,
+  /// layar ditutup, atau `_pollGeneration` berubah (mis. setelah tombol Batalkan).
   Future<void> _pollJob(String jobId) async {
-    bool isJobFinished = false;
-    int checkCount = 0;
+    final generation = ++_pollGeneration;
     final apiClient = ref.read(apiClientProvider);
+    var failures = 0;
+    bool alive() => mounted && generation == _pollGeneration;
 
-    while (!isJobFinished && checkCount < 1800) {
-      checkCount++;
-      await Future<void>.delayed(const Duration(seconds: 2));
-      if (!mounted) return;
+    while (alive()) {
+      // Lebih rapat saat ada progres nyata, mundur pelan bila koneksi bermasalah
+      final waitMs = failures == 0 ? 1000 : (1000 * (1 << failures.clamp(0, 3)));
+      await Future<void>.delayed(Duration(milliseconds: waitMs));
+      if (!alive()) return;
 
+      Map<String, dynamic>? jobData;
       try {
-        final jobRes = await apiClient.get<Map<String, dynamic>>('/jobs/$jobId');
-        final jobData = jobRes.data;
-        if (jobData == null) continue;
-
-        final jobState = jobData['state'] as String?;
-        final stage = jobData['stage'] as String? ?? 'running';
-        final progress = (jobData['progress'] as num?)?.toDouble() ?? 0.0;
-        final stageLabel = jobData['stage_label'] as String?;
-        final sourceId = jobData['source_id'] as String?;
-        final logsRaw = jobData['logs'] as List<dynamic>? ?? [];
-
-        final logs = logsRaw.map((e) {
-          if (e is Map<String, dynamic>) return e;
-          return <String, dynamic>{'message': e.toString()};
-        }).toList();
-
-        if (sourceId != null) {
-          ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
-
-          // Jika backend sudah menghasilkan klip untuk source ini, selesaikan polling
-          if (jobState == 'running' || jobState == 'queued') {
-            try {
-              final clipsRes = await apiClient.get<dynamic>('/sources/$sourceId/clips');
-              if (clipsRes.data is List && (clipsRes.data as List).isNotEmpty) {
-                isJobFinished = true;
-                setState(() {
-                  _jobLogs = logs;
-                  _updateStageUI('done', 1.0, 'Pipeline Berhasil! Kandidat klip siap direview.');
-                  _isProcessing = false;
-                  _activeJobId = null;
-                });
-                _scrollToBottomLogs();
-                break;
-              }
-            } catch (_) {}
-          }
+        jobData = (await apiClient.get<Map<String, dynamic>>('/jobs/$jobId')).data;
+        failures = 0;
+      } catch (_) {
+        failures++;
+        if (failures == 3 && alive()) {
+          setState(() => _statusMessage = 'Koneksi ke backend terputus, mencoba lagi...');
         }
+        continue;
+      }
+      if (jobData == null || !alive()) continue;
 
-        if (jobState == 'running' || jobState == 'queued') {
+      final jobState = jobData['state'] as String?;
+      final stage = jobData['stage'] as String? ?? 'running';
+      final progress = (jobData['progress'] as num?)?.toDouble() ?? 0.0;
+      final stageLabel = jobData['stage_label'] as String?;
+      final sourceId = jobData['source_id'] as String?;
+      final logs = _parseLogs(jobData['logs']);
+      final newLogs = logs.length != _jobLogs.length;
+
+      if (sourceId != null && sourceId != ref.read(activeSourceIdProvider)) {
+        ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
+      }
+
+      switch (jobState) {
+        case 'running':
+        case 'queued':
           setState(() {
             _activeJobId = jobId;
-            _jobLogs = logs;
-            _updateStageUI(stage, progress, stageLabel);
+            if (newLogs) _jobLogs = logs;
+            _updateStageUI(jobState == 'queued' ? 'ingest' : stage, progress,
+                jobState == 'queued' ? 'Menunggu giliran di antrean...' : stageLabel);
           });
-          _scrollToBottomLogs();
-        } else if (jobState == 'done') {
-          isJobFinished = true;
+          if (newLogs) _scrollToBottomLogs();
+          continue;
+        case 'done':
           setState(() {
             _jobLogs = logs;
             _updateStageUI('done', 1.0, 'Pipeline Berhasil! Kandidat klip siap direview.');
@@ -515,8 +520,19 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             _activeJobId = null;
           });
           _scrollToBottomLogs();
-          break;
-        } else if (jobState == 'failed') {
+          _onJobFinished();
+          return;
+        case 'cancelled':
+          setState(() {
+            _jobLogs = logs;
+            _updateStageUI('cancelled', progress, 'Proses dibatalkan.');
+            _isProcessing = false;
+            _isCancelling = false;
+            _activeJobId = null;
+          });
+          _scrollToBottomLogs();
+          return;
+        case 'failed':
           final lastErr = jobData['last_error'] ?? 'Job pemrosesan pipeline gagal';
           setState(() {
             _jobLogs = logs;
@@ -525,42 +541,83 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             _activeJobId = null;
           });
           _scrollToBottomLogs();
-          throw Exception('Job gagal: $lastErr');
-        }
-      } catch (pollingErr) {
-        if (pollingErr is Exception && pollingErr.toString().contains('gagal')) {
-          rethrow;
-        }
-        // Glitch koneksi sementara: lanjutkan iterasi polling
+          return;
       }
     }
+  }
 
-    if (!mounted) return;
-
-    if (isJobFinished) {
-      ref.invalidate(sourcesProvider);
-      final activeSourceId = ref.read(activeSourceIdProvider);
-      if (activeSourceId != null) {
-        ref.invalidate(clipsProvider(activeSourceId));
-      }
-
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: CfColors.brand,
-          content: Text(
-            '$_clipCount kandidat klip berhasil dibuat! Buka Layar Review.',
-            style: const TextStyle(
-              color: Colors.black,
-              fontWeight: FontWeight.bold,
-            ),
-          ),
-          action: SnackBarAction(
-            label: 'Buka Review',
-            textColor: Colors.black,
-            onPressed: () => context.go('/review'),
-          ),
-          duration: const Duration(seconds: 6),
+  void _onJobFinished() {
+    ref.invalidate(sourcesProvider);
+    final activeSourceId = ref.read(activeSourceIdProvider);
+    if (activeSourceId != null) {
+      ref.invalidate(clipsProvider(activeSourceId));
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: CfColors.brand,
+        content: Text(
+          '$_clipCount kandidat klip berhasil dibuat! Buka Layar Review.',
+          style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
         ),
+        action: SnackBarAction(
+          label: 'Buka Review',
+          textColor: Colors.black,
+          onPressed: _openReview,
+        ),
+        persist: false,
+        duration: const Duration(seconds: 6),
+      ),
+    );
+  }
+
+  /// ScaffoldMessenger berada di root, jadi snackbar Studio harus ditutup sebelum pindah layar.
+  void _openReview() {
+    ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    context.go('/review');
+  }
+
+  /// Batalkan job aktif: backend menghentikan yt-dlp / FFmpeg / Whisper yang sedang berjalan.
+  Future<void> _cancelJob() async {
+    final jobId = _activeJobId;
+    if (jobId == null || _isCancelling) return;
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CfColors.surface,
+        title: const Text('Batalkan proses?', style: TextStyle(color: CfColors.textPrimary)),
+        content: const Text(
+          'Unduhan, transkripsi, dan analisis yang sedang berjalan akan dihentikan. '
+          'Bagian unduhan yang sudah selesai disimpan, jadi memulai ulang tautan yang sama akan melanjutkannya.',
+          style: TextStyle(color: CfColors.textSecondary, fontSize: 13),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Lanjutkan proses')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: CfColors.error),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Ya, batalkan'),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+
+    setState(() {
+      _isCancelling = true;
+      _statusMessage = 'Menghentikan proses...';
+    });
+    try {
+      await ref.read(apiClientProvider).post<dynamic>('/jobs/$jobId/cancel');
+      // Polling yang berjalan akan melihat state 'cancelled' dan merapikan UI.
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e is ApiException ? e.message : e.toString();
+      setState(() {
+        _isCancelling = false;
+        _statusMessage = 'Gagal membatalkan: $msg';
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(backgroundColor: CfColors.error, content: Text('Gagal membatalkan: $msg')),
       );
     }
   }
@@ -1058,7 +1115,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                           ),
                           const SizedBox(height: 3),
                           const Text(
-                            'Form input dikunci agar tautan aktif dan parameter AI tidak tertimpa sampai proses selesai. Pantau progres tahapan dan terminal log di bawah.',
+                            'Form input dikunci agar tautan aktif dan parameter AI tidak tertimpa sampai proses selesai. Pantau progres tahapan dan terminal log di bawah, atau batalkan kapan saja.',
                             style: TextStyle(
                               color: CfColors.textSecondary,
                               fontSize: 11.5,
@@ -1068,6 +1125,13 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                         ],
                       ),
                     ),
+                    if (_activeJobId != null)
+                      TextButton.icon(
+                        onPressed: _isCancelling ? null : _cancelJob,
+                        style: TextButton.styleFrom(foregroundColor: CfColors.error),
+                        icon: const Icon(LucideIcons.squareX, size: 14),
+                        label: Text(_isCancelling ? 'Menghentikan...' : 'Batalkan'),
+                      ),
                   ],
                 ),
               ),
@@ -1454,7 +1518,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             const SizedBox(height: CfSpace.s4),
 
             // 5. Tombol Mulai Eksekusi
-            SizedBox(
+            if (_isProcessing) ...[
+              _buildCancelButton(),
+            ] else SizedBox(
               width: double.infinity,
               height: 46,
               child: ElevatedButton.icon(
@@ -1511,29 +1577,24 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               ),
             ),
             const SizedBox(height: CfSpace.s3),
-            PipelineCard(
-              stage: PipelineStage.ingest,
-              status: _ingestStatus,
-              progress: _ingestProgress,
-            ),
-            const SizedBox(height: CfSpace.s3),
-            PipelineCard(
-              stage: PipelineStage.transcribe,
-              status: _transcribeStatus,
-              progress: _transcribeProgress,
-            ),
-            const SizedBox(height: CfSpace.s3),
-            PipelineCard(
-              stage: PipelineStage.analyze,
-              status: _analyzeStatus,
-              progress: _analyzeProgress,
-            ),
-            const SizedBox(height: CfSpace.s3),
-            PipelineCard(
-              stage: PipelineStage.render,
-              status: _renderStatus,
-              progress: _renderProgress,
-            ),
+            for (final (stage, status, progress) in [
+              (PipelineStage.ingest, _ingestStatus, _ingestProgress),
+              (PipelineStage.transcribe, _transcribeStatus, _transcribeProgress),
+              (PipelineStage.analyze, _analyzeStatus, _analyzeProgress),
+              (PipelineStage.render, _renderStatus, _renderProgress),
+            ]) ...[
+              PipelineCard(
+                stage: stage,
+                status: status,
+                progress: progress,
+                detail: status == CfStatusType.running ? _stageDetail : null,
+                errorMessage: status == CfStatusType.failed ? _statusMessage : null,
+                onCancel: status == CfStatusType.running && _activeJobId != null && !_isCancelling
+                    ? _cancelJob
+                    : null,
+              ),
+              if (stage != PipelineStage.render) const SizedBox(height: CfSpace.s3),
+            ],
             const SizedBox(height: CfSpace.s4),
 
             // 7. Live Terminal & Backend Logs
@@ -1544,7 +1605,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               label: 'Buka Hasil di Layar Review',
               icon: LucideIcons.checkSquare,
               isFullWidth: true,
-              onPressed: () => context.go('/review'),
+              onPressed: _openReview,
             ),
           ],
         ),
@@ -1738,6 +1799,33 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     ),
             ),
         ],
+      ),
+    );
+  }
+
+  Widget _buildCancelButton() {
+    final canCancel = _activeJobId != null && !_isCancelling;
+    return SizedBox(
+      width: double.infinity,
+      height: 46,
+      child: OutlinedButton.icon(
+        style: OutlinedButton.styleFrom(
+          foregroundColor: CfColors.error,
+          side: BorderSide(color: CfColors.error.withValues(alpha: canCancel ? 0.8 : 0.3)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+        ),
+        onPressed: canCancel ? _cancelJob : null,
+        icon: _isCancelling
+            ? const SizedBox(
+                width: 14,
+                height: 14,
+                child: CircularProgressIndicator(strokeWidth: 2, color: CfColors.error),
+              )
+            : const Icon(LucideIcons.squareX, size: 16),
+        label: Text(
+          _isCancelling ? 'Menghentikan proses...' : 'Batalkan Proses',
+          style: const TextStyle(fontSize: 14, fontWeight: FontWeight.bold),
+        ),
       ),
     );
   }

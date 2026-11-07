@@ -21,6 +21,41 @@ pub struct FaceSample {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
 pub struct FaceTrack {
     pub samples: Vec<FaceSample>,
+    /// Wajah kedua (pembicara lain) bila terdeteksi; dipakai untuk split-screen.
+    #[serde(default)]
+    pub second: Vec<FaceSample>,
+}
+
+/// Median posisi wajah (cx, cy, w).
+fn face_median(samples: &[FaceSample]) -> Option<(f64, f64, f64)> {
+    if samples.is_empty() {
+        return None;
+    }
+    let med = |mut v: Vec<f64>| {
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        v[v.len() / 2]
+    };
+    Some((
+        med(samples.iter().map(|s| s.cx).collect()),
+        med(samples.iter().map(|s| s.cy).collect()),
+        med(samples.iter().map(|s| s.w).collect()),
+    ))
+}
+
+impl FaceTrack {
+    /// Dua wajah stabil yang cukup berjauhan untuk split-screen: (atas, bawah).
+    pub fn two_speakers(&self) -> Option<((f64, f64, f64), (f64, f64, f64))> {
+        if self.second.len() * 3 < self.samples.len().max(1) {
+            return None;
+        }
+        let a = face_median(&self.samples)?;
+        let b = face_median(&self.second)?;
+        if (a.0 - b.0).abs() < 0.18 && (a.1 - b.1).abs() < 0.18 {
+            return None;
+        }
+        let first = if (a.0 - b.0).abs() >= (a.1 - b.1).abs() { a.0 <= b.0 } else { a.1 <= b.1 };
+        Some(if first { (a, b) } else { (b, a) })
+    }
 }
 
 fn ease_of(ease: Ease, u: &str) -> String {
@@ -491,6 +526,31 @@ impl BaseFill {
     }
 }
 
+/// Rentang (detik) dari daftar `{start_ms, end_ms}` di motion plan, mis. `hit_moments`.
+fn ms_ranges(motion_spec: &serde_json::Value, key: &str) -> Vec<(f64, f64)> {
+    motion_spec
+        .get(key)
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|h| {
+                    let s = h.get("start_ms")?.as_f64()? / 1000.0;
+                    let e = h.get("end_ms")?.as_f64()? / 1000.0;
+                    (e > s).then_some((s, e))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub fn hit_ranges(motion_spec: &serde_json::Value) -> Vec<(f64, f64)> {
+    ms_ranges(motion_spec, "hit_moments")
+}
+
+pub fn split_ranges(motion_spec: &serde_json::Value) -> Vec<(f64, f64)> {
+    ms_ranges(motion_spec, "split_moments")
+}
+
 /// Efek warna/blur dari track Efek di timeline editor; waktu relatif awal klip (detik).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimedEffect {
@@ -529,6 +589,34 @@ impl TimedEffect {
             .collect()
     }
 
+    /// Color grade, vignette, dan grain dari `clip_style.grade` di motion plan, sepanjang klip.
+    pub fn from_style_grade(motion_spec: &serde_json::Value, clip_dur_s: f64) -> Vec<Self> {
+        let Some(g) = motion_spec.get("clip_style").and_then(|s| s.get("grade")) else {
+            return Vec::new();
+        };
+        let num = |k: &str| g.get(k).and_then(|v| v.as_f64()).unwrap_or(0.0).clamp(0.0, 1.0);
+        let whole = |preset: &str, intensity: f64| Self { preset: preset.to_string(), intensity, start_s: 0.0, end_s: clip_dur_s };
+        let mut out = Vec::new();
+        if let Some(p) = g.get("preset").and_then(|v| v.as_str()).filter(|p| *p != "none" && !p.is_empty()) {
+            out.push(whole(p, num("intensity")));
+        }
+        if num("vignette") > 0.01 {
+            out.push(whole("vignette", num("vignette")));
+        }
+        if num("grain") > 0.01 {
+            out.push(whole("grain", num("grain")));
+        }
+        let hit_preset = match motion_spec.pointer("/clip_style/effects/hit_style").and_then(|v| v.as_str()) {
+            Some("flash") => "hit_flash",
+            _ => "hit_glitch",
+        };
+        for h in hit_ranges(motion_spec) {
+            out.push(Self { preset: hit_preset.into(), intensity: 0.8, start_s: h.0, end_s: h.1.min(clip_dur_s) });
+        }
+        out.retain(|e| clip_dur_s > 0.05 && !e.filter_chain().is_empty());
+        out
+    }
+
     /// Rantai filter FFmpeg (diawali koma) yang hanya aktif di rentang efek.
     pub fn filter_chain(&self) -> String {
         let i = self.intensity;
@@ -563,6 +651,31 @@ impl TimedEffect {
             )],
             "cool" => vec![format!("colorbalance=rm={:.3}:bm={:.3}:bh={:.3}", -0.12 * i, 0.15 * i, 0.1 * i)],
             "blur" => vec![format!("boxblur={}", ((20.0 * i).round() as u32).max(1))],
+            "warm_cinematic" => vec![
+                format!("colorbalance=rs={:.3}:rm={:.3}:bm={:.3}:rh={:.3}:bh={:.3}", 0.06 * i, 0.08 * i, -0.08 * i, 0.05 * i, -0.06 * i),
+                format!("eq=contrast={:.3}:saturation={:.3}", 1.0 + 0.08 * i, 1.0 - 0.1 * i),
+            ],
+            "dark_moody" => vec![
+                format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3}", -0.05 * i, 1.0 + 0.12 * i, 1.0 - 0.25 * i),
+                format!("colorbalance=bs={:.3}:rh={:.3}", 0.06 * i, 0.04 * i),
+            ],
+            "clean_bright" => vec![format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3}", 0.04 * i, 1.0 + 0.05 * i, 1.0 + 0.12 * i)],
+            "vignette" => vec![format!("vignette=angle={:.3}", 0.35 + 0.5 * i)],
+            "grain" => vec![format!("noise=alls={:.0}:allf=t", 4.0 + 14.0 * i)],
+            // Hit frame: hitam-putih kontras ekstrem, latar gelap, glitch RGB
+            "hit_glitch" => vec![
+                "hue=s=0".into(),
+                "curves=all='0/0 0.38/0.03 0.72/0.86 1/1'".into(),
+                "eq=contrast=1.35:brightness=-0.04".into(),
+                format!("rgbashift=rh=-{s}:bh={s}:rv=2:bv=-2", s = (6.0 + 6.0 * i).round()),
+                "vignette=angle=1.15".into(),
+                "noise=alls=10:allf=t".into(),
+            ],
+            "hit_flash" => vec![
+                "hue=s=0".into(),
+                "curves=all='0/0 0.35/0.05 0.7/0.9 1/1'".into(),
+                "vignette=angle=1.0".into(),
+            ],
             _ => Vec::new(),
         };
         parts.iter().map(|p| format!(",{p}:{en}")).collect()
@@ -584,6 +697,8 @@ pub struct GraphParams<'a> {
     pub ass_suffix: &'a str,
     /// Posisi awal render relatif awal klip (detik). Waktu plan/scene/ASS tetap relatif awal klip.
     pub time_offset_s: f64,
+    /// Rentang split-screen (detik relatif klip); hanya dipakai bila `face` berisi dua pembicara.
+    pub split: &'a [(f64, f64)],
 }
 
 fn even(v: f64) -> u32 {
@@ -639,10 +754,21 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let off = p.time_offset_s.max(0.0);
     let shift = if off > 0.0005 { format!("setpts=PTS-STARTPTS+{:.4}/TB,", off) } else { String::new() };
     let even_fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+
+    let split_layer = match (p.face.and_then(|f| f.two_speakers()), p.src_size) {
+        (Some(faces), Some(src)) if !p.split.is_empty() => Some((faces, src)),
+        _ => None,
+    };
+    let src = if split_layer.is_some() {
+        chains.push("[0:v]split[src0][srcS]".into());
+        "[src0]"
+    } else {
+        "[0:v]"
+    };
     let base = match p.fill {
-        BaseFill::Crop => format!("[0:v]{shift}{base_crop},scale={wm}:{hm}:flags=bicubic,setsar=1"),
+        BaseFill::Crop => format!("{src}{shift}{base_crop},scale={wm}:{hm}:flags=bicubic,setsar=1"),
         BaseFill::BlurFill => {
-            chains.push(format!("[0:v]{shift}split[bsrc][fsrc]"));
+            chains.push(format!("{src}{shift}split[bsrc][fsrc]"));
             chains.push(format!(
                 "[bsrc]scale={wm}:{hm}:force_original_aspect_ratio=increase,crop={wm}:{hm},boxblur=20:2[bblur]"
             ));
@@ -652,11 +778,11 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             "[bblur][bfg]overlay=(W-w)/2:(H-h)/2,setsar=1".to_string()
         }
         BaseFill::Pad(color) => format!(
-            "[0:v]{shift}scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit},\
+            "{src}{shift}scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit},\
              pad={wm}:{hm}:(ow-iw)/2:(oh-ih)/2:color={color},setsar=1"
         ),
         BaseFill::SquareFrame => format!(
-            "[0:v]{shift}scale={wm}:{wm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit},\
+            "{src}{shift}scale={wm}:{wm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit},\
              pad={wm}:{hm}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
         ),
     };
@@ -685,6 +811,33 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
                 .collect();
             v.push_str(&format!(",boxblur=16:enable='{}'", en.join("+")));
         }
+    }
+    if let Some(((top, bottom), (sw, sh))) = split_layer {
+        v.push_str("[vsingle]");
+        chains.push(v);
+        let ph = even(h as f64 / 2.0);
+        let pa = w as f64 / ph as f64;
+        let panel = |(cx, cy, fw): (f64, f64, f64), label: &str| {
+            let (sw, sh) = (sw as f64, sh as f64);
+            let mut cw = (fw.max(0.05) * sw * 3.2).max(sw * 0.25).min(sw);
+            let mut ch = cw / pa;
+            if ch > sh {
+                ch = sh;
+                cw = ch * pa;
+            }
+            let x = (cx * sw - cw / 2.0).clamp(0.0, sw - cw);
+            let y = (cy * sh - ch * 0.38).clamp(0.0, sh - ch);
+            format!(
+                "[{label}]crop={}:{}:{}:{},scale={w}:{ph}:flags=bicubic,setsar=1[{label}o]",
+                even(cw), even(ch), x.round(), y.round()
+            )
+        };
+        chains.push(format!("[srcS]{shift}split[spa][spb]"));
+        chains.push(panel(top, "spa"));
+        chains.push(panel(bottom, "spb"));
+        chains.push(format!("[spao][spbo]vstack,scale={w}:{h}[vsplit]"));
+        let en: Vec<String> = p.split.iter().map(|(a, b)| format!("between(t\\,{a:.3}\\,{b:.3})")).collect();
+        v = format!("[vsingle][vsplit]overlay=0:0:eof_action=pass:enable='{}'", en.join("+"));
     }
     for fx in p.effects {
         v.push_str(&fx.filter_chain());
@@ -972,6 +1125,7 @@ pub fn build_ffmpeg_motion_filter(
         duration_s,
         ass_suffix,
         time_offset_s: 0.0,
+        split: &[],
     });
     g.filter_complex
         .split(";\n")
@@ -1091,11 +1245,39 @@ mod tests {
     }
 
     #[test]
+    fn split_screen_stacks_two_speakers_only_in_range() {
+        let s = |cx: f64| (0..10).map(|i| FaceSample { t: i as f64, cx, cy: 0.4, w: 0.12 }).collect::<Vec<_>>();
+        let face = FaceTrack { samples: s(0.7), second: s(0.25) };
+        assert!(face.two_speakers().is_some());
+        let split = [(2.0, 4.5)];
+        let g = build_motion_graph(&GraphParams {
+            plan: &plan(vec![beat(0, 10000)]),
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: Some(&face),
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 10.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &split,
+        });
+        assert!(g.filter_complex.contains("[0:v]split[src0][srcS]"));
+        assert!(g.filter_complex.contains("vstack"));
+        assert!(g.filter_complex.contains("enable='between(t\\,2.000\\,4.500)'"));
+        let single = FaceTrack { samples: s(0.5), second: Vec::new() };
+        assert!(single.two_speakers().is_none());
+    }
+
+    #[test]
     fn face_track_pans_landscape_source() {
         let face = FaceTrack {
             samples: (0..20)
                 .map(|i| FaceSample { t: i as f64 * 0.5, cx: if i < 10 { 0.3 } else { 0.7 }, cy: 0.4, w: 0.1 })
                 .collect(),
+            ..Default::default()
         };
         let cam = build_camera_path(&plan(vec![beat(0, 10000)]), Some(&face), Some(16.0 / 9.0), 1080, 1920);
         let early = cam.base_x.value_at(1.0);
@@ -1122,6 +1304,7 @@ mod tests {
             duration_s: 3.0,
             ass_suffix: "",
             time_offset_s: 0.0,
+            split: &[],
         });
         assert!(g.filter_complex.contains("eval=frame"));
         assert!(g.filter_complex.contains("rotate=a="));
@@ -1159,6 +1342,7 @@ mod tests {
             duration_s: 20.0,
             ass_suffix: "",
             time_offset_s: 0.0,
+            split: &[],
         });
         assert!(g.filter_complex.contains("eq=saturation=1.300:contrast=1.040:enable='between(t\\,1.000\\,3.000)'"));
         assert!(g.filter_complex.contains("hue=s=0.200:enable='between(t\\,0.000\\,0.500)'"));

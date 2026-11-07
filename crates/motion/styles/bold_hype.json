@@ -1,0 +1,30 @@
+{
+  "id": "bold_hype",
+  "name": "Bold Hype",
+  "description": "Energi tinggi ala Hormozi: caption kapital besar, jump-cut agresif, flash dan ikon hero seperlunya, warna kontras.",
+  "graphics": {
+    "enabled": true,
+    "families": ["icon_hero_zoom", "duotone_flash_hit", "portrait_broll_duotone"],
+    "annotations": false,
+    "micro_items": true,
+    "sfx": true
+  },
+  "camera": { "mode": "jump_cut", "punch_zoom": 1.35, "cut_min_ms": 1600, "cut_max_ms": 3200, "framing": null },
+  "typography": {
+    "mode": "karaoke",
+    "emphasis_font": "Montserrat Black",
+    "support_font": "Montserrat",
+    "emphasis_size": 132.0,
+    "support_size": 50.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFE600",
+    "uppercase": true,
+    "emphasis_uppercase": true,
+    "position_y": 0.64,
+    "shadow": 0.6,
+    "outline": 0.0
+  },
+  "grade": { "preset": "vibrant", "intensity": 0.5, "vignette": 0.15, "grain": 0.0 },
+  "effects": { "hit_frames": 2, "hit_style": "flash" },
+  "director_notes": "Tempo cepat. Beat pendek 1.5-3 detik. Ikon hero hanya untuk angka atau kata kunci besar; flash untuk punchline. Sisanya biarkan wajah pembicara dengan punch-in."
+}

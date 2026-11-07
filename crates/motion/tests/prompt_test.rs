@@ -43,7 +43,7 @@ fn test_prompt_injection_mitigation_data_isolation() {
             .get("constraints")
             .and_then(|c| c.get("max_beats"))
             .and_then(|b| b.as_i64()),
-        Some(12)
+        Some(clipforge_motion::validator::MAX_BEATS as i64)
     );
 
     // 4. System instruction sistem tidak boleh mengandung transkrip injeksi

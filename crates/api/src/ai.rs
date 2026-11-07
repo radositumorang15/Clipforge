@@ -139,7 +139,7 @@ async fn clip_transcript(pool: &clipforge_db::DbPool, clip_id: &str) -> Result<S
     Ok(formatted.trim().to_string())
 }
 
-async fn refresh_ai_settings(
+pub(crate) async fn refresh_ai_settings(
     state: &AppState,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
     let row = sqlx::query(
@@ -652,6 +652,12 @@ pub async fn suggest_motion_concepts(
 #[derive(Deserialize)]
 pub struct MotionPlanRequest {
     pub concept_id: Option<String>,
+    #[serde(default)]
+    pub style_id: Option<String>,
+}
+
+pub(crate) fn style_library(state: &AppState) -> clipforge_motion::style::StyleLibrary {
+    clipforge_motion::style::StyleLibrary::new(state.config.work_dir.join("styles"))
 }
 
 fn motion_stage_label(stage: &str) -> &'static str {
@@ -761,11 +767,27 @@ async fn generate_motion_plan_inner(
         transcript
     };
 
+    let styles = style_library(&state);
+    let style = payload
+        .style_id
+        .as_deref()
+        .and_then(|id| styles.get(id))
+        .or_else(|| styles.get(clipforge_motion::style::DEFAULT_STYLE_ID));
+
     let word_count = transcript.split_whitespace().count();
-    set_motion_progress(&state, &clip_id, "director", 8.0, Some(format!("{word_count} kata dikirim ke AI")));
+    set_motion_progress(
+        &state,
+        &clip_id,
+        "director",
+        8.0,
+        Some(format!(
+            "{word_count} kata dikirim ke AI · gaya {}",
+            style.as_ref().map(|s| s.name.as_str()).unwrap_or("bawaan")
+        )),
+    );
     let mut plan = service
         .director
-        .generate_motion_plan(&transcript, payload.concept_id.as_deref())
+        .generate_motion_plan_styled(&transcript, payload.concept_id.as_deref(), style.as_ref())
         .await
         .map_err(|e| {
             (
@@ -850,6 +872,14 @@ async fn generate_motion_plan_inner(
         pacing.dropped_invalid
     );
 
+    if let Some(style) = &style {
+        clipforge_motion::style::apply_to_plan(&mut plan, style, &clip_words);
+    }
+    let allowed_families = style
+        .as_ref()
+        .map(|s| s.graphics.families.clone())
+        .unwrap_or_default();
+
     let mut content_idx = 0usize;
     for beat in plan.beats.iter_mut() {
         if clipforge_motion::pacing::is_breather(beat) {
@@ -860,13 +890,17 @@ async fn generate_motion_plan_inner(
 
         // Family hanya diisi bila Gemini tidak memilih; pilihan kreatif Gemini tidak ditimpa
         if beat.family.is_none() {
-            let assigned_family = match i % 6 {
-                0 => clipforge_motion::spec::CompositionFamily::InterludeIconRow,
-                1 => clipforge_motion::spec::CompositionFamily::BadgePills,
-                2 => clipforge_motion::spec::CompositionFamily::IconHeroZoom,
-                3 => clipforge_motion::spec::CompositionFamily::HandCircleEmphasis,
-                4 => clipforge_motion::spec::CompositionFamily::QuoteSerifOverBlur,
-                _ => clipforge_motion::spec::CompositionFamily::DuotoneFlashHit,
+            let assigned_family = if !allowed_families.is_empty() {
+                allowed_families[i % allowed_families.len()]
+            } else {
+                match i % 6 {
+                    0 => clipforge_motion::spec::CompositionFamily::InterludeIconRow,
+                    1 => clipforge_motion::spec::CompositionFamily::BadgePills,
+                    2 => clipforge_motion::spec::CompositionFamily::IconHeroZoom,
+                    3 => clipforge_motion::spec::CompositionFamily::HandCircleEmphasis,
+                    4 => clipforge_motion::spec::CompositionFamily::QuoteSerifOverBlur,
+                    _ => clipforge_motion::spec::CompositionFamily::DuotoneFlashHit,
+                }
             };
             beat.family = Some(assigned_family);
         }
@@ -1172,6 +1206,10 @@ async fn generate_motion_plan_inner(
                 }
             }
         }
+    }
+
+    if let Some(style) = &style {
+        clipforge_motion::style::enforce_graphics_limits(&mut plan, style);
     }
 
     set_motion_progress(&state, &clip_id, "save", 55.0, None);

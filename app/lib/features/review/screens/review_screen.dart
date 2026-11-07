@@ -27,6 +27,7 @@ import '../../../core/widgets/motion_preview_player.dart';
 import '../../../core/widgets/motion_beats_timeline_strip.dart';
 import '../../../core/widgets/cf_thumbnail.dart';
 import '../../../core/widgets/clip_card.dart';
+import '../../../core/widgets/clip_style_picker.dart';
 import '../../../core/widgets/clip_timeline.dart';
 import '../../../core/widgets/score_bar.dart';
 import '../../../core/widgets/score_bar_group.dart';
@@ -214,6 +215,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           textColor: CfColors.brand,
           onPressed: () {},
         ),
+        persist: false,
         duration: const Duration(seconds: 4),
       ),
     );
@@ -3015,6 +3017,8 @@ class _ClipMotionDirectorCardState
               style: TextStyle(color: CfColors.textSecondary, fontSize: 11),
             ),
             const SizedBox(height: CfSpace.s3),
+            ClipStylePicker(enabled: !_isGenerating),
+            const SizedBox(height: CfSpace.s3),
             SizedBox(
               width: double.infinity,
               child: ElevatedButton.icon(
@@ -3092,15 +3096,7 @@ class _ClipMotionDirectorCardState
                     children: beats.map((b) {
                       final bMap = b as Map<String, dynamic>;
                       final bId = bMap['beat_id'] ?? 'beat';
-                      final family = bMap['family']?.toString();
-                      final cam = (bMap['camera'] ?? '')
-                          .toString()
-                          .replaceAll('MOTION_', '')
-                          .replaceAll('CAM_', '')
-                          .replaceAll('_', ' ');
-                      final displayName = (family != null && family.isNotEmpty)
-                          ? family.replaceAll('_', ' ').toUpperCase()
-                          : cam;
+                      final displayName = motionBeatLabel(bMap);
                       final mode = bMap['mode']?.toString() ?? 'custom';
                       final modeBadge = mode == 'template'
                           ? '📋'
@@ -3318,6 +3314,8 @@ class _ClipMotionDirectorCardState
                 ),
               ),
             ],
+            const SizedBox(height: CfSpace.s4),
+            ClipStylePicker(enabled: !_isGenerating),
             const SizedBox(height: CfSpace.s3),
             Row(
               children: [
@@ -5022,7 +5020,7 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                           Icon(LucideIcons.sparkles, size: 10, color: themeColor),
                           const SizedBox(width: 4),
                           Text(
-                            '${activeBeat['beat_id'] ?? 'BEAT'}: ${activeBeat['family'] != null ? activeBeat['family'].toString().replaceAll('_', ' ').toUpperCase() : cameraType.replaceAll('CAM_', '')}',
+                            '${activeBeat['beat_id'] ?? 'BEAT'}: ${motionBeatLabel(activeBeat)}',
                             style: TextStyle(
                               color: themeColor,
                               fontSize: 9,
@@ -5338,7 +5336,7 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                         Icon(LucideIcons.sparkles, size: 10, color: themeColor),
                         const SizedBox(width: 4),
                         Text(
-                          '${activeBeat['beat_id'] ?? 'BEAT'}: ${activeBeat['family'] != null ? activeBeat['family'].toString().replaceAll('_', ' ').toUpperCase() : cameraType.replaceAll('CAM_', '')}',
+                          '${activeBeat['beat_id'] ?? 'BEAT'}: ${motionBeatLabel(activeBeat)}',
                           style: TextStyle(
                             color: themeColor,
                             fontSize: 9,

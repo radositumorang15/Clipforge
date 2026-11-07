@@ -126,7 +126,7 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
                 info!("Claimed job {} (kind: {:?})", job.id, job.kind);
                 let job_id = job.id;
 
-                let res = match job.kind {
+                let work = async { match job.kind {
                     JobKind::Ingest => {
                         if let Some(src_id_str) =
                             job.payload.get("source_id").and_then(|v| v.as_str())
@@ -165,7 +165,19 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
                         warn!("Job kind {:?} handler not yet implemented", job.kind);
                         Ok(())
                     }
+                } };
+
+                // Future job di-drop saat dibatalkan; proses anak (yt-dlp/FFmpeg) ikut mati via kill_on_drop.
+                let res = tokio::select! {
+                    r = work => r,
+                    _ = wait_until_cancelled(&pool, job_id) => {
+                        warn!("Job {} dibatalkan oleh pengguna; pekerjaan dihentikan.", job_id);
+                        continue;
+                    }
                 };
+                if JobQueue::is_cancelled(&pool, job_id).await {
+                    continue;
+                }
 
                 match res {
                     Ok(_) => {
@@ -195,6 +207,15 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
                 // Log peringatan jika DB tidak responsif
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
+        }
+    }
+}
+
+async fn wait_until_cancelled(pool: &clipforge_db::DbPool, job_id: uuid::Uuid) {
+    loop {
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        if JobQueue::is_cancelled(pool, job_id).await {
+            return;
         }
     }
 }

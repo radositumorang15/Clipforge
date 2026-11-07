@@ -1,6 +1,7 @@
 import 'dart:io';
 // Providers Riverpod untuk sinkronisasi state data nyata antara backend dan frontend.
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/caption.dart';
@@ -348,17 +349,82 @@ Future<Map<String, dynamic>?> generateClipText(
   }
 }
 
+/// Daftar gaya klip (bawaan + hasil belajar dari video referensi).
+final clipStylesProvider =
+    FutureProvider.autoDispose<List<Map<String, dynamic>>>((ref) async {
+      final api = ref.watch(apiClientProvider);
+      try {
+        final res = await api.get<Map<String, dynamic>>('/styles');
+        final list = res.data?['styles'] as List<dynamic>? ?? [];
+        return list.cast<Map<String, dynamic>>();
+      } catch (e) {
+        debugPrint('Error fetching clip styles: $e');
+        return [];
+      }
+    });
+
+class SelectedClipStyleNotifier extends Notifier<String> {
+  @override
+  String build() => 'explainer';
+
+  void select(String id) => state = id;
+}
+
+/// Gaya yang dipakai saat generate motion plan.
+final selectedClipStyleProvider =
+    NotifierProvider<SelectedClipStyleNotifier, String>(
+      SelectedClipStyleNotifier.new,
+    );
+
+/// Gemini mempelajari gaya edit dari video referensi lokal lalu menyimpannya sebagai gaya baru.
+/// Melempar [ApiException] berisi pesan dari backend bila gagal.
+Future<Map<String, dynamic>> learnClipStyle(
+  WidgetRef ref,
+  String path, {
+  String? name,
+}) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>(
+      '/styles/learn',
+      data: {'path': path, if (name != null && name.isNotEmpty) 'name': name},
+    );
+    ref.invalidate(clipStylesProvider);
+    return res.data?['style'] as Map<String, dynamic>? ?? {};
+  } on DioException catch (e) {
+    final err = e.error;
+    throw err is ApiException
+        ? err
+        : ApiException(message: e.message ?? e.toString(), originalError: e);
+  }
+}
+
+Future<bool> deleteClipStyle(WidgetRef ref, String id) async {
+  try {
+    await ref.read(apiClientProvider).delete('/styles/$id');
+    ref.invalidate(clipStylesProvider);
+    return true;
+  } catch (e) {
+    debugPrint('Error deleting clip style $id: $e');
+    return false;
+  }
+}
+
 /// Meminta AI Creative Director untuk generate SemanticMotionPlan v2 (PRD v3.0 §11 & §12.2)
 Future<Map<String, dynamic>?> generateClipMotionPlan(
   WidgetRef ref,
   String clipId, {
   String? conceptId,
+  String? styleId,
 }) async {
   final api = ref.read(apiClientProvider);
   try {
     final res = await api.post<Map<String, dynamic>>(
       '/clips/$clipId/motion/plan',
-      data: {'concept_id': conceptId},
+      data: {
+        'concept_id': conceptId,
+        'style_id': styleId ?? ref.read(selectedClipStyleProvider),
+      },
     );
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);

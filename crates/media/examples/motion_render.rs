@@ -26,17 +26,34 @@ async fn main() {
 
     let dur = end_s - start_s;
     let step = dur / text.len().max(1) as f64;
-    let transcript: Vec<TranscriptWord> = text
-        .iter()
-        .enumerate()
-        .map(|(i, w)| TranscriptWord {
-            idx: i as i32,
-            start_s: i as f64 * step,
-            end_s: i as f64 * step + step * 0.85,
-            word: w.to_string(),
-            interpolated: false,
-        })
-        .collect();
+    // MOTION_WORDS=words.json: [{word,start_s,end_s}] dengan waktu absolut sumber (dari /clips/{id}/transcript)
+    let transcript: Vec<TranscriptWord> = match std::env::var("MOTION_WORDS") {
+        Ok(path) => {
+            let raw = std::fs::read_to_string(path).unwrap();
+            let list: Vec<serde_json::Value> = serde_json::from_str(raw.trim_start_matches('\u{feff}')).unwrap();
+            list.iter()
+                .enumerate()
+                .map(|(i, v)| TranscriptWord {
+                    idx: i as i32,
+                    start_s: v["start_s"].as_f64().unwrap_or(0.0) - start_s,
+                    end_s: v["end_s"].as_f64().unwrap_or(0.0) - start_s,
+                    word: v["word"].as_str().unwrap_or("").to_string(),
+                    interpolated: false,
+                })
+                .collect()
+        }
+        Err(_) => text
+            .iter()
+            .enumerate()
+            .map(|(i, w)| TranscriptWord {
+                idx: i as i32,
+                start_s: i as f64 * step,
+                end_s: i as f64 * step + step * 0.85,
+                word: w.to_string(),
+                interpolated: false,
+            })
+            .collect(),
+    };
     let (w, h) = (1080u32, 1920u32);
     let preset = get_builtin_preset("bold_bounce");
     let pages = group_caption_pages(&transcript, 0.0, dur, &preset, None);
@@ -54,19 +71,16 @@ async fn main() {
     // MOTION_OFFSET=detik: render hanya sebagian klip (seperti preview range) dengan waktu plan tetap sinkron
     let offset: f64 = std::env::var("MOTION_OFFSET").ok().and_then(|v| v.parse().ok()).unwrap_or(0.0);
     // MOTION_FX="Noir:0:3,Vibrant:4:6" = efek timeline (preset:mulai:selesai detik relatif klip)
-    let effects: Vec<clipforge_media::TimedEffect> = std::env::var("MOTION_FX")
-        .unwrap_or_default()
-        .split(',')
-        .filter_map(|e| {
-            let p: Vec<&str> = e.split(':').collect();
-            Some(clipforge_media::TimedEffect {
-                preset: p.first()?.to_string(),
-                intensity: 0.9,
-                start_s: p.get(1)?.parse().ok()?,
-                end_s: p.get(2)?.parse().ok()?,
-            })
+    let mut effects = clipforge_media::TimedEffect::from_style_grade(&spec, dur);
+    effects.extend(std::env::var("MOTION_FX").unwrap_or_default().split(',').filter_map(|e| {
+        let p: Vec<&str> = e.split(':').collect();
+        Some(clipforge_media::TimedEffect {
+            preset: p.first()?.to_string(),
+            intensity: 0.9,
+            start_s: p.get(1)?.parse().ok()?,
+            end_s: p.get(2)?.parse().ok()?,
         })
-        .collect();
+    }));
     let t = std::time::Instant::now();
     FfmpegMedia::render_clip_with_motion(
         &input,

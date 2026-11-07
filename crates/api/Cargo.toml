@@ -23,6 +23,7 @@ uuid = { workspace = true }
 chrono = { workspace = true }
 sqlx = { workspace = true }
 reqwest = { workspace = true }
+base64 = "0.22"
 
 clipforge-motion = { workspace = true }
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native-sync-persistent"] }

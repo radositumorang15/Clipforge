@@ -1,0 +1,26 @@
+{
+  "id": "premium_podcast",
+  "name": "Premium Podcast",
+  "description": "Gaya podcast sinematik: jump-cut close-up, lockup kinetik (kata kunci besar, susunan berganti), hit frame glitch REC, split-screen bila ada 2 pembicara, grading gelap.",
+  "graphics": { "enabled": false, "families": [], "annotations": false, "micro_items": false, "sfx": false },
+  "camera": { "mode": "jump_cut", "punch_zoom": 1.3, "cut_min_ms": 2200, "cut_max_ms": 4200, "framing": null, "split_screen": true },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Montserrat ExtraBold",
+    "support_font": "Montserrat",
+    "emphasis_size": 128.0,
+    "support_size": 54.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": false,
+    "emphasis_uppercase": false,
+    "position_y": 0.6,
+    "shadow": 0.7,
+    "outline": 0.0,
+    "layout": "kinetic",
+    "accent_color": "#C8FF3D"
+  },
+  "grade": { "preset": "dark_moody", "intensity": 0.55, "vignette": 0.35, "grain": 0.2 },
+  "effects": { "hit_frames": 2, "hit_style": "glitch_rec" },
+  "director_notes": "Gaya premium dan tenang. Biarkan ekspresi pembicara yang bercerita. Pilih SATU kata paling emosional atau bermakna per frasa sebagai kata penekanan (persis seperti diucapkan). Punch-in kamera pada momen emosional, pernyataan tegas, atau punchline."
+}

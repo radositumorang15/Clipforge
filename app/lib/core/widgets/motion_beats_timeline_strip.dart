@@ -4,6 +4,26 @@ import '../models/clip.dart';
 import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
 
+/// Label singkat beat: family grafis, framing kamera dari gaya (zoom), atau preset kamera.
+String motionBeatLabel(Map<String, dynamic> beat) {
+  final family = beat['family']?.toString();
+  if (family != null && family.isNotEmpty) {
+    return family.replaceAll('_', ' ').toUpperCase();
+  }
+  final video = beat['custom']?['video'];
+  if (video is Map) {
+    final from = (video['scale_from'] as num?)?.toDouble() ?? 1.0;
+    final to = (video['scale_to'] as num?)?.toDouble() ?? from;
+    if ((to - from).abs() > 0.01) {
+      return 'ZOOM ${from.toStringAsFixed(2)}→${to.toStringAsFixed(2)}x';
+    }
+    return from <= 1.01 ? 'WIDE' : 'CLOSE ${from.toStringAsFixed(2)}x';
+  }
+  final cam = (beat['camera'] ?? 'CAM_STATIC_FULL').toString().replaceAll('CAM_', '');
+  final typo = (beat['typography'] ?? '').toString().replaceAll('TYPO_', '');
+  return typo.isEmpty ? cam : '$cam · $typo';
+}
+
 /// Strip linimasa visual untuk menampilkan beat-beat gerakan AI di atas linimasa.
 class MotionBeatsTimelineStrip extends StatelessWidget {
   const MotionBeatsTimelineStrip({
@@ -53,14 +73,7 @@ class MotionBeatsTimelineStrip extends StatelessWidget {
                 final startMs = (map['start_ms'] as num?)?.toInt() ?? 0;
                 final endMs = (map['end_ms'] as num?)?.toInt() ?? 3000;
                 final dur = (endMs - startMs).clamp(500, 60000);
-                final family = map['family']?.toString().replaceAll('_', ' ').toUpperCase();
-                final cam = (map['camera'] ?? 'CAM_STATIC')
-                    .toString()
-                    .replaceAll('CAM_', '');
-                final typo = (map['typography'] ?? '')
-                    .toString()
-                    .replaceAll('TYPO_', '');
-                final label = family ?? '$cam · $typo';
+                final label = motionBeatLabel(map);
                 final isActive = relMs >= startMs && relMs <= endMs;
 
                 final sfx = map['audio_sfx'] != null ? ' 🔊' : '';
