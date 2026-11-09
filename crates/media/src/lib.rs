@@ -15,7 +15,7 @@ pub mod transform;
 
 pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
 pub use motion_scene::MotionScene;
-pub use transform::{FaceSample, FaceTrack, TimedEffect};
+pub use transform::{FaceSample, FaceTrack, MediaOverlay, TimedEffect};
 
 /// Data motion yang sudah disiapkan pipeline untuk satu render.
 #[derive(Default, Clone, Copy)]
@@ -29,6 +29,8 @@ pub struct MotionRenderOptions<'a> {
     pub progress: Option<&'a (dyn Fn(f64) + Send + Sync)>,
     /// Efek warna/blur dari track Efek timeline editor.
     pub effects: &'a [transform::TimedEffect],
+    /// Video/foto dari track Media timeline (B-roll, stiker).
+    pub media: &'a [transform::MediaOverlay],
 }
 
 /// Parameter kualitas encode klip final. Tanpa ini NVENC memakai bitrate default ~2 Mbps
@@ -1055,7 +1057,7 @@ impl FfmpegMedia {
         let empty_plan;
         let plan = match resolved_plan {
             Some(p) => p,
-            None if (opts.face_track.is_some() && wants_face_follow) || !opts.effects.is_empty() => {
+            None if (opts.face_track.is_some() && wants_face_follow) || !opts.effects.is_empty() || !opts.media.is_empty() => {
                 empty_plan = ResolvedMotionPlan {
                     schema_version: clipforge_motion::spec::CURRENT_SCHEMA_VERSION.to_string(),
                     style_pack_id: String::new(),
@@ -1085,6 +1087,7 @@ impl FfmpegMedia {
         let graph = transform::build_motion_graph(&transform::GraphParams {
             split: &split,
             plan,
+            media: opts.media,
             effects: opts.effects,
             fill: transform::BaseFill::from_crop_mode(crop_mode),
             scene: opts.scene,
@@ -1126,6 +1129,9 @@ impl FfmpegMedia {
                 .arg(input_path.as_os_str());
             for img in &graph.image_inputs {
                 cmd.args(["-framerate", "30", "-loop", "1", "-t", &loop_str, "-i"]).arg(img.as_os_str());
+            }
+            for m in &graph.media_inputs {
+                cmd.args(&m.args).arg("-i").arg(m.path.as_os_str());
             }
             for sfx in &graph.audio_inputs {
                 cmd.arg("-i").arg(sfx.as_os_str());

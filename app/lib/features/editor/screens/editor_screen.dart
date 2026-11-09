@@ -2,7 +2,9 @@
 import 'dart:io';
 import 'dart:ui';
 
+import 'package:desktop_drop/desktop_drop.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -23,6 +25,8 @@ import '../widgets/export_dialog.dart';
 import '../../../core/widgets/motion_preview_player.dart';
 import '../../../core/widgets/motion_beats_timeline_strip.dart';
 import '../../../core/widgets/clip_timeline.dart';
+import '../../../core/models/media_overlay.dart';
+import '../widgets/media_panel.dart';
 
 class EditorScreen extends ConsumerStatefulWidget {
   const EditorScreen({super.key, this.initialClip, this.clipId});
@@ -46,8 +50,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _isMotionPreviewRendering = false;
   String? _motionPreviewError;
 
-  // Tab aktif (0: Format, 1: Audio, 2: Text, 3: Effects, 4: Overlay, 5: Captions)
+  // Tab aktif (0: Format, 1: Audio, 2: Text, 3: Effects, 4: Overlay, 5: Captions, 6: Media)
   int _activeTabIndex = 0;
+
+  /// File sedang ditarik dari Explorer di atas editor.
+  bool _dragOver = false;
   bool _showToolPanel = true;
 
   // --- State Top Bar & Export ---
@@ -117,6 +124,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           'Klip Keren',
     );
     _watermarkController = TextEditingController(text: _watermarkText);
+    HardwareKeyboard.instance.addHandler(_onPasteKey);
     _isHeadlineDirty = false;
     if (widget.initialClip != null) {
       _initEditSettingsFromClip(widget.initialClip!);
@@ -212,8 +220,80 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
+  String get _mediaHost => ref
+      .read(dioProvider)
+      .options
+      .baseUrl
+      .replaceFirst(RegExp(r'/api/v1/?$'), '');
+
+  MediaActions? get _mediaActions {
+    final c = _currentClip;
+    if (c == null) return null;
+    return MediaActions(
+      ref: ref,
+      clip: c,
+      timeline: _timelineCtl,
+      mediaHost: _mediaHost,
+    );
+  }
+
+  /// Ctrl+V di luar kolom teks: tempel gambar / file yang disalin ke timeline.
+  bool _onPasteKey(KeyEvent e) {
+    if (e is! KeyDownEvent || e.logicalKey != LogicalKeyboardKey.keyV) return false;
+    if (!HardwareKeyboard.instance.isControlPressed) return false;
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false;
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx != null &&
+        (ctx.widget is EditableText ||
+            ctx.findAncestorWidgetOfExactType<EditableText>() != null)) {
+      return false;
+    }
+    final a = _mediaActions;
+    if (a == null) return false;
+    _addMediaFrom(a.pasteFromClipboard, emptyMessage: null);
+    return true;
+  }
+
+  Future<void> _addMediaFrom(
+    Future<List<MediaItem>> Function() load, {
+    String? emptyMessage,
+  }) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final items = await load();
+      if (!mounted) return;
+      if (items.isEmpty) {
+        if (emptyMessage != null) {
+          messenger.showSnackBar(SnackBar(content: Text(emptyMessage)));
+        }
+        return;
+      }
+      setState(() {
+        _activeTabIndex = 6;
+        _showToolPanel = true;
+      });
+      final a = _mediaActions;
+      var placed = 0;
+      for (final (i, it) in items.indexed) {
+        if (a?.place(it, fillSelected: i == 0) != null) placed++;
+      }
+      messenger.showSnackBar(SnackBar(
+        backgroundColor: CfColors.surfaceHigh,
+        content: Text(placed == items.length
+            ? '${items.length} media ditaruh di track Media.'
+            : '${items.length} media masuk library; $placed muat di timeline.'),
+      ));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(
+        backgroundColor: Colors.red.shade800,
+        content: Text(e.toString().replaceFirst(RegExp(r'^ApiException( \(\d+\))?: '), '')),
+      ));
+    }
+  }
+
   @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onPasteKey);
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
     _headlineController.dispose();
@@ -532,6 +612,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         return 'Overlay';
       case 5:
         return 'Captions';
+      case 6:
+        return 'Media';
       default:
         return 'Editor';
     }
@@ -668,9 +750,55 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ],
       ),
       body: SafeArea(
-        child: AdaptiveLayout(
-          compact: (ctx) => _buildCompactLayout(liveClip, clips),
-          expanded: (ctx) => _buildDesktopLayout(liveClip, clips),
+        child: DropTarget(
+          onDragEntered: (_) => setState(() => _dragOver = true),
+          onDragExited: (_) => setState(() => _dragOver = false),
+          onDragDone: (d) {
+            setState(() => _dragOver = false);
+            final a = _mediaActions;
+            final paths = d.files.map((f) => f.path).where((p) => p.isNotEmpty).toList();
+            if (a == null || paths.isEmpty) return;
+            _addMediaFrom(
+              () => a.importPaths(paths),
+              emptyMessage: 'Format tidak didukung. Pakai video (mp4/mov/webm) atau foto (png/jpg/webp).',
+            );
+          },
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: AdaptiveLayout(
+                  compact: (ctx) => _buildCompactLayout(liveClip, clips),
+                  expanded: (ctx) => _buildDesktopLayout(liveClip, clips),
+                ),
+              ),
+              if (_dragOver)
+                Positioned.fill(
+                  child: IgnorePointer(
+                    child: Container(
+                      margin: const EdgeInsets.all(8),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.55),
+                        borderRadius: CfRadius.bMd,
+                        border: Border.all(color: CfColors.brand, width: 2),
+                      ),
+                      child: const Center(
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(LucideIcons.imagePlus, size: 40, color: CfColors.brand),
+                            SizedBox(height: 10),
+                            Text(
+                              'Lepas untuk menaruh video / foto di playhead',
+                              style: TextStyle(color: Colors.white, fontSize: 15, fontWeight: FontWeight.w600),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -995,6 +1123,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       LucideIcons.film,
                       size: 48,
                       color: CfColors.textTertiary,
+                    ),
+                  ),
+
+                // B-roll / foto / stiker dari track Media
+                if (_currentClip?.editSpec?['media_enabled'] as bool? ?? true)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: ValueListenableBuilder<int>(
+                        valueListenable: _playbackMs,
+                        builder: (_, ms, _) {
+                          final m = TimelineMedia.activeAt(
+                            TimelineMedia.fromEditSpec(_currentClip?.editSpec),
+                            ms,
+                          );
+                          return m == null
+                              ? const SizedBox.shrink()
+                              : MediaLiveLayer(key: ValueKey(m.id), media: m);
+                        },
+                      ),
                     ),
                   ),
 
@@ -1437,6 +1584,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         return _buildOverlayPanel(isDesktop);
       case 5:
         return _buildCaptionsPanel(isDesktop);
+      case 6:
+        final clip = _currentClip;
+        if (clip == null) return _buildFormatPanel(isDesktop);
+        return MediaPanel(
+          clip: clip,
+          timeline: _timelineCtl,
+          mediaHost: _mediaHost,
+          header: _panelHeader('Media & B-roll', isDesktop: isDesktop),
+          onSeek: (ms) => _videoController?.seekTo(Duration(milliseconds: ms)),
+        );
       default:
         return _buildFormatPanel(isDesktop);
     }
@@ -2838,6 +2995,7 @@ class _EditorToolTabs extends StatelessWidget {
       {'icon': LucideIcons.sparkles, 'label': 'Effects'},
       {'icon': LucideIcons.layers, 'label': 'Overlay'},
       {'icon': LucideIcons.subtitles, 'label': 'Captions'},
+      {'icon': LucideIcons.imagePlus, 'label': 'Media'},
     ];
 
     return Container(
@@ -2881,6 +3039,7 @@ class _EditorToolTabsVertical extends StatelessWidget {
       {'icon': LucideIcons.sparkles, 'label': 'Effects'},
       {'icon': LucideIcons.layers, 'label': 'Overlay'},
       {'icon': LucideIcons.subtitles, 'label': 'Captions'},
+      {'icon': LucideIcons.imagePlus, 'label': 'Media'},
     ];
 
     return ListView.builder(

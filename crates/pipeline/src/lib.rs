@@ -19,7 +19,7 @@ use clipforge_media::caption::{
 use clipforge_media::motion_scene::{build_motion_scene, resolve_motion_spec, words_from_pages};
 use clipforge_media::transform::BaseFill;
 use clipforge_media::{
-    FaceSample, FaceTrack, FfmpegMedia, MotionRenderOptions, MotionScene, ResolvedMotionPlan, TimedEffect,
+    FaceSample, FaceTrack, FfmpegMedia, MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan, TimedEffect,
 };
 
 /// Data motion siap render untuk satu klip.
@@ -28,6 +28,7 @@ struct PreparedMotion {
     scene: Option<MotionScene>,
     face: Option<FaceTrack>,
     effects: Vec<TimedEffect>,
+    media: Vec<MediaOverlay>,
     ass_written: bool,
 }
 
@@ -40,6 +41,7 @@ impl PreparedMotion {
             time_offset_s,
             progress: None,
             effects: &self.effects,
+            media: &self.media,
         }
     }
 }
@@ -1824,17 +1826,27 @@ impl PipelineOrchestrator {
         };
         let mut effects = TimedEffect::from_style_grade(motion_spec, end_s - start_s);
         effects.extend(TimedEffect::from_edit_spec(raw_edit_spec, start_s, end_s - start_s));
+        let media_dir = self.config.work_dir.join("media").join(clip_id.to_string());
+        let mut media = MediaOverlay::from_edit_spec(raw_edit_spec, &media_dir, start_s, end_s - start_s);
+        media.retain(|m| {
+            let ok = m.path.is_file();
+            if !ok {
+                warn!("Media timeline {:?} tidak ditemukan, dilewati", m.path);
+            }
+            ok
+        });
         info!(
-            "Motion prep clip {}: plan={} scene_texts={} scene_images={} overlays={} face_samples={} effects={}",
+            "Motion prep clip {}: plan={} scene_texts={} scene_images={} overlays={} face_samples={} effects={} media={}",
             clip_id,
             plan.as_ref().map(|p| p.beats.len()).unwrap_or(0),
             scene.as_ref().map(|s| s.texts.len()).unwrap_or(0),
             scene.as_ref().map(|s| s.images.len()).unwrap_or(0),
             overlays.len(),
             face.as_ref().map(|f| f.samples.len()).unwrap_or(0),
-            effects.len()
+            effects.len(),
+            media.len()
         );
-        Ok(PreparedMotion { plan, scene, face, effects, ass_written })
+        Ok(PreparedMotion { plan, scene, face, effects, media, ass_written })
     }
 
     /// Mode Akurat: Render potongan pendek dengan caption terbakar untuk preview (FR-67)

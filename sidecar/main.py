@@ -508,6 +508,42 @@ def diarize(req: DiarizeRequest):
     validate_safe_path(req.audio_path)
     return {"speakers": []}
 
+class RemoveBgRequest(BaseModel):
+    input_path: str
+    output_path: str
+
+# Model segmentasi rembg; u2net (~170 MB) diunduh ke ~/.u2net saat pertama dipakai.
+REMBG_MODEL = os.getenv("CLIPFORGE_REMBG_MODEL", "u2net")
+
+@app.post("/v1/remove-bg", dependencies=[Depends(verify_token)])
+def remove_bg(req: RemoveBgRequest):
+    """Potong latar foto/frame menjadi PNG transparan (stiker)."""
+    src = validate_safe_path(req.input_path)
+    out = os.path.abspath(req.output_path)
+    if not out.lower().endswith(".png"):
+        raise HTTPException(status_code=400, detail="output_path harus .png")
+    try:
+        from rembg import new_session, remove
+        from PIL import Image
+    except ImportError:
+        raise HTTPException(status_code=501, detail="rembg belum terpasang: pip install -r sidecar/requirements.txt")
+    session = loaded_models.get("rembg")
+    if session is None:
+        session = new_session(REMBG_MODEL)
+        loaded_models["rembg"] = session
+    with Image.open(src) as im:
+        cut = remove(im.convert("RGBA"), session=session, post_process_mask=True)
+    bbox = cut.getchannel("A").point(lambda a: 255 if a > 16 else 0).getbbox()
+    if bbox is None:
+        raise HTTPException(status_code=422, detail="Objek tidak terdeteksi di gambar")
+    # Sisakan margin tipis agar tepi stiker tidak terpotong saat diskalakan
+    pad = 8
+    l, t, r, b = bbox
+    cut = cut.crop((max(0, l - pad), max(0, t - pad), min(cut.width, r + pad), min(cut.height, b + pad)))
+    os.makedirs(os.path.dirname(out), exist_ok=True)
+    cut.save(out, "PNG")
+    return {"output_path": out, "width": cut.width, "height": cut.height}
+
 if __name__ == "__main__":
     import uvicorn
     # Hanya dengarkan di 127.0.0.1 (PRD Bagian 18.4, 13)

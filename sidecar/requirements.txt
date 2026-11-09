@@ -18,6 +18,11 @@ nvidia-cublas-cu12==12.9.2.10
 # Face tracking (/v1/faces)
 opencv-python==4.13.0.92
 
+# Potong latar foto menjadi stiker PNG (/v1/remove-bg); model u2net diunduh saat pertama dipakai
+rembg[cpu]==2.0.87
+onnxruntime==1.30.0
+pillow==13.0.0
+
 # Unduh video YouTube/TikTok (dipanggil pipeline Rust sebagai `python -m yt_dlp`).
 # yt-dlp-ejs + Node.js/Deno diperlukan agar YouTube memberi format 1080p (tanpa itu sering hanya 360p).
 yt-dlp[default]==2026.10.26

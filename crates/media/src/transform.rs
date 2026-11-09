@@ -549,7 +549,9 @@ pub struct MotionGraph {
     pub filter_complex: String,
     /// Input gambar (PNG) berurutan setelah input video utama.
     pub image_inputs: Vec<PathBuf>,
-    /// Input audio SFX berurutan setelah input gambar.
+    /// Input media timeline (B-roll/stiker) setelah input gambar.
+    pub media_inputs: Vec<MediaInput>,
+    /// Input audio SFX berurutan setelah input media.
     pub audio_inputs: Vec<PathBuf>,
     pub has_audio_mix: bool,
 }
@@ -735,8 +737,193 @@ impl TimedEffect {
     }
 }
 
+/// Video/foto tambahan (B-roll, stiker) dari track Media timeline; waktu relatif awal klip (detik).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaOverlay {
+    pub path: PathBuf,
+    pub is_video: bool,
+    /// "full" (menutupi frame) | "card" (dimuat di tengah) | "pip" (jendela kecil) | "sticker" (PNG transparan).
+    pub mode: String,
+    /// Latar mode card: "black" | "white" | "blur" | "none".
+    pub bg: String,
+    /// "none" | "bw" | "vintage".
+    pub look: String,
+    /// "none" | "fade" | "zoom" | "flash".
+    pub transition: String,
+    /// Titik tengah elemen (fraksi kanvas).
+    pub x: f64,
+    pub y: f64,
+    /// Lebar elemen sebagai fraksi lebar kanvas (card/pip/sticker).
+    pub scale: f64,
+    pub start_s: f64,
+    pub end_s: f64,
+    /// Posisi mulai di dalam file video sumber media.
+    pub src_in_s: f64,
+}
+
+pub const MEDIA_MODES: &[&str] = &["full", "card", "pip", "sticker"];
+
+impl MediaOverlay {
+    /// Baca `edit_spec.timeline_segments.media` (ms absolut sumber). Segmen tanpa `file` (slot rekomendasi AI) diabaikan.
+    /// `file` hanya nama file di dalam `media_dir`; path dengan pemisah folder ditolak.
+    pub fn from_edit_spec(spec: &serde_json::Value, media_dir: &Path, clip_start_s: f64, clip_dur_s: f64) -> Vec<Self> {
+        if spec.get("media_enabled").and_then(|v| v.as_bool()) == Some(false) {
+            return Vec::new();
+        }
+        let Some(list) = spec.pointer("/timeline_segments/media").and_then(|e| e.as_array()) else {
+            return Vec::new();
+        };
+        let text = |seg: &serde_json::Value, k: &str, allowed: &[&str], def: &str| -> String {
+            seg.get(k)
+                .and_then(|v| v.as_str())
+                .filter(|s| allowed.contains(s))
+                .unwrap_or(def)
+                .to_string()
+        };
+        list.iter()
+            .filter_map(|seg| {
+                let file = seg.get("file")?.as_str()?.trim();
+                if file.is_empty() || file.contains(['/', '\\']) || file.contains("..") {
+                    return None;
+                }
+                let a = seg.get("start_ms")?.as_f64()? / 1000.0 - clip_start_s;
+                let b = seg.get("end_ms")?.as_f64()? / 1000.0 - clip_start_s;
+                let (a0, b) = (a.max(0.0), b.min(clip_dur_s));
+                if b - a0 <= 0.05 {
+                    return None;
+                }
+                let is_video = seg.get("kind").and_then(|v| v.as_str()) == Some("video");
+                let mode = text(seg, "mode", MEDIA_MODES, "full");
+                let default_scale = match mode.as_str() {
+                    "card" => 0.86,
+                    "pip" => 0.46,
+                    "sticker" => 0.55,
+                    _ => 1.0,
+                };
+                let num = |k: &str, def: f64, lo: f64, hi: f64| {
+                    seg.get(k).and_then(|v| v.as_f64()).unwrap_or(def).clamp(lo, hi)
+                };
+                let src_in = num("src_in_ms", 0.0, 0.0, 1e9) / 1000.0;
+                Some(Self {
+                    path: media_dir.join(file),
+                    is_video,
+                    bg: text(seg, "bg", &["black", "white", "blur", "none"], "black"),
+                    look: text(seg, "look", &["none", "bw", "vintage"], "none"),
+                    transition: text(seg, "transition", &["none", "fade", "zoom", "flash"], if mode == "full" { "flash" } else { "zoom" }),
+                    x: num("x", 0.5, 0.0, 1.0),
+                    y: num("y", if mode == "pip" { 0.3 } else { 0.5 }, 0.0, 1.0),
+                    scale: num("scale", default_scale, 0.1, 1.0),
+                    mode,
+                    // Segmen yang terpotong awal klip melanjutkan dari posisi yang sesuai di videonya
+                    src_in_s: src_in + (a0 - a),
+                    start_s: a0,
+                    end_s: b,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Input FFmpeg untuk satu media overlay (argumen sebelum `-i` + path).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MediaInput {
+    pub args: Vec<String>,
+    pub path: PathBuf,
+}
+
+#[allow(clippy::too_many_arguments)]
+/// Rantai filter satu media: hasil berlabel `[{out}]` yang di-overlay di atas `[{base}]`.
+fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f64, b: f64, w: u32, h: u32, chains: &mut Vec<String>) {
+    let d = (b - a).max(0.05);
+    let tag = format!("md{input_idx}");
+    let look = match m.look.as_str() {
+        "bw" => ",hue=s=0,eq=contrast=1.18:brightness=-0.02",
+        "vintage" => ",hue=s=0.2,curves=preset=vintage,noise=alls=14:allf=t,vignette=angle=0.9",
+        _ => "",
+    };
+    let fps = if m.is_video { ",fps=30" } else { "" };
+    let head = format!("[{input_idx}:v]setpts=PTS-STARTPTS+{a:.4}/TB{fps}{look}");
+    let zoom_in = m.transition == "zoom";
+    // Gerak pelan foto (Ken Burns) + sentakan zoom di awal untuk elemen sepenuh frame
+    let full_zoom = {
+        let mut z = Vec::new();
+        if !m.is_video {
+            z.push(format!("(1+0.07*(t-{a:.3})/{d:.3})"));
+        }
+        if zoom_in {
+            z.push(format!("(1+0.16*max(0\\,1-(t-{a:.3})/0.35))"));
+        }
+        (!z.is_empty()).then(|| {
+            let z = z.join("*");
+            format!(",scale=w='trunc({w}*{z}/2)*2':h='trunc({h}*{z}/2)*2':eval=frame,crop={w}:{h}")
+        })
+    };
+    let even_fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
+    let bw = even(w as f64 * m.scale);
+    let bh = even(h as f64 * if m.mode == "sticker" { 0.62 } else { 0.8 });
+    let y_expr = format!("clip({h}*{:.3}-ih/2\\,0\\,oh-ih)", m.y);
+    let fade = if m.transition == "fade" {
+        format!(
+            ",fade=t=in:st={a:.3}:d=0.25:alpha=1,fade=t=out:st={:.3}:d=0.2:alpha=1",
+            (b - 0.2).max(a)
+        )
+    } else {
+        String::new()
+    };
+    let mut overlay_xy = ("0".to_string(), "0".to_string());
+    match (m.mode.as_str(), m.bg.as_str()) {
+        ("full", _) => chains.push(format!(
+            "{head},scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}{},setsar=1,format=rgba{fade}[{out}]",
+            full_zoom.unwrap_or_default()
+        )),
+        ("card", "black" | "white") => chains.push(format!(
+            "{head},scale={bw}:{bh}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit},\
+             pad={w}:{h}:(ow-iw)/2:'{y_expr}':color={},setsar=1{},format=rgba{fade}[{out}]",
+            m.bg,
+            full_zoom.unwrap_or_default()
+        )),
+        ("card", "blur") => {
+            chains.push(format!("{head},split[{tag}b][{tag}f]"));
+            chains.push(format!(
+                "[{tag}b]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=24:2,eq=brightness=-0.12[{tag}bg]"
+            ));
+            chains.push(format!(
+                "[{tag}f]scale={bw}:{bh}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit}[{tag}fg]"
+            ));
+            chains.push(format!(
+                "[{tag}bg][{tag}fg]overlay=(W-w)/2:'clip({h}*{:.3}-h/2\\,0\\,H-h)',setsar=1{},format=rgba{fade}[{out}]",
+                m.y,
+                full_zoom.unwrap_or_default()
+            ));
+        }
+        (mode, _) => {
+            let border = if mode == "pip" { ",pad=iw+16:ih+16:8:8:color=white" } else { "" };
+            let pop = if zoom_in {
+                format!(",scale=w='trunc(iw*min(1\\,0.72+0.28*(t-{a:.3})/0.22)/2)*2':h=-2:eval=frame")
+            } else {
+                String::new()
+            };
+            chains.push(format!(
+                "{head},format=rgba,scale={bw}:{bh}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit}{border}{pop},setsar=1{fade}[{out}]"
+            ));
+            overlay_xy = (format!("{w}*{:.3}-w/2", m.x), format!("{h}*{:.3}-h/2", m.y));
+        }
+    }
+    let flash = if m.transition == "flash" {
+        format!(",drawbox=x=0:y=0:w=iw:h=ih:color=white@0.85:t=fill:enable='between(t\\,{:.3}\\,{:.3})'", (a - 0.03).max(0.0), a + 0.1)
+    } else {
+        String::new()
+    };
+    chains.push(format!(
+        "[{base}][{out}]overlay=x='{}':y='{}':eval=frame:eof_action=pass:enable='between(t\\,{a:.3}\\,{b:.3})'{flash}[{out}o]",
+        overlay_xy.0, overlay_xy.1
+    ));
+}
+
 pub struct GraphParams<'a> {
     pub plan: &'a ResolvedMotionPlan,
+    /// Video/foto dari track Media timeline (di atas kamera & gambar scene, di bawah teks ASS).
+    pub media: &'a [MediaOverlay],
     /// Efek dari track Efek timeline (bukan dari motion plan).
     pub effects: &'a [TimedEffect],
     pub fill: BaseFill,
@@ -983,7 +1170,29 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         }
     }
 
-    // 5. ASS (teks, kartu, caption) paling atas
+    // 5. Media timeline (B-roll/stiker): satu input per segmen, dipotong ke jendela render
+    let mut media_inputs: Vec<MediaInput> = Vec::new();
+    for m in p.media {
+        let a = m.start_s.max(off);
+        let b = m.end_s.min(off + p.duration_s);
+        if b - a < 0.05 {
+            continue;
+        }
+        let dur = format!("{:.3}", b - a + 0.1);
+        let args = if m.is_video {
+            let ss = format!("{:.3}", m.src_in_s + (a - m.start_s));
+            vec!["-stream_loop".into(), "-1".into(), "-ss".into(), ss, "-t".into(), dur]
+        } else {
+            vec!["-framerate".into(), "30".into(), "-loop".into(), "1".into(), "-t".into(), dur]
+        };
+        let input_idx = 1 + image_inputs.len() + media_inputs.len();
+        media_inputs.push(MediaInput { args, path: m.path.clone() });
+        let out = format!("mv{}", media_inputs.len() - 1);
+        media_chains(m, input_idx, &last, &out, a, b, p.target_w, p.target_h, &mut chains);
+        last = format!("{out}o");
+    }
+
+    // 6. ASS (teks, kartu, caption) paling atas
     let ass = p.ass_suffix.trim_start_matches(',');
     let unshift = if shift.is_empty() { "" } else { ",setpts=PTS-STARTPTS" };
     if ass.is_empty() {
@@ -994,7 +1203,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
 
     // 6. Audio: SFX dari plan + scene
     let mut audio_inputs = Vec::new();
-    let first_audio_input = 1 + image_inputs.len();
+    let first_audio_input = 1 + image_inputs.len() + media_inputs.len();
     let sfx = build_sfx_chains(
         p.plan,
         p.scene,
@@ -1011,6 +1220,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     MotionGraph {
         filter_complex: chains.join(";\n"),
         image_inputs,
+        media_inputs,
         audio_inputs,
         has_audio_mix,
     }
@@ -1208,6 +1418,7 @@ pub fn build_ffmpeg_motion_filter(
     ass_suffix: &str,
 ) -> String {
     let g = build_motion_graph(&GraphParams {
+        media: &[],
         plan,
         effects: &[],
         fill: BaseFill::Crop,
@@ -1346,6 +1557,7 @@ mod tests {
         assert!(top.0 < bottom.0);
         let split = [(2.0, 4.5)];
         let g = build_motion_graph(&GraphParams {
+            media: &[],
             plan: &plan(vec![beat(0, 10000)]),
             effects: &[],
             fill: BaseFill::Crop,
@@ -1392,6 +1604,7 @@ mod tests {
 
         let split = [(0.5, 4.0), (5.5, 9.0)];
         let g = build_motion_graph(&GraphParams {
+            media: &[],
             plan: &plan(vec![beat(0, 10000)]),
             effects: &[],
             fill: BaseFill::Crop,
@@ -1446,6 +1659,7 @@ mod tests {
         b.video_transform.shake = Some(Shake { amp: 8.0, decay_ms: 200 });
         let p = plan(vec![b]);
         let g = build_motion_graph(&GraphParams {
+            media: &[],
             plan: &p,
             effects: &[],
             fill: BaseFill::Crop,
@@ -1484,6 +1698,7 @@ mod tests {
 
         let p = plan(vec![beat(0, 3000)]);
         let g = build_motion_graph(&GraphParams {
+            media: &[],
             plan: &p,
             effects: &fx,
             fill: BaseFill::Crop,
@@ -1499,6 +1714,70 @@ mod tests {
         });
         assert!(g.filter_complex.contains("eq=saturation=1.300:contrast=1.040:enable='between(t\\,1.000\\,3.000)'"));
         assert!(g.filter_complex.contains("hue=s=0.200:enable='between(t\\,0.000\\,0.500)'"));
+    }
+
+    #[test]
+    fn timeline_media_parse_and_overlay_before_ass() {
+        let dir = Path::new("W:/media/clip");
+        let spec = serde_json::json!({
+            "timeline_segments": { "media": [
+                { "id": "m1", "start_ms": 12000, "end_ms": 14000, "file": "otak.mp4", "kind": "video", "mode": "full", "look": "bw" },
+                { "id": "slot", "start_ms": 15000, "end_ms": 17000, "file": "", "query": "brain" },
+                { "id": "m2", "start_ms": 9000, "end_ms": 11000, "file": "stiker.png", "kind": "image", "mode": "sticker", "x": 0.7 },
+                { "id": "bad", "start_ms": 16000, "end_ms": 18000, "file": "../x.png" },
+                { "id": "m3", "start_ms": 18000, "end_ms": 20000, "file": "kartu.jpg", "mode": "card", "bg": "white" }
+            ]}
+        });
+        let media = MediaOverlay::from_edit_spec(&spec, dir, 10.0, 20.0);
+        assert_eq!(media.len(), 3, "slot kosong & path keluar folder diabaikan");
+        assert_eq!(media[0].path, dir.join("otak.mp4"));
+        assert_eq!((media[0].transition.as_str(), media[1].transition.as_str()), ("flash", "zoom"));
+        assert!((media[1].start_s - 0.0).abs() < 1e-9 && (media[1].src_in_s - 1.0).abs() < 1e-9, "dipotong ke awal klip");
+
+        let p = plan(vec![beat(0, 3000)]);
+        let g = build_motion_graph(&GraphParams {
+            media: &media,
+            plan: &p,
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 20.0,
+            ass_suffix: ",ass='x.ass'",
+            time_offset_s: 0.0,
+            split: &[],
+        });
+        assert_eq!(g.media_inputs.len(), 3);
+        assert_eq!(g.media_inputs[0].args[..2], ["-stream_loop".to_string(), "-1".to_string()]);
+        assert_eq!(g.media_inputs[1].args[2..4], ["-loop".to_string(), "1".to_string()]);
+        let fc = &g.filter_complex;
+        assert!(fc.contains("[1:v]setpts=PTS-STARTPTS+2.0000/TB,fps=30,hue=s=0"));
+        assert!(fc.contains("[vcam][mv0]overlay="), "{fc}");
+        assert!(fc.contains("color=white@0.85"), "transisi flash");
+        assert!(fc.contains("pad=1080:1920:(ow-iw)/2:'clip(1920*0.500-ih/2\\,0\\,oh-ih)':color=white"));
+        assert!(fc.contains("[mv2o]ass='x.ass'[vout]"), "ASS tetap paling atas: {fc}");
+
+        // Preview sebagian: media di luar jendela tidak dimuat, posisi video sumber ikut bergeser
+        let g = build_motion_graph(&GraphParams {
+            media: &media,
+            plan: &p,
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 2.0,
+            ass_suffix: "",
+            time_offset_s: 3.0,
+            split: &[],
+        });
+        assert_eq!(g.media_inputs.len(), 1);
+        assert_eq!(g.media_inputs[0].args[3], "1.000");
     }
 
     #[test]

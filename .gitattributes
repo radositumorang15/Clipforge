@@ -3,3 +3,6 @@ workspace/**/*.webm filter=lfs diff=lfs merge=lfs -text
 workspace/**/*.mkv filter=lfs diff=lfs merge=lfs -text
 workspace/**/*.m4a filter=lfs diff=lfs merge=lfs -text
 workspace/**/*.wav filter=lfs diff=lfs merge=lfs -text
+workspace/**/*.mov filter=lfs diff=lfs merge=lfs -text
+workspace/**/*.m4v filter=lfs diff=lfs merge=lfs -text
+workspace/**/*.gif filter=lfs diff=lfs merge=lfs -text

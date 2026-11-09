@@ -100,6 +100,7 @@ async fn main() {
             time_offset_s: offset,
             progress: Some(&|f| println!("progress {:.0}%", f * 100.0)),
             effects: &effects,
+            media: &[],
         },
     )
     .await

@@ -3,6 +3,7 @@
 //! Provides the model-agnostic, role-based AI Director, Semantic Motion Plan,
 //! Style Packs, and validator pipeline specified in PRD v4 & v4.1.
 
+pub mod broll;
 pub mod director;
 pub mod pacing;
 pub mod resolve;

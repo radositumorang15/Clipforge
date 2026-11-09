@@ -114,6 +114,48 @@ impl GeminiDirector {
         crate::style::style_from_learned_json(val, name_hint, reference).map_err(CoreError::Validation)
     }
 
+    /// Rekomendasi slot B-roll dari transkrip. Gemini -> Ollama; bila keduanya gagal, rule-based.
+    /// Mengembalikan slot + nama engine yang dipakai.
+    pub async fn suggest_broll(
+        &self,
+        words: &[crate::resolve::WordTimestamp],
+        clip_ms: u32,
+        variant: u32,
+    ) -> (Vec<crate::broll::BrollSlot>, String) {
+        use crate::broll;
+        let transcript: String = words.iter().map(|w| w.word.trim()).collect::<Vec<_>>().join(" ");
+        let req = DirectorExecutionRequest {
+            task: "broll_suggest".to_string(),
+            system_instruction: Some("Kamu editor video dan menjawab hanya dengan JSON valid.".into()),
+            user_prompt: broll::suggest_prompt(words, clip_ms),
+            response_schema: Some(broll::suggest_schema()),
+            transcript_words_normalized: transcript,
+            // `variant` berbeda = lewati cache untuk "rekomendasikan ulang"
+            brief_json: serde_json::json!({ "clip_ms": clip_ms, "variant": variant }).to_string(),
+            manifest_hash: String::new(),
+            schema_version: CURRENT_SCHEMA_VERSION.to_string(),
+            prompt_version: "broll_v1".to_string(),
+        };
+        match self
+            .router
+            .run(Role::DirectorPrimary, &req, self.get_api_key().as_deref(), Some(self.fallback.as_ref()))
+            .await
+        {
+            Ok(res) => {
+                let clean = RepairManager::clean_markdown_json(&res.content);
+                let slots = serde_json::from_str::<Value>(&clean)
+                    .map(|v| broll::parse_slots(&v, words, clip_ms))
+                    .unwrap_or_default();
+                if !slots.is_empty() {
+                    return (slots, res.director_engine);
+                }
+                warn!("Rekomendasi B-roll dari {} kosong/tidak valid, pakai rule-based", res.director_engine);
+            }
+            Err(e) => warn!("Rekomendasi B-roll AI gagal ({e}), pakai rule-based"),
+        }
+        (broll::rule_based_slots(words, clip_ms), "rule_based".into())
+    }
+
     /// Plan motion yang mengikuti aturan gaya klip; `None` = perilaku bawaan.
     pub async fn generate_motion_plan_styled(
         &self,

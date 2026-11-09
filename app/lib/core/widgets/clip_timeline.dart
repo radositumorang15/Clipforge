@@ -19,7 +19,7 @@ import '../theme/cf_track_colors.dart';
 // Helper & model
 // =============================================================================
 
-enum _Track { video, audio, text, effect, caption }
+enum _Track { video, media, audio, text, effect, caption }
 
 enum _DragMode { move, left, right }
 
@@ -102,6 +102,20 @@ class ClipTimelineController {
 
   void updateEffect(String id, {String? filter, double? intensity}) =>
       _state?._updateEffect(id, filter: filter, intensity: intensity);
+
+  /// Tambah media (B-roll/foto/stiker) di playhead, atau isi slot rekomendasi [intoSlotId].
+  /// [data] berisi `file`, `kind`, `mode`, `thumb_url`, dll. Mengembalikan id segmen.
+  String? addMedia(Map<String, dynamic> data,
+          {required String label, int durMs = 3000, String? intoSlotId}) =>
+      _state?._addMedia(data, label, durMs, intoSlotId);
+
+  void updateMedia(String id, Map<String, dynamic> patch, {String? label}) =>
+      _state?._updateMedia(id, patch, label);
+
+  /// Ganti semua slot rekomendasi AI (segmen media tanpa file) dengan [slots]
+  /// (`start_ms`, `end_ms` absolut + field slot). Slot yang menimpa media terisi dilewati.
+  int setMediaSlots(List<Map<String, dynamic>> slots) =>
+      _state?._setMediaSlots(slots) ?? 0;
 
   void removeSegment(String id) => _state?._removeById(id);
 
@@ -242,6 +256,7 @@ class _ClipTimelineState extends State<ClipTimeline>
   bool _textVisible = true;
   bool _effectEnabled = true;
   bool _captionVisible = true;
+  bool _mediaEnabled = true;
 
   // --- playback halus (interpolasi antar laporan posisi video_player) ---
   late final Ticker _ticker;
@@ -315,6 +330,7 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   String _defaultLabel(_Track t) => switch (t) {
         _Track.video => _clipTitle,
+        _Track.media => 'B-roll',
         _Track.audio => 'SFX / BGM',
         _Track.text => 'Teks Hook Baru',
         _Track.effect => 'Efek',
@@ -423,6 +439,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     _textVisible = spec['show_headline'] as bool? ?? true;
     _effectEnabled = spec['effects_enabled'] as bool? ?? true;
     _captionVisible = spec['show_captions'] as bool? ?? true;
+    _mediaEnabled = spec['media_enabled'] as bool? ?? true;
   }
 
   void _loadSegments() {
@@ -459,6 +476,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     _segs[_Track.text] = _textVisible ? [mk('text', _hookLabel)] : [];
     // Efek tidak pernah otomatis: ditambahkan sendiri oleh pengguna
     _segs[_Track.effect] = [];
+    _segs[_Track.media] = [];
     _segs[_Track.caption] =
         _captionVisible ? [mk('caption', _captionLabel)] : [];
     _selectedId = 'video_0';
@@ -481,6 +499,7 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   bool _trackOn(_Track t) => switch (t) {
         _Track.video => true,
+        _Track.media => _mediaEnabled,
         _Track.audio => !_audioMuted,
         _Track.text => _textVisible,
         _Track.effect => _effectEnabled,
@@ -498,6 +517,8 @@ class _ClipTimelineState extends State<ClipTimeline>
           _effectEnabled = !_effectEnabled;
         case _Track.caption:
           _captionVisible = !_captionVisible;
+        case _Track.media:
+          _mediaEnabled = !_mediaEnabled;
         case _Track.video:
           break;
       }
@@ -565,6 +586,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     };
     if (texts.isNotEmpty) patch['hook_headline'] = texts.first.label;
     patch['effects_enabled'] = _effectEnabled;
+    patch['media_enabled'] = _mediaEnabled;
     // Filter global lama dinonaktifkan: efek hanya dari segmen track Efek
     patch['filter'] = 'Normal';
     cb(patch);
@@ -982,6 +1004,8 @@ class _ClipTimelineState extends State<ClipTimeline>
           _effectEnabled = true;
         case _Track.caption:
           _captionVisible = true;
+        case _Track.media:
+          _mediaEnabled = true;
         case _Track.video:
           break;
       }
@@ -1101,6 +1125,104 @@ class _ClipTimelineState extends State<ClipTimeline>
       seg.label = _effectLabel(f, i);
     });
     _afterChange();
+  }
+
+  String? _addMedia(
+      Map<String, dynamic> data, String label, int durMs, String? intoSlotId) {
+    final list = _segs[_Track.media]!;
+    final slot = intoSlotId == null
+        ? null
+        : list.where((s) => s.id == intoSlotId).firstOrNull;
+    _push();
+    if (slot != null) {
+      setState(() {
+        final keep = {
+          for (final k in const ['visual', 'query_en', 'query_local', 'reason', 'spoken'])
+            if (slot.data[k] != null) k: slot.data[k],
+        };
+        slot.data
+          ..clear()
+          ..addAll(keep)
+          ..addAll(data);
+        slot.label = label;
+        _selectedId = slot.id;
+        _mediaEnabled = true;
+      });
+      _afterChange();
+      return slot.id;
+    }
+    final start = _freeSlot(_Track.media, _playhead.value, math.min(durMs, 800));
+    if (start == null) {
+      _undoStack.removeLast();
+      return null;
+    }
+    final next = list
+        .where((s) => s.start >= start)
+        .map((s) => s.start)
+        .fold<int?>(null, (a, b) => a == null ? b : math.min(a, b));
+    final end = math.min(math.min(start + durMs, next ?? _totalMs), _totalMs);
+    if (end - start < _minDur) {
+      _undoStack.removeLast();
+      return null;
+    }
+    final seg = _Seg(
+      id: _newId('media'),
+      label: label,
+      start: start,
+      end: end,
+      data: {...data},
+    );
+    setState(() {
+      list.add(seg);
+      _selectedId = seg.id;
+      _mediaEnabled = true;
+    });
+    _afterChange();
+    return seg.id;
+  }
+
+  void _updateMedia(String id, Map<String, dynamic> patch, String? label) {
+    final seg = _segs[_Track.media]!.where((s) => s.id == id).firstOrNull;
+    if (seg == null) return;
+    if (patch.entries.every((e) => seg.data[e.key] == e.value) &&
+        (label == null || label == seg.label)) {
+      return;
+    }
+    // Geser slider berturut-turut = satu langkah undo
+    if (!_effectEditing) {
+      _push();
+      _effectEditing = true;
+      Timer(const Duration(milliseconds: 600), () => _effectEditing = false);
+    }
+    setState(() {
+      seg.data.addAll(patch);
+      if (label != null) seg.label = label;
+    });
+    _afterChange();
+  }
+
+  int _setMediaSlots(List<Map<String, dynamic>> slots) {
+    _push();
+    final list = _segs[_Track.media]!;
+    var added = 0;
+    setState(() {
+      list.removeWhere((s) => (s.data['file'] as String? ?? '').isEmpty);
+      for (final raw in slots) {
+        final seg = _Seg.fromJson({
+          ...raw,
+          'id': _newId('slot'),
+          'label': raw['label'] ?? raw['visual'] ?? 'B-roll',
+          'file': '',
+        });
+        final clash = list.any((s) => s.start < seg.end && seg.start < s.end);
+        if (clash) continue;
+        list.add(seg);
+        added++;
+      }
+      _mediaEnabled = true;
+    });
+    _afterChange();
+    return added;
   }
 
   void _removeById(String id) {
@@ -2015,6 +2137,7 @@ class _ClipTimelineState extends State<ClipTimeline>
   Widget _emptySlot(_Track t) {
     final prompt = switch (t) {
       _Track.video => '+ Tambah klip video di playhead',
+      _Track.media => '+ Tambah B-roll / foto / stiker (tab Media)',
       _Track.audio => '+ Tambah audio / BGM di playhead',
       _Track.text => '+ Tambah teks / hook di playhead',
       _Track.effect => '+ Tambah efek filter di playhead',
@@ -2026,9 +2149,11 @@ class _ClipTimelineState extends State<ClipTimeline>
       width: math.max((_activeEnd - _activeStart) / 1000.0 * _pps, 200.0),
       height: _heightOf(t),
       child: InkWell(
-        onTap: () => (t == _Track.text || t == _Track.audio || t == _Track.effect)
-            ? _showAddDialog(t)
-            : _add(t, durMs: t == _Track.video ? 10000 : 6000),
+        onTap: () => t == _Track.media
+            ? widget.onTrackTap?.call(6)
+            : (t == _Track.text || t == _Track.audio || t == _Track.effect)
+                ? _showAddDialog(t)
+                : _add(t, durMs: t == _Track.video ? 10000 : 6000),
         borderRadius: BorderRadius.all(CfRadius.sm),
         child: Container(
           decoration: BoxDecoration(
@@ -2055,6 +2180,7 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   Color _trackColor(_Track t) => switch (t) {
         _Track.video => CfColors.surfaceHigh,
+        _Track.media => CfTrackColors.standard.overlay,
         _Track.audio => CfTrackColors.standard.audio,
         _Track.text => CfTrackColors.standard.text,
         _Track.effect => CfTrackColors.standard.effect,
@@ -2063,6 +2189,7 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   IconData _trackIcon(_Track t) => switch (t) {
         _Track.video => Icons.movie_creation_outlined,
+        _Track.media => Icons.perm_media_outlined,
         _Track.audio => Icons.music_note,
         _Track.text => Icons.text_fields,
         _Track.effect => Icons.auto_fix_high,
@@ -2080,6 +2207,7 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   int? _tabOf(_Track t) => switch (t) {
         _Track.video => 0,
+        _Track.media => 6,
         _Track.audio => 1,
         _Track.text => 2,
         _Track.effect => 3,
@@ -2162,10 +2290,19 @@ class _ClipTimelineState extends State<ClipTimeline>
     final w = math.max(seg.dur / 1000.0 * _pps, 24.0);
     final hw = _cd(w / 4, 10.0, 18.0);
     final fxFilter = seg.data['filter'];
+    final isSlot =
+        t == _Track.media && (seg.data['file'] as String? ?? '').isEmpty;
+    final thumb = t == _Track.media ? seg.data['thumb_url'] as String? : null;
     final base = t == _Track.effect && fxFilter is String
         ? effectPreset(fxFilter).color
-        : _trackColor(t);
-    final textColor = isVideo ? Colors.white : CfColors.onAccent;
+        : isSlot
+            ? _trackColor(t).withValues(alpha: 0.22)
+            : _trackColor(t);
+    final textColor = isVideo || thumb != null
+        ? Colors.white
+        : isSlot
+            ? CfTrackColors.standard.overlay
+            : CfColors.onAccent;
     final trailing = _trailingIcon(t);
 
     return Positioned(
@@ -2214,7 +2351,9 @@ class _ClipTimelineState extends State<ClipTimeline>
                     border: Border.all(
                       color: sel
                           ? CfColors.selection
-                          : (isVideo ? Colors.white54 : Colors.white24),
+                          : isSlot
+                              ? CfTrackColors.standard.overlay
+                              : (isVideo ? Colors.white54 : Colors.white24),
                       width: sel ? 2.0 : 1.0,
                     ),
                   ),
@@ -2224,6 +2363,20 @@ class _ClipTimelineState extends State<ClipTimeline>
                         const Positioned.fill(
                           child: IgnorePointer(
                             child: CustomPaint(painter: _FilmPainter()),
+                          ),
+                        ),
+                      if (thumb != null && thumb.isNotEmpty)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: Opacity(
+                              opacity: 0.5,
+                              child: Image.network(
+                                thumb,
+                                fit: BoxFit.cover,
+                                repeat: ImageRepeat.repeatX,
+                                errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                              ),
+                            ),
                           ),
                         ),
                       if (w >= 44)

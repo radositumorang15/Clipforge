@@ -44,6 +44,9 @@ dependencies:
   video_player: ^2.11.1
   lucide_icons_flutter: ^4.0.1
   video_player_win: ^3.3.1
+  file_picker: ^13.3.2
+  desktop_drop: ^0.8.4
+  pasteboard: ^0.6.0
 
 dev_dependencies:
   flutter_test:

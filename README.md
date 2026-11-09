@@ -130,6 +130,8 @@ Hasil render (caption, gaya motion, ketajaman) bergantung pada **kode + tool + a
 | Database (sumber, klip, transkrip, motion plan, pengaturan AI) | Ya, sebagai `seed/db/clipforge.sql` | dipulihkan dengan `scripts\data_sync.ps1 -Import` |
 | `workspace/proxies` (proxy 720p + audio 16 kHz) | **Tidak** (±4,4 GB) | dibuat ulang otomatis oleh `-Import`, hasil render identik |
 | Gemini API key | **Tidak** (secret) | isi lagi: menu **Settings** → panel **AI Creative Director** (tersimpan di Windows Credential Manager per PC) |
+| API key stok Pexels / Pixabay | **Tidak** (secret) | isi lagi di Editor → tab **Media** → bagian *API key stok* (Windows Credential Manager) |
+| `workspace/media/` (B-roll, foto, stiker per klip) | Ya | video besar ikut Git LFS seperti `downloads` |
 | `.env` | Tidak | hanya URL tunnel dari `start-tunnel.ps1`, berbeda per PC |
 | FFmpeg, yt-dlp + Node.js, paket Python, driver | Tidak | pasang sesuai langkah 1–3 |
 
@@ -224,7 +226,8 @@ ollama pull qwen2.5:1.5b
 
 `requirements.txt` sudah dipin ke versi PC referensi. Isinya antara lain:
 - `faster-whisper` + `ctranslate2` (CUDA cuDNN sudah ikut di wheel Windows) + `nvidia-cublas-cu12`;
-- `yt-dlp[default]` (termasuk `yt-dlp-ejs`).
+- `yt-dlp[default]` (termasuk `yt-dlp-ejs`);
+- `rembg[cpu]` + `onnxruntime` untuk **Potong latar → stiker** (model u2net ±170 MB diunduh otomatis ke `%USERPROFILE%\.u2net` saat pertama dipakai).
 
 Tanpa `yt-dlp-ejs` + Node.js, YouTube sering hanya memberi video **360p**, sehingga hasil crop 9:16 terlihat buram.
 
@@ -251,6 +254,27 @@ flutter run -d windows
 
 1. Menu **Settings** → panel **AI Creative Director** → masukkan **Gemini API key** dan samakan tier/izin model berbayar dengan PC lain.
 2. Di Studio, pilih **gaya edit** yang sama (mis. *Social Visuals Pro*). Gaya hasil belajar baru muncul setelah langkah 4.
+
+### Template gaya bawaan
+
+Gaya ada di `seed/styles/*.json` (disalin ke `workspace/styles/` oleh `build.ps1`) dan dipilih di Studio → **Gaya edit**. Gaya baru di rilis ini:
+
+| Gaya | File | Ciri |
+|---|---|---|
+| **Podcast Sorotan** | `podcast_sorotan.json` | Caption Poppins ExtraBold bertumpuk, kotak merah berlabel **SOROTAN** tiap ±6 halaman, glow hitam, grade gelap + vignette, jump cut + punch 1.15×, split-screen dua wajah tiap 2 momen |
+| **Clipper Hook Oranye** | `clipper_hook_oranye.json` | Judul hook di kotak hitam di awal klip, kata besar Anton kapital, aksen serif miring oranye (DM Serif Display), grade teal-orange, hit frame flash, split-screen dua wajah |
+
+Font yang dipakai (Poppins, Anton, DM Serif Display) sudah ada di `assets/fonts/` beserta lisensi OFL.
+
+### Media & B-roll di Editor (ala CapCut)
+
+Tab **Media** di Editor menambah track **Media** di timeline (di bawah track video):
+
+- **Masukkan file**: tombol *Impor file*, tarik & lepas dari Explorer ke editor, atau **Ctrl+V** (screenshot/gambar yang disalin atau file yang di-copy di Explorer). File disalin ke `workspace/media/{clip_id}/`.
+- **Rekomendasi AI**: *Rekomendasikan momen B-roll* membaca transkrip (Gemini, fallback Ollama/rule-based) dan menaruh slot oranye di track Media lengkap dengan visual yang disarankan + kata kunci stok. Isi slot dengan *Cari stok* (Pexels/Pixabay), *Pakai library*, atau *Tempel*.
+- **Tampilan per segmen**: Full (menutupi pembicara), Kartu (di tengah latar hitam/putih/blur), PiP, Stiker; warna Asli/Hitam-putih/Vintage; transisi Flash/Zoom/Fade; ukuran & posisi.
+- **Potong latar → stiker**: hapus latar foto/frame video menjadi PNG transparan (rembg di sidecar).
+- Caption, hook, dan teks tetap tampil di atas B-roll; suara B-roll dibisukan. Berlaku untuk Preview Motion dan export (motion maupun biasa).
 
 ### 6. Verifikasi dengan doctor
 
