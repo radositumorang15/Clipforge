@@ -1,0 +1,167 @@
+[Script Info]
+Title: ClipForge Auto Captions
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,Montserrat,88,&H001A1A1A&,&H001A1A1A&,&H00000000&,&H66000000&,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,538,1
+Style: KineticBold,Montserrat Black,96,&H001A1A1A&,&H000677D9&,&H00000000&,&H80000000&,0,0,0,0,100,100,0,0,1,6,4,5,60,60,60,1
+Style: KineticSerif,Playfair Display,104,&H000677D9&,&H001A1A1A&,&H00000000&,&H80000000&,0,-1,0,0,100,100,0,0,1,6,4,5,60,60,60,1
+Style: MG,Arial,48,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H80000000&,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: UBox,Montserrat Black,48,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,3,10,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 2,0:00:09.10,0:00:12.22,MG,,0,0,0,,{\an5\move(540,1490,540,960,0,400)\c&HFFFFFF&\1a&H00&\3c&HE3DCD8&\bord3.0\shad12.0\4c&H000000&\4a&HB0&\fad(320,160)\p1}m 56 0 l 851 0 b 882 0 907 25 907 56 l 907 827 b 907 858 882 883 851 883 l 56 883 b 25 883 0 858 0 827 l 0 56 b 0 25 25 0 56 0{\p0}
+Dialogue: 0,0:00:36.92,0:00:40.00,MG,,0,0,0,,{\an7\pos(0,0)\c&H000000&\1a&H8C&\bord0\shad0.0\4c&H000000&\4a&HB0&\fad(220,160)\p1}m 0 0 l 1080 0 l 1080 1920 l 0 1920{\p0}
+Dialogue: 2,0:00:36.92,0:00:40.00,MG,,0,0,0,,{\an5\move(540,1306,540,960,0,400)\c&HFFFFFF&\1a&H00&\3c&HE3DCD8&\bord3.0\shad12.0\4c&H000000&\4a&HB0&\fad(320,160)\p1}m 56 0 l 851 0 b 882 0 907 25 907 56 l 907 520 b 907 551 882 576 851 576 l 56 576 b 25 576 0 551 0 520 l 0 56 b 0 25 25 0 56 0{\p0}
+Dialogue: 5,0:00:37.00,0:00:40.00,MG,,0,0,0,,{\an5\pos(540,730)\c&H88940D&\1a&H00&\bord0\shad6.0\4c&H000000&\4a&HB0&\fad(60,160)\fscx15\fscy15\t(0,186,0.50,\fscx114\fscy114)\t(186,300,\fscx100\fscy100)\p1}m 46 0 l 393 0 b 418 0 439 20 439 46 l 439 46 b 439 71 418 91 393 91 l 46 91 b 20 91 0 71 0 46 l 0 46 b 0 20 20 0 46 0{\p0}
+Dialogue: 6,0:00:00.16,0:00:03.22,MG,,0,0,0,,{\q2\an5\fnPlayfair Display\b0\i1\fs88\c&H88940D&\3c&H000000&\bord6.0\shad3.0\4c&H000000&\4a&H90&\move(540,1311,540,1248,0,350)\fad(280,160)}ALIRAN SAHAM SAHAMNYA
+Dialogue: 6,0:00:09.26,0:00:12.22,MG,,0,0,0,,{\q2\an5\fnPlayfair Display\b0\i1\fs76\c&H88940D&\bord0\shad0.0\4c&H000000&\4a&H90&\move(540,1168,540,1114,0,350)\fad(280,160)}WAKTU ITU JADI
+Dialogue: 6,0:00:09.39,0:00:12.22,MG,,0,0,0,,{\q2\an4\fnPlayfair Display\b0\i1\fs44\c&H37291F&\bord0\shad0.0\4c&H000000&\4a&H90&\move(447,992,447,960,0,280)\fad(224,160)}WAKTU
+Dialogue: 6,0:00:18.36,0:00:21.46,MG,,0,0,0,,{\q2\an5\fnMontserrat\b1\i0\fs80\c&H88940D&\3c&H000000&\bord6.0\shad3.0\4c&H000000&\4a&H90&\move(540,1440,540,1382,0,350)\fad(280,160)}APA NAMANYA FENOMENA
+Dialogue: 6,0:00:27.62,0:00:30.62,MG,,0,0,0,,{\q2\an5\fnMontserrat\b1\i0\fs80\c&H88940D&\3c&H000000&\bord6.0\shad3.0\4c&H000000&\4a&H90&\move(540,1440,540,1382,0,350)\fad(280,160)}FUND MANAGER LOKAL
+Dialogue: 6,0:00:37.06,0:00:40.00,MG,,0,0,0,,{\q2\an5\fnMontserrat\b1\i0\fs48\c&HFFFFFF&\bord0\shad0.0\4c&H000000&\4a&H90&\pos(540,730)\fad(60,160)\fscx15\fscy15\t(0,186,0.50,\fscx114\fscy114)\t(186,300,\fscx100\fscy100)}PRINSIP UTAMA
+Dialogue: 6,0:00:37.08,0:00:40.00,MG,,0,0,0,,{\q2\an5\fnPlayfair Display\b0\i1\fs72\c&H37291F&\bord0\shad0.0\4c&H000000&\4a&H90&\move(540,1206,540,998,0,450)\fad(360,160)}“di ekonomi asli Mereka\Ncoba untuk peruntungan di\Nfinancial market Dengan\Nliterasi”
+Dialogue: 10,0:00:00.00,0:00:00.30,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}PUNYA{\r} ALIRAN BELI
+Dialogue: 10,0:00:00.30,0:00:00.80,Cap,,0,0,0,,PUNYA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ALIRAN{\r} BELI
+Dialogue: 10,0:00:00.80,0:00:01.54,Cap,,0,0,0,,PUNYA ALIRAN {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BELI{\r}
+Dialogue: 10,0:00:01.54,0:00:01.80,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SAHAM{\r} TANPA TAU
+Dialogue: 10,0:00:01.80,0:00:02.12,Cap,,0,0,0,,SAHAM {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TANPA{\r} TAU
+Dialogue: 10,0:00:02.12,0:00:02.32,Cap,,0,0,0,,SAHAM TANPA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TAU{\r}
+Dialogue: 10,0:00:02.32,0:00:02.80,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SAHAMNYA{\r} ITU APA
+Dialogue: 10,0:00:02.80,0:00:02.96,Cap,,0,0,0,,SAHAMNYA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ITU{\r} APA
+Dialogue: 10,0:00:02.96,0:00:03.22,Cap,,0,0,0,,SAHAMNYA ITU {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}APA{\r}
+Dialogue: 10,0:00:03.22,0:00:03.40,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}GITU{\r} KARENA LU
+Dialogue: 10,0:00:03.40,0:00:03.58,Cap,,0,0,0,,GITU {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}KARENA{\r} LU
+Dialogue: 10,0:00:03.58,0:00:03.74,Cap,,0,0,0,,GITU KARENA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LU{\r}
+Dialogue: 10,0:00:03.74,0:00:03.88,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BILANG{\r} HARUS LIAT
+Dialogue: 10,0:00:03.88,0:00:04.12,Cap,,0,0,0,,BILANG {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}HARUS{\r} LIAT
+Dialogue: 10,0:00:04.12,0:00:04.50,Cap,,0,0,0,,BILANG HARUS {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LIAT{\r}
+Dialogue: 10,0:00:04.50,0:00:05.02,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BISNISNYA{\r} INI KAN
+Dialogue: 10,0:00:05.02,0:00:05.34,Cap,,0,0,0,,BISNISNYA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}INI{\r} KAN
+Dialogue: 10,0:00:05.34,0:00:05.46,Cap,,0,0,0,,BISNISNYA INI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}KAN{\r}
+Dialogue: 10,0:00:05.46,0:00:05.60,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}GUE{\r} NGOBROL SAMA
+Dialogue: 10,0:00:05.60,0:00:05.88,Cap,,0,0,0,,GUE {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NGOBROL{\r} SAMA
+Dialogue: 10,0:00:05.88,0:00:06.06,Cap,,0,0,0,,GUE NGOBROL {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SAMA{\r}
+Dialogue: 10,0:00:06.06,0:00:06.28,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BANYAK{\r} FUND MANAGER
+Dialogue: 10,0:00:06.28,0:00:06.44,Cap,,0,0,0,,BANYAK {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FUND{\r} MANAGER
+Dialogue: 10,0:00:06.44,0:00:06.74,Cap,,0,0,0,,BANYAK FUND {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MANAGER{\r}
+Dialogue: 10,0:00:06.74,0:00:06.94,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DI{\r} 2025 NIH
+Dialogue: 10,0:00:06.94,0:00:07.62,Cap,,0,0,0,,DI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}2025{\r} NIH
+Dialogue: 10,0:00:07.62,0:00:07.84,Cap,,0,0,0,,DI 2025 {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NIH{\r}
+Dialogue: 10,0:00:07.84,0:00:08.12,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SEBENARNYA{\r} FENOMENA INI
+Dialogue: 10,0:00:08.12,0:00:08.50,Cap,,0,0,0,,SEBENARNYA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FENOMENA{\r} INI
+Dialogue: 10,0:00:08.50,0:00:08.64,Cap,,0,0,0,,SEBENARNYA FENOMENA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}INI{\r}
+Dialogue: 10,0:00:08.64,0:00:09.10,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}2025{\r} WAKTU ITU
+Dialogue: 10,0:00:09.10,0:00:09.60,Cap,,0,0,0,,2025 {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WAKTU{\r} ITU
+Dialogue: 10,0:00:09.60,0:00:09.80,Cap,,0,0,0,,2025 WAKTU {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ITU{\r}
+Dialogue: 10,0:00:09.80,0:00:10.04,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}JADI{\r} KAN ADA
+Dialogue: 10,0:00:10.04,0:00:10.22,Cap,,0,0,0,,JADI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}KAN{\r} ADA
+Dialogue: 10,0:00:10.22,0:00:10.46,Cap,,0,0,0,,JADI KAN {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ADA{\r}
+Dialogue: 10,0:00:10.46,0:00:10.92,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ORANG{\r} BARU NGERTI
+Dialogue: 10,0:00:10.92,0:00:11.14,Cap,,0,0,0,,ORANG {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BARU{\r} NGERTI
+Dialogue: 10,0:00:11.14,0:00:11.52,Cap,,0,0,0,,ORANG BARU {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NGERTI{\r}
+Dialogue: 10,0:00:11.52,0:00:11.60,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LAH{\r} WAKTU ITU
+Dialogue: 10,0:00:11.60,0:00:11.86,Cap,,0,0,0,,LAH {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WAKTU{\r} ITU
+Dialogue: 10,0:00:11.86,0:00:11.98,Cap,,0,0,0,,LAH WAKTU {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ITU{\r}
+Dialogue: 10,0:00:11.98,0:00:12.22,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}JAMAN{\r} CARA BACA
+Dialogue: 10,0:00:12.22,0:00:12.44,Cap,,0,0,0,,JAMAN {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}CARA{\r} BACA
+Dialogue: 10,0:00:12.44,0:00:12.76,Cap,,0,0,0,,JAMAN CARA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BACA{\r}
+Dialogue: 10,0:00:12.76,0:00:13.06,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BROKER{\r} SUMMARY SEGALA
+Dialogue: 10,0:00:13.06,0:00:13.46,Cap,,0,0,0,,BROKER {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SUMMARY{\r} SEGALA
+Dialogue: 10,0:00:13.46,0:00:13.74,Cap,,0,0,0,,BROKER SUMMARY {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SEGALA{\r}
+Dialogue: 10,0:00:13.74,0:00:14.06,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MACEM{\r} TERUS OH
+Dialogue: 10,0:00:14.06,0:00:14.28,Cap,,0,0,0,,MACEM {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TERUS{\r} OH
+Dialogue: 10,0:00:14.28,0:00:14.46,Cap,,0,0,0,,MACEM TERUS {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}OH{\r}
+Dialogue: 10,0:00:14.46,0:00:14.62,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}INI{\r} BARANGNYA SINI
+Dialogue: 10,0:00:14.62,0:00:15.06,Cap,,0,0,0,,INI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BARANGNYA{\r} SINI
+Dialogue: 10,0:00:15.06,0:00:15.30,Cap,,0,0,0,,INI BARANGNYA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SINI{\r}
+Dialogue: 10,0:00:15.30,0:00:15.48,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DI{\r} CROSSING KESINI
+Dialogue: 10,0:00:15.48,0:00:15.74,Cap,,0,0,0,,DI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}CROSSING{\r} KESINI
+Dialogue: 10,0:00:15.74,0:00:16.04,Cap,,0,0,0,,DI CROSSING {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}KESINI{\r}
+Dialogue: 10,0:00:17.14,0:00:17.70,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}CUMAN{\r} INI TUH
+Dialogue: 10,0:00:17.70,0:00:18.12,Cap,,0,0,0,,CUMAN {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}INI{\r} TUH
+Dialogue: 10,0:00:18.12,0:00:18.36,Cap,,0,0,0,,CUMAN INI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TUH{\r}
+Dialogue: 10,0:00:18.36,0:00:18.84,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}APA{\r} NAMANYA FENOMENA
+Dialogue: 10,0:00:18.84,0:00:19.24,Cap,,0,0,0,,APA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NAMANYA{\r} FENOMENA
+Dialogue: 10,0:00:19.24,0:00:19.90,Cap,,0,0,0,,APA NAMANYA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FENOMENA{\r}
+Dialogue: 10,0:00:19.90,0:00:20.12,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YANG{\r} WAKTU ITU
+Dialogue: 10,0:00:20.12,0:00:20.24,Cap,,0,0,0,,YANG {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WAKTU{\r} ITU
+Dialogue: 10,0:00:20.24,0:00:20.34,Cap,,0,0,0,,YANG WAKTU {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ITU{\r}
+Dialogue: 10,0:00:20.34,0:00:20.64,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}RETAIL{\r} TUH BESAR
+Dialogue: 10,0:00:20.64,0:00:20.76,Cap,,0,0,0,,RETAIL {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TUH{\r} BESAR
+Dialogue: 10,0:00:20.76,0:00:20.94,Cap,,0,0,0,,RETAIL TUH {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BESAR{\r}
+Dialogue: 10,0:00:20.94,0:00:21.22,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SEKALI{\r} VOLUME -NYA
+Dialogue: 10,0:00:21.22,0:00:21.46,Cap,,0,0,0,,SEKALI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}VOLUME{\r} -NYA
+Dialogue: 10,0:00:21.46,0:00:21.98,Cap,,0,0,0,,SEKALI VOLUME {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}-NYA{\r}
+Dialogue: 10,0:00:21.98,0:00:22.50,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DAN{\r} INI DILIHAT
+Dialogue: 10,0:00:22.50,0:00:22.68,Cap,,0,0,0,,DAN {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}INI{\r} DILIHAT
+Dialogue: 10,0:00:22.68,0:00:23.12,Cap,,0,0,0,,DAN INI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DILIHAT{\r}
+Dialogue: 10,0:00:23.12,0:00:23.28,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NIH{\r} SAMA FUND
+Dialogue: 10,0:00:23.28,0:00:23.60,Cap,,0,0,0,,NIH {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SAMA{\r} FUND
+Dialogue: 10,0:00:23.60,0:00:23.80,Cap,,0,0,0,,NIH SAMA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FUND{\r}
+Dialogue: 10,0:00:23.80,0:00:24.08,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MANAGER{\r} -FUND MANAGER
+Dialogue: 10,0:00:24.08,0:00:24.24,Cap,,0,0,0,,MANAGER {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}-FUND{\r} MANAGER
+Dialogue: 10,0:00:24.24,0:00:24.42,Cap,,0,0,0,,MANAGER -FUND {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MANAGER{\r}
+Dialogue: 10,0:00:24.42,0:00:24.70,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BESAR{\r} RETAIL TUH
+Dialogue: 10,0:00:24.70,0:00:25.64,Cap,,0,0,0,,BESAR {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}RETAIL{\r} TUH
+Dialogue: 10,0:00:25.64,0:00:25.74,Cap,,0,0,0,,BESAR RETAIL {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TUH{\r}
+Dialogue: 10,0:00:25.74,0:00:25.98,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}VOLUME{\r} -NYA LEBIH
+Dialogue: 10,0:00:25.98,0:00:26.06,Cap,,0,0,0,,VOLUME {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}-NYA{\r} LEBIH
+Dialogue: 10,0:00:26.06,0:00:26.20,Cap,,0,0,0,,VOLUME -NYA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LEBIH{\r}
+Dialogue: 10,0:00:26.20,0:00:26.54,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BESAR{\r} LOH DIBANDING
+Dialogue: 10,0:00:26.54,0:00:26.66,Cap,,0,0,0,,BESAR {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LOH{\r} DIBANDING
+Dialogue: 10,0:00:26.66,0:00:27.16,Cap,,0,0,0,,BESAR LOH {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DIBANDING{\r}
+Dialogue: 10,0:00:27.16,0:00:27.62,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ASING{\r} FUND MANAGER
+Dialogue: 10,0:00:27.62,0:00:28.58,Cap,,0,0,0,,ASING {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FUND{\r} MANAGER
+Dialogue: 10,0:00:28.58,0:00:28.84,Cap,,0,0,0,,ASING FUND {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MANAGER{\r}
+Dialogue: 10,0:00:28.84,0:00:29.16,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LOKAL{\r} RETAIL TUH
+Dialogue: 10,0:00:29.16,0:00:29.60,Cap,,0,0,0,,LOKAL {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}RETAIL{\r} TUH
+Dialogue: 10,0:00:29.60,0:00:29.72,Cap,,0,0,0,,LOKAL RETAIL {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TUH{\r}
+Dialogue: 10,0:00:29.72,0:00:29.88,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}KAYAK{\r} 4 ,5
+Dialogue: 10,0:00:29.88,0:00:30.24,Cap,,0,0,0,,KAYAK {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}4{\r} ,5
+Dialogue: 10,0:00:30.24,0:00:30.62,Cap,,0,0,0,,KAYAK 4 {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)},5{\r}
+Dialogue: 10,0:00:30.62,0:00:31.28,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}-7{\r} KALI VOLUME
+Dialogue: 10,0:00:31.28,0:00:31.62,Cap,,0,0,0,,-7 {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}KALI{\r} VOLUME
+Dialogue: 10,0:00:31.62,0:00:32.30,Cap,,0,0,0,,-7 KALI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}VOLUME{\r}
+Dialogue: 10,0:00:32.30,0:00:32.48,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}-NYA{\r} SIZE -NYA
+Dialogue: 10,0:00:32.48,0:00:32.72,Cap,,0,0,0,,-NYA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SIZE{\r} -NYA
+Dialogue: 10,0:00:32.72,0:00:32.94,Cap,,0,0,0,,-NYA SIZE {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}-NYA{\r}
+Dialogue: 10,0:00:32.94,0:00:33.36,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WAKTU{\r} ITU JADI
+Dialogue: 10,0:00:33.36,0:00:33.58,Cap,,0,0,0,,WAKTU {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ITU{\r} JADI
+Dialogue: 10,0:00:33.58,0:00:34.18,Cap,,0,0,0,,WAKTU ITU {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}JADI{\r}
+Dialogue: 10,0:00:34.18,0:00:34.46,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SEMUA{\r} ORANG KAYAKNYA
+Dialogue: 10,0:00:34.46,0:00:34.66,Cap,,0,0,0,,SEMUA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ORANG{\r} KAYAKNYA
+Dialogue: 10,0:00:34.66,0:00:35.06,Cap,,0,0,0,,SEMUA ORANG {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}KAYAKNYA{\r}
+Dialogue: 10,0:00:35.64,0:00:36.20,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YA{\r} SUSAH NYARI
+Dialogue: 10,0:00:36.20,0:00:36.56,Cap,,0,0,0,,YA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SUSAH{\r} NYARI
+Dialogue: 10,0:00:36.56,0:00:36.74,Cap,,0,0,0,,YA SUSAH {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NYARI{\r}
+Dialogue: 10,0:00:36.74,0:00:36.92,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DUIT{\r} DI EKONOMI
+Dialogue: 10,0:00:36.92,0:00:37.00,Cap,,0,0,0,,DUIT {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DI{\r} EKONOMI
+Dialogue: 10,0:00:37.00,0:00:37.34,Cap,,0,0,0,,DUIT DI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}EKONOMI{\r}
+Dialogue: 10,0:00:37.34,0:00:37.68,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ASLI{\r} MEREKA COBA
+Dialogue: 10,0:00:37.68,0:00:38.08,Cap,,0,0,0,,ASLI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MEREKA{\r} COBA
+Dialogue: 10,0:00:38.08,0:00:38.38,Cap,,0,0,0,,ASLI MEREKA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}COBA{\r}
+Dialogue: 10,0:00:38.38,0:00:38.74,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}UNTUK{\r} PERUNTUNGAN DI
+Dialogue: 10,0:00:38.74,0:00:39.82,Cap,,0,0,0,,UNTUK {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}PERUNTUNGAN{\r} DI
+Dialogue: 10,0:00:39.82,0:00:40.00,Cap,,0,0,0,,UNTUK PERUNTUNGAN {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DI{\r}
+Dialogue: 10,0:00:40.00,0:00:40.26,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FINANCIAL{\r} MARKET DENGAN
+Dialogue: 10,0:00:40.26,0:00:40.60,Cap,,0,0,0,,FINANCIAL {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MARKET{\r} DENGAN
+Dialogue: 10,0:00:40.60,0:00:41.16,Cap,,0,0,0,,FINANCIAL MARKET {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DENGAN{\r}
+Dialogue: 10,0:00:41.16,0:00:41.86,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LITERASI{\r} YANG MINIM
+Dialogue: 10,0:00:41.86,0:00:42.02,Cap,,0,0,0,,LITERASI {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YANG{\r} MINIM
+Dialogue: 10,0:00:42.02,0:00:42.20,Cap,,0,0,0,,LITERASI YANG {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MINIM{\r}
+Dialogue: 10,0:00:42.20,0:00:42.34,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YA{\r} AKHIRNYA DI
+Dialogue: 10,0:00:42.34,0:00:42.64,Cap,,0,0,0,,YA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}AKHIRNYA{\r} DI
+Dialogue: 10,0:00:42.64,0:00:42.80,Cap,,0,0,0,,YA AKHIRNYA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DI{\r}
+Dialogue: 10,0:00:42.80,0:00:42.98,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TAKE{\r} ADVANTAGE SAMA
+Dialogue: 10,0:00:42.98,0:00:43.32,Cap,,0,0,0,,TAKE {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ADVANTAGE{\r} SAMA
+Dialogue: 10,0:00:43.32,0:00:43.54,Cap,,0,0,0,,TAKE ADVANTAGE {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SAMA{\r}
+Dialogue: 10,0:00:43.54,0:00:43.92,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BEBERAPA{\r} ORANG
+Dialogue: 10,0:00:43.92,0:00:44.14,Cap,,0,0,0,,BEBERAPA {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ORANG{\r}
+Dialogue: 10,0:00:44.96,0:00:45.52,Cap,,0,0,0,,{\fad(70,0)}{\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}GITU{\r} YA
+Dialogue: 10,0:00:45.52,0:00:45.92,Cap,,0,0,0,,GITU {\c&H000677D9&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YA{\r}

@@ -1,0 +1,122 @@
+[Script Info]
+Title: ClipForge Auto Captions
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,Montserrat,88,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H66000000&,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,538,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.00,0:00:00.30,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}MELEDAK{\r} KE ATAS
+Dialogue: 0,0:00:00.30,0:00:00.44,Cap,,0,0,0,,MELEDAK {\c&H0000E6FF&\fscx112\fscy112}KE{\r} ATAS
+Dialogue: 0,0:00:00.44,0:00:00.64,Cap,,0,0,0,,MELEDAK KE {\c&H0000E6FF&\fscx112\fscy112}ATAS{\r}
+Dialogue: 0,0:00:00.64,0:00:00.76,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}YA{\r} KENCANG NIH
+Dialogue: 0,0:00:00.76,0:00:01.08,Cap,,0,0,0,,YA {\c&H0000E6FF&\fscx112\fscy112}KENCANG{\r} NIH
+Dialogue: 0,0:00:01.08,0:00:01.20,Cap,,0,0,0,,YA KENCANG {\c&H0000E6FF&\fscx112\fscy112}NIH{\r}
+Dialogue: 0,0:00:01.20,0:00:01.42,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}KITA{\r} NIH
+Dialogue: 0,0:00:01.42,0:00:02.08,Cap,,0,0,0,,KITA {\c&H0000E6FF&\fscx112\fscy112}NIH{\r}
+Dialogue: 0,0:00:10.60,0:00:11.28,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}MARKET{\r} MERAH INGAT
+Dialogue: 0,0:00:11.28,0:00:11.76,Cap,,0,0,0,,MARKET {\c&H0000E6FF&\fscx112\fscy112}MERAH{\r} INGAT
+Dialogue: 0,0:00:11.76,0:00:12.18,Cap,,0,0,0,,MARKET MERAH {\c&H0000E6FF&\fscx112\fscy112}INGAT{\r}
+Dialogue: 0,0:00:12.18,0:00:12.52,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}ASTRONACI{\r}
+Dialogue: 0,0:00:13.12,0:00:13.80,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}BAGAIMANA{\r} ESG INI
+Dialogue: 0,0:00:13.80,0:00:14.22,Cap,,0,0,0,,BAGAIMANA {\c&H0000E6FF&\fscx112\fscy112}ESG{\r} INI
+Dialogue: 0,0:00:14.22,0:00:14.42,Cap,,0,0,0,,BAGAIMANA ESG {\c&H0000E6FF&\fscx112\fscy112}INI{\r}
+Dialogue: 0,0:00:14.42,0:00:14.64,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}KAN?{\r}
+Dialogue: 0,0:00:14.68,0:00:15.20,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}ESG{\r} TERJUN PAK
+Dialogue: 0,0:00:15.20,0:00:15.72,Cap,,0,0,0,,ESG {\c&H0000E6FF&\fscx112\fscy112}TERJUN{\r} PAK
+Dialogue: 0,0:00:15.72,0:00:15.96,Cap,,0,0,0,,ESG TERJUN {\c&H0000E6FF&\fscx112\fscy112}PAK{\r}
+Dialogue: 0,0:00:15.96,0:00:16.34,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}BANYAK{\r} YANG NANYA
+Dialogue: 0,0:00:16.34,0:00:16.50,Cap,,0,0,0,,BANYAK {\c&H0000E6FF&\fscx112\fscy112}YANG{\r} NANYA
+Dialogue: 0,0:00:16.50,0:00:16.70,Cap,,0,0,0,,BANYAK YANG {\c&H0000E6FF&\fscx112\fscy112}NANYA{\r}
+Dialogue: 0,0:00:16.70,0:00:17.06,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}-NANYA,{\r} ADUH PAK
+Dialogue: 0,0:00:17.34,0:00:17.60,Cap,,0,0,0,,-NANYA, {\c&H0000E6FF&\fscx112\fscy112}ADUH{\r} PAK
+Dialogue: 0,0:00:17.60,0:00:17.72,Cap,,0,0,0,,-NANYA, ADUH {\c&H0000E6FF&\fscx112\fscy112}PAK{\r}
+Dialogue: 0,0:00:17.72,0:00:18.20,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}GIMANA{\r} NIH ESG
+Dialogue: 0,0:00:18.20,0:00:18.36,Cap,,0,0,0,,GIMANA {\c&H0000E6FF&\fscx112\fscy112}NIH{\r} ESG
+Dialogue: 0,0:00:18.36,0:00:18.78,Cap,,0,0,0,,GIMANA NIH {\c&H0000E6FF&\fscx112\fscy112}ESG{\r}
+Dialogue: 0,0:00:18.78,0:00:19.12,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}UPDATE{\r} -NYA MEREKA
+Dialogue: 0,0:00:19.12,0:00:19.36,Cap,,0,0,0,,UPDATE {\c&H0000E6FF&\fscx112\fscy112}-NYA{\r} MEREKA
+Dialogue: 0,0:00:19.36,0:00:20.42,Cap,,0,0,0,,UPDATE -NYA {\c&H0000E6FF&\fscx112\fscy112}MEREKA{\r}
+Dialogue: 0,0:00:20.42,0:00:20.74,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}AKHIRNYA{\r} MERASA KEHILANGAN
+Dialogue: 0,0:00:20.74,0:00:21.24,Cap,,0,0,0,,AKHIRNYA {\c&H0000E6FF&\fscx112\fscy112}MERASA{\r} KEHILANGAN
+Dialogue: 0,0:00:21.24,0:00:21.74,Cap,,0,0,0,,AKHIRNYA MERASA {\c&H0000E6FF&\fscx112\fscy112}KEHILANGAN{\r}
+Dialogue: 0,0:00:21.74,0:00:21.96,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}PAK{\r} GEMMA NIH
+Dialogue: 0,0:00:21.96,0:00:22.26,Cap,,0,0,0,,PAK {\c&H0000E6FF&\fscx112\fscy112}GEMMA{\r} NIH
+Dialogue: 0,0:00:22.26,0:00:22.36,Cap,,0,0,0,,PAK GEMMA {\c&H0000E6FF&\fscx112\fscy112}NIH{\r}
+Dialogue: 0,0:00:22.36,0:00:22.56,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}PAK{\r} MAKANYA KALAU
+Dialogue: 0,0:00:22.56,0:00:22.94,Cap,,0,0,0,,PAK {\c&H0000E6FF&\fscx112\fscy112}MAKANYA{\r} KALAU
+Dialogue: 0,0:00:22.94,0:00:23.18,Cap,,0,0,0,,PAK MAKANYA {\c&H0000E6FF&\fscx112\fscy112}KALAU{\r}
+Dialogue: 0,0:00:23.18,0:00:23.44,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}KITA{\r} UPDATE MEREKA
+Dialogue: 0,0:00:23.44,0:00:23.76,Cap,,0,0,0,,KITA {\c&H0000E6FF&\fscx112\fscy112}UPDATE{\r} MEREKA
+Dialogue: 0,0:00:23.76,0:00:24.28,Cap,,0,0,0,,KITA UPDATE {\c&H0000E6FF&\fscx112\fscy112}MEREKA{\r}
+Dialogue: 0,0:00:24.28,0:00:24.63,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}AKHIRNYA{\r} MEREKA AKHIRNYA
+Dialogue: 0,0:00:24.63,0:00:24.98,Cap,,0,0,0,,AKHIRNYA {\c&H0000E6FF&\fscx112\fscy112}MEREKA{\r} AKHIRNYA
+Dialogue: 0,0:00:24.98,0:00:25.33,Cap,,0,0,0,,AKHIRNYA MEREKA {\c&H0000E6FF&\fscx112\fscy112}AKHIRNYA{\r}
+Dialogue: 0,0:00:24.28,0:00:24.30,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}MERASA{\r} KE ATASNYA,
+Dialogue: 0,0:00:24.30,0:00:24.65,Cap,,0,0,0,,MERASA {\c&H0000E6FF&\fscx112\fscy112}KE{\r} ATASNYA,
+Dialogue: 0,0:00:24.65,0:00:25.00,Cap,,0,0,0,,MERASA KE {\c&H0000E6FF&\fscx112\fscy112}ATASNYA,{\r}
+Dialogue: 0,0:00:25.00,0:00:25.35,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}JIKA{\r} KITA LAKUKAN,
+Dialogue: 0,0:00:25.35,0:00:25.70,Cap,,0,0,0,,JIKA {\c&H0000E6FF&\fscx112\fscy112}KITA{\r} LAKUKAN,
+Dialogue: 0,0:00:25.70,0:00:26.05,Cap,,0,0,0,,JIKA KITA {\c&H0000E6FF&\fscx112\fscy112}LAKUKAN,{\r}
+Dialogue: 0,0:00:26.05,0:00:26.40,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}KITA{\r} LIHAT YA
+Dialogue: 0,0:00:26.40,0:00:26.75,Cap,,0,0,0,,KITA {\c&H0000E6FF&\fscx112\fscy112}LIHAT{\r} YA
+Dialogue: 0,0:00:24.30,0:00:24.40,Cap,,0,0,0,,KITA LIHAT {\c&H0000E6FF&\fscx112\fscy112}YA{\r}
+Dialogue: 0,0:00:24.40,0:00:24.62,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}KAN,{\r} JANGAN NGOMONG
+Dialogue: 0,0:00:24.74,0:00:25.00,Cap,,0,0,0,,KAN, {\c&H0000E6FF&\fscx112\fscy112}JANGAN{\r} NGOMONG
+Dialogue: 0,0:00:25.00,0:00:25.16,Cap,,0,0,0,,KAN, JANGAN {\c&H0000E6FF&\fscx112\fscy112}NGOMONG{\r}
+Dialogue: 0,0:00:25.16,0:00:25.92,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}SEMBARANGAN.{\r}
+Dialogue: 0,0:00:25.98,0:00:26.12,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}KITA{\r} DIDOAIN, BIAR
+Dialogue: 0,0:00:26.12,0:00:27.16,Cap,,0,0,0,,KITA {\c&H0000E6FF&\fscx112\fscy112}DIDOAIN,{\r} BIAR
+Dialogue: 0,0:00:27.38,0:00:27.56,Cap,,0,0,0,,KITA DIDOAIN, {\c&H0000E6FF&\fscx112\fscy112}BIAR{\r}
+Dialogue: 0,0:00:27.56,0:00:27.96,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}BAGUS{\r} KAN.
+Dialogue: 0,0:00:27.96,0:00:28.14,Cap,,0,0,0,,BAGUS {\c&H0000E6FF&\fscx112\fscy112}KAN.{\r}
+Dialogue: 0,0:00:28.16,0:00:28.56,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}GILIRAN{\r} GUE NGURUSIN
+Dialogue: 0,0:00:28.56,0:00:28.90,Cap,,0,0,0,,GILIRAN {\c&H0000E6FF&\fscx112\fscy112}GUE{\r} NGURUSIN
+Dialogue: 0,0:00:28.90,0:00:29.92,Cap,,0,0,0,,GILIRAN GUE {\c&H0000E6FF&\fscx112\fscy112}NGURUSIN{\r}
+Dialogue: 0,0:00:29.92,0:00:30.06,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}E{\r} -CLUB AJA,
+Dialogue: 0,0:00:30.06,0:00:30.20,Cap,,0,0,0,,E {\c&H0000E6FF&\fscx112\fscy112}-CLUB{\r} AJA,
+Dialogue: 0,0:00:30.20,0:00:30.46,Cap,,0,0,0,,E -CLUB {\c&H0000E6FF&\fscx112\fscy112}AJA,{\r}
+Dialogue: 0,0:00:30.58,0:00:30.80,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}PUSING{\r} KAN.
+Dialogue: 0,0:00:30.80,0:00:30.96,Cap,,0,0,0,,PUSING {\c&H0000E6FF&\fscx112\fscy112}KAN.{\r}
+Dialogue: 0,0:00:31.22,0:00:31.74,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}KORANDA{\r} SEMUANYA, PAK.
+Dialogue: 0,0:00:31.74,0:00:32.22,Cap,,0,0,0,,KORANDA {\c&H0000E6FF&\fscx112\fscy112}SEMUANYA,{\r} PAK.
+Dialogue: 0,0:00:32.36,0:00:32.42,Cap,,0,0,0,,KORANDA SEMUANYA, {\c&H0000E6FF&\fscx112\fscy112}PAK.{\r}
+Dialogue: 0,0:00:32.48,0:00:32.74,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}TAPI{\r} KAN SEBENERNYA,
+Dialogue: 0,0:00:32.74,0:00:32.92,Cap,,0,0,0,,TAPI {\c&H0000E6FF&\fscx112\fscy112}KAN{\r} SEBENERNYA,
+Dialogue: 0,0:00:32.92,0:00:33.64,Cap,,0,0,0,,TAPI KAN {\c&H0000E6FF&\fscx112\fscy112}SEBENERNYA,{\r}
+Dialogue: 0,0:00:33.88,0:00:34.06,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}SAYA{\r} SUDAH INGATKAN
+Dialogue: 0,0:00:34.06,0:00:34.44,Cap,,0,0,0,,SAYA {\c&H0000E6FF&\fscx112\fscy112}SUDAH{\r} INGATKAN
+Dialogue: 0,0:00:34.44,0:00:35.20,Cap,,0,0,0,,SAYA SUDAH {\c&H0000E6FF&\fscx112\fscy112}INGATKAN{\r}
+Dialogue: 0,0:00:35.20,0:00:35.44,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}DI{\r} INSTAGRAM SAYA.
+Dialogue: 0,0:00:35.44,0:00:36.04,Cap,,0,0,0,,DI {\c&H0000E6FF&\fscx112\fscy112}INSTAGRAM{\r} SAYA.
+Dialogue: 0,0:00:36.04,0:00:36.66,Cap,,0,0,0,,DI INSTAGRAM {\c&H0000E6FF&\fscx112\fscy112}SAYA.{\r}
+Dialogue: 0,0:00:37.98,0:00:38.50,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}TUH,{\r}
+Dialogue: 0,0:00:38.98,0:00:39.16,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}INI{\r} TANGGAL BERAPA
+Dialogue: 0,0:00:39.16,0:00:39.46,Cap,,0,0,0,,INI {\c&H0000E6FF&\fscx112\fscy112}TANGGAL{\r} BERAPA
+Dialogue: 0,0:00:39.46,0:00:39.72,Cap,,0,0,0,,INI TANGGAL {\c&H0000E6FF&\fscx112\fscy112}BERAPA{\r}
+Dialogue: 0,0:00:39.72,0:00:39.82,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}NIH{\r} KITA UPLOAD
+Dialogue: 0,0:00:39.82,0:00:39.98,Cap,,0,0,0,,NIH {\c&H0000E6FF&\fscx112\fscy112}KITA{\r} UPLOAD
+Dialogue: 0,0:00:39.98,0:00:40.24,Cap,,0,0,0,,NIH KITA {\c&H0000E6FF&\fscx112\fscy112}UPLOAD{\r}
+Dialogue: 0,0:00:40.24,0:00:40.42,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}YA?{\r}
+Dialogue: 0,0:00:40.58,0:00:41.02,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}26{\r} OKTOBER.
+Dialogue: 0,0:00:41.02,0:00:41.54,Cap,,0,0,0,,26 {\c&H0000E6FF&\fscx112\fscy112}OKTOBER.{\r}
+Dialogue: 0,0:00:41.98,0:00:42.50,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}REMINDER,{\r}
+Dialogue: 0,0:00:42.86,0:00:43.12,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}SEJAK{\r} TANGGAL 21
+Dialogue: 0,0:00:43.12,0:00:43.38,Cap,,0,0,0,,SEJAK {\c&H0000E6FF&\fscx112\fscy112}TANGGAL{\r} 21
+Dialogue: 0,0:00:43.38,0:00:43.70,Cap,,0,0,0,,SEJAK TANGGAL {\c&H0000E6FF&\fscx112\fscy112}21{\r}
+Dialogue: 0,0:00:43.70,0:00:44.30,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}KEMARIN,{\r} UDAH DIKASIH
+Dialogue: 0,0:00:44.40,0:00:44.52,Cap,,0,0,0,,KEMARIN, {\c&H0000E6FF&\fscx112\fscy112}UDAH{\r} DIKASIH
+Dialogue: 0,0:00:44.52,0:00:44.82,Cap,,0,0,0,,KEMARIN, UDAH {\c&H0000E6FF&\fscx112\fscy112}DIKASIH{\r}
+Dialogue: 0,0:00:44.82,0:00:45.10,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}TAU{\r} BAHWA SHORT
+Dialogue: 0,0:00:45.10,0:00:45.62,Cap,,0,0,0,,TAU {\c&H0000E6FF&\fscx112\fscy112}BAHWA{\r} SHORT
+Dialogue: 0,0:00:45.62,0:00:45.90,Cap,,0,0,0,,TAU BAHWA {\c&H0000E6FF&\fscx112\fscy112}SHORT{\r}
+Dialogue: 0,0:00:45.90,0:00:46.02,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}TERM{\r} TRADER HARUS
+Dialogue: 0,0:00:46.02,0:00:46.36,Cap,,0,0,0,,TERM {\c&H0000E6FF&\fscx112\fscy112}TRADER{\r} HARUS
+Dialogue: 0,0:00:46.36,0:00:47.12,Cap,,0,0,0,,TERM TRADER {\c&H0000E6FF&\fscx112\fscy112}HARUS{\r}
+Dialogue: 0,0:00:47.12,0:00:47.56,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}EXIT.{\r}
+Dialogue: 0,0:00:47.90,0:00:47.96,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}YANG{\r}

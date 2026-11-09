@@ -1,0 +1,41 @@
+{
+  "id": "editorial_light",
+  "version": 1,
+  "name": "Editorial Light",
+  "palette": {
+    "paper": "#EFEFEF",
+    "ink": "#111111",
+    "accent": "#E11D2E",
+    "accent2": "#F5B800",
+    "muted": "#6B6B6B"
+  },
+  "background": {
+    "kind": "vignette_radial",
+    "center": "#EFEFEF",
+    "edge": "#BDBDBD",
+    "grain": 0.04
+  },
+  "fonts": {
+    "title": "sans_black_caps",
+    "label": "sans_bold_caps",
+    "quote": "serif_italic"
+  },
+  "scale": {
+    "title": 0.030,
+    "label": 0.022,
+    "quote": 0.034,
+    "badge": 0.020
+  },
+  "motion": {
+    "ease_default": "out_expo",
+    "stagger_ms": [60, 110],
+    "dur_ms": [260, 520],
+    "max_simultaneous": 4
+  },
+  "rules": {
+    "one_hero_per_beat": true,
+    "icon_style": "flat_color",
+    "emphasis": ["hand_circle", "underline", "zoom_hero"]
+  }
+}
+

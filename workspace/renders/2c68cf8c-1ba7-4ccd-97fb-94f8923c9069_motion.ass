@@ -1,0 +1,163 @@
+[Script Info]
+Title: ClipForge Auto Captions
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,Montserrat,88,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H66000000&,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,538,1
+Style: KineticBold,Montserrat Black,96,&H00FFFFFF&,&H0000E6FF&,&H00000000&,&H80000000&,0,0,0,0,100,100,0,0,1,6,4,5,60,60,60,1
+Style: KineticSerif,Playfair Display,104,&H0000E6FF&,&H00FFFFFF&,&H00000000&,&H80000000&,0,-1,0,0,100,100,0,0,1,6,4,5,60,60,60,1
+Style: MG,Arial,48,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H80000000&,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: UBox,Montserrat Black,48,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,3,10,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 10,0:00:00.33,0:00:00.63,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TELLING{\r} YOU WHAT
+Dialogue: 10,0:00:00.63,0:00:00.83,Cap,,0,0,0,,TELLING {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YOU{\r} WHAT
+Dialogue: 10,0:00:00.83,0:00:01.05,Cap,,0,0,0,,TELLING YOU {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WHAT{\r}
+Dialogue: 10,0:00:01.05,0:00:01.17,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IT{\r} THINKS THE
+Dialogue: 10,0:00:01.17,0:00:01.39,Cap,,0,0,0,,IT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THINKS{\r} THE
+Dialogue: 10,0:00:01.39,0:00:01.57,Cap,,0,0,0,,IT THINKS {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THE{\r}
+Dialogue: 10,0:00:01.57,0:00:01.81,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DIGIT{\r} IS,
+Dialogue: 10,0:00:01.81,0:00:02.15,Cap,,0,0,0,,DIGIT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IS,{\r}
+Dialogue: 10,0:00:02.89,0:00:03.09,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WELL{\r} THE TASK
+Dialogue: 10,0:00:03.09,0:00:03.21,Cap,,0,0,0,,WELL {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THE{\r} TASK
+Dialogue: 10,0:00:03.21,0:00:03.49,Cap,,0,0,0,,WELL THE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TASK{\r}
+Dialogue: 10,0:00:03.49,0:00:03.75,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}GOES{\r} FROM COMICALLY
+Dialogue: 10,0:00:03.75,0:00:04.01,Cap,,0,0,0,,GOES {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FROM{\r} COMICALLY
+Dialogue: 10,0:00:04.01,0:00:04.53,Cap,,0,0,0,,GOES FROM {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}COMICALLY{\r}
+Dialogue: 10,0:00:04.53,0:00:04.85,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TRIVIAL{\r} TO DAUNTINGLY
+Dialogue: 10,0:00:04.85,0:00:05.23,Cap,,0,0,0,,TRIVIAL {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TO{\r} DAUNTINGLY
+Dialogue: 10,0:00:05.23,0:00:05.97,Cap,,0,0,0,,TRIVIAL TO {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DAUNTINGLY{\r}
+Dialogue: 10,0:00:05.97,0:00:06.35,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DIFFICULT.{\r}
+Dialogue: 10,0:00:07.17,0:00:07.65,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}UNLESS{\r} YOU'VE BEEN
+Dialogue: 10,0:00:07.65,0:00:07.83,Cap,,0,0,0,,UNLESS {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YOU'VE{\r} BEEN
+Dialogue: 10,0:00:07.83,0:00:07.93,Cap,,0,0,0,,UNLESS YOU'VE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BEEN{\r}
+Dialogue: 10,0:00:07.93,0:00:08.17,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LIVING{\r} UNDER A
+Dialogue: 10,0:00:08.17,0:00:08.43,Cap,,0,0,0,,LIVING {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}UNDER{\r} A
+Dialogue: 10,0:00:08.43,0:00:08.59,Cap,,0,0,0,,LIVING UNDER {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}A{\r}
+Dialogue: 10,0:00:08.59,0:00:08.81,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ROCK{\r} I THINK
+Dialogue: 10,0:00:08.81,0:00:09.03,Cap,,0,0,0,,ROCK {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}I{\r} THINK
+Dialogue: 10,0:00:09.03,0:00:09.17,Cap,,0,0,0,,ROCK I {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THINK{\r}
+Dialogue: 10,0:00:09.17,0:00:09.31,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}I{\r} HARDLY NEED
+Dialogue: 10,0:00:09.31,0:00:09.55,Cap,,0,0,0,,I {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}HARDLY{\r} NEED
+Dialogue: 10,0:00:09.55,0:00:09.77,Cap,,0,0,0,,I HARDLY {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NEED{\r}
+Dialogue: 10,0:00:09.77,0:00:09.89,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TO{\r} MOTIVATE THE
+Dialogue: 10,0:00:09.89,0:00:10.23,Cap,,0,0,0,,TO {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MOTIVATE{\r} THE
+Dialogue: 10,0:00:10.23,0:00:10.47,Cap,,0,0,0,,TO MOTIVATE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THE{\r}
+Dialogue: 10,0:00:10.47,0:00:10.85,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}RELEVANCE{\r} AND IMPORTANCE
+Dialogue: 10,0:00:10.85,0:00:11.13,Cap,,0,0,0,,RELEVANCE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}AND{\r} IMPORTANCE
+Dialogue: 10,0:00:11.13,0:00:11.47,Cap,,0,0,0,,RELEVANCE AND {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IMPORTANCE{\r}
+Dialogue: 10,0:00:11.47,0:00:11.73,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}OF{\r} MACHINE LEARNING
+Dialogue: 10,0:00:11.73,0:00:12.03,Cap,,0,0,0,,OF {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MACHINE{\r} LEARNING
+Dialogue: 10,0:00:12.03,0:00:12.37,Cap,,0,0,0,,OF MACHINE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LEARNING{\r}
+Dialogue: 10,0:00:12.37,0:00:12.61,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}AND{\r} NEURAL NETWORKS
+Dialogue: 10,0:00:12.61,0:00:12.87,Cap,,0,0,0,,AND {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NEURAL{\r} NETWORKS
+Dialogue: 10,0:00:12.87,0:00:13.35,Cap,,0,0,0,,AND NEURAL {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NETWORKS{\r}
+Dialogue: 10,0:00:13.35,0:00:13.71,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TO{\r} THE PRESENT
+Dialogue: 10,0:00:13.71,0:00:13.89,Cap,,0,0,0,,TO {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THE{\r} PRESENT
+Dialogue: 10,0:00:13.89,0:00:14.17,Cap,,0,0,0,,TO THE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}PRESENT{\r}
+Dialogue: 10,0:00:14.17,0:00:14.39,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}AND{\r} TO THE
+Dialogue: 10,0:00:14.39,0:00:14.51,Cap,,0,0,0,,AND {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TO{\r} THE
+Dialogue: 10,0:00:14.51,0:00:14.59,Cap,,0,0,0,,AND TO {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THE{\r}
+Dialogue: 10,0:00:14.59,0:00:14.87,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FUTURE,{\r} BUT WHAT
+Dialogue: 10,0:00:15.09,0:00:15.47,Cap,,0,0,0,,FUTURE, {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BUT{\r} WHAT
+Dialogue: 10,0:00:15.47,0:00:15.59,Cap,,0,0,0,,FUTURE, BUT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WHAT{\r}
+Dialogue: 10,0:00:15.59,0:00:15.67,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}I{\r} WANT TO
+Dialogue: 10,0:00:15.67,0:00:15.79,Cap,,0,0,0,,I {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WANT{\r} TO
+Dialogue: 10,0:00:15.79,0:00:15.87,Cap,,0,0,0,,I WANT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TO{\r}
+Dialogue: 10,0:00:15.87,0:00:16.01,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DO{\r} HERE IS
+Dialogue: 10,0:00:16.01,0:00:16.25,Cap,,0,0,0,,DO {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}HERE{\r} IS
+Dialogue: 10,0:00:16.25,0:00:16.49,Cap,,0,0,0,,DO HERE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IS{\r}
+Dialogue: 10,0:00:16.49,0:00:16.69,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}SHOW{\r} YOU WHAT
+Dialogue: 10,0:00:16.69,0:00:16.89,Cap,,0,0,0,,SHOW {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YOU{\r} WHAT
+Dialogue: 10,0:00:16.89,0:00:17.25,Cap,,0,0,0,,SHOW YOU {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WHAT{\r}
+Dialogue: 10,0:00:17.25,0:00:17.35,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}A{\r} NEURAL NETWORK
+Dialogue: 10,0:00:17.35,0:00:17.55,Cap,,0,0,0,,A {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NEURAL{\r} NETWORK
+Dialogue: 10,0:00:17.55,0:00:17.95,Cap,,0,0,0,,A NEURAL {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NETWORK{\r}
+Dialogue: 10,0:00:17.95,0:00:18.39,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ACTUALLY{\r} IS, ASSUMING
+Dialogue: 10,0:00:18.39,0:00:18.91,Cap,,0,0,0,,ACTUALLY {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IS,{\r} ASSUMING
+Dialogue: 10,0:00:19.03,0:00:19.41,Cap,,0,0,0,,ACTUALLY IS, {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ASSUMING{\r}
+Dialogue: 10,0:00:19.41,0:00:19.59,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NO{\r} BACKGROUND,
+Dialogue: 10,0:00:19.59,0:00:20.01,Cap,,0,0,0,,NO {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BACKGROUND,{\r}
+Dialogue: 10,0:00:20.59,0:00:20.65,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}AND{\r} TO HELP
+Dialogue: 10,0:00:20.65,0:00:20.75,Cap,,0,0,0,,AND {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TO{\r} HELP
+Dialogue: 10,0:00:20.75,0:00:20.87,Cap,,0,0,0,,AND TO {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}HELP{\r}
+Dialogue: 10,0:00:20.87,0:00:21.41,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}VISUALIZE{\r} WHAT IT'S
+Dialogue: 10,0:00:21.41,0:00:21.77,Cap,,0,0,0,,VISUALIZE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WHAT{\r} IT'S
+Dialogue: 10,0:00:21.77,0:00:21.99,Cap,,0,0,0,,VISUALIZE WHAT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IT'S{\r}
+Dialogue: 10,0:00:21.99,0:00:22.25,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DOING,{\r}
+Dialogue: 10,0:00:22.57,0:00:22.85,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NOT{\r} AS A
+Dialogue: 10,0:00:22.85,0:00:22.99,Cap,,0,0,0,,NOT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}AS{\r} A
+Dialogue: 10,0:00:22.99,0:00:23.05,Cap,,0,0,0,,NOT AS {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}A{\r}
+Dialogue: 10,0:00:23.05,0:00:23.41,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BUZZWORD{\r} BUT AS
+Dialogue: 10,0:00:23.41,0:00:23.69,Cap,,0,0,0,,BUZZWORD {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BUT{\r} AS
+Dialogue: 10,0:00:23.69,0:00:23.93,Cap,,0,0,0,,BUZZWORD BUT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}AS{\r}
+Dialogue: 10,0:00:23.93,0:00:23.99,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}A{\r} PIECE OF
+Dialogue: 10,0:00:23.99,0:00:24.15,Cap,,0,0,0,,A {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}PIECE{\r} OF
+Dialogue: 10,0:00:24.15,0:00:24.33,Cap,,0,0,0,,A PIECE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}OF{\r}
+Dialogue: 10,0:00:24.33,0:00:24.57,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MATH.{\r}
+Dialogue: 10,0:00:25.11,0:00:25.45,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MY{\r} HOPE IS
+Dialogue: 10,0:00:25.45,0:00:25.59,Cap,,0,0,0,,MY {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}HOPE{\r} IS
+Dialogue: 10,0:00:25.59,0:00:25.77,Cap,,0,0,0,,MY HOPE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IS{\r}
+Dialogue: 10,0:00:25.77,0:00:25.93,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}JUST{\r} THAT YOU
+Dialogue: 10,0:00:25.93,0:00:26.07,Cap,,0,0,0,,JUST {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THAT{\r} YOU
+Dialogue: 10,0:00:26.07,0:00:26.19,Cap,,0,0,0,,JUST THAT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YOU{\r}
+Dialogue: 10,0:00:26.19,0:00:26.37,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}COME{\r} AWAY FEELING
+Dialogue: 10,0:00:26.37,0:00:26.59,Cap,,0,0,0,,COME {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}AWAY{\r} FEELING
+Dialogue: 10,0:00:26.59,0:00:26.91,Cap,,0,0,0,,COME AWAY {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FEELING{\r}
+Dialogue: 10,0:00:26.91,0:00:27.15,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LIKE{\r} THE STRUCTURE
+Dialogue: 10,0:00:27.15,0:00:27.37,Cap,,0,0,0,,LIKE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THE{\r} STRUCTURE
+Dialogue: 10,0:00:27.37,0:00:27.79,Cap,,0,0,0,,LIKE THE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}STRUCTURE{\r}
+Dialogue: 10,0:00:27.79,0:00:28.25,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ITSELF{\r} IS MOTIVATED
+Dialogue: 10,0:00:28.25,0:00:28.63,Cap,,0,0,0,,ITSELF {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IS{\r} MOTIVATED
+Dialogue: 10,0:00:28.63,0:00:29.09,Cap,,0,0,0,,ITSELF IS {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MOTIVATED{\r}
+Dialogue: 10,0:00:29.09,0:00:29.53,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}AND{\r} TO FEEL
+Dialogue: 10,0:00:29.53,0:00:29.65,Cap,,0,0,0,,AND {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TO{\r} FEEL
+Dialogue: 10,0:00:29.65,0:00:29.81,Cap,,0,0,0,,AND TO {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FEEL{\r}
+Dialogue: 10,0:00:29.81,0:00:29.99,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LIKE{\r} YOU KNOW
+Dialogue: 10,0:00:29.99,0:00:30.13,Cap,,0,0,0,,LIKE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YOU{\r} KNOW
+Dialogue: 10,0:00:30.13,0:00:30.33,Cap,,0,0,0,,LIKE YOU {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}KNOW{\r}
+Dialogue: 10,0:00:30.33,0:00:30.53,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WHAT{\r} IT MEANS
+Dialogue: 10,0:00:30.53,0:00:30.63,Cap,,0,0,0,,WHAT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IT{\r} MEANS
+Dialogue: 10,0:00:30.63,0:00:30.89,Cap,,0,0,0,,WHAT IT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}MEANS{\r}
+Dialogue: 10,0:00:30.89,0:00:31.19,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WHEN{\r} YOU READ
+Dialogue: 10,0:00:31.19,0:00:31.29,Cap,,0,0,0,,WHEN {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YOU{\r} READ
+Dialogue: 10,0:00:31.29,0:00:31.57,Cap,,0,0,0,,WHEN YOU {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}READ{\r}
+Dialogue: 10,0:00:31.57,0:00:31.87,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}OR{\r} YOU HEAR
+Dialogue: 10,0:00:31.87,0:00:32.03,Cap,,0,0,0,,OR {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}YOU{\r} HEAR
+Dialogue: 10,0:00:32.03,0:00:32.33,Cap,,0,0,0,,OR YOU {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}HEAR{\r}
+Dialogue: 10,0:00:32.33,0:00:32.63,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ABOUT{\r} A NEURAL
+Dialogue: 10,0:00:32.63,0:00:32.77,Cap,,0,0,0,,ABOUT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}A{\r} NEURAL
+Dialogue: 10,0:00:32.77,0:00:32.95,Cap,,0,0,0,,ABOUT A {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NEURAL{\r}
+Dialogue: 10,0:00:32.95,0:00:33.41,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}NETWORK{\r} QUOTE UNQUOTE
+Dialogue: 10,0:00:33.41,0:00:33.71,Cap,,0,0,0,,NETWORK {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}QUOTE{\r} UNQUOTE
+Dialogue: 10,0:00:33.71,0:00:33.99,Cap,,0,0,0,,NETWORK QUOTE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}UNQUOTE{\r}
+Dialogue: 10,0:00:33.99,0:00:34.57,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LEARNING.{\r}
+Dialogue: 10,0:00:35.35,0:00:35.83,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THIS{\r} VIDEO IS
+Dialogue: 10,0:00:35.83,0:00:36.07,Cap,,0,0,0,,THIS {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}VIDEO{\r} IS
+Dialogue: 10,0:00:36.07,0:00:36.29,Cap,,0,0,0,,THIS VIDEO {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IS{\r}
+Dialogue: 10,0:00:36.29,0:00:36.47,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}JUST{\r} GOING TO
+Dialogue: 10,0:00:36.47,0:00:36.61,Cap,,0,0,0,,JUST {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}GOING{\r} TO
+Dialogue: 10,0:00:36.61,0:00:36.67,Cap,,0,0,0,,JUST GOING {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TO{\r}
+Dialogue: 10,0:00:36.67,0:00:36.77,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}BE{\r} DEVOTED TO
+Dialogue: 10,0:00:36.77,0:00:37.07,Cap,,0,0,0,,BE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}DEVOTED{\r} TO
+Dialogue: 10,0:00:37.07,0:00:37.25,Cap,,0,0,0,,BE DEVOTED {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TO{\r}
+Dialogue: 10,0:00:37.25,0:00:37.37,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THE{\r} STRUCTURE COMPONENT
+Dialogue: 10,0:00:37.37,0:00:37.75,Cap,,0,0,0,,THE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}STRUCTURE{\r} COMPONENT
+Dialogue: 10,0:00:37.75,0:00:38.21,Cap,,0,0,0,,THE STRUCTURE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}COMPONENT{\r}
+Dialogue: 10,0:00:38.21,0:00:38.43,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}OF{\r} THAT AND
+Dialogue: 10,0:00:38.43,0:00:38.65,Cap,,0,0,0,,OF {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THAT{\r} AND
+Dialogue: 10,0:00:38.65,0:00:39.01,Cap,,0,0,0,,OF THAT {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}AND{\r}
+Dialogue: 10,0:00:39.01,0:00:39.09,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}THE{\r} FOLLOWING ONE
+Dialogue: 10,0:00:39.09,0:00:39.33,Cap,,0,0,0,,THE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}FOLLOWING{\r} ONE
+Dialogue: 10,0:00:39.33,0:00:39.51,Cap,,0,0,0,,THE FOLLOWING {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}ONE{\r}
+Dialogue: 10,0:00:39.51,0:00:39.67,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}IS{\r} GOING TO
+Dialogue: 10,0:00:39.67,0:00:39.75,Cap,,0,0,0,,IS {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}GOING{\r} TO
+Dialogue: 10,0:00:39.75,0:00:39.85,Cap,,0,0,0,,IS GOING {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TO{\r}
+Dialogue: 10,0:00:39.85,0:00:40.05,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}TACKLE{\r} LEARNING.
+Dialogue: 10,0:00:40.05,0:00:40.51,Cap,,0,0,0,,TACKLE {\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}LEARNING.{\r}
+Dialogue: 10,0:00:40.85,0:00:40.91,Cap,,0,0,0,,{\fad(70,0)}{\c&H0000E6FF&\fscx100\fscy100\t(0,90,\fscx112\fscy112)\t(90,180,\fscx106\fscy106)}WHAT{\r}

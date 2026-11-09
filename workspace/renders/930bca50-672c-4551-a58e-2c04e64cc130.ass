@@ -1,0 +1,29 @@
+[Script Info]
+Title: ClipForge Auto Captions
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,Montserrat,88,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H99000000&,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,538,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.76,0:00:00.78,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}INI{\r} TUH GA
+Dialogue: 0,0:00:00.78,0:00:00.94,Cap,,0,0,0,,INI {\c&H0000E6FF&\fscx112\fscy112}TUH{\r} GA
+Dialogue: 0,0:00:00.94,0:00:01.30,Cap,,0,0,0,,INI TUH {\c&H0000E6FF&\fscx112\fscy112}GA{\r}
+Dialogue: 0,0:00:01.30,0:00:01.76,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}I,{\r} BERAPA BUS,
+Dialogue: 0,0:00:01.76,0:00:02.18,Cap,,0,0,0,,I, {\c&H0000E6FF&\fscx112\fscy112}BERAPA{\r} BUS,
+Dialogue: 0,0:00:02.18,0:00:02.52,Cap,,0,0,0,,I, BERAPA {\c&H0000E6FF&\fscx112\fscy112}BUS,{\r}
+Dialogue: 0,0:00:02.60,0:00:02.72,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}KAN?{\r}
+Dialogue: 0,0:00:02.72,0:00:03.12,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}GERELANG,{\r} GUE NGURUSIN
+Dialogue: 0,0:00:03.12,0:00:03.62,Cap,,0,0,0,,GERELANG, {\c&H0000E6FF&\fscx112\fscy112}GUE{\r} NGURUSIN
+Dialogue: 0,0:00:03.62,0:00:04.38,Cap,,0,0,0,,GERELANG, GUE {\c&H0000E6FF&\fscx112\fscy112}NGURUSIN{\r}
+Dialogue: 0,0:00:04.38,0:00:04.66,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}EKLA{\r} -VAJA PUSING
+Dialogue: 0,0:00:04.66,0:00:04.94,Cap,,0,0,0,,EKLA {\c&H0000E6FF&\fscx112\fscy112}-VAJA{\r} PUSING
+Dialogue: 0,0:00:04.94,0:00:05.26,Cap,,0,0,0,,EKLA -VAJA {\c&H0000E6FF&\fscx112\fscy112}PUSING{\r}
+Dialogue: 0,0:00:05.26,0:00:05.46,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}YA.{\r}
+Dialogue: 0,0:00:05.46,0:00:05.68,Cap,,0,0,0,,{\c&H0000E6FF&\fscx112\fscy112}KENA,{\r} KONDAH
+Dialogue: 0,0:00:05.88,0:00:05.98,Cap,,0,0,0,,KENA, {\c&H0000E6FF&\fscx112\fscy112}KONDAH{\r}

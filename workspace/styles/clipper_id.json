@@ -1,0 +1,43 @@
+{
+  "id": "clipper_id",
+  "name": "Clipper ID",
+  "description": "Clean podcast aesthetic with smooth camera movement and bold centered captions.",
+  "source": "learned",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": false
+  },
+  "camera": {
+    "mode": "smooth",
+    "punch_zoom": 1.1,
+    "cut_min_ms": 3000,
+    "cut_max_ms": 7000,
+    "framing": "letterbox"
+  },
+  "typography": {
+    "mode": "karaoke",
+    "emphasis_font": "Montserrat Black",
+    "support_font": "Montserrat",
+    "emphasis_size": 80.0,
+    "support_size": 50.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": true,
+    "emphasis_uppercase": true,
+    "position_y": 0.7,
+    "shadow": 0.5,
+    "outline": 2.0,
+    "apply_to_karaoke": true
+  },
+  "grade": {
+    "preset": "warm_cinematic",
+    "intensity": 0.8,
+    "vignette": 0.3,
+    "grain": 0.1
+  },
+  "director_notes": "Maintain a steady, smooth pace throughout the single-take clip without abrupt jump cuts. Keep captions centered in the lower-middle area with clear white bold typography. Focus on natural speech rhythm, avoiding any intrusive graphic overlays or sound effects.",
+  "reference": "c:\\Users\\tamu\\Downloads\\CLIPPER_ID_video_no_watermark.mp4"
+}

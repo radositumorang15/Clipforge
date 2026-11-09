@@ -117,21 +117,43 @@ Tanpa GPU NVIDIA aplikasi tetap jalan, tetapi Whisper dan encode memakai CPU seh
 
 ## 🖥️ Setup di PC Baru (mis. laptop GTX 1650 Ti) agar Hasilnya Sama
 
-Hasil render (caption, gaya motion, ketajaman) bergantung pada **kode + tool + aset + data lokal**. Hanya kode dan aset yang ikut `git pull`; sisanya harus disiapkan di setiap PC. Ikuti langkah di bawah berurutan, lalu jalankan `.\scripts\doctor.ps1` untuk memastikan semuanya sama.
+Hasil render (caption, gaya motion, ketajaman) bergantung pada **kode + tool + aset + data**. Kode, aset, gaya, video, dan database ikut `git pull`. Yang harus disiapkan sendiri di setiap PC hanya tool sistem dan Gemini API key. Ikuti langkah di bawah berurutan, lalu jalankan `.\scripts\doctor.ps1` untuk memastikan semuanya sama.
 
-### Apa saja yang TIDAK ikut git (dan dampaknya bila tidak ada)
+### Data apa saja yang ikut git
 
-| Yang tidak ikut git | Dampak bila tidak ada | Cara menyiapkan |
+| Data | Ikut git? | Keterangan |
 |---|---|---|
-| `workspace/styles/*.json` (gaya hasil "belajar gaya") | **Caption lockup (kata besar + kata pendukung), hit frame, split-screen hilang** → caption kembali ke karaoke biasa | Otomatis: `build.ps1` menyalin `seed/styles/` → `workspace/styles/` |
-| `app/assets/` (ikon motion, stiker, style pack, SFX, font) | Aplikasi Flutter gagal build / ikon & stiker tidak tampil | Otomatis: `build.ps1` menyinkronkan `assets/` → `app/assets/` |
-| Gemini API key | Director AI & belajar gaya tidak jalan / memakai fallback lokal | Isi lagi di aplikasi → menu **Settings** → panel **AI Creative Director** (disimpan di Windows Credential Manager, per PC) |
-| Pengaturan AI (tier billing, model berbayar) | Model Gemini yang dipilih berbeda → gaya motion berbeda | Samakan di panel **AI Creative Director** (Paket Akun AI, Izinkan Model Berbayar) |
-| Database PostgreSQL (sumber, klip, transkrip) | Proyek lama tidak ada di PC baru | Normal; proses ulang video di PC baru |
-| FFmpeg, yt-dlp + JS runtime, paket Python | Caption tidak ter-render, video 360p, Whisper di CPU | Langkah 1–3 di bawah |
-| `.env` | Hanya untuk tunnel/URL publik (`start-tunnel.ps1`) | Tidak wajib untuk pemakaian lokal |
+| Kode, aset (`assets/`, `app/assets/`), font | Ya | |
+| `workspace/styles/` (gaya hasil "belajar gaya": caption lockup, hit frame, split-screen) | Ya | juga cadangan di `seed/styles/` |
+| `workspace/downloads`, `previews`, `renders` (video) | Ya, via **Git LFS** | perlu `git lfs install` sebelum clone/pull |
+| `workspace/thumbnails`, `faces`, file `.ass` | Ya | |
+| Database (sumber, klip, transkrip, motion plan, pengaturan AI) | Ya, sebagai `seed/db/clipforge.sql` | dipulihkan dengan `scripts\data_sync.ps1 -Import` |
+| `workspace/proxies` (proxy 720p + audio 16 kHz) | **Tidak** (±4,4 GB) | dibuat ulang otomatis oleh `-Import`, hasil render identik |
+| Gemini API key | **Tidak** (secret) | isi lagi: menu **Settings** → panel **AI Creative Director** (tersimpan di Windows Credential Manager per PC) |
+| `.env` | Tidak | hanya URL tunnel dari `start-tunnel.ps1`, berbeda per PC |
+| FFmpeg, yt-dlp + Node.js, paket Python, driver | Tidak | pasang sesuai langkah 1–3 |
 
-> Gaya yang Anda pelajari di satu PC tidak otomatis pindah. Setelah membuat gaya baru yang ingin dibagikan, salin file JSON-nya dari `workspace/styles/` ke `seed/styles/` lalu commit.
+### Sinkron data antar PC
+
+Di PC sumber (yang datanya ingin disalin):
+
+```powershell
+.\scripts\data_sync.ps1 -Export        # dump database ke seed\db\clipforge.sql
+git add -A
+git commit -m "Sinkron data"
+git push
+```
+
+Di PC tujuan (mis. GTX 1650 Ti):
+
+```powershell
+git lfs install                        # sekali saja per PC
+git pull
+.\scripts\data_sync.ps1 -Import        # restore database + buat ulang proxy (beberapa menit per video panjang)
+.\build.ps1
+```
+
+`-Import` menimpa database di PC tujuan dengan isi dari PC sumber. Data yang hanya ada di PC tujuan akan hilang, jadi lakukan `-Export` dari PC yang datanya paling baru.
 
 ### Versi acuan
 
@@ -191,88 +213,13 @@ Tabel dibuat otomatis oleh daemon Rust saat start (migrasi di `migrations/`), te
 ### 3. Clone repo & pasang paket Python
 
 ```powershell
+winget install GitHub.GitLFS
+git lfs install                        # wajib sebelum clone agar video ikut terunduh
 git clone https://github.com/radositumorang15/Clipforge.git
 cd Clipforge
 python -m pip install -r sidecar\requirements.txt
 ollama pull qwen2.5:1.5b
-```
-
-`requirements.txt` sudah dipin ke versi PC referensi. Isinya antara lain:
-- `faster-whisper` + `ctranslate2` (CUDA cuDNN sudah ikut di wheel Windows) + `nvidia-cublas-cu12`;
-- `yt-dlp[default]` (termasuk `yt-dlp-ejs`).
-
-Tanpa `yt-dlp-ejs` + Node.js, YouTube sering hanya memberi video **360p**, sehingga hasil crop 9:16 terlihat buram.
-
-### 4. Build & jalankan semua service
-
-```powershell
-.\build.ps1          # sinkron aset & gaya, build Rust + Flutter, start PostgreSQL, Ollama, sidecar, daemon
-.\build.ps1 -Status  # cek status & VRAM
-```
-
-`build.ps1` setiap kali dijalankan otomatis:
-- menyalin `assets\` → `app\assets\` (mirror);
-- menyalin gaya dari `seed\styles\` ke `workspace\styles\` **hanya jika belum ada**, jadi gaya yang sudah Anda ubah di PC itu tidak ditimpa.
-
-Lalu jalankan aplikasi:
-
-```powershell
-cd app
-flutter pub get
-flutter run -d windows
-```
-
-### 5. Isi pengaturan di aplikasi
-
-1. Menu **Settings** → panel **AI Creative Director** → masukkan **Gemini API key** dan samakan tier/izin model berbayar dengan PC lain.
-2. Di Studio, pilih **gaya edit** yang sama (mis. *Social Visuals Pro*). Gaya hasil belajar baru muncul setelah langkah 4.
-
-### 6. Verifikasi dengan doctor
-
-```powershell
-.\scripts\doctor.ps1
-```
-
-Skrip ini membandingkan PC dengan konfigurasi referensi dan menandai `[FAIL]` bila ada yang kurang:
-- versi tool dan apakah kode sudah sama dengan `origin`;
-- FFmpeg punya `libass`;
-- font caption benar-benar terpakai: me-render tes caption, lalu memastikan `Montserrat Black` tidak jatuh ke font pengganti;
-- NVENC jalan dengan setelan kualitas render;
-- CUDA terlihat oleh Whisper;
-- paket Python sama dengan `requirements.txt`;
-- `app\assets` sinkron, gaya tersedia, dan Gemini key tersimpan.
-
-Target: **0 gagal**. Peringatan versi pip yang berbeda biasanya aman, tetapi untuk hasil identik samakan versinya.
-
-### Catatan khusus GTX 1650 Ti (4 GB VRAM)
-
-- **Whisper** memakai `large-v3-turbo` int8 (~1–1,5 GB VRAM), aman untuk 4 GB. Hindari menjalankan game/aplikasi GPU berat bersamaan.
-- **NVENC** GTX 1650 Ti mendukung H.264. Bila `doctor.ps1` melaporkan NVENC gagal, update driver; render tetap jalan lewat `libx264` (CPU) tetapi lebih lambat.
-- **Ollama** `qwen2.5:1.5b` muat di 4 GB; model yang lebih besar (7b) akan berbagi VRAM dengan Whisper dan bisa membuat proses lambat.
-- **Kecepatan:** waktu proses lebih lama dibanding RTX 3060, tetapi **tampilan hasil render harus sama**. Jika tampilannya berbeda, hampir selalu penyebabnya salah satu baris `[FAIL]` di `doctor.ps1`, bukan GPU-nya.
-
-### Troubleshooting cepat
-
-| Gejala | Penyebab umum | Solusi |
-|---|---|---|
-| Caption polos (bukan lockup kata besar) | Gaya hasil belajar tidak ada di `workspace/styles` | `.\build.ps1`, lalu pilih ulang gaya di Studio |
-| Caption tidak muncul sama sekali di render | FFmpeg tanpa `libass` (build essentials/lama) | `winget install Gyan.FFmpeg` (full), pastikan `ffmpeg` di PATH menunjuk ke build itu |
-| Font caption seperti Arial | `assets\fonts` tidak ditemukan / daemon dijalankan dari folder lain | Jalankan lewat `.\build.ps1` dari root repo, atau set `CLIPFORGE_ASSETS_ROOT` ke folder repo |
-| Video hasil crop buram | Sumber terunduh 360p / encoder default | Pasang Node.js + `yt-dlp[default]`, unduh ulang video; cek log job "Resolusi Rendah" |
-| Ikon/stiker hilang di aplikasi | `app\assets` kosong | `.\build.ps1` (sinkron otomatis) |
-| Motion memakai "Fallback: gemini-…-lite" | Kuota model utama habis / tier berbeda | Samakan panel AI Creative Director, atau tunggu kuota harian reset |
-| Transkrip/caption makin telat di video panjang | Sidecar versi lama (drift 32 ms/menit) | `git pull`, restart `.\build.ps1 -Only sidecar`, proses ulang video |
-
----
-
-
-### 3. Clone repo & pasang paket Python
-
-```powershell
-git clone https://github.com/radositumorang15/Clipforge.git
-cd Clipforge
-python -m pip install -r sidecar\requirements.txt
-ollama pull qwen2.5:1.5b
+.\scripts\data_sync.ps1 -Import        # pulihkan semua proyek, klip & transkrip + buat ulang proxy
 ```
 
 `requirements.txt` sudah dipin ke versi PC referensi. Isinya antara lain:

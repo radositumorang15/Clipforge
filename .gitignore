@@ -8,8 +8,11 @@
 *.env
 .env.*
 
-# Workspace runtime data & temporary media
-/workspace/
+# Workspace runtime data: ikut git (video via LFS) kecuali proxy yang dibuat ulang oleh scripts/data_sync.ps1 -Import
+/workspace/proxies/
+/workspace/**/*.part
+/workspace/**/*.ytdl
+/workspace/**/*.tmp.*
 /logs/
 *.log
 *.tmp
@@ -64,4 +67,3 @@ desktop.ini
 tools/
 *.exe
 scratch/
-app/assets/

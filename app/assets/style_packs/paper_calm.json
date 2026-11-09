@@ -1,0 +1,41 @@
+{
+  "id": "paper_calm",
+  "version": 1,
+  "name": "Paper Calm",
+  "palette": {
+    "paper": "#FDFBF7",
+    "ink": "#1F2937",
+    "accent": "#0D9488",
+    "accent2": "#D97706",
+    "muted": "#78716C"
+  },
+  "background": {
+    "kind": "paper_grain",
+    "center": "#FDFBF7",
+    "edge": "#E7E5E4",
+    "grain": 0.05
+  },
+  "fonts": {
+    "title": "serif_italic",
+    "label": "sans_bold_caps",
+    "quote": "serif_italic"
+  },
+  "scale": {
+    "title": 0.032,
+    "label": 0.020,
+    "quote": 0.036,
+    "badge": 0.020
+  },
+  "motion": {
+    "ease_default": "in_out_sine",
+    "stagger_ms": [80, 140],
+    "dur_ms": [300, 600],
+    "max_simultaneous": 3
+  },
+  "rules": {
+    "one_hero_per_beat": true,
+    "icon_style": "flat_color",
+    "emphasis": ["underline", "hand_circle"]
+  }
+}
+
