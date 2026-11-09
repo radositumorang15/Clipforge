@@ -79,7 +79,12 @@ pub struct CameraRules {
     /// Sebagian potongan menjadi split-screen atas-bawah (hanya bila sumber berisi dua wajah).
     #[serde(default)]
     pub split_screen: bool,
+    /// Tiap potongan ke-N menjadi split-screen (2 = sering, 6 = jarang).
+    #[serde(default = "split_every")]
+    pub split_every: u32,
 }
+
+fn split_every() -> u32 { 3 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EffectRules {
@@ -134,14 +139,38 @@ pub struct TypographyRules {
     #[serde(default)]
     pub apply_to_karaoke: bool,
     /// Lockup: "fixed" (satu susunan) | "kinetic" (susunan & posisi berganti tiap halaman, 3 tingkat ukuran)
+    /// | "stacked" (pendukung kecil di atas/bawah kata besar)
     #[serde(default = "fixed")]
     pub layout: String,
     /// Warna aksen sesekali untuk kata penekanan (None = tidak ada).
     #[serde(default)]
     pub accent_color: Option<String>,
+    /// Cara aksen tampil: "color" (warna saja) | "box" (kata di kotak warna aksen + label kecil)
+    /// | "serif" (font aksen miring, huruf kecil, warna aksen bercahaya)
+    #[serde(default = "accent_plain")]
+    pub accent_style: String,
+    #[serde(default)]
+    pub accent_font: Option<String>,
+    /// Label kecil di atas kotak aksen (mis. "SOROTAN").
+    #[serde(default)]
+    pub accent_label: Option<String>,
+    /// Aksen muncul tiap halaman caption ke-N.
+    #[serde(default = "accent_every")]
+    pub accent_every: u32,
+    /// 0..1 cahaya lembut di sekitar kata penekanan.
+    #[serde(default)]
+    pub glow: f32,
+    /// Warna cahaya (None = warna kata; "#000000" = halo gelap).
+    #[serde(default)]
+    pub glow_color: Option<String>,
+    /// Judul hook berkotak (teks putih di kotak hitam) di detik-detik awal klip.
+    #[serde(default)]
+    pub hook_title: bool,
 }
 
 fn fixed() -> String { "fixed".into() }
+fn accent_plain() -> String { "color".into() }
+fn accent_every() -> u32 { 3 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct GradeRules {
@@ -179,7 +208,7 @@ impl Default for GraphicsRules {
 }
 impl Default for CameraRules {
     fn default() -> Self {
-        Self { mode: smooth(), punch_zoom: punch(), cut_min_ms: cut_min(), cut_max_ms: cut_max(), framing: None, split_screen: false }
+        Self { mode: smooth(), punch_zoom: punch(), cut_min_ms: cut_min(), cut_max_ms: cut_max(), framing: None, split_screen: false, split_every: split_every() }
     }
 }
 impl Default for TypographyRules {
@@ -200,6 +229,13 @@ impl Default for TypographyRules {
             apply_to_karaoke: false,
             layout: fixed(),
             accent_color: None,
+            accent_style: accent_plain(),
+            accent_font: None,
+            accent_label: None,
+            accent_every: accent_every(),
+            glow: 0.0,
+            glow_color: None,
+            hook_title: false,
         }
     }
 }
@@ -210,7 +246,19 @@ impl Default for GradeRules {
 }
 
 pub const GRADE_PRESETS: &[&str] = &["none", "warm_cinematic", "dark_moody", "teal_orange", "clean_bright", "noir", "vibrant"];
-pub const FONTS: &[&str] = &["Montserrat Black", "Montserrat ExtraBold", "Montserrat", "Playfair Display"];
+pub const FONTS: &[&str] = &[
+    "Montserrat Black",
+    "Montserrat ExtraBold",
+    "Montserrat",
+    "Playfair Display",
+    "Poppins Black",
+    "Poppins ExtraBold",
+    "Poppins SemiBold",
+    "Anton",
+    "DM Serif Display",
+];
+pub const ACCENT_STYLES: &[&str] = &["color", "box", "serif"];
+pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked"];
 
 impl ClipStyle {
     pub fn is_lockup(&self) -> bool {
@@ -242,6 +290,7 @@ impl ClipStyle {
         c.cut_min_ms = c.cut_min_ms.clamp(1200, 6000);
         c.cut_max_ms = c.cut_max_ms.clamp(c.cut_min_ms + 500, 9000);
         c.framing = c.framing.take().filter(|f| matches!(f.as_str(), "crop" | "blur_fill" | "letterbox"));
+        c.split_every = c.split_every.clamp(2, 6);
 
         let t = &mut self.typography;
         if t.mode != "lockup" {
@@ -267,10 +316,22 @@ impl ClipStyle {
         if !is_hex(&t.emphasis_color) {
             t.emphasis_color = t.color.clone();
         }
-        if t.layout != "kinetic" {
+        if !LAYOUTS.contains(&t.layout.as_str()) {
             t.layout = fixed();
         }
         t.accent_color = t.accent_color.take().filter(|c| is_hex(c) && !c.eq_ignore_ascii_case(&t.emphasis_color));
+        if !ACCENT_STYLES.contains(&t.accent_style.as_str()) {
+            t.accent_style = accent_plain();
+        }
+        t.accent_font = t.accent_font.take().filter(|f| FONTS.contains(&f.as_str()));
+        t.accent_label = t
+            .accent_label
+            .take()
+            .map(|l| l.trim().chars().take(16).collect::<String>())
+            .filter(|l| !l.is_empty());
+        t.accent_every = t.accent_every.clamp(2, 8);
+        t.glow = finite_or(t.glow, 0.0).clamp(0.0, 1.0);
+        t.glow_color = t.glow_color.take().filter(|c| is_hex(c));
 
         let fx = &mut self.effects;
         fx.hit_frames = fx.hit_frames.min(4);
@@ -433,18 +494,22 @@ Aturan keputusan (periksa SETIAP frame):
 - camera.mode = "jump_cut" bila ukuran wajah/framing berubah mendadak antar frame atau pergantian shot terdeteksi; "smooth" bila satu take tanpa potongan.
 - uppercase = true bila caption pendukung ditulis kapital semua; emphasis_uppercase = true bila kata besar kapital semua.
 - position_y: perkiraan posisi vertikal pusat caption terhadap tinggi frame penuh.
-- typography.layout = "kinetic" bila susunan/posisi caption lockup berubah-ubah antar frame (bertingkat, kiri-kanan, ukuran kata bervariasi); "fixed" bila selalu sama.
-- typography.accent_color = warna hex bila sesekali kata penekanan diberi warna berbeda (mis. hijau/kuning); null bila semua putih.
+- typography.layout = "stacked" bila kata kecil selalu di atas/bawah kata besar (bertumpuk vertikal); "kinetic" bila susunan/posisi caption lockup berubah-ubah antar frame (bertingkat, kiri-kanan, ukuran kata bervariasi); "fixed" bila kata kecil di samping kata besar.
+- typography.accent_color = warna hex bila sesekali kata penekanan diberi warna berbeda (mis. hijau/kuning/oranye); null bila semua putih.
+- typography.accent_style = "box" bila kata aksen diberi kotak berwarna (accent_label = teks label kecil di atas kotak bila ada, mis. "SOROTAN"); "serif" bila kata aksen memakai font serif miring huruf kecil bercahaya (accent_font = font serif-nya); "color" bila hanya warnanya beda. accent_every = aksen muncul tiap N caption (2-8).
+- typography.glow = 0-1 bila kata besar punya cahaya/halo lembut di sekelilingnya; glow_color = warna halo (mis. "#000000" untuk halo gelap), null = sewarna kata.
+- typography.hook_title = true bila detik awal menampilkan judul/pertanyaan besar di kotak hitam.
+- Font: Poppins = sans geometris bulat (huruf "a" satu tingkat); Anton = sans sangat sempit & tinggi; Montserrat = sans geometris lebar; DM Serif Display/Playfair Display = serif.
 - effects.hit_frames = jumlah frame "hit" per 30 detik (0-4): frame sekejap dengan kontras ekstrem/hitam-putih, glitch RGB, HUD kamera (REC, timecode), atau satu kata raksasa di layar gelap. 0 bila tidak ada.
 - effects.hit_style = "glitch_rec" bila hit frame memakai glitch warna / HUD REC; "flash" bila hanya hitam-putih kontras.
-- camera.split_screen = true bila ada frame yang menumpuk dua pembicara atas-bawah.
+- camera.split_screen = true bila ada frame yang menumpuk dua pembicara atas-bawah; split_every = 2 bila split sering muncul, 3 sedang, 5 jarang.
 
 Field (pakai HANYA nilai yang diizinkan):
 - "name": nama gaya pendek (maks 40 karakter){name_rule}
 - "description": 1 kalimat ciri khas gaya
 - "graphics": {{"enabled": bool, "families": [subset dari {families}] (kosong = semua, hanya relevan bila enabled), "annotations": bool, "micro_items": bool, "sfx": bool}}
-- "camera": {{"mode": "smooth"|"jump_cut", "punch_zoom": 1.0-1.6, "cut_min_ms": 1200-6000, "cut_max_ms": 1700-9000, "framing": null|"crop"|"blur_fill"|"letterbox", "split_screen": bool}}
-- "typography": {{"mode": "karaoke"|"lockup", "emphasis_font": {fonts}, "support_font": {fonts}, "emphasis_size": 70-200 (px pada lebar 1080), "support_size": 30-90, "color": "#RRGGBB", "emphasis_color": "#RRGGBB", "uppercase": bool, "emphasis_uppercase": bool, "position_y": 0.3-0.85 (pusat vertikal caption), "shadow": 0-1, "outline": 0-8, "layout": "fixed"|"kinetic", "accent_color": null|"#RRGGBB"}}
+- "camera": {{"mode": "smooth"|"jump_cut", "punch_zoom": 1.0-1.6, "cut_min_ms": 1200-6000, "cut_max_ms": 1700-9000, "framing": null|"crop"|"blur_fill"|"letterbox", "split_screen": bool, "split_every": 2-6}}
+- "typography": {{"mode": "karaoke"|"lockup", "emphasis_font": {fonts}, "support_font": {fonts}, "emphasis_size": 70-200 (px pada lebar 1080), "support_size": 30-90, "color": "#RRGGBB", "emphasis_color": "#RRGGBB", "uppercase": bool, "emphasis_uppercase": bool, "position_y": 0.3-0.85 (pusat vertikal caption), "shadow": 0-1, "outline": 0-8, "layout": "fixed"|"kinetic"|"stacked", "accent_color": null|"#RRGGBB", "accent_style": "color"|"box"|"serif", "accent_font": null|{fonts}, "accent_label": null|string, "accent_every": 2-8, "glow": 0-1, "glow_color": null|"#RRGGBB", "hook_title": bool}}
 - "grade": {{"preset": {grades}, "intensity": 0-1, "vignette": 0-1, "grain": 0-1}}
 - "effects": {{"hit_frames": 0-4, "hit_style": "glitch_rec"|"flash"}}
 - "director_notes": 2-4 kalimat arahan kreatif untuk sutradara AI: ritme, kapan punch-in, kata apa yang ditekankan, apa yang harus dihindari.
@@ -489,13 +554,18 @@ pub fn learn_style_response_schema() -> serde_json::Value {
                 "mode": s(Some(&["smooth", "jump_cut"])), "punch_zoom": n(),
                 "cut_min_ms": { "type": "INTEGER" }, "cut_max_ms": { "type": "INTEGER" },
                 "framing": { "type": "STRING", "enum": ["crop", "blur_fill", "letterbox"], "nullable": true },
-                "split_screen": b()
+                "split_screen": b(), "split_every": { "type": "INTEGER" }
             }},
             "typography": { "type": "OBJECT", "properties": {
-                "mode": s(Some(&["karaoke", "lockup"])), "layout": s(Some(&["fixed", "kinetic"])),
+                "mode": s(Some(&["karaoke", "lockup"])), "layout": s(Some(LAYOUTS)),
                 "emphasis_font": s(Some(FONTS)), "support_font": s(Some(FONTS)),
                 "emphasis_size": n(), "support_size": n(), "color": s(None), "emphasis_color": s(None),
                 "accent_color": { "type": "STRING", "nullable": true },
+                "accent_style": s(Some(ACCENT_STYLES)),
+                "accent_font": { "type": "STRING", "enum": FONTS, "nullable": true },
+                "accent_label": { "type": "STRING", "nullable": true },
+                "accent_every": { "type": "INTEGER" }, "glow": n(), "hook_title": b(),
+                "glow_color": { "type": "STRING", "nullable": true },
                 "uppercase": b(), "emphasis_uppercase": b(), "position_y": n(), "shadow": n(), "outline": n()
             }},
             "grade": { "type": "OBJECT", "properties": {
@@ -663,8 +733,15 @@ pub fn apply_to_plan(plan: &mut SemanticMotionPlan, style: &ClipStyle, words: &[
         overlay_beats(&mut plan.beats, inserts);
         enforce_graphics_limits(plan, style);
     }
+    plan.hook_title = (style.is_lockup() && style.typography.hook_title)
+        .then(|| hook_from_words(words, None))
+        .flatten();
     plan.split_moments = if style.camera.split_screen {
-        pick_split_moments(&plan.beats, &plan.hit_moments)
+        let hook_end = plan.hook_title.as_ref().map_or(0, |h| h.end_ms);
+        pick_split_moments(&plan.beats, &plan.hit_moments, style.camera.split_every as usize)
+            .into_iter()
+            .filter(|s| s.start_ms >= hook_end)
+            .collect()
     } else {
         Vec::new()
     };
@@ -841,14 +918,51 @@ fn overlay_beats(beats: &mut Vec<MotionBeat>, inserts: Vec<MotionBeat>) {
     *beats = out;
 }
 
-/// Sekitar sepertiga potongan kamera polos menjadi split-screen (tidak bertabrakan dengan hit frame / grafis).
-fn pick_split_moments(beats: &[MotionBeat], hits: &[HitMoment]) -> Vec<TimeRange> {
+const HOOK_MIN_MS: u32 = 1800;
+const HOOK_MAX_MS: u32 = 3200;
+const HOOK_MAX_WORDS: usize = 7;
+
+/// Judul hook: `headline` (hook_headline klip) bila ada, selain itu kalimat pembuka klip.
+/// Tampil sampai kalimat pembuka selesai diucapkan (1.8–3.2 detik).
+pub fn hook_from_words(words: &[WordTimestamp], headline: Option<&str>) -> Option<crate::spec::HookTitle> {
+    let clean = |s: &str| crate::resolve::strip_timing_tags(s).trim().to_string();
+    // Klip sering mulai di tengah kata ("le", "ya"): lewati potongan pendek di awal
+    let skip = words
+        .iter()
+        .take(3)
+        .take_while(|w| clean(&w.word).chars().filter(|c| c.is_alphanumeric()).count() <= 2)
+        .count();
+    let words = &words[skip.min(words.len().saturating_sub(1))..];
+    let first = words.first()?;
+    let mut end_idx = 0;
+    for (i, w) in words.iter().enumerate().take(HOOK_MAX_WORDS) {
+        end_idx = i;
+        if clean(&w.word).ends_with(['.', '?', '!']) {
+            break;
+        }
+    }
+    let spoken: Vec<String> = words[..=end_idx].iter().map(|w| clean(&w.word)).filter(|w| !w.is_empty()).collect();
+    let text = headline
+        .map(|h| h.trim().trim_end_matches('.').trim().to_string())
+        .filter(|h| !h.is_empty() && h.chars().count() <= 48)
+        .unwrap_or_else(|| spoken.join(" ").trim_end_matches([',', '.']).to_string());
+    if text.is_empty() {
+        return None;
+    }
+    let start = first.start_ms.min(400);
+    let end = words[end_idx].end_ms.clamp(start + HOOK_MIN_MS, start + HOOK_MAX_MS);
+    Some(crate::spec::HookTitle { text: text.to_uppercase(), start_ms: start, end_ms: end })
+}
+
+/// Tiap potongan kamera polos ke-`every` menjadi split-screen (tidak bertabrakan dengan hit frame / grafis).
+fn pick_split_moments(beats: &[MotionBeat], hits: &[HitMoment], every: usize) -> Vec<TimeRange> {
+    let every = every.max(2);
     beats
         .iter()
         .filter(|b| !b.beat_id.starts_with("hit_"))
         .filter(|b| b.repairs_applied.iter().any(|r| r == "style_camera_cut") || crate::pacing::is_breather(b))
         .enumerate()
-        .filter(|(k, _)| k % 3 == 1)
+        .filter(|(k, _)| k % every == 1)
         .map(|(_, b)| b)
         .filter(|b| b.end_ms - b.start_ms >= 1500)
         .filter(|b| hits.iter().all(|h| h.end_ms <= b.start_ms || h.start_ms >= b.end_ms))
@@ -1027,6 +1141,42 @@ mod tests {
         assert_eq!(s.typography.color, "#FFFFFF");
         assert_eq!(s.grade.preset, "none");
         assert_eq!(s.grade.vignette, 1.0);
+    }
+
+    #[test]
+    fn seed_templates_are_valid_and_hook_uses_opening_sentence() {
+        let lib = StyleLibrary::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles"));
+        for id in ["podcast_sorotan", "clipper_hook_oranye"] {
+            let s = lib.get(id).unwrap_or_else(|| panic!("template {id} tidak ada"));
+            assert!(s.camera.split_screen && s.is_lockup());
+            assert!(FONTS.contains(&s.typography.emphasis_font.as_str()), "{id}: font tidak dikenal");
+        }
+        let hooked = lib.get("clipper_hook_oranye").unwrap();
+        assert_eq!(hooked.typography.accent_style, "serif");
+        assert_eq!(hooked.typography.accent_font.as_deref(), Some("DM Serif Display"));
+
+        let w: Vec<WordTimestamp> = ["Nge-save", "nama", "anak?", "CV?", "Iya", "beneran"]
+            .iter()
+            .enumerate()
+            .map(|(i, x)| WordTimestamp { word: x.to_string(), start_ms: 200 + i as u32 * 300, end_ms: 450 + i as u32 * 300 })
+            .collect();
+        let h = hook_from_words(&w, None).unwrap();
+        assert_eq!(h.text, "NGE-SAVE NAMA ANAK?");
+        assert!(h.end_ms - h.start_ms >= HOOK_MIN_MS && h.end_ms - h.start_ms <= HOOK_MAX_MS);
+        assert_eq!(hook_from_words(&w, Some("Kenapa nama anak disimpan?")).unwrap().text, "KENAPA NAMA ANAK DISIMPAN?");
+
+        let mut plan = SemanticMotionPlan::default();
+        apply_to_plan(&mut plan, &hooked, &words(80));
+        let hook_end = plan.hook_title.as_ref().unwrap().end_ms;
+        assert!(plan.split_moments.iter().all(|s| s.start_ms >= hook_end));
+
+        let mut often = lib.get("podcast_sorotan").unwrap();
+        let mut plan_a = SemanticMotionPlan::default();
+        apply_to_plan(&mut plan_a, &often, &words(120));
+        often.camera.split_every = 6;
+        let mut plan_b = SemanticMotionPlan::default();
+        apply_to_plan(&mut plan_b, &often, &words(120));
+        assert!(plan_a.split_moments.len() > plan_b.split_moments.len());
     }
 
     #[test]

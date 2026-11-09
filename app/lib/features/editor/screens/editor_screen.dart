@@ -42,9 +42,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Posisi playback di luar setState: hanya widget yang memakainya yang dibangun ulang.
   final ValueNotifier<int> _playbackMs = ValueNotifier<int>(0);
   String? _loadedVideoUrl;
-  VideoPlayerController? _motionPreviewController;
-  bool _showMotionPreview = false;
   bool _isMotionPreviewLoading = false;
+  bool _isMotionPreviewRendering = false;
+  String? _motionPreviewError;
 
   // Tab aktif (0: Format, 1: Audio, 2: Text, 3: Effects, 4: Overlay, 5: Captions)
   int _activeTabIndex = 0;
@@ -216,7 +216,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   void dispose() {
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
-    _motionPreviewController?.dispose();
     _headlineController.dispose();
     _watermarkController.dispose();
     _playbackMs.dispose();
@@ -226,31 +225,33 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   String? _motionPreviewUrl;
 
-  Future<void> _toggleMotionPreview(Clip clip) async {
-    if (_showMotionPreview) {
-      setState(() => _showMotionPreview = false);
-      return;
-    }
+  /// Klip yang preview motion-nya sudah dicek/dimuat (cek cache hanya sekali per klip).
+  String? _motionPreviewClipId;
 
-    if (_motionPreviewUrl != null) {
-      setState(() => _showMotionPreview = true);
-      return;
-    }
-
-    setState(() => _isMotionPreviewLoading = true);
-    final path = await renderMotionPreview(ref, clip.id);
-    if (path == null || !mounted) {
-      if (mounted) setState(() => _isMotionPreviewLoading = false);
-      return;
-    }
+  /// [render] false: hanya pakai preview yang sudah ada (instan).
+  /// [render] true: simpan pengaturan editor dulu, lalu render bila preview tidak cocok lagi.
+  Future<void> _loadMotionPreview(Clip clip, {bool render = false}) async {
+    _motionPreviewClipId = clip.id;
+    setState(() {
+      _motionPreviewError = null;
+      _isMotionPreviewLoading = true;
+      _isMotionPreviewRendering = render;
+    });
+    if (render) await _handleApplySettings(showToast: false);
+    final path = await renderMotionPreview(ref, clip.id, cachedOnly: !render);
+    if (!mounted || _motionPreviewClipId != clip.id) return;
 
     final baseUrl = ref.read(dioProvider).options.baseUrl;
     final mediaHost = baseUrl.replaceFirst(RegExp(r'/api/v1/?$'), '');
     setState(() {
-      _motionPreviewUrl =
-          '$mediaHost$path?v=${DateTime.now().millisecondsSinceEpoch}';
-      _showMotionPreview = true;
+      if (path != null) {
+        _motionPreviewUrl =
+            '$mediaHost$path?v=${DateTime.now().millisecondsSinceEpoch}';
+      } else if (render) {
+        _motionPreviewError = 'Render preview motion gagal. Coba lagi.';
+      }
       _isMotionPreviewLoading = false;
+      _isMotionPreviewRendering = false;
     });
   }
 
@@ -566,6 +567,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       });
     }
 
+    if (activeClip != null &&
+        activeClip.motionSpec != null &&
+        _motionPreviewClipId != activeClip.id) {
+      final clip = activeClip;
+      _motionPreviewClipId = clip.id;
+      _motionPreviewUrl = null;
+      _motionPreviewError = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadMotionPreview(clip);
+      });
+    }
+
     final liveClip = _liveSyncedClip ?? activeClip;
 
     return Scaffold(
@@ -668,7 +681,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       children: [
         Expanded(
           flex: _showToolPanel ? 4 : 5,
-          child: _buildVideoPreviewContainer(clip),
+          child: _buildPreviewArea(clip),
         ),
         _buildPlaybackControlBar(clip),
         Expanded(
@@ -709,15 +722,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         Expanded(
           child: Column(
             children: [
-              Expanded(
-                flex: 5,
-                child: Center(
-                  child: AspectRatio(
-                    aspectRatio: 9 / 16,
-                    child: _buildVideoPreviewContainer(clip),
-                  ),
-                ),
-              ),
+              Expanded(flex: 5, child: _buildPreviewArea(clip)),
               _buildPlaybackControlBar(clip),
               const Divider(height: 1, color: CfColors.border),
               Expanded(
@@ -805,43 +810,156 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
-  Widget _buildVideoPreviewContainer(Clip? clip) {
-    if (_showMotionPreview && _motionPreviewUrl != null) {
-      return Center(
-        child: Stack(
-          alignment: Alignment.center,
-          children: [
-            MotionPreviewPlayer(
-              url: _motionPreviewUrl!,
-              maxHeight: 520,
-              onFullscreen: () =>
-                  showMotionPreviewDialog(context, _motionPreviewUrl!),
+  /// Live Edit (klip asli + overlay) dan Preview Motion (hasil render) berdampingan.
+  Widget _buildPreviewArea(Clip? clip) {
+    final live = _buildPreviewPane(
+      label: 'Live Edit',
+      icon: LucideIcons.video,
+      child: _buildVideoPreviewContainer(clip),
+    );
+    if (clip == null || clip.motionSpec == null) {
+      return Padding(padding: const EdgeInsets.all(8), child: live);
+    }
+    return Padding(
+      padding: const EdgeInsets.all(8),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Expanded(child: live),
+          const SizedBox(width: 12),
+          Expanded(
+            child: _buildPreviewPane(
+              label: 'Preview Motion',
+              icon: LucideIcons.sparkles,
+              trailing: IconButton(
+                tooltip: 'Simpan pengaturan & perbarui preview',
+                iconSize: 13,
+                visualDensity: VisualDensity.compact,
+                padding: EdgeInsets.zero,
+                constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+                color: CfColors.textSecondary,
+                onPressed: _isMotionPreviewLoading
+                    ? null
+                    : () => _loadMotionPreview(clip, render: true),
+                icon: const Icon(LucideIcons.refreshCw),
+              ),
+              child: _buildMotionPreviewBody(clip),
             ),
-            Positioned(
-              top: 12,
-              right: 12,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: CfColors.brand,
-                  foregroundColor: Colors.black,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 10,
-                    vertical: 6,
-                  ),
-                ),
-                onPressed: () => setState(() => _showMotionPreview = false),
-                icon: const Icon(LucideIcons.video, size: 14),
-                label: const Text(
-                  'Klip Asli',
-                  style: TextStyle(fontSize: 10, fontWeight: FontWeight.bold),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildPreviewPane({
+    required String label,
+    required IconData icon,
+    required Widget child,
+    Widget? trailing,
+  }) {
+    return Column(
+      children: [
+        SizedBox(
+          height: 26,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 13, color: CfColors.textSecondary),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                style: const TextStyle(
+                  color: CfColors.textSecondary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w600,
                 ),
               ),
-            ),
-          ],
+              if (trailing != null) ...[const SizedBox(width: 4), trailing],
+            ],
+          ),
         ),
+        const SizedBox(height: 6),
+        Expanded(
+          child: Center(
+            child: AspectRatio(aspectRatio: 9 / 16, child: child),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildMotionPreviewBody(Clip clip) {
+    final url = _motionPreviewUrl;
+    if (url != null && !_isMotionPreviewRendering) {
+      return MotionPreviewPlayer(
+        key: ValueKey(url),
+        url: url,
+        autoPlay: false,
+        maxHeight: double.infinity,
+        onFullscreen: () => showMotionPreviewDialog(context, url),
       );
     }
+    return Container(
+      decoration: BoxDecoration(
+        color: CfColors.surfaceRaised,
+        borderRadius: CfRadius.bMd,
+        border: Border.all(color: CfColors.border),
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: _isMotionPreviewLoading
+              ? [
+                  const CircularProgressIndicator(color: CfColors.brand),
+                  const SizedBox(height: 12),
+                  Text(
+                    _isMotionPreviewRendering
+                        ? 'Merender preview motion...\nKlip panjang bisa 1–2 menit.'
+                        : 'Memuat preview motion...',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: CfColors.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
+                ]
+              : [
+                  const Icon(
+                    LucideIcons.sparkles,
+                    size: 28,
+                    color: CfColors.textTertiary,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    _motionPreviewError ??
+                        'Belum ada preview motion untuk pengaturan klip ini.',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(
+                      color: CfColors.textSecondary,
+                      fontSize: 11,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  ElevatedButton.icon(
+                    onPressed: () => _loadMotionPreview(clip, render: true),
+                    icon: const Icon(LucideIcons.play, size: 13),
+                    label: const Text(
+                      'Render Preview',
+                      style: TextStyle(fontSize: 11),
+                    ),
+                    style: ElevatedButton.styleFrom(
+                      backgroundColor: CfColors.brand,
+                      foregroundColor: CfColors.onAccent,
+                    ),
+                  ),
+                ],
+        ),
+      ),
+    );
+  }
 
+  Widget _buildVideoPreviewContainer(Clip? clip) {
     final controller = _videoController;
 
     return Center(
@@ -909,41 +1027,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           ),
                         ),
                       ],
-                    ),
-                  ),
-
-                if (clip?.motionSpec != null)
-                  Positioned(
-                    top: 12,
-                    right: 12,
-                    child: ElevatedButton.icon(
-                      onPressed: _isMotionPreviewLoading
-                          ? null
-                          : () => _toggleMotionPreview(clip!),
-                      icon: _isMotionPreviewLoading
-                          ? const SizedBox(
-                              width: 12,
-                              height: 12,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : Icon(
-                              _showMotionPreview
-                                  ? LucideIcons.video
-                                  : LucideIcons.sparkles,
-                              size: 13,
-                            ),
-                      label: Text(
-                        _showMotionPreview ? 'Klip Asli' : 'Preview Motion',
-                        style: const TextStyle(fontSize: 10),
-                      ),
-                      style: ElevatedButton.styleFrom(
-                        backgroundColor: CfColors.surfaceHigh,
-                        foregroundColor: CfColors.textPrimary,
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 6,
-                        ),
-                      ),
                     ),
                   ),
 

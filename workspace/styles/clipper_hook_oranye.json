@@ -1,0 +1,58 @@
+{
+  "id": "clipper_hook_oranye",
+  "name": "Clipper Hook Oranye",
+  "description": "Gaya clipper cepat: judul hook di kotak hitam, kata besar Anton kapital, sesekali kata aksen serif miring oranye bercahaya, split-screen dua pembicara, satu flash hitam-putih.",
+  "source": "learned",
+  "graphics": {
+    "enabled": true,
+    "families": ["portrait_broll_duotone"],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": true
+  },
+  "camera": {
+    "mode": "jump_cut",
+    "punch_zoom": 1.25,
+    "cut_min_ms": 1500,
+    "cut_max_ms": 3400,
+    "framing": "crop",
+    "split_screen": true,
+    "split_every": 3
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Anton",
+    "support_font": "Poppins SemiBold",
+    "emphasis_size": 190.0,
+    "support_size": 66.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": false,
+    "emphasis_uppercase": true,
+    "position_y": 0.53,
+    "shadow": 0.6,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "stacked",
+    "accent_color": "#FF9A1F",
+    "accent_style": "serif",
+    "accent_font": "DM Serif Display",
+    "accent_label": null,
+    "accent_every": 2,
+    "glow": 0.0,
+    "glow_color": null,
+    "hook_title": true
+  },
+  "grade": {
+    "preset": "teal_orange",
+    "intensity": 0.45,
+    "vignette": 0.25,
+    "grain": 0.05
+  },
+  "effects": {
+    "hit_frames": 1,
+    "hit_style": "flash"
+  },
+  "director_notes": "Buka dengan pertanyaan/hook paling memancing sebagai judul. Potong cepat tiap 1.5-3 detik mengikuti siapa yang bicara, split-screen atas-bawah saat dua orang saling menanggapi. Kata besar = nama, jawaban singkat, atau kata kunci; kata aksen oranye untuk kata santai/emosional (mom, dulu, nama). Satu interlude potret duotone saat punchline.",
+  "reference": "c:\\Users\\tamu\\Downloads\\#clipperindonesia.mp4"
+}

@@ -874,6 +874,18 @@ async fn generate_motion_plan_inner(
 
     if let Some(style) = &style {
         clipforge_motion::style::apply_to_plan(&mut plan, style, &clip_words);
+        if plan.hook_title.is_some() {
+            let headline: Option<String> = sqlx::query_scalar("SELECT hook_headline FROM clips WHERE id = $1::uuid")
+                .bind(&clip_id)
+                .fetch_optional(&state.pool)
+                .await
+                .ok()
+                .flatten()
+                .flatten();
+            if let Some(h) = headline.as_deref().map(|h| h.trim_end_matches('.')).filter(|h| !h.trim().is_empty()) {
+                plan.hook_title = clipforge_motion::style::hook_from_words(&clip_words, Some(h)).or(plan.hook_title.take());
+            }
+        }
     }
     let allowed_families = style
         .as_ref()

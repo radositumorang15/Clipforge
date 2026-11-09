@@ -451,16 +451,26 @@ Future<Map<String, dynamic>?> fetchMotionProgress(
   }
 }
 
+/// URL relatif preview motion. Preview yang masih cocok dengan klip dipakai ulang tanpa render.
+/// [cachedOnly]: null bila belum ada preview yang cocok (tidak merender).
+/// [force]: render ulang walau preview yang cocok sudah ada.
 Future<String?> renderMotionPreview(
   WidgetRef ref,
-  String clipId,
-) async {
+  String clipId, {
+  bool force = false,
+  bool cachedOnly = false,
+}) async {
   final api = ref.read(apiClientProvider);
   try {
     final res = await api.post<Map<String, dynamic>>(
       '/clips/$clipId/preview-render',
-      data: {'with_captions': true},
+      data: {
+        'with_captions': true,
+        'force': force,
+        'cached_only': cachedOnly,
+      },
     );
+    if (res.data?['status'] != 'ready') return null;
     return res.data?['preview_url'] as String?;
   } catch (e) {
     debugPrint('Error rendering motion preview for clip $clipId: $e');

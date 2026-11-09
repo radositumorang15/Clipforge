@@ -402,6 +402,20 @@ def _detect_faces(gray, frontal, profile):
             found.append((w - x - bw, y, bw, bh, 0.7))
     return found
 
+def _skin_ratio(bgr, box):
+    """Porsi piksel berwarna kulit (YCrCb) di tengah kotak; Haar sering salah deteksi rak/tanaman/hiasan."""
+    import cv2
+    x, y, bw, bh = (int(v) for v in box[:4])
+    roi = bgr[y + bh // 5 : y + bh - bh // 5, x + bw // 5 : x + bw - bw // 5]
+    if roi.size == 0:
+        return 0.0
+    ycc = cv2.cvtColor(roi, cv2.COLOR_BGR2YCrCb)
+    mask = cv2.inRange(ycc, (40, 133, 77), (255, 173, 127))
+    return float(cv2.countNonZero(mask)) / float(mask.size)
+
+FACE_MIN_SKIN = 0.12
+SECOND_FACE_MIN_SKIN = 0.25
+
 @app.post("/v1/faces", dependencies=[Depends(verify_token)])
 def faces(req: FacesRequest):
     """Track wajah utama: sampel `fps` per detik di [start, end], koordinat dinormalisasi 0..1, `t` detik absolut."""
@@ -441,7 +455,7 @@ def faces(req: FacesRequest):
             small = cv2.resize(frame, (int(fw * scale), int(fh * scale))) if scale < 1.0 else frame
             gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
             sh, sw = gray.shape[:2]
-            found = _detect_faces(gray, frontal, profile)
+            found = [b for b in _detect_faces(gray, frontal, profile) if _skin_ratio(small, b) >= FACE_MIN_SKIN]
             if not found:
                 continue
 
@@ -473,6 +487,7 @@ def faces(req: FacesRequest):
                 if b is not main
                 and b[2] * b[3] >= 0.3 * main_area
                 and abs((b[0] + b[2] / 2) - (x + bw / 2)) / sw > 0.18
+                and _skin_ratio(small, b) >= SECOND_FACE_MIN_SKIN
             ]
             if others:
                 ox, oy, obw, obh, oscore = max(others, key=lambda b: b[2] * b[3] * b[4])

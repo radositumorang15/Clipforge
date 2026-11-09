@@ -620,6 +620,17 @@ pub struct SemanticMotionPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(skip)]
     pub split_moments: Vec<TimeRange>,
+    /// Judul hook berkotak di awal klip (gaya dengan `typography.hook_title`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    pub hook_title: Option<HookTitle>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+pub struct HookTitle {
+    pub text: String,
+    pub start_ms: u32,
+    pub end_ms: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]

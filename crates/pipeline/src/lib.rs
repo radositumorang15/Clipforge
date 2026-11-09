@@ -44,6 +44,23 @@ impl PreparedMotion {
     }
 }
 
+/// Sidik jari input preview penuh. Versi crate ikut agar preview lama tidak dipakai setelah kode render berubah.
+fn preview_cache_key(
+    start_s: f64,
+    end_s: f64,
+    edit_spec: &serde_json::Value,
+    motion_spec: &serde_json::Value,
+    with_captions: bool,
+) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    env!("CARGO_PKG_VERSION").hash(&mut h);
+    format!("{start_s:.3}|{end_s:.3}|{with_captions}").hash(&mut h);
+    edit_spec.to_string().hash(&mut h);
+    motion_spec.to_string().hash(&mut h);
+    format!("{:016x}", h.finish())
+}
+
 /// Mode crop yang dipaksa gaya klip (`clip_style.camera.framing`), bila ada.
 fn style_framing(motion_spec: &serde_json::Value) -> Option<&'static str> {
     match motion_spec.pointer("/clip_style/camera/framing")?.as_str()? {
@@ -1675,7 +1692,7 @@ impl PipelineOrchestrator {
     ) -> Option<FaceTrack> {
         let cache_dir = self.config.work_dir.join("faces");
         let cache_path = cache_dir.join(format!(
-            "{}_{}_{}_v2.json",
+            "{}_{}_{}_v3.json",
             clip_id,
             (start_s * 1000.0).round() as i64,
             (end_s * 1000.0).round() as i64
@@ -1964,6 +1981,11 @@ impl PipelineOrchestrator {
 
 
         let output_path = previews_dir.join(format!("{}_preview.mp4", clip_id));
+        let key_path = previews_dir.join(format!("{}_preview.key", clip_id));
+        let _ = tokio::fs::remove_file(&key_path).await;
+        let cache_key = range_s.is_none().then(|| {
+            preview_cache_key(start_s, end_s, &raw_edit_spec, &motion_spec, with_captions)
+        });
 
 
 
@@ -2029,9 +2051,34 @@ impl PipelineOrchestrator {
 
 
         info!("Preview render successfully saved to {:?}", output_path);
+        if let Some(key) = cache_key {
+            let _ = tokio::fs::write(&key_path, key).await;
+        }
 
         Ok(output_path)
 
+    }
+
+    /// Preview penuh yang sudah ada dan masih cocok dengan rentang, edit spec, dan motion plan klip saat ini.
+    pub async fn cached_preview(&self, clip_id: Uuid, with_captions: bool) -> Option<PathBuf> {
+        let row = sqlx::query(
+            "SELECT start_s::float8 AS start_s, end_s::float8 AS end_s, edit_spec, motion_spec FROM clips WHERE id = $1",
+        )
+        .bind(clip_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()??;
+        let edit_spec: serde_json::Value = row.try_get("edit_spec").unwrap_or_default();
+        let motion_spec: serde_json::Value = row
+            .try_get::<Option<serde_json::Value>, _>("motion_spec")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let key = preview_cache_key(row.get("start_s"), row.get("end_s"), &edit_spec, &motion_spec, with_captions);
+        let dir = self.config.work_dir.join("previews");
+        let video = dir.join(format!("{}_preview.mp4", clip_id));
+        let stored = tokio::fs::read_to_string(dir.join(format!("{}_preview.key", clip_id))).await.ok()?;
+        (stored == key && tokio::fs::metadata(&video).await.map(|m| m.len() > 0).unwrap_or(false)).then_some(video)
     }
 
 

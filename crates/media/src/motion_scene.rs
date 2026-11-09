@@ -232,6 +232,16 @@ pub fn ass_font(name: &str) -> (String, bool, bool) {
     let n = name.to_lowercase();
     if n.contains("playfair") {
         ("Playfair Display".to_string(), false, true)
+    } else if n.contains("dm serif") || n.contains("dmserif") {
+        ("DM Serif Display".to_string(), false, true)
+    } else if n.contains("anton") {
+        ("Anton".to_string(), false, false)
+    } else if n.contains("poppins") && n.contains("black") {
+        ("Poppins Black".to_string(), false, false)
+    } else if n.contains("poppins") && n.contains("extrabold") {
+        ("Poppins ExtraBold".to_string(), false, false)
+    } else if n.contains("poppins") {
+        ("Poppins SemiBold".to_string(), false, false)
     } else if n.contains("montserrat") && n.contains("black") {
         ("Montserrat Black".to_string(), false, false)
     } else if n.contains("montserrat") && n.contains("extrabold") {
@@ -245,11 +255,36 @@ pub fn ass_font(name: &str) -> (String, bool, bool) {
     }
 }
 
+/// Pengali ukuran ASS agar tinggi huruf setara Montserrat: libass mengukur font dari
+/// usWinAscent+usWinDescent, yang jauh lebih tinggi pada Poppins/Anton.
+pub fn font_scale(font: &str) -> f64 {
+    let f = font.to_lowercase();
+    if f.contains("poppins") {
+        1.128
+    } else if f.contains("anton") {
+        1.109
+    } else if f.contains("dm serif") {
+        0.878
+    } else if f.contains("playfair") {
+        0.903
+    } else {
+        1.0
+    }
+}
+
 /// Estimasi lebar teks (px) untuk tata letak pill/kotak & penempatan anotasi.
 pub fn estimate_text_width(text: &str, size: f64, font: &str) -> f64 {
     let f = font.to_lowercase();
-    let factor = if f.contains("black") || f.contains("extrabold") {
+    let factor = if f.contains("anton") {
+        0.34
+    } else if f.contains("poppins") && (f.contains("black") || f.contains("extrabold")) {
+        0.54
+    } else if f.contains("poppins") {
+        0.46
+    } else if f.contains("black") || f.contains("extrabold") {
         0.66
+    } else if f.contains("dm serif") {
+        0.42
     } else if f.contains("playfair") || f.contains("georgia") {
         0.50
     } else {

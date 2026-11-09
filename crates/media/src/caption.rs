@@ -960,10 +960,15 @@ pub fn generate_ass_full(
     if let Some(style) = &lockup {
         ass.push_str(&crate::caption_lockup::styles(&style.typography, res_x, res_y));
     }
-    let hits = motion_spec.map(crate::transform::hit_ranges).unwrap_or_default();
+    let mut hits = motion_spec.map(crate::transform::hit_ranges).unwrap_or_default();
     if !hits.is_empty() {
         ass.push_str(&crate::caption_lockup::hit_styles(res_x, res_y));
     }
+    let hook = lockup
+        .as_ref()
+        .filter(|s| s.typography.hook_title)
+        .and_then(|_| motion_spec.and_then(crate::caption_lockup::hook_range));
+    hits.extend(hook);
     ass.push('\n');
 
     // Events
@@ -976,6 +981,7 @@ pub fn generate_ass_full(
     ass.push_str(&crate::caption_lockup::hit_events(motion_spec, res_x, res_y));
 
     if let Some(style) = &lockup {
+        ass.push_str(&crate::caption_lockup::hook_events(motion_spec, style, res_x, res_y));
         let chosen = crate::caption_lockup::emphasis_words(motion_spec);
         ass.push_str(&crate::caption_lockup::events(pages, style, &chosen, &hits, res_x, res_y, |mid_s| {
             scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32))

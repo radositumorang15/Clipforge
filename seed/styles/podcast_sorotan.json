@@ -1,0 +1,58 @@
+{
+  "id": "podcast_sorotan",
+  "name": "Podcast Sorotan",
+  "description": "Podcast gelap dan intim: satu kata Poppins tebal bercahaya di tengah, kata kecil di atasnya, sesekali kata disorot kotak merah berlabel SOROTAN, split-screen dua pembicara.",
+  "source": "learned",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": true
+  },
+  "camera": {
+    "mode": "jump_cut",
+    "punch_zoom": 1.15,
+    "cut_min_ms": 2500,
+    "cut_max_ms": 5200,
+    "framing": "crop",
+    "split_screen": true,
+    "split_every": 2
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Poppins ExtraBold",
+    "support_font": "Poppins SemiBold",
+    "emphasis_size": 160.0,
+    "support_size": 62.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": false,
+    "emphasis_uppercase": false,
+    "position_y": 0.5,
+    "shadow": 0.3,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "stacked",
+    "accent_color": "#E5262B",
+    "accent_style": "box",
+    "accent_font": null,
+    "accent_label": "SOROTAN",
+    "accent_every": 6,
+    "glow": 0.8,
+    "glow_color": "#000000",
+    "hook_title": false
+  },
+  "grade": {
+    "preset": "dark_moody",
+    "intensity": 0.7,
+    "vignette": 0.35,
+    "grain": 0.1
+  },
+  "effects": {
+    "hit_frames": 0,
+    "hit_style": "flash"
+  },
+  "director_notes": "Ritme tenang tapi rapat: potong di batas kalimat tiap 3-5 detik, bergantian antara close-up satu pembicara dan split-screen atas-bawah saat lawan bicara bereaksi. Tekankan kata emosional atau kata kunci topik (malu, introvert, yakin) sebagai kata besar; kata sambung tetap kecil. Hindari grafis, ikon, dan efek ramai - biarkan wajah dan caption yang bicara.",
+  "reference": "c:\\Users\\tamu\\Downloads\\Mitos atau Fakta Orang yang biasanya Introvert itu pasti pemalu coba komen dibawah#podcast #radi.mp4"
+}

@@ -1196,6 +1196,12 @@ async fn update_clip_edit_handler(
 pub struct PreviewRenderRequest {
     pub range_s: Option<[f64; 2]>,
     pub with_captions: Option<bool>,
+    /// Render ulang walau preview yang cocok sudah ada.
+    #[serde(default)]
+    pub force: bool,
+    /// Hanya kembalikan preview yang sudah ada (status "missing" bila belum ada); tidak merender.
+    #[serde(default)]
+    pub cached_only: bool,
 }
 
 async fn preview_render_handler(
@@ -1205,6 +1211,21 @@ async fn preview_render_handler(
 ) -> Result<impl IntoResponse, ApiError> {
     let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
     let with_captions = payload.with_captions.unwrap_or(true);
+    if payload.range_s.is_none() && !payload.force {
+        if let Some(path) = orchestrator.cached_preview(clip_id, with_captions).await {
+            return Ok(Json(serde_json::json!({
+                "clip_id": clip_id,
+                "preview_path": path.to_string_lossy().to_string(),
+                "preview_url": format!("/media/previews/{}_preview.mp4", clip_id),
+                "with_captions": with_captions,
+                "status": "ready",
+                "cached": true
+            })));
+        }
+    }
+    if payload.cached_only {
+        return Ok(Json(serde_json::json!({ "clip_id": clip_id, "status": "missing" })));
+    }
     let preview_path = orchestrator
         .process_preview_render(clip_id, payload.range_s, with_captions)
         .await

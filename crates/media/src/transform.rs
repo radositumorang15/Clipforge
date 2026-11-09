@@ -42,19 +42,44 @@ fn face_median(samples: &[FaceSample]) -> Option<(f64, f64, f64)> {
     ))
 }
 
+/// Jarak horizontal minimum antar dua kelompok deteksi agar dianggap dua orang berbeda.
+const SPLIT_MIN_GAP: f64 = 0.18;
+/// Tiap orang harus terdeteksi di setidaknya fraksi ini dari waktu sampel dalam rentang split.
+const SPLIT_MIN_PRESENCE: f64 = 0.5;
+
 impl FaceTrack {
-    /// Dua wajah stabil yang cukup berjauhan untuk split-screen: (atas, bawah).
-    pub fn two_speakers(&self) -> Option<((f64, f64, f64), (f64, f64, f64))> {
-        if self.second.len() * 3 < self.samples.len().max(1) {
+    /// Dua wajah (kiri = atas, kanan = bawah) yang sama-sama terlihat sepanjang rentang `[a, b]` detik.
+    /// Dihitung per rentang karena klip bisa berganti kamera; urutan `samples`/`second` tidak stabil
+    /// (identitas bisa bertukar), jadi semua deteksi dikelompokkan menurut posisi horizontal.
+    pub fn two_speakers_in(&self, a: f64, b: f64) -> Option<((f64, f64, f64), (f64, f64, f64))> {
+        let mut pool: Vec<FaceSample> = self
+            .samples
+            .iter()
+            .chain(self.second.iter())
+            .filter(|s| s.t >= a && s.t <= b)
+            .copied()
+            .collect();
+        let mut times: Vec<i64> = pool.iter().map(|s| (s.t * 1000.0).round() as i64).collect();
+        times.sort_unstable();
+        times.dedup();
+        if times.len() < 3 {
             return None;
         }
-        let a = face_median(&self.samples)?;
-        let b = face_median(&self.second)?;
-        if (a.0 - b.0).abs() < 0.18 && (a.1 - b.1).abs() < 0.18 {
+        pool.sort_by(|x, y| x.cx.partial_cmp(&y.cx).unwrap_or(std::cmp::Ordering::Equal));
+        let (cut, gap) = pool
+            .windows(2)
+            .enumerate()
+            .map(|(i, w)| (i + 1, w[1].cx - w[0].cx))
+            .max_by(|x, y| x.1.partial_cmp(&y.1).unwrap_or(std::cmp::Ordering::Equal))?;
+        if gap < SPLIT_MIN_GAP {
             return None;
         }
-        let first = if (a.0 - b.0).abs() >= (a.1 - b.1).abs() { a.0 <= b.0 } else { a.1 <= b.1 };
-        Some(if first { (a, b) } else { (b, a) })
+        let (left, right) = pool.split_at(cut);
+        let need = (times.len() as f64 * SPLIT_MIN_PRESENCE).ceil() as usize;
+        if left.len() < need || right.len() < need {
+            return None;
+        }
+        Some((face_median(left)?, face_median(right)?))
     }
 }
 
@@ -281,8 +306,10 @@ fn face_keyframes(track: &FaceTrack, axis_x: bool, deadzone: f64) -> Vec<(f64, f
     for (i, (t, v)) in smoothed.iter().enumerate() {
         if (v - current).abs() > deadzone {
             match pending {
-                Some((_, start_i)) if i - start_i >= 1 => {
-                    out.push((*t, *v));
+                Some((start_t, start_i)) if i - start_i >= 1 => {
+                    // Waktu perpindahan = antara sampel lama terakhir dan sampel baru pertama
+                    let prev_t = if start_i > 0 { smoothed[start_i - 1].0 } else { start_t };
+                    out.push(((prev_t + start_t) / 2.0, *v));
                     current = *v;
                     pending = None;
                 }
@@ -293,18 +320,44 @@ fn face_keyframes(track: &FaceTrack, axis_x: bool, deadzone: f64) -> Vec<(f64, f
             pending = None;
         }
     }
-    if out.len() > 48 {
-        let step = out.len() as f64 / 48.0;
-        out = (0..48).map(|i| out[(i as f64 * step) as usize]).collect();
-    }
-    out
+    thin_keyframes(out, 0.9, 48)
 }
+
+/// Buang posisi yang hanya bertahan < `min_hold` detik (wajah utama berganti-ganti di wide shot), lalu
+/// bila masih > `max` simpan posisi yang paling lama bertahan. Pemangkasan merata bisa membuang
+/// perpindahan shot sehingga crop tertinggal di posisi lama berdetik-detik.
+fn thin_keyframes(kfs: Vec<(f64, f64)>, min_hold: f64, max: usize) -> Vec<(f64, f64)> {
+    let mut held: Vec<(f64, f64)> = Vec::with_capacity(kfs.len());
+    for kf in kfs {
+        if held.len() > 1 && kf.0 - held[held.len() - 1].0 < min_hold {
+            held.pop();
+        }
+        held.push(kf);
+    }
+    if held.len() <= max {
+        return held;
+    }
+    let hold = |i: usize| held.get(i + 1).map_or(f64::INFINITY, |n| n.0 - held[i].0);
+    let mut order: Vec<usize> = (1..held.len()).collect();
+    order.sort_by(|&a, &b| hold(b).partial_cmp(&hold(a)).unwrap_or(std::cmp::Ordering::Equal));
+    let mut keep: Vec<usize> = std::iter::once(0).chain(order.into_iter().take(max - 1)).collect();
+    keep.sort_unstable();
+    keep.into_iter().map(|i| held[i]).collect()
+}
+
+/// Pergeseran sejauh ini (satuan track) dianggap pergantian shot di sumber: crop pindah seketika,
+/// bukan pan yang menyapu latar kosong.
+const HARD_CUT_DELTA: f64 = 0.2;
 
 fn track_from_keyframes(kfs: &[(f64, f64)], initial: f64, move_s: f64) -> Track {
     let mut tr = Track::new(kfs.first().map(|k| k.1).unwrap_or(initial));
     let mut prev = tr.initial;
     for (t, v) in kfs.iter().skip(1) {
-        tr.push((*t - move_s * 0.3).max(0.0), *t + move_s * 0.7, prev, *v, Ease::InOutSine);
+        if (v - prev).abs() >= HARD_CUT_DELTA {
+            tr.jump(*t, *v);
+        } else {
+            tr.push((*t - move_s * 0.3).max(0.0), *t + move_s * 0.7, prev, *v, Ease::InOutSine);
+        }
         prev = *v;
     }
     tr
@@ -755,10 +808,25 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let shift = if off > 0.0005 { format!("setpts=PTS-STARTPTS+{:.4}/TB,", off) } else { String::new() };
     let even_fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
 
-    let split_layer = match (p.face.and_then(|f| f.two_speakers()), p.src_size) {
-        (Some(faces), Some(src)) if !p.split.is_empty() => Some((faces, src)),
-        _ => None,
-    };
+    // Split per rentang dengan posisi wajahnya sendiri; rentang tanpa dua wajah terlihat dilewati.
+    // Rentang dengan posisi wajah yang hampir sama digabung agar memakai satu rantai crop.
+    type Faces = ((f64, f64, f64), (f64, f64, f64));
+    let mut split_groups: Vec<(Faces, Vec<(f64, f64)>)> = Vec::new();
+    if let (Some(face), Some(_)) = (p.face, p.src_size) {
+        for &(a, b) in p.split {
+            let Some(faces) = face.two_speakers_in(a, b) else { continue };
+            let near = |g: &Faces| {
+                [(g.0, faces.0), (g.1, faces.1)]
+                    .iter()
+                    .all(|(x, y)| (x.0 - y.0).abs() < 0.06 && (x.1 - y.1).abs() < 0.06)
+            };
+            match split_groups.iter_mut().find(|(g, _)| near(g)) {
+                Some((_, ranges)) => ranges.push((a, b)),
+                None => split_groups.push((faces, vec![(a, b)])),
+            }
+        }
+    }
+    let split_layer = (!split_groups.is_empty()).then_some(()).and(p.src_size);
     let src = if split_layer.is_some() {
         chains.push("[0:v]split[src0][srcS]".into());
         "[src0]"
@@ -821,7 +889,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             v.push_str(&format!(",boxblur=16:enable='{}'", en.join("+")));
         }
     }
-    if let Some(((top, bottom), (sw, sh))) = split_layer {
+    if let Some((sw, sh)) = split_layer {
         v.push_str("[vsingle]");
         chains.push(v);
         let ph = even(h as f64 / 2.0);
@@ -841,12 +909,29 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
                 even(cw), even(ch), x.round(), y.round()
             )
         };
-        chains.push(format!("[srcS]{shift}split[spa][spb]"));
-        chains.push(panel(top, "spa"));
-        chains.push(panel(bottom, "spb"));
-        chains.push(format!("[spao][spbo]vstack,scale={w}:{h}[vsplit]"));
-        let en: Vec<String> = p.split.iter().map(|(a, b)| format!("between(t\\,{a:.3}\\,{b:.3})")).collect();
-        v = format!("[vsingle][vsplit]overlay=0:0:eof_action=pass:enable='{}'", en.join("+"));
+        let n = split_groups.len();
+        if n == 1 {
+            chains.push(format!("[srcS]{shift}null[sg0]"));
+        } else {
+            let outs: String = (0..n).map(|k| format!("[sg{k}]")).collect();
+            chains.push(format!("[srcS]{shift}split={n}{outs}"));
+        }
+        let mut prev = "vsingle".to_string();
+        v = String::new();
+        for (k, ((top, bottom), ranges)) in split_groups.iter().enumerate() {
+            chains.push(format!("[sg{k}]split[spa{k}][spb{k}]"));
+            chains.push(panel(*top, &format!("spa{k}")));
+            chains.push(panel(*bottom, &format!("spb{k}")));
+            chains.push(format!("[spa{k}o][spb{k}o]vstack,scale={w}:{h}[vsplit{k}]"));
+            let en: Vec<String> = ranges.iter().map(|(a, b)| format!("between(t\\,{a:.3}\\,{b:.3})")).collect();
+            let overlay = format!("[{prev}][vsplit{k}]overlay=0:0:eof_action=pass:enable='{}'", en.join("+"));
+            if k + 1 == n {
+                v = overlay;
+            } else {
+                chains.push(format!("{overlay}[vsplitmix{k}]"));
+                prev = format!("vsplitmix{k}");
+            }
+        }
     }
     for fx in p.effects {
         v.push_str(&fx.filter_chain());
@@ -1257,7 +1342,8 @@ mod tests {
     fn split_screen_stacks_two_speakers_only_in_range() {
         let s = |cx: f64| (0..10).map(|i| FaceSample { t: i as f64, cx, cy: 0.4, w: 0.12 }).collect::<Vec<_>>();
         let face = FaceTrack { samples: s(0.7), second: s(0.25) };
-        assert!(face.two_speakers().is_some());
+        let (top, bottom) = face.two_speakers_in(2.0, 4.5).expect("dua wajah");
+        assert!(top.0 < bottom.0);
         let split = [(2.0, 4.5)];
         let g = build_motion_graph(&GraphParams {
             plan: &plan(vec![beat(0, 10000)]),
@@ -1277,7 +1363,50 @@ mod tests {
         assert!(g.filter_complex.contains("vstack"));
         assert!(g.filter_complex.contains("enable='between(t\\,2.000\\,4.500)'"));
         let single = FaceTrack { samples: s(0.5), second: Vec::new() };
-        assert!(single.two_speakers().is_none());
+        assert!(single.two_speakers_in(0.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn split_faces_are_measured_per_range_even_when_identities_swap() {
+        // Klip berganti kamera: close-up (wajah tengah) lalu wide shot dua orang di 0.17 & 0.72,
+        // dengan urutan samples/second yang bertukar di tengah rentang.
+        let mut samples = Vec::new();
+        let mut second = Vec::new();
+        for i in 0..20 {
+            let t = i as f64 * 0.5;
+            if t < 5.0 {
+                samples.push(FaceSample { t, cx: 0.47, cy: 0.3, w: 0.13 });
+                if i % 3 == 0 {
+                    second.push(FaceSample { t, cx: 0.93, cy: 0.4, w: 0.05 });
+                }
+            } else {
+                let (x, y) = if t < 7.5 { (0.72, 0.17) } else { (0.17, 0.72) };
+                samples.push(FaceSample { t, cx: x, cy: 0.35, w: 0.06 });
+                second.push(FaceSample { t, cx: y, cy: 0.35, w: 0.06 });
+            }
+        }
+        let face = FaceTrack { samples, second };
+        let (top, bottom) = face.two_speakers_in(5.0, 9.5).expect("wide shot punya dua wajah");
+        assert!((top.0 - 0.17).abs() < 0.02 && (bottom.0 - 0.72).abs() < 0.02);
+        assert!(face.two_speakers_in(0.0, 4.5).is_none(), "close-up tidak boleh di-split");
+
+        let split = [(0.5, 4.0), (5.5, 9.0)];
+        let g = build_motion_graph(&GraphParams {
+            plan: &plan(vec![beat(0, 10000)]),
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: Some(&face),
+            src_size: Some((640, 360)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 10.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &split,
+        });
+        assert!(g.filter_complex.contains("enable='between(t\\,5.500\\,9.000)'"));
+        assert!(!g.filter_complex.contains("between(t\\,0.500\\,4.000)"));
     }
 
     #[test]
@@ -1293,6 +1422,21 @@ mod tests {
         let late = cam.base_x.value_at(9.5);
         assert!(early < 0.4, "awal mengikuti wajah kiri: {early}");
         assert!(late > 0.6, "akhir mengikuti wajah kanan: {late}");
+    }
+
+    #[test]
+    fn close_up_after_long_flickering_wide_shot_is_still_framed() {
+        // 38 detik wide shot: wajah utama berganti kiri/kanan tiap ~1 detik, lalu close-up di tengah
+        let mut samples: Vec<FaceSample> = (0..114)
+            .map(|i| FaceSample { t: i as f64 / 3.0, cx: if (i / 3) % 2 == 0 { 0.17 } else { 0.72 }, cy: 0.45, w: 0.09 })
+            .collect();
+        samples.extend((0..15).map(|i| FaceSample { t: 39.7 + i as f64 / 3.0, cx: 0.46, cy: 0.28, w: 0.13 }));
+        let face = FaceTrack { samples, ..Default::default() };
+        let cam = build_camera_path(&plan(vec![beat(0, 45000)]), Some(&face), Some(16.0 / 9.0), 1080, 1920);
+        let cw = (1080.0 / 1920.0) / (16.0 / 9.0);
+        let want = (0.46 - cw / 2.0) / (1.0 - cw);
+        let got = cam.base_x.value_at(41.5);
+        assert!((got - want).abs() < 0.05, "close-up harus di-crop di wajah: {got} vs {want}");
     }
 
     #[test]
