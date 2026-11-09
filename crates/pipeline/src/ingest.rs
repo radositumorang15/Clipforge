@@ -265,6 +265,8 @@ impl PipelineOrchestrator {
         cmd.args(["-m", "yt_dlp", "--no-playlist", "--newline", "--progress", "--no-simulate", "--no-colors"])
             .args(["--print", META_TEMPLATE, "--progress-template", PROGRESS_TEMPLATE])
             .args(["-N", "4", "--retries", "10", "--fragment-retries", "10", "--socket-timeout", "30"])
+            // Tanpa JS runtime YouTube sering hanya memberi format progresif 360p (butuh yt-dlp-ejs).
+            .args(["--js-runtimes", "deno", "--js-runtimes", "node"])
             .args(["-f", YTDLP_FORMAT, "--merge-output-format", "mp4", "-o"])
             .arg(template);
         if let Some(x) = extractor {

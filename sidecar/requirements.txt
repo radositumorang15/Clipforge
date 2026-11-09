@@ -1,17 +1,23 @@
 # requirements.txt for ClipForge ML Sidecar
-# PRD Bagian 18.1 & 18.4
+# Versi disamakan dengan PC referensi (Python 3.12.10, Windows 11). Pasang ke Python yang sama
+# dengan yang dipanggil `python` di PATH, karena build.ps1 dan pipeline Rust (yt-dlp) memakainya.
 
-fastapi==0.115.5
-uvicorn[standard]==0.32.1
-pydantic==2.10.2
-torch==2.5.1
-faster-whisper==1.1.0
-torchaudio==2.5.1
-transformers==4.46.3
-numpy==1.26.4
-# Face tracking (/v1/faces) untuk crop & zoom kamera virtual yang mengikuti wajah
-opencv-python>=4.9,<5
-# NVIDIA CUDA Runtime Libraries for Faster-Whisper (Windows/Linux CUDA acceleration)
-nvidia-cublas-cu12>=12.1.0
-nvidia-cudnn-cu12>=9.1.0
+fastapi==0.141.1
+uvicorn[standard]==0.54.0
+pydantic==2.13.5
+python-multipart==0.0.32
+numpy==2.4.4
 
+# Transkripsi (Faster-Whisper + CTranslate2; wheel Windows sudah membawa cudnn64_9.dll)
+faster-whisper==1.2.1
+ctranslate2==4.8.4
+av==19.0.2
+# cuBLAS untuk CTranslate2 CUDA (dimuat otomatis oleh sidecar dari site-packages/nvidia/*/bin)
+nvidia-cublas-cu12==12.9.2.10
+
+# Face tracking (/v1/faces)
+opencv-python==4.13.0.92
+
+# Unduh video YouTube/TikTok (dipanggil pipeline Rust sebagai `python -m yt_dlp`).
+# yt-dlp-ejs + Node.js/Deno diperlukan agar YouTube memberi format 1080p (tanpa itu sering hanya 360p).
+yt-dlp[default]==2026.10.26

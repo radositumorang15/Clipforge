@@ -13,6 +13,7 @@
 #   .\build.ps1 -Stop             # Hentikan semua service
 #   .\build.ps1 -Status           # Cek status semua service
 #   .\build.ps1 -Clean            # Clean build artifacts lalu build ulang
+#   .\scripts\doctor.ps1          # Cek kelengkapan lingkungan (PC baru / beda GPU)
 #
 # ============================================================================
 
@@ -472,6 +473,21 @@ function Build-Flutter {
     return $true
 }
 
+function Sync-ProjectData {
+    # app/assets dan workspace/ tidak di-track git: isi dari salinan yang di-track agar PC hasil clone identik.
+    Write-Step "SYN" "Sinkronisasi aset & gaya bawaan..."
+    if (Test-Path "$ROOT_DIR\assets") {
+        & robocopy "$ROOT_DIR\assets" "$FLUTTER_DIR\assets" /MIR /NJH /NJS /NFL /NDL /NP | Out-Null
+        if ($LASTEXITCODE -lt 8) { Write-Ok "assets\ -> app\assets\ tersinkron" } else { Write-Fail "Gagal menyalin assets ke app\assets (robocopy $LASTEXITCODE)" }
+    }
+    if (Test-Path "$ROOT_DIR\seed\styles") {
+        # /XC /XN /XO: hanya salin gaya yang belum ada, jangan timpa gaya yang sudah diubah/dipelajari di PC ini
+        & robocopy "$ROOT_DIR\seed\styles" "$ROOT_DIR\workspace\styles" *.json /XC /XN /XO /NJH /NJS /NFL /NDL /NP | Out-Null
+        if ($LASTEXITCODE -lt 8) { Write-Ok "seed\styles\ -> workspace\styles\ (gaya yang belum ada)" } else { Write-Fail "Gagal menyalin gaya (robocopy $LASTEXITCODE)" }
+    }
+    $global:LASTEXITCODE = 0
+}
+
 # ============================================================================
 # MAIN - Alur Utama
 # ============================================================================
@@ -495,6 +511,8 @@ if ($Stop) {
     Stop-AllServices
     exit 0
 }
+
+Sync-ProjectData
 
 # --- Mode: Only (satu service) ---
 if ($Only -ne "") {
