@@ -14,6 +14,10 @@ class ClipAngle {
     this.x = 0.5,
     this.y = 0.5,
     this.zoom = 1.0,
+    this.split = false,
+    this.x2 = 0.7,
+    this.y2 = 0.45,
+    this.zoom2 = 1.6,
   });
 
   final String id;
@@ -22,6 +26,12 @@ class ClipAngle {
   final double x;
   final double y;
   final double zoom;
+
+  /// Layout split atas-bawah: panel atas = [x]/[y]/[zoom], panel bawah = [x2]/[y2]/[zoom2].
+  final bool split;
+  final double x2;
+  final double y2;
+  final double zoom2;
 
   static const double maxZoom = 3.0;
 
@@ -32,6 +42,10 @@ class ClipAngle {
     double? y,
     double? zoom,
     String? id,
+    bool? split,
+    double? x2,
+    double? y2,
+    double? zoom2,
   }) => ClipAngle(
     id: id ?? this.id,
     startMs: startMs ?? this.startMs,
@@ -39,7 +53,23 @@ class ClipAngle {
     x: (x ?? this.x).clamp(0.0, 1.0).toDouble(),
     y: (y ?? this.y).clamp(0.0, 1.0).toDouble(),
     zoom: (zoom ?? this.zoom).clamp(1.0, maxZoom).toDouble(),
+    split: split ?? this.split,
+    x2: (x2 ?? this.x2).clamp(0.0, 1.0).toDouble(),
+    y2: (y2 ?? this.y2).clamp(0.0, 1.0).toDouble(),
+    zoom2: (zoom2 ?? this.zoom2).clamp(1.0, maxZoom).toDouble(),
   );
+
+  /// Pandangan satu panel (0 = atas/tunggal, 1 = bawah) sebagai angle tunggal.
+  ClipAngle panel(int i) =>
+      i == 0 ? this : ClipAngle(id: id, startMs: startMs, endMs: endMs, x: x2, y: y2, zoom: zoom2);
+
+  /// Ubah pandangan satu panel.
+  ClipAngle withPanel(int i, ClipAngle Function(ClipAngle v) fn) {
+    final v = fn(panel(i));
+    return i == 0
+        ? copyWith(x: v.x, y: v.y, zoom: v.zoom)
+        : copyWith(x2: v.x, y2: v.y, zoom2: v.zoom);
+  }
 
   bool contains(int ms) => ms >= startMs && ms < endMs;
 
@@ -50,6 +80,12 @@ class ClipAngle {
     'x': double.parse(x.toStringAsFixed(4)),
     'y': double.parse(y.toStringAsFixed(4)),
     'zoom': double.parse(zoom.toStringAsFixed(3)),
+    if (split) ...{
+      'layout': 'split',
+      'x2': double.parse(x2.toStringAsFixed(4)),
+      'y2': double.parse(y2.toStringAsFixed(4)),
+      'zoom2': double.parse(zoom2.toStringAsFixed(3)),
+    },
   };
 
   static ClipAngle? fromJson(Map<String, dynamic> j) {
@@ -64,6 +100,10 @@ class ClipAngle {
       x: (j['x'] as num?)?.toDouble(),
       y: (j['y'] as num?)?.toDouble(),
       zoom: (j['zoom'] as num?)?.toDouble(),
+      split: j['layout'] == 'split',
+      x2: (j['x2'] as num?)?.toDouble(),
+      y2: (j['y2'] as num?)?.toDouble(),
+      zoom2: (j['zoom2'] as num?)?.toDouble(),
     );
   }
 
@@ -130,6 +170,23 @@ class ClipAngle {
       if (a.startMs > ms) e = math.min(e, a.startMs);
     }
     return (s, e);
+  }
+
+  /// Momen split-screen dari motion plan AI (ms relatif klip) sebagai ms absolut sumber.
+  static List<(int, int)> splitMoments(
+    Map<String, dynamic>? motionSpec,
+    int clipStartMs,
+  ) {
+    final raw = motionSpec?['split_moments'];
+    if (raw is! List) return const [];
+    return [
+      for (final m in raw)
+        if (m is Map && m['start_ms'] is num && m['end_ms'] is num)
+          (
+            clipStartMs + (m['start_ms'] as num).toInt(),
+            clipStartMs + (m['end_ms'] as num).toInt(),
+          ),
+    ];
   }
 
   static String newId() => 'angle_${DateTime.now().microsecondsSinceEpoch}';

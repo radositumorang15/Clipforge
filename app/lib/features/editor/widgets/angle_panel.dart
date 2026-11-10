@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:video_player/video_player.dart';
@@ -8,7 +10,11 @@ import '../../../core/theme/cf_colors.dart';
 import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
 
-/// Tab Angle: pilih bagian video yang tampil per segmen (ala CapCut).
+/// Warna kotak panel di peta mini & Live Edit: atas / bawah.
+const kAnglePanelColors = [CfColors.brand, Color(0xFFF59E0B)];
+
+/// Tab Angle: pilih bagian video yang tampil per segmen (ala CapCut), termasuk
+/// angle tiap panel saat split-screen atas-bawah.
 class AnglePanel extends StatelessWidget {
   const AnglePanel({
     super.key,
@@ -18,6 +24,8 @@ class AnglePanel extends StatelessWidget {
     required this.controller,
     required this.cropMode,
     required this.header,
+    required this.editPanel,
+    required this.onEditPanel,
     required this.onChanged,
     required this.onSeek,
   });
@@ -28,12 +36,27 @@ class AnglePanel extends StatelessWidget {
   final VideoPlayerController? controller;
   final String cropMode;
   final Widget header;
+
+  /// Panel split yang sedang diedit (0 = atas, 1 = bawah).
+  final int editPanel;
+  final ValueChanged<int> onEditPanel;
   final ValueChanged<List<ClipAngle>> onChanged;
   final ValueChanged<int> onSeek;
 
   static const double targetAspect = 9 / 16;
+  static const double panelAspect = targetAspect * 2;
 
   bool get _isCrop => cropMode == 'auto_frame';
+
+  List<(int, int)> get _splitMoments =>
+      ClipAngle.splitMoments(clip.motionSpec, clip.startMs);
+
+  (int, int)? _splitMomentAt(int ms) {
+    for (final m in _splitMoments) {
+      if (ms >= m.$1 && ms < m.$2) return m;
+    }
+    return null;
+  }
 
   /// Segmen yang diedit = yang aktif di playhead; dibuat di rentang kosong bila belum ada.
   (List<ClipAngle>, ClipAngle) _target() {
@@ -52,9 +75,32 @@ class AnglePanel extends StatelessWidget {
   void _update(ClipAngle Function(ClipAngle a) fn) {
     final (list, t) = _target();
     final next = fn(t);
-    onChanged([
-      for (final a in list) a.id == t.id ? next : a,
-    ]);
+    onChanged([for (final a in list) a.id == t.id ? next : a]);
+  }
+
+  /// Ubah pandangan panel yang sedang diedit (atau angle tunggal).
+  void _updateView(ClipAngle Function(ClipAngle v) fn) =>
+      _update((a) => a.withPanel(a.split ? editPanel : 0, fn));
+
+  /// Buat angle split di momen split AI (dibatasi rentang kosong di playhead) untuk direvisi.
+  void _reviseSplitMoment((int, int) m, {required bool split}) {
+    final ms = playbackMs.value;
+    final (gs, ge) = ClipAngle.gapAt(angles, ms, clip.startMs, clip.endMs);
+    final created = ClipAngle(
+      id: ClipAngle.newId(),
+      startMs: math.max(gs, m.$1),
+      endMs: math.min(ge, m.$2),
+      x: split ? 0.3 : 0.5,
+      y: split ? 0.42 : 0.5,
+      zoom: split ? 1.6 : 1.0,
+      split: split,
+      x2: 0.7,
+      y2: 0.42,
+      zoom2: 1.6,
+    );
+    if (created.endMs - created.startMs < 100) return;
+    onEditPanel(0);
+    onChanged([...angles, created]);
   }
 
   void _splitOrAdd() {
@@ -93,13 +139,16 @@ class AnglePanel extends StatelessWidget {
             valueListenable: playbackMs,
             builder: (context, ms, _) {
               final active = ClipAngle.activeAt(angles, ms);
+              final aiSplit = active == null ? _splitMomentAt(ms) : null;
+              final panelIdx = active?.split == true ? editPanel : 0;
+              final view = active?.panel(panelIdx);
               return ListView(
                 padding: const EdgeInsets.all(CfSpace.s4),
                 children: [
                   const Text(
                     'Geser video langsung di Live Edit untuk memilih bagian yang tampil, '
-                    'scroll / cubit untuk zoom. Tiap segmen bisa punya angle sendiri; '
-                    'bagian tanpa angle tetap otomatis mengikuti wajah.',
+                    'scroll / cubit untuk zoom. Tiap segmen bisa punya angle sendiri, termasuk '
+                    'angle tiap panel saat split-screen; bagian tanpa angle tetap otomatis.',
                     style: TextStyle(
                       color: CfColors.textTertiary,
                       fontSize: 11,
@@ -109,33 +158,31 @@ class AnglePanel extends StatelessWidget {
                   if (!_isCrop) ...[
                     const SizedBox(height: 8),
                     _note(
-                      'Format Kanvas saat ini menampilkan video utuh, jadi angle hanya bekerja '
-                      'lewat zoom. Pilih Auto Frame di tab Format untuk crop 9:16 penuh.',
+                      'Format kanvas klip ini menampilkan video utuh, jadi angle tunggal hanya '
+                      'bekerja lewat zoom. Split atas-bawah tetap bisa diatur penuh.',
                     ),
                   ],
+                  if (aiSplit != null) ...[
+                    const SizedBox(height: CfSpace.s3),
+                    _aiSplitCard(aiSplit),
+                  ],
                   const SizedBox(height: CfSpace.s3),
-                  _miniMap(active),
+                  _miniMap(active, panelIdx),
                   const SizedBox(height: CfSpace.s3),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: FilledButton.icon(
-                          style: FilledButton.styleFrom(
-                            backgroundColor: CfColors.brand,
-                            foregroundColor: CfColors.onAccent,
-                            padding: const EdgeInsets.symmetric(vertical: 10),
-                          ),
-                          onPressed: _splitOrAdd,
-                          icon: const Icon(LucideIcons.scissors, size: 14),
-                          label: Text(
-                            ClipAngle.activeAt(angles, ms) == null
-                                ? 'Angle baru di playhead'
-                                : 'Potong angle di playhead',
-                            style: const TextStyle(fontSize: 12),
-                          ),
-                        ),
-                      ),
-                    ],
+                  FilledButton.icon(
+                    style: FilledButton.styleFrom(
+                      backgroundColor: CfColors.brand,
+                      foregroundColor: CfColors.onAccent,
+                      padding: const EdgeInsets.symmetric(vertical: 10),
+                    ),
+                    onPressed: _splitOrAdd,
+                    icon: const Icon(LucideIcons.scissors, size: 14),
+                    label: Text(
+                      active == null
+                          ? 'Angle baru di playhead'
+                          : 'Potong angle di playhead',
+                      style: const TextStyle(fontSize: 12),
+                    ),
                   ),
                   const SizedBox(height: CfSpace.s4),
                   _sectionTitle(
@@ -144,51 +191,57 @@ class AnglePanel extends StatelessWidget {
                         : 'Angle ${_fmt(active.startMs)} – ${_fmt(active.endMs)}',
                   ),
                   const SizedBox(height: 8),
+                  _layoutToggle(active),
+                  if (active?.split == true) ...[
+                    const SizedBox(height: 8),
+                    _panelToggle(),
+                  ],
+                  const SizedBox(height: 8),
                   Wrap(
                     spacing: 6,
                     runSpacing: 6,
                     children: [
                       _preset('Kiri', LucideIcons.panelLeft, () {
-                        _update((a) => a.copyWith(x: 0.25));
+                        _updateView((v) => v.copyWith(x: 0.25));
                       }),
                       _preset('Tengah', LucideIcons.alignCenter, () {
-                        _update((a) => a.copyWith(x: 0.5, y: 0.5));
+                        _updateView((v) => v.copyWith(x: 0.5, y: 0.5));
                       }),
                       _preset('Kanan', LucideIcons.panelRight, () {
-                        _update((a) => a.copyWith(x: 0.75));
+                        _updateView((v) => v.copyWith(x: 0.75));
                       }),
                       _preset('Close-up', LucideIcons.zoomIn, () {
-                        _update((a) => a.copyWith(zoom: 1.6, y: 0.4));
+                        _updateView((v) => v.copyWith(zoom: 1.8, y: 0.4));
                       }),
                       _preset('Lebar', LucideIcons.zoomOut, () {
-                        _update((a) => a.copyWith(zoom: 1.0));
+                        _updateView((v) => v.copyWith(zoom: 1.0));
                       }),
                     ],
                   ),
                   const SizedBox(height: 8),
                   _slider(
                     'Zoom',
-                    '${(active?.zoom ?? 1).toStringAsFixed(2)}×',
-                    active?.zoom ?? 1,
+                    '${(view?.zoom ?? 1).toStringAsFixed(2)}×',
+                    view?.zoom ?? 1,
                     1,
                     ClipAngle.maxZoom,
-                    (v) => _update((a) => a.copyWith(zoom: v)),
+                    (v) => _updateView((a) => a.copyWith(zoom: v)),
                   ),
                   _slider(
                     'Geser kiri ↔ kanan',
-                    '${((active?.x ?? .5) * 100).round()}%',
-                    active?.x ?? .5,
+                    '${((view?.x ?? .5) * 100).round()}%',
+                    view?.x ?? .5,
                     0,
                     1,
-                    (v) => _update((a) => a.copyWith(x: v)),
+                    (v) => _updateView((a) => a.copyWith(x: v)),
                   ),
                   _slider(
                     'Geser atas ↕ bawah',
-                    '${((active?.y ?? .5) * 100).round()}%',
-                    active?.y ?? .5,
+                    '${((view?.y ?? .5) * 100).round()}%',
+                    view?.y ?? .5,
                     0,
                     1,
-                    (v) => _update((a) => a.copyWith(y: v)),
+                    (v) => _updateView((a) => a.copyWith(y: v)),
                   ),
                   const SizedBox(height: CfSpace.s3),
                   Row(
@@ -215,7 +268,7 @@ class AnglePanel extends StatelessWidget {
                   const SizedBox(height: 6),
                   if (angles.isEmpty)
                     const Text(
-                      'Belum ada. Seluruh klip memakai angle otomatis (ikuti wajah).',
+                      'Belum ada. Seluruh klip memakai angle otomatis (ikuti wajah & split AI).',
                       style: TextStyle(
                         color: CfColors.textTertiary,
                         fontSize: 11,
@@ -223,11 +276,207 @@ class AnglePanel extends StatelessWidget {
                     )
                   else
                     for (final a in angles) _segmentRow(a, ms),
+                  if (_splitMoments.isNotEmpty) ...[
+                    const SizedBox(height: CfSpace.s3),
+                    _sectionTitle('Momen split-screen AI'),
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 6,
+                      children: [
+                        for (final m in _splitMoments)
+                          ActionChip(
+                            onPressed: () => onSeek(m.$1),
+                            backgroundColor: CfColors.surfaceRaised,
+                            side: const BorderSide(color: CfColors.border),
+                            avatar: const Icon(
+                              LucideIcons.rows2,
+                              size: 12,
+                              color: CfColors.textSecondary,
+                            ),
+                            label: Text(
+                              '${_fmt(m.$1)} – ${_fmt(m.$2)}',
+                              style: const TextStyle(
+                                fontSize: 10,
+                                fontFamily: 'GeistMono',
+                                color: CfColors.textPrimary,
+                              ),
+                            ),
+                            visualDensity: VisualDensity.compact,
+                          ),
+                      ],
+                    ),
+                  ],
                 ],
               );
             },
           ),
         ),
+      ],
+    );
+  }
+
+  Widget _aiSplitCard((int, int) m) {
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: kAnglePanelColors[1].withValues(alpha: 0.1),
+        borderRadius: CfRadius.bSm,
+        border: Border.all(color: kAnglePanelColors[1].withValues(alpha: 0.5)),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(LucideIcons.rows2, size: 14, color: kAnglePanelColors[1]),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  'Split-screen AI ${_fmt(m.$1)} – ${_fmt(m.$2)}',
+                  style: const TextStyle(
+                    color: CfColors.textPrimary,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 4),
+          const Text(
+            'Revisi angle panel atas & bawah, atau ganti momen ini jadi satu angle.',
+            style: TextStyle(color: CfColors.textSecondary, fontSize: 11),
+          ),
+          const SizedBox(height: 8),
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              FilledButton.tonalIcon(
+                onPressed: () => _reviseSplitMoment(m, split: true),
+                icon: const Icon(LucideIcons.rows2, size: 13),
+                label: const Text(
+                  'Atur angle panel',
+                  style: TextStyle(fontSize: 11),
+                ),
+              ),
+              OutlinedButton.icon(
+                onPressed: () => _reviseSplitMoment(m, split: false),
+                icon: const Icon(LucideIcons.square, size: 13),
+                label: const Text(
+                  'Jadikan satu angle',
+                  style: TextStyle(fontSize: 11),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _layoutToggle(ClipAngle? active) {
+    final split = active?.split ?? false;
+    Widget opt(String label, IconData icon, bool on, VoidCallback onTap) {
+      return Expanded(
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(6),
+          child: Container(
+            padding: const EdgeInsets.symmetric(vertical: 7),
+            decoration: BoxDecoration(
+              color: on
+                  ? CfColors.brand.withValues(alpha: 0.18)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  icon,
+                  size: 13,
+                  color: on ? CfColors.brand : CfColors.textTertiary,
+                ),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                    color: on ? CfColors.brand : CfColors.textSecondary,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(2),
+      decoration: BoxDecoration(
+        color: CfColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: CfColors.border),
+      ),
+      child: Row(
+        children: [
+          opt('Satu angle', LucideIcons.square, !split, () {
+            if (split) _update((a) => a.copyWith(split: false));
+          }),
+          opt('Split atas-bawah', LucideIcons.rows2, split, () {
+            if (!split) {
+              onEditPanel(0);
+              _update(
+                (a) => a.copyWith(
+                  split: true,
+                  x: 0.3,
+                  y: 0.42,
+                  zoom: math.max(a.zoom, 1.6),
+                ),
+              );
+            }
+          }),
+        ],
+      ),
+    );
+  }
+
+  Widget _panelToggle() {
+    return Row(
+      children: [
+        for (final i in [0, 1]) ...[
+          if (i == 1) const SizedBox(width: 6),
+          Expanded(
+            child: OutlinedButton(
+              style: OutlinedButton.styleFrom(
+                backgroundColor: editPanel == i
+                    ? kAnglePanelColors[i].withValues(alpha: 0.15)
+                    : null,
+                side: BorderSide(
+                  color: editPanel == i
+                      ? kAnglePanelColors[i]
+                      : CfColors.border,
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 6),
+              ),
+              onPressed: () => onEditPanel(i),
+              child: Text(
+                i == 0 ? 'Panel atas' : 'Panel bawah',
+                style: TextStyle(
+                  fontSize: 11,
+                  color: editPanel == i
+                      ? kAnglePanelColors[i]
+                      : CfColors.textSecondary,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ),
+        ],
       ],
     );
   }
@@ -310,16 +559,22 @@ class AnglePanel extends StatelessWidget {
     );
   }
 
-  /// Seluruh frame sumber + kotak bagian yang tampil; kotak bisa diseret.
-  Widget _miniMap(ClipAngle? active) {
+  /// Seluruh frame sumber + kotak bagian yang tampil (dua kotak saat split); kotak bisa diseret.
+  Widget _miniMap(ClipAngle? active, int panelIdx) {
     final c = controller;
     if (c == null || !c.value.isInitialized) return const SizedBox.shrink();
     final srcAspect = c.value.aspectRatio;
-    final angle =
-        active ?? const ClipAngle(id: '_', startMs: 0, endMs: 1);
-    final win = _isCrop
-        ? angle.cropWindow(srcAspect: srcAspect, targetAspect: targetAspect)
-        : null;
+    final angle = active ?? const ClipAngle(id: '_', startMs: 0, endMs: 1);
+    final split = angle.split;
+    final wins = <Rect>[
+      if (split)
+        for (final i in [0, 1])
+          angle
+              .panel(i)
+              .cropWindow(srcAspect: srcAspect, targetAspect: panelAspect)
+      else if (_isCrop)
+        angle.cropWindow(srcAspect: srcAspect, targetAspect: targetAspect),
+    ];
     return AspectRatio(
       aspectRatio: srcAspect,
       child: LayoutBuilder(
@@ -327,11 +582,11 @@ class AnglePanel extends StatelessWidget {
           final w = box.maxWidth;
           final h = box.maxHeight;
           return GestureDetector(
-            onPanUpdate: (d) => _update(
-              (a) => a.copyWith(x: a.x + d.delta.dx / w, y: a.y + d.delta.dy / h),
+            onPanUpdate: (d) => _updateView(
+              (v) => v.copyWith(x: v.x + d.delta.dx / w, y: v.y + d.delta.dy / h),
             ),
-            onTapDown: (d) => _update(
-              (a) => a.copyWith(
+            onTapDown: (d) => _updateView(
+              (v) => v.copyWith(
                 x: d.localPosition.dx / w,
                 y: d.localPosition.dy / h,
               ),
@@ -342,25 +597,47 @@ class AnglePanel extends StatelessWidget {
                 fit: StackFit.expand,
                 children: [
                   VideoPlayer(c),
-                  if (win != null) ...[
-                    // Gelapkan bagian yang tidak tampil
-                    CustomPaint(painter: _DimOutside(win)),
-                    Positioned(
-                      left: win.left * w,
-                      top: win.top * h,
-                      width: win.width * w,
-                      height: win.height * h,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          border: Border.all(
-                            color: active == null
-                                ? Colors.white54
-                                : CfColors.brand,
-                            width: 2,
+                  if (wins.isNotEmpty) ...[
+                    CustomPaint(painter: _DimOutside(wins)),
+                    for (var i = 0; i < wins.length; i++)
+                      Positioned(
+                        left: wins[i].left * w,
+                        top: wins[i].top * h,
+                        width: wins[i].width * w,
+                        height: wins[i].height * h,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            border: Border.all(
+                              color: active == null
+                                  ? Colors.white54
+                                  : kAnglePanelColors[split ? i : 0]
+                                        .withValues(
+                                          alpha: !split || i == panelIdx
+                                              ? 1
+                                              : 0.45,
+                                        ),
+                              width: !split || i == panelIdx ? 2 : 1,
+                            ),
                           ),
+                          alignment: Alignment.topLeft,
+                          child: split
+                              ? Container(
+                                  color: kAnglePanelColors[i],
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 3,
+                                  ),
+                                  child: Text(
+                                    i == 0 ? 'atas' : 'bawah',
+                                    style: const TextStyle(
+                                      fontSize: 8,
+                                      color: Colors.black,
+                                      fontWeight: FontWeight.w700,
+                                    ),
+                                  ),
+                                )
+                              : null,
                         ),
                       ),
-                    ),
                   ] else
                     Positioned(
                       left: angle.x * w - 6,
@@ -386,6 +663,8 @@ class AnglePanel extends StatelessWidget {
                       child: Text(
                         active == null
                             ? 'Otomatis · seret untuk atur'
+                            : split
+                            ? 'Seret untuk pindah panel ${panelIdx == 0 ? 'atas' : 'bawah'}'
                             : 'Seret kotak untuk pindah angle',
                         style: const TextStyle(
                           color: Colors.white,
@@ -424,7 +703,7 @@ class AnglePanel extends StatelessWidget {
           child: Row(
             children: [
               Icon(
-                LucideIcons.video,
+                a.split ? LucideIcons.rows2 : LucideIcons.video,
                 size: 13,
                 color: selected ? CfColors.selection : CfColors.textTertiary,
               ),
@@ -440,7 +719,9 @@ class AnglePanel extends StatelessWidget {
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
-                  '${a.zoom.toStringAsFixed(1)}× · ${_side(a.x)}',
+                  a.split
+                      ? 'split · ${_side(a.x)} / ${_side(a.x2)}'
+                      : '${a.zoom.toStringAsFixed(1)}× · ${_side(a.x)}',
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
                     color: CfColors.textTertiary,
@@ -450,9 +731,10 @@ class AnglePanel extends StatelessWidget {
               ),
               InkWell(
                 borderRadius: BorderRadius.circular(10),
-                onTap: () => onChanged(
-                  [for (final x in angles) if (x.id != a.id) x],
-                ),
+                onTap: () => onChanged([
+                  for (final x in angles)
+                    if (x.id != a.id) x,
+                ]),
                 child: const Padding(
                   padding: EdgeInsets.all(3),
                   child: Icon(
@@ -477,28 +759,30 @@ class AnglePanel extends StatelessWidget {
 }
 
 class _DimOutside extends CustomPainter {
-  _DimOutside(this.win);
-  final Rect win;
+  _DimOutside(this.wins);
+  final List<Rect> wins;
 
   @override
   void paint(Canvas canvas, Size size) {
-    final full = Offset.zero & size;
-    final hole = Rect.fromLTWH(
-      win.left * size.width,
-      win.top * size.height,
-      win.width * size.width,
-      win.height * size.height,
-    );
-    canvas.drawPath(
-      Path.combine(
+    var path = Path()..addRect(Offset.zero & size);
+    for (final win in wins) {
+      path = Path.combine(
         PathOperation.difference,
-        Path()..addRect(full),
-        Path()..addRect(hole),
-      ),
-      Paint()..color = Colors.black.withValues(alpha: 0.55),
-    );
+        path,
+        Path()
+          ..addRect(
+            Rect.fromLTWH(
+              win.left * size.width,
+              win.top * size.height,
+              win.width * size.width,
+              win.height * size.height,
+            ),
+          ),
+      );
+    }
+    canvas.drawPath(path, Paint()..color = Colors.black.withValues(alpha: 0.55));
   }
 
   @override
-  bool shouldRepaint(_DimOutside old) => old.win != win;
+  bool shouldRepaint(_DimOutside old) => old.wins != wins;
 }

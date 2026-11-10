@@ -30,4 +30,24 @@ void main() {
     expect(ClipAngle.gapAt(angles, 4000, 0, 10000), (3000, 5000));
     expect(ClipAngle.gapAt(angles, 9000, 0, 10000), (8000, 10000));
   });
+
+  test('angle split: panel bawah terpisah, round-trip edit_spec, jendela panel', () {
+    const base = ClipAngle(id: 's', startMs: 4000, endMs: 7000);
+    final a = base
+        .copyWith(split: true, x: 0.3, zoom: 2)
+        .withPanel(1, (v) => v.copyWith(x: 0.8, y: 0.4, zoom: 2));
+    expect(a.panel(0).x, 0.3);
+    expect((a.panel(1).x, a.panel(1).y, a.panel(1).zoom), (0.8, 0.4, 2.0));
+
+    final back = ClipAngle.fromEditSpec({
+      'reframe': ClipAngle.toEditSpec([a]),
+    }).single;
+    expect(back.split, isTrue);
+    expect((back.x2, back.y2, back.zoom2), (0.8, 0.4, 2.0));
+
+    // Sama dengan crop backend 608:540 untuk sumber 1920x1080, panel 1080x960.
+    final win = back.panel(1).cropWindow(srcAspect: 16 / 9, targetAspect: 9 / 16 * 2);
+    expect(win.height, closeTo(0.5, 1e-6));
+    expect(win.width * 1920, closeTo(607.5, 0.5));
+  });
 }

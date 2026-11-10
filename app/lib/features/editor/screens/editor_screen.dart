@@ -308,6 +308,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Timer? _angleSave;
   double _angleGestureZoom = 1.0;
 
+  /// Panel split yang sedang diedit (0 = atas, 1 = bawah).
+  int _angleEditPanel = 0;
+
   bool get _isAngleTab => _activeTabIndex == _angleTab && _showToolPanel;
 
   /// Angle sudah diubah tetapi video motion belum dirender ulang: Live Edit menampilkan
@@ -382,21 +385,38 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       builder: (_, box) {
         final w = box.maxWidth;
         final h = box.maxHeight;
+
+        // Saat split, gestur mengubah panel yang disentuh (atas/bawah).
+        void editView(ClipAngle Function(ClipAngle v, bool split) fn) {
+          _editAngleAtPlayhead(
+            (a) => a.split
+                ? a.withPanel(_angleEditPanel, (v) => fn(v, true))
+                : fn(a, false),
+          );
+        }
+
+        void pickPanel(Offset local) {
+          final a = ClipAngle.activeAt(_angles, _playbackMs.value);
+          if (a == null || !a.split) return;
+          final i = local.dy < h / 2 ? 0 : 1;
+          if (i != _angleEditPanel) setState(() => _angleEditPanel = i);
+        }
+
         void pan(Offset d) {
-          _editAngleAtPlayhead((a) {
-            if (_effectiveCropMode == 'auto_frame') {
-              final win = a.cropWindow(
+          editView((v, split) {
+            if (split || _effectiveCropMode == 'auto_frame') {
+              final win = v.cropWindow(
                 srcAspect: controller.value.aspectRatio,
-                targetAspect: 9 / 16,
+                targetAspect: split ? AnglePanel.panelAspect : 9 / 16,
               );
-              return a.copyWith(
-                x: a.x - d.dx / w * win.width,
-                y: a.y - d.dy / h * win.height,
+              return v.copyWith(
+                x: v.x - d.dx / w * win.width,
+                y: v.y - d.dy / (split ? h / 2 : h) * win.height,
               );
             }
-            return a.copyWith(
-              x: a.x - d.dx / w / a.zoom,
-              y: a.y - d.dy / h / a.zoom,
+            return v.copyWith(
+              x: v.x - d.dx / w / v.zoom,
+              y: v.y - d.dy / h / v.zoom,
             );
           });
         }
@@ -404,20 +424,24 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         return Listener(
           onPointerSignal: (e) {
             if (e is PointerScrollEvent) {
-              _editAngleAtPlayhead(
-                (a) => a.copyWith(zoom: a.zoom * (1 - e.scrollDelta.dy * 0.0015)),
+              pickPanel(e.localPosition);
+              editView(
+                (v, _) => v.copyWith(zoom: v.zoom * (1 - e.scrollDelta.dy * 0.0015)),
               );
             }
           },
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
-            onScaleStart: (_) => _angleGestureZoom =
-                ClipAngle.activeAt(_angles, _playbackMs.value)?.zoom ?? 1.0,
+            onScaleStart: (d) {
+              pickPanel(d.localFocalPoint);
+              final a = ClipAngle.activeAt(_angles, _playbackMs.value);
+              _angleGestureZoom = a == null
+                  ? 1.0
+                  : (a.split ? a.panel(_angleEditPanel) : a).zoom;
+            },
             onScaleUpdate: (d) {
               if ((d.scale - 1).abs() > 0.01) {
-                _editAngleAtPlayhead(
-                  (a) => a.copyWith(zoom: _angleGestureZoom * d.scale),
-                );
+                editView((v, _) => v.copyWith(zoom: _angleGestureZoom * d.scale));
               }
               if (d.focalPointDelta != Offset.zero) pan(d.focalPointDelta);
             },
@@ -425,10 +449,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               valueListenable: _playbackMs,
               builder: (_, ms, _) {
                 final a = ClipAngle.activeAt(_angles, ms);
-                return Container(
+                final split = a != null && a.split;
+                final hint = Container(
                   decoration: BoxDecoration(
                     border: Border.all(
-                      color: a == null ? Colors.white38 : CfColors.brand,
+                      color: a == null
+                          ? Colors.white38
+                          : split
+                              ? Colors.transparent
+                              : CfColors.brand,
                       width: 2,
                     ),
                   ),
@@ -446,7 +475,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     child: Text(
                       a == null
                           ? 'Angle otomatis · seret untuk atur'
-                          : 'Seret = geser · scroll = zoom ${a.zoom.toStringAsFixed(1)}×',
+                          : split
+                              ? 'Panel ${_angleEditPanel == 0 ? 'atas' : 'bawah'} · seret = geser · scroll = zoom ${a.panel(_angleEditPanel).zoom.toStringAsFixed(1)}×'
+                              : 'Seret = geser · scroll = zoom ${a.zoom.toStringAsFixed(1)}×',
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 10,
@@ -454,6 +485,52 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       ),
                     ),
                   ),
+                );
+                if (!split) return hint;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Column(
+                      children: [
+                        for (var i = 0; i < 2; i++)
+                          Expanded(
+                            child: Container(
+                              decoration: BoxDecoration(
+                                border: Border.all(
+                                  color: i == _angleEditPanel
+                                      ? kAnglePanelColors[i]
+                                      : Colors.white24,
+                                  width: i == _angleEditPanel ? 2 : 1,
+                                ),
+                              ),
+                              alignment: Alignment.topLeft,
+                              padding: const EdgeInsets.all(6),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 6,
+                                  vertical: 2,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: kAnglePanelColors[i].withValues(
+                                    alpha: i == _angleEditPanel ? 0.9 : 0.4,
+                                  ),
+                                  borderRadius: BorderRadius.circular(8),
+                                ),
+                                child: Text(
+                                  i == 0 ? 'Atas' : 'Bawah',
+                                  style: const TextStyle(
+                                    color: Colors.white,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w700,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    hint,
+                  ],
                 );
               },
             ),
@@ -1339,6 +1416,22 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final angle = ClipAngle.activeAt(_angles, ms);
     if (angle == null) return _buildVideoLayerBase(controller);
     final srcAspect = controller.value.aspectRatio;
+    if (angle.split) {
+      return Column(
+        children: [
+          for (var i = 0; i < 2; i++)
+            Expanded(
+              child: AngleCropVideo(
+                controller: controller,
+                window: angle.panel(i).cropWindow(
+                  srcAspect: srcAspect,
+                  targetAspect: AnglePanel.panelAspect,
+                ),
+              ),
+            ),
+        ],
+      );
+    }
     if (_effectiveCropMode == 'auto_frame' ||
         !const ['blur_bg', 'white_bg', 'black_bg', 'square', 'gaming']
             .contains(_effectiveCropMode)) {
@@ -2264,6 +2357,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           controller: _videoController,
           cropMode: _effectiveCropMode,
           header: _panelHeader('Angle Kamera', isDesktop: isDesktop),
+          editPanel: _angleEditPanel,
+          onEditPanel: (i) => setState(() => _angleEditPanel = i),
           onChanged: _setAngles,
           onSeek: (ms) {
             _videoController?.seekTo(Duration(milliseconds: ms));

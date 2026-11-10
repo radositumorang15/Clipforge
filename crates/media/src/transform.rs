@@ -930,6 +930,8 @@ pub struct ManualAngle {
     pub x: f64,
     pub y: f64,
     pub zoom: f64,
+    /// Layout split atas-bawah: (x, y, zoom) panel bawah; panel atas memakai `x`/`y`/`zoom`.
+    pub split: Option<(f64, f64, f64)>,
 }
 
 impl ManualAngle {
@@ -945,12 +947,20 @@ impl ManualAngle {
                 let a = seg.get("start_ms")?.as_f64()? / 1000.0 - clip_start_s;
                 let b = seg.get("end_ms")?.as_f64()? / 1000.0 - clip_start_s;
                 let (a, b) = (a.max(0.0), b.min(clip_dur_s));
+                let split = (seg.get("layout").and_then(|v| v.as_str()) == Some("split")).then(|| {
+                    (
+                        num(seg, "x2", 0.7).clamp(0.0, 1.0),
+                        num(seg, "y2", 0.5).clamp(0.0, 1.0),
+                        num(seg, "zoom2", 1.0).clamp(1.0, 4.0),
+                    )
+                });
                 (b - a > 0.05).then(|| Self {
                     start_s: a,
                     end_s: b,
                     x: num(seg, "x", 0.5).clamp(0.0, 1.0),
                     y: num(seg, "y", 0.5).clamp(0.0, 1.0),
                     zoom: num(seg, "zoom", 1.0).clamp(1.0, 4.0),
+                    split,
                 })
             })
             .collect();
@@ -1086,24 +1096,54 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let shift = if off > 0.0005 { format!("setpts=PTS-STARTPTS+{:.4}/TB,", off) } else { String::new() };
     let even_fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
 
-    // Split per rentang dengan posisi wajahnya sendiri; rentang tanpa dua wajah terlihat dilewati.
-    // Rentang dengan posisi wajah yang hampir sama digabung agar memakai satu rantai crop.
-    type Faces = ((f64, f64, f64), (f64, f64, f64));
-    let mut split_groups: Vec<(Faces, Vec<(f64, f64)>)> = Vec::new();
-    if let (Some(face), Some(_)) = (p.face, p.src_size) {
-        for &(a, b) in p.split {
-            if p.angles.iter().any(|m| m.start_s < b && m.end_s > a) {
-                continue;
+    // Split atas-bawah: panel = crop (x, y, w, h) piksel sumber. Otomatis dari dua wajah (rentang tanpa
+    // dua wajah terlihat dilewati) atau dari angle manual berlayout split.
+    // Rentang dengan crop yang hampir sama digabung agar memakai satu rantai crop.
+    type Panel = (f64, f64, f64, f64);
+    let ph = even(h as f64 / 2.0);
+    let pa = w as f64 / ph as f64;
+    type SplitGroup = ((Panel, Panel), Vec<(f64, f64)>);
+    let mut split_groups: Vec<SplitGroup> = Vec::new();
+    if let Some((sw, sh)) = p.src_size {
+        let (sw, sh) = (sw as f64, sh as f64);
+        let face_panel = |(cx, cy, fw): (f64, f64, f64)| -> Panel {
+            let mut cw = (fw.max(0.05) * sw * 3.2).max(sw * 0.25).min(sw);
+            let mut ch = cw / pa;
+            if ch > sh {
+                ch = sh;
+                cw = ch * pa;
             }
-            let Some(faces) = face.two_speakers_in(a, b) else { continue };
-            let near = |g: &Faces| {
-                [(g.0, faces.0), (g.1, faces.1)]
-                    .iter()
-                    .all(|(x, y)| (x.0 - y.0).abs() < 0.06 && (x.1 - y.1).abs() < 0.06)
+            ((cx * sw - cw / 2.0).clamp(0.0, sw - cw), (cy * sh - ch * 0.38).clamp(0.0, sh - ch), cw, ch)
+        };
+        // Sama dengan `ClipAngle.cropWindow` di editor (rasio panel).
+        let view_panel = |(x, y, zoom): (f64, f64, f64)| -> Panel {
+            let (fw, fh) = if sw / sh > pa { (sh * pa, sh) } else { (sw, sw / pa) };
+            let (cw, ch) = (fw / zoom, fh / zoom);
+            ((x * sw - cw / 2.0).clamp(0.0, sw - cw), (y * sh - ch / 2.0).clamp(0.0, sh - ch), cw, ch)
+        };
+        let mut push = |panels: (Panel, Panel), range: (f64, f64)| {
+            let near = |g: &(Panel, Panel)| {
+                [(g.0, panels.0), (g.1, panels.1)].iter().all(|(q, r)| {
+                    (q.0 - r.0).abs() < sw * 0.02 && (q.1 - r.1).abs() < sh * 0.02 && (q.2 - r.2).abs() < sw * 0.02
+                })
             };
             match split_groups.iter_mut().find(|(g, _)| near(g)) {
-                Some((_, ranges)) => ranges.push((a, b)),
-                None => split_groups.push((faces, vec![(a, b)])),
+                Some((_, ranges)) => ranges.push(range),
+                None => split_groups.push((panels, vec![range])),
+            }
+        };
+        if let Some(face) = p.face {
+            for &(a, b) in p.split {
+                if p.angles.iter().any(|m| m.start_s < b && m.end_s > a) {
+                    continue;
+                }
+                let Some((top, bottom)) = face.two_speakers_in(a, b) else { continue };
+                push((face_panel(top), face_panel(bottom)), (a, b));
+            }
+        }
+        for m in p.angles {
+            if let Some(bottom) = m.split {
+                push((view_panel((m.x, m.y, m.zoom)), view_panel(bottom)), (m.start_s, m.end_s));
             }
         }
     }
@@ -1170,21 +1210,10 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             v.push_str(&format!(",boxblur=16:enable='{}'", en.join("+")));
         }
     }
-    if let Some((sw, sh)) = split_layer {
+    if split_layer.is_some() {
         v.push_str("[vsingle]");
         chains.push(v);
-        let ph = even(h as f64 / 2.0);
-        let pa = w as f64 / ph as f64;
-        let panel = |(cx, cy, fw): (f64, f64, f64), label: &str| {
-            let (sw, sh) = (sw as f64, sh as f64);
-            let mut cw = (fw.max(0.05) * sw * 3.2).max(sw * 0.25).min(sw);
-            let mut ch = cw / pa;
-            if ch > sh {
-                ch = sh;
-                cw = ch * pa;
-            }
-            let x = (cx * sw - cw / 2.0).clamp(0.0, sw - cw);
-            let y = (cy * sh - ch * 0.38).clamp(0.0, sh - ch);
+        let panel = |(x, y, cw, ch): Panel, label: &str| {
             format!(
                 "[{label}]crop={}:{}:{}:{},scale={w}:{ph}:flags=lanczos,setsar=1[{label}o]",
                 even(cw), even(ch), x.round(), y.round()
@@ -1760,6 +1789,37 @@ mod tests {
         assert!(f.contains("if(between(t\\,1.000\\,3.000)\\,1.0000\\,"), "{f}");
         assert!(f.contains("if(between(t\\,1.000\\,3.000)\\,1.5000\\,1)"), "{f}");
         assert!(!f.contains("between(t\\,2.000\\,4.000)"), "split yang bertabrakan dengan angle dilewati");
+    }
+
+    #[test]
+    fn manual_split_angle_builds_two_panels() {
+        let spec = serde_json::json!({ "reframe": [
+            { "start_ms": 4000, "end_ms": 7000, "layout": "split", "x": 0.25, "y": 0.4, "zoom": 2.0, "x2": 0.75, "y2": 0.4, "zoom2": 2.0 }
+        ]});
+        let angles = ManualAngle::from_edit_spec(&spec, 0.0, 10.0);
+        assert_eq!(angles[0].split, Some((0.75, 0.4, 2.0)));
+        let g = build_motion_graph(&GraphParams {
+            angles: &angles,
+            media: &[],
+            plan: &plan(vec![beat(0, 10000)]),
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 10.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: false,
+        });
+        let f = &g.filter_complex;
+        // Panel 1080x960 (rasio 1.125) dari sumber 1080p, zoom 2: 608x540; kiri di x=0.25*1920-304=176
+        assert!(f.contains("crop=608:540:176:162"), "{f}");
+        assert!(f.contains("crop=608:540:1136:162"), "{f}");
+        assert!(f.contains("vstack") && f.contains("enable='between(t\\,4.000\\,7.000)'"), "{f}");
     }
 
     #[test]
