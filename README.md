@@ -280,6 +280,12 @@ Di panel **Live Edit** Editor, semua teks yang dibuat motion (caption lockup, ju
 - **Reset** di bilah bawah mengembalikan posisi otomatis (termasuk penghindaran wajah).
 - Posisi disimpan di `edit_spec.text_layout` (`{ "caption": {x, y, scale}, "hook": {...}, "scene_0": {...} }`, x/y = titik tengah 0..1) dan dipakai Preview Motion serta export. Klik ikon refresh di *Preview Motion* untuk melihat hasil render akhir.
 
+### Mode editor & tata letak fleksibel
+
+- **Toggle mode di atas** (tengah top bar): **Motion** menampilkan lapisan teks motion yang bisa digeser + panel *Preview Motion*; **Tanpa Motion** menampilkan satu preview besar dengan caption karaoke & banner hook biasa (tanpa lapisan motion). Mode disimpan per klip di `edit_spec.editor_mode` dan menentukan varian yang tercentang di dialog Export. Klip tanpa motion plan selalu di mode Tanpa Motion.
+- **Pembatas preview ↔ timeline bisa diseret** (garis dengan pegangan di atas timeline; klik 2x untuk reset). Tinggi track timeline ikut membesar mengikuti tinggi panelnya.
+- Panel alat kanan bisa ditutup (tombol X) agar preview lebih lebar; klik tab di kiri untuk membukanya lagi.
+
 ### Media & B-roll di Editor (ala CapCut)
 
 Tab **Media** di Editor menambah track **Media** di timeline (di bawah track video):

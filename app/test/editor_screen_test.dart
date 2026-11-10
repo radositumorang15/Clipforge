@@ -46,6 +46,11 @@ void main() {
     expect(find.text('Export'), findsOneWidget);
     expect(find.text('1080p'), findsOneWidget);
 
+    // Toggle mode editor; klip tanpa motion plan otomatis di mode Tanpa Motion
+    expect(find.text('Motion'), findsOneWidget);
+    expect(find.text('Tanpa Motion'), findsOneWidget);
+    expect(find.text('Live Edit · Tanpa Motion'), findsOneWidget);
+
     // Pastikan bilah tab memiliki 6 tab editor utama sesuai PRD
     expect(find.text('Format'), findsWidgets);
     expect(find.text('Audio'), findsWidgets);

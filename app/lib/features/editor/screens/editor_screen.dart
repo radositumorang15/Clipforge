@@ -1,6 +1,7 @@
 // ignore_for_file: unused_element_parameter, unused_field, prefer_final_fields
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:desktop_drop/desktop_drop.dart';
@@ -175,6 +176,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _showTimerBar = spec['timer_bar'] as bool? ?? true;
     _showCaptions = spec['show_captions'] as bool? ?? true;
     _exportResolution = spec['resolution'] as String? ?? '1080p';
+    _editorMode = spec['editor_mode'] as String?;
   }
 
   /// Membuat objek Clip dengan editSpec live dari state Editor saat ini
@@ -216,6 +218,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       'caption_style': _captionPreset,
       'resolution': _exportResolution,
       'captions': mergedCaptions,
+      'editor_mode': ?_editorMode,
     };
 
     return clip.copyWith(
@@ -296,6 +299,130 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   Timer? _textLayoutSave;
+
+  /// 'motion' | 'plain'; null = otomatis (motion bila klip punya motion plan).
+  String? _editorMode;
+
+  /// Porsi tinggi timeline di layout desktop; diingat selama aplikasi berjalan.
+  static double _timelineFrac = 0.46;
+
+  bool _isMotionMode(Clip? clip) =>
+      clip?.motionSpec != null && _editorMode != 'plain';
+
+  void _setEditorMode(String mode) {
+    if (_editorMode == mode) return;
+    setState(() => _editorMode = mode);
+    final synced = _liveSyncedClip;
+    if (synced != null) {
+      updateClipData(ref, synced.id, {'edit_spec': synced.editSpec});
+    }
+  }
+
+  Widget _buildModeSwitch(Clip? clip) {
+    final hasMotion = clip?.motionSpec != null;
+    final motion = _isMotionMode(clip);
+    Widget seg(String mode, String label, IconData icon, bool active,
+        {String? disabledTip}) {
+      final enabled = disabledTip == null;
+      final color = active
+          ? Colors.white
+          : enabled
+              ? CfColors.textSecondary
+              : CfColors.textTertiary;
+      return Tooltip(
+        message: disabledTip ??
+            (mode == 'motion'
+                ? 'Edit teks motion (geser & ubah ukuran) + preview hasil render motion'
+                : 'Edit biasa: caption karaoke & hook, satu preview besar'),
+        child: InkWell(
+          onTap: enabled ? () => _setEditorMode(mode) : null,
+          borderRadius: BorderRadius.circular(16),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 160),
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+            decoration: BoxDecoration(
+              color: active
+                  ? (mode == 'motion'
+                      ? const Color(0xFF8B5CF6)
+                      : const Color(0xFF22B866))
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(16),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 14, color: color),
+                const SizedBox(width: 6),
+                Text(
+                  label,
+                  style: TextStyle(
+                    color: color,
+                    fontSize: 12,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: CfColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: CfColors.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          seg('motion', 'Motion', LucideIcons.sparkles, motion,
+              disabledTip: hasMotion
+                  ? null
+                  : 'Belum ada motion plan. Generate AI Motion di halaman Review dulu.'),
+          seg('plain', 'Tanpa Motion', LucideIcons.film, !motion),
+        ],
+      ),
+    );
+  }
+
+  /// Pegangan geser antara preview dan timeline (ala CapCut).
+  Widget _buildSplitHandle(double total) {
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeRow,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onVerticalDragUpdate: (d) => setState(() {
+          _timelineFrac =
+              (_timelineFrac - d.delta.dy / total).clamp(0.22, 0.72);
+        }),
+        onDoubleTap: () => setState(() => _timelineFrac = 0.46),
+        child: Tooltip(
+          message: 'Seret untuk mengatur tinggi preview / timeline (klik 2x: reset)',
+          waitDuration: const Duration(milliseconds: 600),
+          child: SizedBox(
+            height: 10,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                const Divider(height: 1, color: CfColors.border),
+                Container(
+                  width: 44,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: CfColors.textTertiary,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   /// Simpan posisi teks motion hasil geser/resize ke edit_spec.text_layout (`null` = kembali otomatis).
   void _setTextXform(String key, TextXform? xform) {
@@ -627,6 +754,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final variants = await showExportChoiceDialog(
       context,
       clip: clip,
+      preferred: _isMotionMode(clip) ? ExportVariant.motion : ExportVariant.plain,
       summary: [
         ('Resolusi Output', '$_exportResolution · 9:16'),
         ('Format Kanvas', _selectedCropMode.toUpperCase()),
@@ -711,6 +839,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       appBar: AppBar(
         backgroundColor: CfColors.bg,
         elevation: 0,
+        centerTitle: true,
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: _buildModeSwitch(liveClip),
+        ),
         leading: Padding(
           padding: const EdgeInsets.all(8.0),
           child: InkWell(
@@ -891,22 +1024,38 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ),
         ),
         Expanded(
-          child: Column(
-            children: [
-              Expanded(flex: 5, child: _buildPreviewArea(clip)),
-              _buildPlaybackControlBar(clip),
-              const Divider(height: 1, color: CfColors.border),
-              Expanded(
-                flex: 4,
-                child: _buildMultiTrackTimeline(clip, allClips),
-              ),
-            ],
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final total = box.maxHeight;
+              final timelineH = (total * _timelineFrac)
+                  .clamp(150.0, math.max(150.0, total - 260))
+                  .toDouble();
+              return Column(
+                children: [
+                  Expanded(child: _buildPreviewArea(clip)),
+                  _buildPlaybackControlBar(clip),
+                  _buildSplitHandle(total),
+                  SizedBox(
+                    height: timelineH,
+                    child: _buildMultiTrackTimeline(clip, allClips),
+                  ),
+                ],
+              );
+            },
           ),
         ),
-        Container(
-          width: 360,
+        AnimatedContainer(
+          duration: const Duration(milliseconds: 180),
+          width: _showToolPanel ? 360 : 0,
           color: CfColors.surface,
-          child: _buildActiveToolPanel(isDesktop: true),
+          child: _showToolPanel
+              ? OverflowBox(
+                  alignment: Alignment.centerLeft,
+                  minWidth: 360,
+                  maxWidth: 360,
+                  child: _buildActiveToolPanel(isDesktop: true),
+                )
+              : null,
         ),
       ],
     );
@@ -983,16 +1132,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   /// Live Edit (klip asli + overlay) dan Preview Motion (hasil render) berdampingan.
   Widget _buildPreviewArea(Clip? clip) {
+    final motion = _isMotionMode(clip);
     final live = _buildPreviewPane(
-      label: 'Live Edit',
+      label: motion ? 'Live Edit · Motion' : 'Live Edit · Tanpa Motion',
       icon: LucideIcons.video,
       child: _buildVideoPreviewContainer(clip),
     );
-    if (clip == null || clip.motionSpec == null) {
-      return Padding(padding: const EdgeInsets.all(8), child: live);
+    if (clip == null || !motion) {
+      return Padding(padding: const EdgeInsets.all(6), child: live);
     }
     return Padding(
-      padding: const EdgeInsets.all(8),
+      padding: const EdgeInsets.all(6),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -1031,7 +1181,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     return Column(
       children: [
         SizedBox(
-          height: 26,
+          height: 22,
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
@@ -1049,7 +1199,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ],
           ),
         ),
-        const SizedBox(height: 6),
+        const SizedBox(height: 4),
         Expanded(
           child: Center(
             child: AspectRatio(aspectRatio: 9 / 16, child: child),
@@ -1067,6 +1217,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         url: url,
         autoPlay: false,
         maxHeight: double.infinity,
+        followPositionMs: _playbackMs,
+        followOffsetMs: clip.startMs,
+        followPlaying: _isPlaying,
+        onFollowTogglePlay: _togglePlayPause,
         onFullscreen: () => showMotionPreviewDialog(context, url),
       );
     }
@@ -1132,11 +1286,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   Widget _buildVideoPreviewContainer(Clip? clip) {
     final controller = _videoController;
-    final textLayout = clip == null || clip.motionSpec == null
+    final textLayout = clip == null || !_isMotionMode(clip)
         ? null
         : ref.watch(motionTextLayoutProvider(clip.id)).value;
     final hasLockupCaption =
         textLayout?.elements.any((e) => e.kind == 'caption') ?? false;
+    final hasMotionHook =
+        textLayout?.elements.any((e) => e.kind == 'hook') ?? false;
 
     return Center(
       child: AspectRatio(
@@ -1226,7 +1382,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   ),
 
                 // Hook Headline Visual Banner
-                if (_showHeadline && _headlineController.text.trim().isNotEmpty)
+                if (_showHeadline &&
+                    !hasMotionHook &&
+                    _headlineController.text.trim().isNotEmpty)
                   Positioned(
                     top: 42,
                     left: 14,
@@ -1319,24 +1477,47 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                             ),
                           ];
 
-                    return Positioned(
-                      top: (460 * _captionPositionY - 20).clamp(60.0, 410.0),
-                      left: 12,
-                      right: 12,
-                      child: Center(
-                        child: ValueListenableBuilder<int>(
-                          valueListenable: _playbackMs,
-                          builder: (context, ms, _) => CapCutCaptionOverlay(
-                            words: displayWords,
-                            currentPlaybackMs: ms,
-                            style: _captionPreset,
-                            activeColorHex: _captionActiveColor,
-                            fontFamily: _selectedFont,
-                            isUppercase: _captionUppercase,
-                            fontSize: _captionFontSize,
-                            animationType: _captionAnimation,
-                          ),
-                        ),
+                    final overlay = ValueListenableBuilder<int>(
+                      valueListenable: _playbackMs,
+                      builder: (context, ms, _) => CapCutCaptionOverlay(
+                        words: displayWords,
+                        currentPlaybackMs: ms,
+                        style: _captionPreset,
+                        activeColorHex: _captionActiveColor,
+                        fontFamily: _selectedFont,
+                        isUppercase: _captionUppercase,
+                        fontSize: _captionFontSize,
+                        animationType: _captionAnimation,
+                      ),
+                    );
+                    // Ukuran caption dirancang untuk kanvas setinggi 460 px.
+                    return Positioned.fill(
+                      child: LayoutBuilder(
+                        builder: (context, box) {
+                          final h = box.maxHeight;
+                          final k = h / 460;
+                          final s = k.clamp(0.6, 2.5);
+                          return Stack(
+                            children: [
+                              Positioned(
+                                top: (h * _captionPositionY - 20 * k)
+                                    .clamp(60.0 * k, h - 50 * k),
+                                left: 0,
+                                right: 0,
+                                child: Center(
+                                  child: Transform.scale(
+                                    scale: s,
+                                    alignment: Alignment.topCenter,
+                                    child: SizedBox(
+                                      width: (box.maxWidth - 24) / s,
+                                      child: Center(child: overlay),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
                       ),
                     );
                   }(),
@@ -1361,7 +1542,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   ),
 
                 // Teks motion: geser & ubah ukuran ala CapCut
-                if (clip != null)
+                if (clip != null && textLayout != null)
                   Positioned.fill(
                     child: _buildMotionTextLayer(clip, textLayout),
                   ),
@@ -2979,10 +3160,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Widget _buildMultiTrackTimeline(Clip? clip, List<Clip> allClips) {
     if (clip == null) return const SizedBox.shrink();
     return Column(
-      mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (clip.motionSpec != null)
+        if (_isMotionMode(clip))
           ValueListenableBuilder<int>(
             valueListenable: _playbackMs,
             builder: (context, ms, _) => MotionBeatsTimelineStrip(
@@ -2992,38 +3172,42 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   _videoController?.seekTo(Duration(milliseconds: ms)),
             ),
           ),
-        ClipTimeline(
-          controller: _timelineCtl,
-          clip: clip,
-          existingClips: allClips,
-          currentPlaybackMs: _playbackMs.value,
-          videoController: _videoController,
-          onTrackTap: (tabIdx) => setState(() {
-            _activeTabIndex = tabIdx;
-            _showToolPanel = true;
-          }),
-          onEditSpecChanged: (patch) {
-            setState(() {
-              if (patch.containsKey('show_headline')) {
-                _showHeadline = patch['show_headline'] as bool;
-              }
-              if (patch.containsKey('hook_headline')) {
-                _headlineController.text = patch['hook_headline'] as String;
-              }
-              if (patch.containsKey('show_captions')) {
-                _showCaptions = patch['show_captions'] as bool;
-              }
-              if (patch.containsKey('volume')) {
-                _volumeLevel = (patch['volume'] as num).toDouble();
-                _videoController?.setVolume(_volumeLevel);
-              }
-              final mergedSpec = {...?_currentClip?.editSpec, ...patch};
-              _currentClip = _currentClip?.copyWith(editSpec: mergedSpec);
-            });
-          },
-          onSeek: (value) =>
-              _videoController?.seekTo(Duration(milliseconds: value)),
-          onTrim: (startMs, endMs) => _handleTimelineTrim(clip, startMs, endMs),
+        Expanded(
+          child: ClipTimeline(
+            fitHeight: true,
+            controller: _timelineCtl,
+            clip: clip,
+            existingClips: allClips,
+            currentPlaybackMs: _playbackMs.value,
+            videoController: _videoController,
+            onTrackTap: (tabIdx) => setState(() {
+              _activeTabIndex = tabIdx;
+              _showToolPanel = true;
+            }),
+            onEditSpecChanged: (patch) {
+              setState(() {
+                if (patch.containsKey('show_headline')) {
+                  _showHeadline = patch['show_headline'] as bool;
+                }
+                if (patch.containsKey('hook_headline')) {
+                  _headlineController.text = patch['hook_headline'] as String;
+                }
+                if (patch.containsKey('show_captions')) {
+                  _showCaptions = patch['show_captions'] as bool;
+                }
+                if (patch.containsKey('volume')) {
+                  _volumeLevel = (patch['volume'] as num).toDouble();
+                  _videoController?.setVolume(_volumeLevel);
+                }
+                final mergedSpec = {...?_currentClip?.editSpec, ...patch};
+                _currentClip = _currentClip?.copyWith(editSpec: mergedSpec);
+              });
+            },
+            onSeek: (value) =>
+                _videoController?.seekTo(Duration(milliseconds: value)),
+            onTrim: (startMs, endMs) =>
+                _handleTimelineTrim(clip, startMs, endMs),
+          ),
         ),
       ],
     );

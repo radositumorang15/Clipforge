@@ -174,9 +174,13 @@ class ClipTimeline extends StatefulWidget {
     this.onTrackTap,
     this.onEditSpecChanged,
     this.controller,
+    this.fitHeight = false,
   });
 
   final ClipTimelineController? controller;
+
+  /// Tinggi track mengikuti tinggi yang tersedia (butuh parent dengan tinggi terbatas).
+  final bool fitHeight;
   final Clip clip;
   final int currentPlaybackMs;
   final ValueChanged<int> onSeek;
@@ -212,7 +216,8 @@ class _ClipTimelineState extends State<ClipTimeline>
       widget.showTracks ? _Track.values : const [_Track.video];
 
   double get _trackGap => 6.0 * _trackScale;
-  double _heightOf(_Track t) => (t == _Track.video ? 48.0 : 34.0) * _trackScale;
+  static double _baseHeightOf(_Track t) => t == _Track.video ? 48.0 : 34.0;
+  double _heightOf(_Track t) => _baseHeightOf(t) * _trackScale;
   double _topOf(_Track t) {
     var y = _rulerH + 4;
     for (final tr in _visibleTracks) {
@@ -1652,22 +1657,49 @@ class _ClipTimelineState extends State<ClipTimeline>
       child: ExcludeSemantics(
         child: Material(
           color: Colors.transparent,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              _buildToolbar(),
-              SizedBox(height: _contentH, child: _buildCanvas()),
-            ],
-          ),
+          child: widget.fitHeight
+              ? LayoutBuilder(builder: _buildFitted)
+              : Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    _buildToolbar(),
+                    SizedBox(height: _contentH, child: _buildCanvas()),
+                  ],
+                ),
         ),
       ),
+    );
+  }
+
+  static const double _toolbarH = 36.0;
+
+  Widget _buildFitted(BuildContext context, BoxConstraints box) {
+    final avail = box.maxHeight - _toolbarH;
+    if (box.hasBoundedHeight) {
+      final unit = _visibleTracks.fold<double>(
+        0,
+        (s, t) => s + _baseHeightOf(t) + 6.0,
+      );
+      _trackScale = ((avail - _rulerH - 14) / unit).clamp(0.6, 2.6);
+    }
+    final h = _contentH;
+    final canvas = SizedBox(height: h, child: _buildCanvas());
+    return Column(
+      children: [
+        _buildToolbar(),
+        Expanded(
+          child: h <= avail
+              ? Align(alignment: Alignment.topLeft, child: canvas)
+              : SingleChildScrollView(child: canvas),
+        ),
+      ],
     );
   }
 
   Widget _buildToolbar() {
     final span = _activeEnd - _activeStart;
     return SizedBox(
-      height: 36,
+      height: _toolbarH,
       child: SingleChildScrollView(
         scrollDirection: Axis.horizontal,
         padding: const EdgeInsets.symmetric(horizontal: 6),
@@ -1777,16 +1809,17 @@ class _ClipTimelineState extends State<ClipTimeline>
               'Ikuti playhead saat play ${_followOn ? "ON" : "OFF"}',
               () => setState(() => _followOn = !_followOn),
             ),
-            _toggle(
-              Icons.height_rounded,
-              _trackScale != 1.0,
-              'Tinggi track: ${_trackScaleLabel()} (klik untuk ganti)',
-              () => setState(() {
-                final i = _trackScales.indexOf(_trackScale);
-                _trackScale = _trackScales[(i + 1) % _trackScales.length];
-              }),
-              label: _trackScaleLabel(),
-            ),
+            if (!widget.fitHeight)
+              _toggle(
+                Icons.height_rounded,
+                _trackScale != 1.0,
+                'Tinggi track: ${_trackScaleLabel()} (klik untuk ganti)',
+                () => setState(() {
+                  final i = _trackScales.indexOf(_trackScale);
+                  _trackScale = _trackScales[(i + 1) % _trackScales.length];
+                }),
+                label: _trackScaleLabel(),
+              ),
             TextButton(
               onPressed: _fitClip,
               style: TextButton.styleFrom(

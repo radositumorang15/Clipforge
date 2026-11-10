@@ -30,12 +30,19 @@ Future<Set<ExportVariant>> showExportChoiceDialog(
   BuildContext context, {
   required Clip clip,
   required List<(String, String)> summary,
+  ExportVariant? preferred,
 }) async {
   final hasMotion = clip.motionSpec != null &&
       ((clip.motionSpec!['beats'] as List?)?.isNotEmpty ?? false);
   final selected = <ExportVariant>{
-    if (hasMotion) ExportVariant.motion,
-    ExportVariant.plain,
+    if (preferred == ExportVariant.plain)
+      ExportVariant.plain
+    else if (preferred == ExportVariant.motion && hasMotion)
+      ExportVariant.motion
+    else ...[
+      if (hasMotion) ExportVariant.motion,
+      ExportVariant.plain,
+    ],
   };
   final res = await showDialog<Set<ExportVariant>>(
     context: context,
