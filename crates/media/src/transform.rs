@@ -920,8 +920,56 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
     ));
 }
 
+/// Angle kamera manual dari tab Angle editor (`edit_spec.reframe`), waktu relatif awal klip (detik).
+/// `x`/`y` = pusat pandangan di frame sumber (0..1); `zoom` >= 1 memperbesar dari jendela 9:16 penuh.
+/// Di rentangnya, angle ini menggantikan face follow dan offset kamera AI; zoom beat AI tetap dikalikan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ManualAngle {
+    pub start_s: f64,
+    pub end_s: f64,
+    pub x: f64,
+    pub y: f64,
+    pub zoom: f64,
+}
+
+impl ManualAngle {
+    /// Baca `edit_spec.reframe` (`[{start_ms, end_ms, x, y, zoom}]`, ms absolut sumber).
+    pub fn from_edit_spec(spec: &serde_json::Value, clip_start_s: f64, clip_dur_s: f64) -> Vec<Self> {
+        let Some(list) = spec.get("reframe").and_then(|v| v.as_array()) else {
+            return Vec::new();
+        };
+        let num = |seg: &serde_json::Value, k: &str, d: f64| seg.get(k).and_then(|v| v.as_f64()).filter(|v| v.is_finite()).unwrap_or(d);
+        let mut out: Vec<Self> = list
+            .iter()
+            .filter_map(|seg| {
+                let a = seg.get("start_ms")?.as_f64()? / 1000.0 - clip_start_s;
+                let b = seg.get("end_ms")?.as_f64()? / 1000.0 - clip_start_s;
+                let (a, b) = (a.max(0.0), b.min(clip_dur_s));
+                (b - a > 0.05).then(|| Self {
+                    start_s: a,
+                    end_s: b,
+                    x: num(seg, "x", 0.5).clamp(0.0, 1.0),
+                    y: num(seg, "y", 0.5).clamp(0.0, 1.0),
+                    zoom: num(seg, "zoom", 1.0).clamp(1.0, 4.0),
+                })
+            })
+            .collect();
+        out.sort_by(|p, q| p.start_s.partial_cmp(&q.start_s).unwrap_or(std::cmp::Ordering::Equal));
+        out
+    }
+}
+
+/// `orig` diganti nilai konstan di tiap rentang (rentang pertama yang cocok menang).
+fn override_expr(orig: String, ranges: &[(f64, f64, f64)]) -> String {
+    ranges.iter().rev().fold(orig, |e, (a, b, v)| {
+        format!("if(between(t\\,{a:.3}\\,{b:.3})\\,{v:.4}\\,{e})")
+    })
+}
+
 pub struct GraphParams<'a> {
     pub plan: &'a ResolvedMotionPlan,
+    /// Angle manual pengguna (menggantikan reframe otomatis di rentangnya).
+    pub angles: &'a [ManualAngle],
     /// Video/foto dari track Media timeline (di atas kamera & gambar scene, di bawah teks ASS).
     pub media: &'a [MediaOverlay],
     /// Efek dari track Efek timeline (bukan dari motion plan).
@@ -956,17 +1004,53 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let cam = build_camera_path(p.plan, p.face, src_aspect, w, h);
     let mut chains: Vec<String> = Vec::new();
 
+    // Angle manual: posisi jendela crop sumber (bx, by) + fokus zoom di frame target (fx, fy).
+    let ta = w as f64 / h as f64;
+    let (win_w, win_h) = match src_aspect {
+        Some(a) if a > ta => (ta / a, 1.0),
+        Some(a) => (1.0, a / ta),
+        None => (1.0, 1.0),
+    };
+    let to_base = |c: f64, win: f64| if win >= 0.999 { 0.5 } else { ((c - win / 2.0) / (1.0 - win)).clamp(0.0, 1.0) };
+    let mut ang_bx = Vec::new();
+    let mut ang_by = Vec::new();
+    let mut ang_fx = Vec::new();
+    let mut ang_fy = Vec::new();
+    let mut ang_z = Vec::new();
+    for a in p.angles {
+        let r = (a.start_s, a.end_s);
+        let (fx, fy) = match (p.fill, src_aspect) {
+            (BaseFill::Crop, _) => {
+                let (bx, by) = (to_base(a.x, win_w), to_base(a.y, win_h));
+                ang_bx.push((r.0, r.1, bx));
+                ang_by.push((r.0, r.1, by));
+                let f = |c: f64, b: f64, win: f64| if win >= 0.999 { c } else { ((c - b * (1.0 - win)) / win).clamp(0.0, 1.0) };
+                (f(a.x, bx, win_w), f(a.y, by, win_h))
+            }
+            // Sumber utuh di tengah kanvas: petakan titik sumber ke posisinya di kanvas.
+            (BaseFill::SquareFrame, Some(sa)) => {
+                let (bw, bh) = if sa >= 1.0 { (1.0, 1.0 / sa) } else { (sa, 1.0) };
+                (0.5 + (a.x - 0.5) * bw, 0.5 + (a.y - 0.5) * bh * ta)
+            }
+            (_, Some(sa)) if sa > ta => (a.x, 0.5 + (a.y - 0.5) * ta / sa),
+            (_, Some(sa)) => (0.5 + (a.x - 0.5) * sa / ta, a.y),
+            (_, None) => (a.x, a.y),
+        };
+        ang_fx.push((r.0, r.1, fx));
+        ang_fy.push((r.0, r.1, fy));
+        ang_z.push((r.0, r.1, a.zoom));
+    }
+
     // 1. Reframe sumber ke rasio target (mengikuti wajah bila ada)
     let base_crop = match p.src_size {
         Some((sw, sh)) => {
-            let ta = w as f64 / h as f64;
             let (cw, ch) = if (sw as f64 / sh as f64) > ta {
                 (even(sh as f64 * ta).min(sw), sh - sh % 2)
             } else {
                 (sw - sw % 2, even(sw as f64 / ta).min(sh))
             };
-            let x = if sw > cw { format!("({}*{})", sw - cw, cam.base_x.expr()) } else { "0".into() };
-            let y = if sh > ch { format!("({}*{})", sh - ch, cam.base_y.expr()) } else { "0".into() };
+            let x = if sw > cw { format!("({}*{})", sw - cw, override_expr(cam.base_x.expr(), &ang_bx)) } else { "0".into() };
+            let y = if sh > ch { format!("({}*{})", sh - ch, override_expr(cam.base_y.expr(), &ang_by)) } else { "0".into() };
             format!("crop={cw}:{ch}:x='{x}':y='{y}'")
         }
         None => format!("crop=w='min(iw\\,ih*{w}/{h})':h='min(ih\\,iw*{h}/{w})'"),
@@ -976,11 +1060,15 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let margin = if cam.has_tilt() { TILT_MARGIN } else { 1.0 };
     let wm = even(w as f64 * margin);
     let hm = even(h as f64 * margin);
-    let z = cam.zoom_expr();
+    let z = if ang_z.is_empty() {
+        cam.zoom_expr()
+    } else {
+        format!("({})*({})", cam.zoom_expr(), override_expr("1".into(), &ang_z))
+    };
     let zw = format!("(trunc({wm}*({z})/2)*2)");
     let zh = format!("(trunc({hm}*({z})/2)*2)");
-    let fx = cam.focus_x.expr();
-    let fy = cam.focus_y.expr();
+    let fx = override_expr(cam.focus_x.expr(), &ang_fx);
+    let fy = override_expr(cam.focus_y.expr(), &ang_fy);
     let sx = cam.shake_expr(w as f64 / 1080.0, 17.0, 0.0);
     let sy = cam.shake_expr(w as f64 / 1080.0, 13.0, 1.3);
     // Titik fokus digeser ke tengah frame seiring zoom (dibatasi tepi gambar)
@@ -1004,6 +1092,9 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let mut split_groups: Vec<(Faces, Vec<(f64, f64)>)> = Vec::new();
     if let (Some(face), Some(_)) = (p.face, p.src_size) {
         for &(a, b) in p.split {
+            if p.angles.iter().any(|m| m.start_s < b && m.end_s > a) {
+                continue;
+            }
             let Some(faces) = face.two_speakers_in(a, b) else { continue };
             let near = |g: &Faces| {
                 [(g.0, faces.0), (g.1, faces.1)]
@@ -1426,6 +1517,7 @@ pub fn build_ffmpeg_motion_filter(
     ass_suffix: &str,
 ) -> String {
     let g = build_motion_graph(&GraphParams {
+        angles: &[],
         media: &[],
         plan,
         effects: &[],
@@ -1566,6 +1658,7 @@ mod tests {
         assert!(top.0 < bottom.0);
         let split = [(2.0, 4.5)];
         let g = build_motion_graph(&GraphParams {
+            angles: &[],
             media: &[],
             plan: &plan(vec![beat(0, 10000)]),
             effects: &[],
@@ -1614,6 +1707,7 @@ mod tests {
 
         let split = [(0.5, 4.0), (5.5, 9.0)];
         let g = build_motion_graph(&GraphParams {
+            angles: &[],
             media: &[],
             plan: &plan(vec![beat(0, 10000)]),
             effects: &[],
@@ -1631,6 +1725,41 @@ mod tests {
         });
         assert!(g.filter_complex.contains("enable='between(t\\,5.500\\,9.000)'"));
         assert!(!g.filter_complex.contains("between(t\\,0.500\\,4.000)"));
+    }
+
+    #[test]
+    fn manual_angle_overrides_crop_zoom_and_split() {
+        let spec = serde_json::json!({ "reframe": [
+            { "start_ms": 101000, "end_ms": 103000, "x": 0.9, "y": 0.5, "zoom": 1.5 },
+            { "start_ms": 50000, "end_ms": 50010, "x": 0.1 }
+        ]});
+        let angles = ManualAngle::from_edit_spec(&spec, 100.0, 10.0);
+        assert_eq!(angles.len(), 1, "segmen di luar klip / terlalu pendek dibuang");
+        assert_eq!((angles[0].start_s, angles[0].end_s, angles[0].zoom), (1.0, 3.0, 1.5));
+
+        let split = [(2.0, 4.0)];
+        let g = build_motion_graph(&GraphParams {
+            angles: &angles,
+            media: &[],
+            plan: &plan(vec![beat(0, 10000)]),
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 10.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &split,
+            base_out: false,
+        });
+        let f = &g.filter_complex;
+        // x=0.9 di sumber 16:9 -> jendela crop di kanan (base_x dibatasi 1.0)
+        assert!(f.contains("if(between(t\\,1.000\\,3.000)\\,1.0000\\,"), "{f}");
+        assert!(f.contains("if(between(t\\,1.000\\,3.000)\\,1.5000\\,1)"), "{f}");
+        assert!(!f.contains("between(t\\,2.000\\,4.000)"), "split yang bertabrakan dengan angle dilewati");
     }
 
     #[test]
@@ -1670,6 +1799,7 @@ mod tests {
         b.video_transform.shake = Some(Shake { amp: 8.0, decay_ms: 200 });
         let p = plan(vec![b]);
         let g = build_motion_graph(&GraphParams {
+            angles: &[],
             media: &[],
             plan: &p,
             effects: &[],
@@ -1710,6 +1840,7 @@ mod tests {
 
         let p = plan(vec![beat(0, 3000)]);
         let g = build_motion_graph(&GraphParams {
+            angles: &[],
             media: &[],
             plan: &p,
             effects: &fx,
@@ -1749,6 +1880,7 @@ mod tests {
 
         let p = plan(vec![beat(0, 3000)]);
         let g = build_motion_graph(&GraphParams {
+            angles: &[],
             media: &media,
             plan: &p,
             effects: &[],
@@ -1776,6 +1908,7 @@ mod tests {
 
         // Preview sebagian: media di luar jendela tidak dimuat, posisi video sumber ikut bergeser
         let g = build_motion_graph(&GraphParams {
+            angles: &[],
             media: &media,
             plan: &p,
             effects: &[],
@@ -1799,6 +1932,7 @@ mod tests {
     fn base_output_skips_ass() {
         let p = plan(vec![beat(0, 3000)]);
         let g = build_motion_graph(&GraphParams {
+            angles: &[],
             media: &[],
             plan: &p,
             effects: &[],

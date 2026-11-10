@@ -17,7 +17,7 @@ pub mod transform;
 
 pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
 pub use motion_scene::MotionScene;
-pub use transform::{FaceSample, FaceTrack, MediaOverlay, TimedEffect};
+pub use transform::{FaceSample, FaceTrack, ManualAngle, MediaOverlay, TimedEffect};
 
 /// Data motion yang sudah disiapkan pipeline untuk satu render.
 #[derive(Default, Clone, Copy)]
@@ -35,6 +35,8 @@ pub struct MotionRenderOptions<'a> {
     pub media: &'a [transform::MediaOverlay],
     /// Bila diisi, ikut tulis video tanpa teks ASS (setengah resolusi, tanpa audio) ke path ini.
     pub base_output: Option<&'a Path>,
+    /// Angle kamera manual dari tab Angle editor.
+    pub angles: &'a [transform::ManualAngle],
 }
 
 /// Parameter kualitas encode klip final. Tanpa ini NVENC memakai bitrate default ~2 Mbps
@@ -1061,7 +1063,11 @@ impl FfmpegMedia {
         let empty_plan;
         let plan = match resolved_plan {
             Some(p) => p,
-            None if (opts.face_track.is_some() && wants_face_follow) || !opts.effects.is_empty() || !opts.media.is_empty() => {
+            None if (opts.face_track.is_some() && wants_face_follow)
+                || !opts.effects.is_empty()
+                || !opts.media.is_empty()
+                || !opts.angles.is_empty() =>
+            {
                 empty_plan = ResolvedMotionPlan {
                     schema_version: clipforge_motion::spec::CURRENT_SCHEMA_VERSION.to_string(),
                     style_pack_id: String::new(),
@@ -1089,6 +1095,7 @@ impl FfmpegMedia {
         let src_size = Self::probe_dimensions(input_path).await.ok();
         let split = motion_spec.map(transform::split_ranges).unwrap_or_default();
         let graph = transform::build_motion_graph(&transform::GraphParams {
+            angles: opts.angles,
             split: &split,
             plan,
             media: opts.media,

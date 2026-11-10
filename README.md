@@ -290,6 +290,15 @@ Di panel **Live Edit** Editor, semua teks yang dibuat motion (caption lockup, ju
 - **Pembatas preview ↔ timeline bisa diseret** (garis dengan pegangan di atas timeline; klik 2x untuk reset). Tinggi track timeline ikut membesar mengikuti tinggi panelnya.
 - Panel alat kanan bisa ditutup (tombol X) agar preview lebih lebar; klik tab di kiri untuk membukanya lagi.
 
+### Angle kamera manual (ala CapCut)
+
+Tab **Angle** di Editor memilih bagian video yang tampil di frame 9:16, per segmen waktu:
+
+- **Langsung di Live Edit**: saat tab Angle terbuka, seret video untuk menggeser angle, scroll mouse / cubit untuk zoom (1–3×). Bila playhead belum punya angle, segmen dibuat otomatis di rentang kosong tempat playhead berada.
+- **Potong angle di playhead** membagi segmen jadi dua (mis. pembicara kiri lalu kanan); preset *Kiri / Tengah / Kanan / Close-up / Lebar*, slider zoom & geser, serta peta mini frame sumber dengan kotak bagian yang tampil (bisa diseret).
+- Bagian tanpa angle tetap otomatis mengikuti wajah; *Kembali otomatis* menghapus semua angle.
+- Disimpan di `edit_spec.reframe` (`[{id, start_ms, end_ms, x, y, zoom}]`, ms absolut sumber; `x`/`y` = pusat pandangan 0..1). Saat render, angle menggantikan reframe wajah & offset kamera AI di rentangnya (zoom beat AI tetap dikalikan, split-screen yang bertabrakan dilewati). Berlaku untuk Preview Motion dan export motion maupun biasa. Paling pas dengan Format Kanvas **Auto Frame**; pada mode blur/latar polos angle bekerja lewat zoom.
+
 ### Media & B-roll di Editor (ala CapCut)
 
 Tab **Media** di Editor menambah track **Media** di timeline (di bawah track video):

@@ -20,7 +20,8 @@ use clipforge_media::motion_scene::{build_motion_scene, resolve_motion_spec, wor
 use clipforge_media::text_layout::{TextLayout, describe as describe_text_layout};
 use clipforge_media::transform::BaseFill;
 use clipforge_media::{
-    FaceSample, FaceTrack, FfmpegMedia, MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan, TimedEffect,
+    FaceSample, FaceTrack, FfmpegMedia, ManualAngle, MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan,
+    TimedEffect,
 };
 
 /// Data motion siap render untuk satu klip.
@@ -30,6 +31,7 @@ struct PreparedMotion {
     face: Option<FaceTrack>,
     effects: Vec<TimedEffect>,
     media: Vec<MediaOverlay>,
+    angles: Vec<ManualAngle>,
     ass_written: bool,
 }
 
@@ -44,6 +46,7 @@ impl PreparedMotion {
             effects: &self.effects,
             media: &self.media,
             base_output: None,
+            angles: &self.angles,
         }
     }
 }
@@ -1964,7 +1967,8 @@ impl PipelineOrchestrator {
             effects.len(),
             media.len()
         );
-        Ok(PreparedMotion { plan, scene, face, effects, media, ass_written })
+        let angles = ManualAngle::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
+        Ok(PreparedMotion { plan, scene, face, effects, media, angles, ass_written })
     }
 
     /// Mode Akurat: Render potongan pendek dengan caption terbakar untuk preview (FR-67)
