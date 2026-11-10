@@ -322,6 +322,12 @@ Panel **Transkrip Ucapan** di layar Review menampilkan kata Whisper sebagai teks
 - **Perbaiki Typo AI** → pilih **Gemini (cloud)** (paling akurat, otomatis fallback ke Qwen bila gagal) atau **Qwen lokal (Ollama)** (offline/privat; model 1.5b kurang akurat). AI hanya *mengusulkan*: dialog tinjauan menampilkan `salah → benar` + alasan; centang yang mau dipakai, teks pengganti bisa diubah, lalu **Terapkan**. Hasilnya disimpan sebagai override caption (bisa dibatalkan dengan *Pulihkan Asli*).
 - Endpoint: `POST /api/v1/clips/{id}/transcript/fix-typos` body `{ "engine": "gemini"|"qwen", "words": [{ "idx", "word" }] }` → `{ fixes: [{ idx, from, to, reason }], engine }`. Untuk Gemini, kata yang terdeteksi PII (email/nomor panjang) tidak dikirim bila *redact PII* aktif.
 
+### Hapus proyek
+
+Di Home, menu titik tiga pada tiap proyek punya **Hapus proyek** (dengan konfirmasi). Proyek dihapus dari database beserta semua klip, transkrip, keputusan review, upload, dan riwayat job-nya. File video asli dan hasil render di `workspace/` tidak ikut dihapus. Penghapusan ditolak bila proyek masih diproses (job `queued`/`running`).
+
+- Endpoint: `DELETE /api/v1/sources/{id}` → `{ source_id, deleted: true, clips }`; 404 bila tidak ada, 400 bila masih diproses.
+
 ### 6. Verifikasi dengan doctor
 
 ```powershell

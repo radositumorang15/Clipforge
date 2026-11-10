@@ -18,6 +18,7 @@ class ProjectListTile extends StatelessWidget {
     this.thumbnailUrl,
     this.onTap,
     this.onMenuTap,
+    this.onDelete,
   });
 
   final String title;
@@ -27,6 +28,9 @@ class ProjectListTile extends StatelessWidget {
   final String? thumbnailUrl;
   final VoidCallback? onTap;
   final VoidCallback? onMenuTap;
+
+  /// Bila diisi, menu titik tiga menampilkan "Hapus proyek".
+  final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
@@ -103,15 +107,45 @@ class ProjectListTile extends StatelessWidget {
                 ),
               ),
               // Menu titik tiga (more vertical)
-              IconButton(
-                icon: const Icon(
-                  LucideIcons.moreVertical,
-                  size: 18,
-                  color: CfColors.textSecondary,
+              if (onDelete != null)
+                PopupMenuButton<String>(
+                  tooltip: 'Opsi proyek',
+                  color: CfColors.surfaceHigh,
+                  icon: const Icon(
+                    LucideIcons.moreVertical,
+                    size: 18,
+                    color: CfColors.textSecondary,
+                  ),
+                  onSelected: (v) {
+                    if (v == 'delete') onDelete!();
+                  },
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                      value: 'delete',
+                      height: 36,
+                      child: Row(
+                        children: [
+                          Icon(LucideIcons.trash2, size: 15, color: Colors.redAccent),
+                          SizedBox(width: 10),
+                          Text(
+                            'Hapus proyek',
+                            style: TextStyle(fontSize: 13, color: Colors.redAccent),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                )
+              else
+                IconButton(
+                  icon: const Icon(
+                    LucideIcons.moreVertical,
+                    size: 18,
+                    color: CfColors.textSecondary,
+                  ),
+                  tooltip: 'Opsi proyek',
+                  onPressed: onMenuTap,
                 ),
-                tooltip: 'Opsi proyek',
-                onPressed: onMenuTap,
-              ),
             ],
           ),
         ),

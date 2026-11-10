@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../core/models/clip.dart';
+import '../../../core/models/source.dart';
 import '../../../core/providers/clipforge_providers.dart';
 import '../../../core/responsive/adaptive_layout.dart';
 import '../../../core/theme/cf_colors.dart';
@@ -464,12 +465,71 @@ class _ProjectsSection extends ConsumerWidget {
                     ref.read(activeSourceIdProvider.notifier).setSourceId(src.id);
                     context.go('/review');
                   },
+                  onDelete: () => _confirmDeleteProject(context, ref, src),
                 );
               }).toList(),
             );
           },
         ),
       ],
+    );
+  }
+}
+
+Future<void> _confirmDeleteProject(
+  BuildContext context,
+  WidgetRef ref,
+  Source src,
+) async {
+  final ok = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      backgroundColor: CfColors.surface,
+      title: const Text(
+        'Hapus proyek?',
+        style: TextStyle(color: CfColors.textPrimary, fontSize: 16),
+      ),
+      content: Text(
+        '"${src.fileName}" beserta semua klip, transkrip, dan pengaturan editnya akan '
+        'dihapus dari database. Tindakan ini tidak bisa dibatalkan.\n\n'
+        'File video asli dan hasil render di disk tidak ikut dihapus.',
+        style: const TextStyle(color: CfColors.textSecondary, fontSize: 13),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: const Text('Batal'),
+        ),
+        FilledButton.icon(
+          style: FilledButton.styleFrom(backgroundColor: Colors.red.shade700),
+          onPressed: () => Navigator.pop(ctx, true),
+          icon: const Icon(LucideIcons.trash2, size: 15),
+          label: const Text('Hapus'),
+        ),
+      ],
+    ),
+  );
+  if (ok != true || !context.mounted) return;
+  final messenger = ScaffoldMessenger.of(context);
+  try {
+    await deleteSource(ref, src.id);
+    messenger.showSnackBar(
+      SnackBar(
+        backgroundColor: CfColors.surfaceHigh,
+        content: Text('Proyek "${src.fileName}" dihapus.'),
+      ),
+    );
+  } catch (e) {
+    messenger.showSnackBar(
+      SnackBar(
+        backgroundColor: Colors.red.shade800,
+        content: Text(
+          e.toString().replaceFirst(
+            RegExp(r'^(ApiException( \(\d+\))?: )?(Validation error: )?'),
+            '',
+          ),
+        ),
+      ),
     );
   }
 }

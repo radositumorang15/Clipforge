@@ -96,6 +96,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/sources/{id}/thumbnail", get(get_source_thumbnail_handler))
         .route("/api/v1/clips/{id}/thumbnail", get(get_clip_thumbnail_handler))
         .route("/api/v1/sources/{id}/options", put(update_source_options))
+        .route("/api/v1/sources/{id}", axum::routing::delete(delete_source))
         .route("/api/v1/clips", get(list_all_clips))
         .route("/api/v1/clips/{id}", put(update_clip))
         .route("/api/v1/clips/{id}/transcript", get(get_clip_transcript))
@@ -351,6 +352,66 @@ async fn update_source_options(
     .await
     .map_err(|e| CoreError::ExternalService(format!("Failed to update source options: {}", e)))?;
     Ok(Json(serde_json::json!({ "source_id": id, "options": value })))
+}
+
+/// Hapus proyek (source) beserta klip, transkrip, keputusan review, upload, dan job-nya dari database.
+/// File video & hasil render di disk tidak disentuh.
+async fn delete_source(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let db_err = |e: sqlx::Error| CoreError::ExternalService(format!("Failed to delete source: {}", e));
+    let sid = id.to_string();
+    let job_match = "(payload->>'source_id' = $1 OR payload->>'clip_id' IN \
+                     (SELECT id::text FROM clips WHERE source_id::text = $1))";
+
+    let mut tx = state.pool.begin().await.map_err(db_err)?;
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sources WHERE id = $1)")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    if !exists {
+        return Err(CoreError::NotFound(format!("Source {} not found", id)).into());
+    }
+    let busy: bool = sqlx::query_scalar(&format!(
+        "SELECT EXISTS (SELECT 1 FROM jobs WHERE state IN ('queued', 'running') AND {job_match})"
+    ))
+    .bind(&sid)
+    .fetch_one(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    if busy {
+        return Err(CoreError::Validation(
+            "Proyek masih diproses. Batalkan atau tunggu job-nya selesai sebelum menghapus.".to_string(),
+        )
+        .into());
+    }
+
+    sqlx::query("DELETE FROM uploads WHERE clip_id IN (SELECT id FROM clips WHERE source_id = $1)")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    sqlx::query(&format!("DELETE FROM jobs WHERE {job_match}"))
+        .bind(&sid)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let clips: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clips WHERE source_id = $1")
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    sqlx::query("DELETE FROM sources WHERE id = $1")
+        .bind(id)
+        .execute(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    tx.commit().await.map_err(db_err)?;
+
+    info!("Source {} deleted ({} clips)", id, clips);
+    Ok(Json(serde_json::json!({ "source_id": id, "deleted": true, "clips": clips })))
 }
 
 async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, ApiError> {

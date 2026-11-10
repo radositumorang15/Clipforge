@@ -60,6 +60,25 @@ Future<bool> updateSourceOptions(
 
 /// Provider kandidat klip nyata berdasarkan source_id.
 /// Jika source_id null atau 'all', mengambil seluruh klip dari seluruh sumber di database PostgreSQL.
+/// Hapus proyek (source) beserta klip, transkrip, dan job-nya dari database.
+/// Ditolak server (400) bila proyek masih diproses.
+Future<void> deleteSource(WidgetRef ref, String sourceId) async {
+  try {
+    await ref.read(apiClientProvider).delete<Map<String, dynamic>>('/sources/$sourceId');
+  } on DioException catch (e) {
+    final err = e.error;
+    throw err is ApiException
+        ? err
+        : ApiException(message: e.message ?? e.toString(), originalError: e);
+  }
+  if (ref.read(activeSourceIdProvider) == sourceId) {
+    ref.read(activeSourceIdProvider.notifier).setSourceId(null);
+  }
+  ref.invalidate(sourcesProvider);
+  ref.invalidate(allClipsProvider);
+  ref.invalidate(clipsProvider);
+}
+
 final clipsProvider = FutureProvider.autoDispose.family<List<Clip>, String?>((
   ref,
   sourceId,
