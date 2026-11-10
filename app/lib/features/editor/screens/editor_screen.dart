@@ -493,10 +493,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _motionRefreshing = false;
   bool _motionRefreshQueued = false;
 
+  /// Preview yang tampil dibuat dari pengaturan lama (sedang/akan diperbarui).
+  bool _motionPreviewStale = false;
+
   /// Perubahan di Live Edit ikut ke Preview Motion: render ulang otomatis sesaat setelah edit terakhir.
   void _scheduleMotionRefresh() {
     final clip = _currentClip;
     if (clip == null || !_isMotionMode(clip)) return;
+    if (_motionPreviewUrl != null && !_motionPreviewStale && mounted) {
+      setState(() => _motionPreviewStale = true);
+    }
     _motionRefreshTimer?.cancel();
     _motionRefreshTimer = Timer(const Duration(milliseconds: 1500), () {
       final c = _currentClip;
@@ -514,14 +520,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
-  /// [render] false: hanya pakai preview yang sudah ada (instan).
+  /// [render] false: hanya pakai preview yang sudah ada (instan); bila sudah basi tetap
+  /// ditampilkan lalu diperbarui otomatis di latar.
   /// [render] true: simpan pengaturan editor dulu, lalu render bila preview tidak cocok lagi.
-  /// [background] true: preview lama tetap diputar selama render.
+  /// [background] true: preview lama tetap diputar selama render (otomatis bila sudah ada preview).
   Future<void> _loadMotionPreview(
     Clip clip, {
     bool render = false,
     bool background = false,
   }) async {
+    background = background ||
+        (render && _motionPreviewUrl != null && _motionPreviewClipId == clip.id);
     if (background) {
       if (_motionRefreshing) {
         _motionRefreshQueued = true;
@@ -547,24 +556,37 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
     if (render) ref.invalidate(motionTextLayoutProvider(clip.id));
 
-    final v = DateTime.now().millisecondsSinceEpoch;
+    final failed = render && urls.preview == null;
     setState(() {
       final base = urls.base;
-      _motionBaseUrl = base == null ? null : '$_mediaHost$base';
+      final baseUrl = base == null ? null : '$_mediaHost$base';
+      if (baseUrl != null || !failed) _motionBaseUrl = baseUrl;
       final path = urls.preview;
       if (path != null) {
-        if (!(background && urls.cached && _motionPreviewUrl != null)) {
-          _motionPreviewUrl = '$_mediaHost$path?v=$v';
-        }
-      } else if (render && !background) {
+        final url = '$_mediaHost$path';
+        if (url != _motionPreviewUrl) _motionPreviewUrl = url;
+        _motionPreviewStale = urls.stale;
+      } else if (failed && !background) {
         _motionPreviewError = 'Render preview motion gagal. Coba lagi.';
       }
       _isMotionPreviewLoading = false;
       _isMotionPreviewRendering = false;
       _motionRefreshing = false;
     });
+    if (failed && background && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Gagal memperbarui Preview Motion; menampilkan versi sebelumnya.',
+          ),
+          backgroundColor: CfColors.error,
+        ),
+      );
+    }
     if (background && _motionRefreshQueued) {
       _motionRefreshQueued = false;
+      _scheduleMotionRefresh();
+    } else if (!render && urls.stale) {
       _scheduleMotionRefresh();
     }
   }
@@ -899,6 +921,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _motionPreviewUrl = null;
       _motionBaseUrl = null;
       _motionPreviewError = null;
+      _motionPreviewStale = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadMotionPreview(clip);
       });
@@ -1227,6 +1250,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             child: _buildPreviewPane(
               label: _motionRefreshing
                   ? 'Preview Motion · memperbarui…'
+                  : _motionPreviewStale
+                  ? 'Preview Motion · versi lama'
                   : 'Preview Motion',
               icon: LucideIcons.sparkles,
               trailing: _motionRefreshing

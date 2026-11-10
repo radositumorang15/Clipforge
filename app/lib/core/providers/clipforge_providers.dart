@@ -466,13 +466,15 @@ Future<String?> renderMotionPreview(
     force: force,
     cachedOnly: cachedOnly,
   );
-  return urls.preview;
+  return urls.stale ? null : urls.preview?.split('?').first;
 }
 
 /// Seperti [renderMotionPreview], ditambah `base`: video motion tanpa teks
 /// (latar Live Edit mode Motion). `base` bisa ada walau `preview` sudah basi
-/// karena teks digeser.
-Future<({String? preview, String? base, bool cached})> fetchMotionPreview(
+/// karena teks digeser. Dengan [cachedOnly], preview lama yang sudah tidak cocok
+/// tetap dikembalikan dengan `stale: true`. `preview` sudah memuat `?v=` versi file.
+Future<({String? preview, String? base, bool cached, bool stale})>
+fetchMotionPreview(
   WidgetRef ref,
   String clipId, {
   bool force = false,
@@ -489,15 +491,23 @@ Future<({String? preview, String? base, bool cached})> fetchMotionPreview(
       },
     );
     final data = res.data;
-    final preview = data?['preview_url'] as String?;
+    final status = data?['status'];
+    final path = data?['preview_url'] as String?;
+    final version = data?['preview_version']?.toString();
+    final preview = path == null || (status != 'ready' && status != 'stale')
+        ? null
+        : version == null
+        ? path
+        : '$path?v=$version';
     return (
-      preview: data?['status'] == 'ready' ? preview : null,
+      preview: preview,
       base: data?['base_url'] as String?,
       cached: data?['cached'] == true,
+      stale: status == 'stale',
     );
   } catch (e) {
     debugPrint('Error rendering motion preview for clip $clipId: $e');
-    return (preview: null, base: null, cached: false);
+    return (preview: null, base: null, cached: false, stale: false);
   }
 }
 

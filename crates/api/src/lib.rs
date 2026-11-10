@@ -1229,12 +1229,20 @@ async fn preview_render_handler(
     let base_url = |o: Option<(std::path::PathBuf, String)>| {
         o.map(|(_, key)| format!("/media/previews/{}_preview_base.mp4?v={}", clip_id, key))
     };
+    let preview_file = state.config.work_dir.join("previews").join(format!("{}_preview.mp4", clip_id));
+    // Versi = mtime file: URL sama selama file tidak berubah, jadi pemutar tidak memuat ulang tanpa perlu.
+    let preview_version = || -> Option<String> {
+        let meta = std::fs::metadata(&preview_file).ok().filter(|m| m.len() > 0)?;
+        let t = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+        Some(t.as_millis().to_string())
+    };
     if payload.range_s.is_none() && !payload.force {
         if let Some(path) = orchestrator.cached_preview(clip_id, with_captions).await {
             return Ok(Json(serde_json::json!({
                 "clip_id": clip_id,
                 "preview_path": path.to_string_lossy().to_string(),
                 "preview_url": format!("/media/previews/{}_preview.mp4", clip_id),
+                "preview_version": preview_version(),
                 "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
                 "with_captions": with_captions,
                 "status": "ready",
@@ -1243,6 +1251,17 @@ async fn preview_render_handler(
         }
     }
     if payload.cached_only {
+        // Preview lama yang sudah basi tetap dikirim agar editor bisa langsung menampilkannya
+        // sambil merender versi baru di latar.
+        if let Some(version) = preview_version() {
+            return Ok(Json(serde_json::json!({
+                "clip_id": clip_id,
+                "status": "stale",
+                "preview_url": format!("/media/previews/{}_preview.mp4", clip_id),
+                "preview_version": version,
+                "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
+            })));
+        }
         return Ok(Json(serde_json::json!({
             "clip_id": clip_id,
             "status": "missing",
@@ -1258,6 +1277,7 @@ async fn preview_render_handler(
         "clip_id": clip_id,
         "preview_path": preview_path.to_string_lossy().to_string(),
         "preview_url": format!("/media/previews/{}_preview.mp4", clip_id),
+        "preview_version": preview_version(),
         "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
         "with_captions": with_captions,
         "status": "ready"
