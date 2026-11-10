@@ -460,6 +460,24 @@ Future<String?> renderMotionPreview(
   bool force = false,
   bool cachedOnly = false,
 }) async {
+  final urls = await fetchMotionPreview(
+    ref,
+    clipId,
+    force: force,
+    cachedOnly: cachedOnly,
+  );
+  return urls.preview;
+}
+
+/// Seperti [renderMotionPreview], ditambah `base`: video motion tanpa teks
+/// (latar Live Edit mode Motion). `base` bisa ada walau `preview` sudah basi
+/// karena teks digeser.
+Future<({String? preview, String? base})> fetchMotionPreview(
+  WidgetRef ref,
+  String clipId, {
+  bool force = false,
+  bool cachedOnly = false,
+}) async {
   final api = ref.read(apiClientProvider);
   try {
     final res = await api.post<Map<String, dynamic>>(
@@ -470,11 +488,15 @@ Future<String?> renderMotionPreview(
         'cached_only': cachedOnly,
       },
     );
-    if (res.data?['status'] != 'ready') return null;
-    return res.data?['preview_url'] as String?;
+    final data = res.data;
+    final preview = data?['preview_url'] as String?;
+    return (
+      preview: data?['status'] == 'ready' ? preview : null,
+      base: data?['base_url'] as String?,
+    );
   } catch (e) {
     debugPrint('Error rendering motion preview for clip $clipId: $e');
-    return null;
+    return (preview: null, base: null);
   }
 }
 

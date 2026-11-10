@@ -474,6 +474,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   String? _motionPreviewUrl;
 
+  /// Video motion tanpa teks (kamera, efek, B-roll) untuk latar Live Edit mode Motion.
+  String? _motionBaseUrl;
+
   /// Klip yang preview motion-nya sudah dicek/dimuat (cek cache hanya sekali per klip).
   String? _motionPreviewClipId;
 
@@ -487,16 +490,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _isMotionPreviewRendering = render;
     });
     if (render) await _handleApplySettings(showToast: false);
-    final path = await renderMotionPreview(ref, clip.id, cachedOnly: !render);
+    final urls = await fetchMotionPreview(ref, clip.id, cachedOnly: !render);
     if (!mounted || _motionPreviewClipId != clip.id) return;
     if (render) ref.invalidate(motionTextLayoutProvider(clip.id));
 
-    final baseUrl = ref.read(dioProvider).options.baseUrl;
-    final mediaHost = baseUrl.replaceFirst(RegExp(r'/api/v1/?$'), '');
+    final v = DateTime.now().millisecondsSinceEpoch;
     setState(() {
+      final base = urls.base;
+      if (base == null) {
+        _motionBaseUrl = null;
+      } else if (render || _motionBaseUrl == null) {
+        _motionBaseUrl = '$_mediaHost$base?v=$v';
+      }
+      final path = urls.preview;
       if (path != null) {
-        _motionPreviewUrl =
-            '$mediaHost$path?v=${DateTime.now().millisecondsSinceEpoch}';
+        _motionPreviewUrl = '$_mediaHost$path?v=$v';
       } else if (render) {
         _motionPreviewError = 'Render preview motion gagal. Coba lagi.';
       }
@@ -826,6 +834,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       final clip = activeClip;
       _motionPreviewClipId = clip.id;
       _motionPreviewUrl = null;
+      _motionBaseUrl = null;
       _motionPreviewError = null;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadMotionPreview(clip);
@@ -1293,6 +1302,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         textLayout?.elements.any((e) => e.kind == 'caption') ?? false;
     final hasMotionHook =
         textLayout?.elements.any((e) => e.kind == 'hook') ?? false;
+    final baseUrl =
+        clip != null && _isMotionMode(clip) ? _motionBaseUrl : null;
 
     return Center(
       child: AspectRatio(
@@ -1308,7 +1319,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                if (controller != null && controller.value.isInitialized)
+                // Mode Motion: video motion tanpa teks (kamera, efek, B-roll sudah ikut);
+                // audio tetap dari pemutar utama.
+                if (baseUrl != null)
+                  MotionPreviewPlayer(
+                    key: ValueKey(baseUrl),
+                    url: baseUrl,
+                    bare: true,
+                    autoPlay: false,
+                    followPositionMs: _playbackMs,
+                    followOffsetMs: clip!.startMs,
+                    followPlaying: _isPlaying,
+                  )
+                else if (controller != null && controller.value.isInitialized)
                   ValueListenableBuilder<int>(
                     valueListenable: _playbackMs,
                     builder: (_, ms, child) => TimelineEffectLayer(
@@ -1331,7 +1354,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   ),
 
                 // B-roll / foto / stiker dari track Media
-                if (_currentClip?.editSpec?['media_enabled'] as bool? ?? true)
+                if (baseUrl == null &&
+                    (_currentClip?.editSpec?['media_enabled'] as bool? ?? true))
                   Positioned.fill(
                     child: IgnorePointer(
                       child: ValueListenableBuilder<int>(
@@ -1545,6 +1569,53 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 if (clip != null && textLayout != null)
                   Positioned.fill(
                     child: _buildMotionTextLayer(clip, textLayout),
+                  ),
+
+                if (clip != null &&
+                    _isMotionMode(clip) &&
+                    baseUrl == null &&
+                    !_isMotionPreviewLoading)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Tooltip(
+                      message:
+                          'Live Edit masih memakai klip asli. Render ulang Preview Motion '
+                          'untuk memakai video motion (kamera, efek, B-roll) di sini.',
+                      child: InkWell(
+                        onTap: () => _loadMotionPreview(clip, render: true),
+                        borderRadius: BorderRadius.circular(12),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: Colors.black.withValues(alpha: 0.6),
+                            borderRadius: BorderRadius.circular(12),
+                          ),
+                          child: const Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                LucideIcons.refreshCw,
+                                size: 11,
+                                color: Colors.white,
+                              ),
+                              SizedBox(width: 4),
+                              Text(
+                                'Klip asli · muat video motion',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
                   ),
               ],
             ),

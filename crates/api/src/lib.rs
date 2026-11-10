@@ -1225,12 +1225,16 @@ async fn preview_render_handler(
 ) -> Result<impl IntoResponse, ApiError> {
     let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
     let with_captions = payload.with_captions.unwrap_or(true);
+    let base_url = |o: Option<std::path::PathBuf>| {
+        o.map(|_| format!("/media/previews/{}_preview_base.mp4", clip_id))
+    };
     if payload.range_s.is_none() && !payload.force {
         if let Some(path) = orchestrator.cached_preview(clip_id, with_captions).await {
             return Ok(Json(serde_json::json!({
                 "clip_id": clip_id,
                 "preview_path": path.to_string_lossy().to_string(),
                 "preview_url": format!("/media/previews/{}_preview.mp4", clip_id),
+                "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
                 "with_captions": with_captions,
                 "status": "ready",
                 "cached": true
@@ -1238,7 +1242,11 @@ async fn preview_render_handler(
         }
     }
     if payload.cached_only {
-        return Ok(Json(serde_json::json!({ "clip_id": clip_id, "status": "missing" })));
+        return Ok(Json(serde_json::json!({
+            "clip_id": clip_id,
+            "status": "missing",
+            "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
+        })));
     }
     let preview_path = orchestrator
         .process_preview_render(clip_id, payload.range_s, with_captions)
@@ -1249,6 +1257,7 @@ async fn preview_render_handler(
         "clip_id": clip_id,
         "preview_path": preview_path.to_string_lossy().to_string(),
         "preview_url": format!("/media/previews/{}_preview.mp4", clip_id),
+        "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
         "with_captions": with_captions,
         "status": "ready"
     })))

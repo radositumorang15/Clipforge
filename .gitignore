@@ -67,3 +67,6 @@ desktop.ini
 tools/
 *.exe
 scratch/
+
+# Video dasar motion (tanpa teks) untuk Live Edit; dibuat ulang saat render preview
+workspace/previews/*_preview_base.*

@@ -939,6 +939,9 @@ pub struct GraphParams<'a> {
     pub time_offset_s: f64,
     /// Rentang split-screen (detik relatif klip); hanya dipakai bila `face` berisi dua pembicara.
     pub split: &'a [(f64, f64)],
+    /// Tambah keluaran `[vbase]`: video yang sama tanpa ASS, setengah resolusi
+    /// (latar Live Edit motion; teks digambar ulang oleh editor).
+    pub base_out: bool,
 }
 
 fn even(v: f64) -> u32 {
@@ -1195,6 +1198,11 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     // 6. ASS (teks, kartu, caption) paling atas
     let ass = p.ass_suffix.trim_start_matches(',');
     let unshift = if shift.is_empty() { "" } else { ",setpts=PTS-STARTPTS" };
+    if p.base_out {
+        chains.push(format!("[{last}]split=2[vpre][vbsrc]"));
+        chains.push(format!("[vbsrc]scale=trunc(iw/4)*2:trunc(ih/4)*2{unshift}[vbase]"));
+        last = "vpre".to_string();
+    }
     if ass.is_empty() {
         chains.push(format!("[{last}]null{unshift}[vout]"));
     } else {
@@ -1431,6 +1439,7 @@ pub fn build_ffmpeg_motion_filter(
         ass_suffix,
         time_offset_s: 0.0,
         split: &[],
+        base_out: false,
     });
     g.filter_complex
         .split(";\n")
@@ -1570,6 +1579,7 @@ mod tests {
             ass_suffix: "",
             time_offset_s: 0.0,
             split: &split,
+            base_out: false,
         });
         assert!(g.filter_complex.contains("[0:v]split[src0][srcS]"));
         assert!(g.filter_complex.contains("vstack"));
@@ -1617,6 +1627,7 @@ mod tests {
             ass_suffix: "",
             time_offset_s: 0.0,
             split: &split,
+            base_out: false,
         });
         assert!(g.filter_complex.contains("enable='between(t\\,5.500\\,9.000)'"));
         assert!(!g.filter_complex.contains("between(t\\,0.500\\,4.000)"));
@@ -1672,6 +1683,7 @@ mod tests {
             ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
+            base_out: false,
         });
         assert!(g.filter_complex.contains("eval=frame"));
         assert!(g.filter_complex.contains("rotate=a="));
@@ -1711,6 +1723,7 @@ mod tests {
             ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
+            base_out: false,
         });
         assert!(g.filter_complex.contains("eq=saturation=1.300:contrast=1.040:enable='between(t\\,1.000\\,3.000)'"));
         assert!(g.filter_complex.contains("hue=s=0.200:enable='between(t\\,0.000\\,0.500)'"));
@@ -1749,6 +1762,7 @@ mod tests {
             ass_suffix: ",ass='x.ass'",
             time_offset_s: 0.0,
             split: &[],
+            base_out: false,
         });
         assert_eq!(g.media_inputs.len(), 3);
         assert_eq!(g.media_inputs[0].args[..2], ["-stream_loop".to_string(), "-1".to_string()]);
@@ -1775,9 +1789,36 @@ mod tests {
             ass_suffix: "",
             time_offset_s: 3.0,
             split: &[],
+            base_out: false,
         });
         assert_eq!(g.media_inputs.len(), 1);
         assert_eq!(g.media_inputs[0].args[3], "1.000");
+    }
+
+    #[test]
+    fn base_output_skips_ass() {
+        let p = plan(vec![beat(0, 3000)]);
+        let g = build_motion_graph(&GraphParams {
+            media: &[],
+            plan: &p,
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 3.0,
+            ass_suffix: ",ass='x.ass'",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: true,
+        });
+        let fc = &g.filter_complex;
+        assert!(fc.contains("split=2[vpre][vbsrc]"), "{fc}");
+        assert!(fc.contains("[vpre]ass='x.ass'[vout]"), "{fc}");
+        let base = fc.split(';').find(|c| c.ends_with("[vbase]")).expect("rantai vbase");
+        assert!(!base.contains("ass="), "{base}");
     }
 
     #[test]

@@ -282,6 +282,7 @@ Di panel **Live Edit** Editor, semua teks yang dibuat motion (caption lockup, ju
 
 ### Mode editor & tata letak fleksibel
 
+- **Live Edit mode Motion memakai video motion**: setiap render Preview Motion penuh sekaligus menulis `workspace/previews/{id}_preview_base.mp4` (540×960, tanpa audio): kamera/zoom, efek, dan B-roll yang sama tetapi **tanpa teks**. Video ini jadi latar Live Edit (ikut posisi & play/pause pemutar utama, suara tetap dari pemutar utama), lalu teks motion digambar di atasnya sehingga bisa digeser tanpa teks ganda. Video dasar tetap berlaku walau teks digeser atau gaya caption diganti; bila kamera/efek/media berubah, Live Edit kembali ke klip asli dengan tombol *muat video motion* (render ulang).
 - **Toggle mode di atas** (tengah top bar): **Motion** menampilkan lapisan teks motion yang bisa digeser + panel *Preview Motion*; **Tanpa Motion** menampilkan satu preview besar dengan caption karaoke & banner hook biasa (tanpa lapisan motion). Mode disimpan per klip di `edit_spec.editor_mode` dan menentukan varian yang tercentang di dialog Export. Klip tanpa motion plan selalu di mode Tanpa Motion.
 - **Pembatas preview ↔ timeline bisa diseret** (garis dengan pegangan di atas timeline; klik 2x untuk reset). Tinggi track timeline ikut membesar mengikuti tinggi panelnya.
 - Panel alat kanan bisa ditutup (tombol X) agar preview lebih lebar; klik tab di kiri untuk membukanya lagi.

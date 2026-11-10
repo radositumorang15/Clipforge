@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:video_player/video_player.dart';
@@ -16,7 +17,15 @@ class MotionPreviewPlayer extends StatefulWidget {
     this.maxHeight = 520,
     this.onFullscreen,
     this.onPositionChanged,
+    this.followPositionMs,
+    this.followOffsetMs = 0,
+    this.followPlaying,
+    this.onFollowTogglePlay,
+    this.bare = false,
   });
+
+  /// Hanya gambar video (cover), tanpa kontrol/bingkai: untuk latar Live Edit.
+  final bool bare;
 
   /// URL lengkap, mis. `http://127.0.0.1:3000/workspace/previews/{id}_preview.mp4?v=123`
   /// Ganti nilai ?v= setiap preview dirender ulang agar tidak memakai cache lama.
@@ -26,6 +35,18 @@ class MotionPreviewPlayer extends StatefulWidget {
   final double maxHeight;
   final VoidCallback? onFullscreen;
   final ValueChanged<Duration>? onPositionChanged;
+
+  /// Mode ikut: posisi absolut pemutar utama (ms). Preview dimute, diseek
+  /// ke `followPositionMs - followOffsetMs`, dan play/pause mengikuti
+  /// [followPlaying] supaya frame yang tampil selalu sama dengan Live Edit.
+  final ValueListenable<int>? followPositionMs;
+  final int followOffsetMs;
+  final bool? followPlaying;
+
+  /// Tombol play di preview mengendalikan pemutar utama saat mode ikut.
+  final VoidCallback? onFollowTogglePlay;
+
+  bool get _following => followPositionMs != null;
 
   @override
   State<MotionPreviewPlayer> createState() => _MotionPreviewPlayerState();
@@ -40,12 +61,57 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
   @override
   void initState() {
     super.initState();
+    widget.followPositionMs?.addListener(_syncToLeader);
     _load(); // jangan setState di sini; _loading sudah true
+  }
+
+  /// Selisih maksimum sebelum preview diseek ulang (hindari seek tiap frame).
+  static const int _driftWhilePlayingMs = 400;
+  static const int _driftWhilePausedMs = 80;
+
+  void _syncToLeader() {
+    final c = _c;
+    final source = widget.followPositionMs;
+    if (c == null || source == null || !c.value.isInitialized) return;
+    final duration = c.value.duration.inMilliseconds;
+    final target = (source.value - widget.followOffsetMs).clamp(
+      0,
+      duration > 0 ? duration : 0,
+    );
+    final current = c.value.position.inMilliseconds;
+    final tolerance = c.value.isPlaying
+        ? _driftWhilePlayingMs
+        : _driftWhilePausedMs;
+    if ((current - target).abs() > tolerance) {
+      c.seekTo(Duration(milliseconds: target));
+    }
+  }
+
+  void _syncPlaying() {
+    final c = _c;
+    final playing = widget.followPlaying;
+    if (c == null || playing == null) return;
+    if (playing && !c.value.isPlaying) {
+      _syncToLeader();
+      c.play();
+    } else if (!playing && c.value.isPlaying) {
+      c.pause();
+      _syncToLeader();
+    }
   }
 
   @override
   void didUpdateWidget(covariant MotionPreviewPlayer old) {
     super.didUpdateWidget(old);
+    if (old.followPositionMs != widget.followPositionMs) {
+      old.followPositionMs?.removeListener(_syncToLeader);
+      widget.followPositionMs?.addListener(_syncToLeader);
+    }
+    if (old.followPlaying != widget.followPlaying ||
+        old.followOffsetMs != widget.followOffsetMs) {
+      _syncPlaying();
+      _syncToLeader();
+    }
     if (old.url != widget.url) {
       final prev = _c;
       setState(() {
@@ -60,6 +126,7 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
 
   @override
   void dispose() {
+    widget.followPositionMs?.removeListener(_syncToLeader);
     _gen++;
     _c?.dispose();
     super.dispose();
@@ -74,12 +141,13 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
         await c.dispose();
         return;
       }
-      await c.setLooping(widget.loop);
+      await c.setLooping(widget.loop && !widget._following);
+      if (widget._following) await c.setVolume(0);
       c.addListener(() {
         if (!mounted || _c != c) return;
         widget.onPositionChanged?.call(c.value.position);
       });
-      if (widget.autoPlay) await c.play(); // <- bagian yang sebelumnya hilang
+      if (widget.autoPlay && !widget._following) await c.play();
       if (!mounted || gen != _gen) {
         await c.dispose();
         return;
@@ -89,6 +157,10 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
         _loading = false;
         _error = null;
       });
+      if (widget._following) {
+        _syncToLeader();
+        _syncPlaying();
+      }
     } catch (e) {
       await c.dispose();
       if (mounted && gen == _gen) {
@@ -101,28 +173,48 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
   }
 
   void _togglePlay() {
+    final leaderToggle = widget.onFollowTogglePlay;
+    if (widget._following && leaderToggle != null) {
+      leaderToggle();
+      return;
+    }
     final c = _c;
     if (c == null) return;
     c.value.isPlaying ? c.pause() : c.play();
   }
 
   Widget _frame(Widget child) => ConstrainedBox(
-        constraints: BoxConstraints(maxHeight: widget.maxHeight),
-        child: AspectRatio(
-          aspectRatio: 9 / 16,
-          child: Container(
-            decoration: BoxDecoration(
-              color: Colors.black,
-              borderRadius: CfRadius.bLg,
-              border: Border.all(color: CfColors.border),
-            ),
-            child: child,
-          ),
+    constraints: BoxConstraints(maxHeight: widget.maxHeight),
+    child: AspectRatio(
+      aspectRatio: 9 / 16,
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.black,
+          borderRadius: CfRadius.bLg,
+          border: Border.all(color: CfColors.border),
         ),
-      );
+        child: child,
+      ),
+    ),
+  );
 
   @override
   Widget build(BuildContext context) {
+    if (widget.bare) {
+      final c = _c;
+      if (_loading || _error != null || c == null) {
+        return const ColoredBox(color: Colors.black);
+      }
+      return FittedBox(
+        fit: BoxFit.cover,
+        clipBehavior: Clip.hardEdge,
+        child: SizedBox(
+          width: c.value.size.width,
+          height: c.value.size.height,
+          child: VideoPlayer(c),
+        ),
+      );
+    }
     if (_loading) {
       return _frame(
         const Center(child: CircularProgressIndicator(color: CfColors.brand)),
@@ -137,8 +229,11 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const Icon(LucideIcons.alertCircle,
-                    color: CfColors.warning, size: 32),
+                const Icon(
+                  LucideIcons.alertCircle,
+                  color: CfColors.warning,
+                  size: 32,
+                ),
                 const SizedBox(height: 8),
                 Text(
                   'Preview motion tidak bisa diputar.\n${_error ?? ''}',
@@ -197,11 +292,16 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
                             decoration: BoxDecoration(
                               color: Colors.black.withValues(alpha: 0.65),
                               shape: BoxShape.circle,
-                              border:
-                                  Border.all(color: Colors.white24, width: 2),
+                              border: Border.all(
+                                color: Colors.white24,
+                                width: 2,
+                              ),
                             ),
-                            child: const Icon(LucideIcons.play,
-                                color: Colors.white, size: 26),
+                            child: const Icon(
+                              LucideIcons.play,
+                              color: Colors.white,
+                              size: 26,
+                            ),
                           ),
                         ),
                       ),
@@ -233,7 +333,7 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
         children: [
           VideoProgressIndicator(
             c,
-            allowScrubbing: true,
+            allowScrubbing: !widget._following,
             padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
             colors: const VideoProgressColors(
               playedColor: CfColors.brand,
@@ -258,9 +358,14 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
                           iconSize: 16,
                           visualDensity: VisualDensity.compact,
                           padding: const EdgeInsets.all(4),
-                          constraints: const BoxConstraints(minWidth: 26, minHeight: 26),
+                          constraints: const BoxConstraints(
+                            minWidth: 26,
+                            minHeight: 26,
+                          ),
                           color: Colors.white,
-                          icon: Icon(v.isPlaying ? LucideIcons.pause : LucideIcons.play),
+                          icon: Icon(
+                            v.isPlaying ? LucideIcons.pause : LucideIcons.play,
+                          ),
                           onPressed: _togglePlay,
                         ),
                         Text(
@@ -273,23 +378,31 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
                             fontFamily: 'GeistMono',
                           ),
                         ),
-                        if (!isCompact) ...[
+                        if (!isCompact && !widget._following) ...[
                           const SizedBox(width: 4),
                           IconButton(
                             iconSize: 15,
                             visualDensity: VisualDensity.compact,
                             padding: const EdgeInsets.all(4),
-                            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                            constraints: const BoxConstraints(
+                              minWidth: 24,
+                              minHeight: 24,
+                            ),
                             color: Colors.white,
                             tooltip: 'Suara',
-                            icon: Icon(v.volume > 0 ? Icons.volume_up : Icons.volume_off),
+                            icon: Icon(
+                              v.volume > 0 ? Icons.volume_up : Icons.volume_off,
+                            ),
                             onPressed: () => c.setVolume(v.volume > 0 ? 0 : 1),
                           ),
                           IconButton(
                             iconSize: 15,
                             visualDensity: VisualDensity.compact,
                             padding: const EdgeInsets.all(4),
-                            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                            constraints: const BoxConstraints(
+                              minWidth: 24,
+                              minHeight: 24,
+                            ),
                             color: Colors.white,
                             tooltip: 'Ulang dari awal',
                             icon: const Icon(LucideIcons.rotateCcw),
@@ -304,7 +417,10 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
                             iconSize: 15,
                             visualDensity: VisualDensity.compact,
                             padding: const EdgeInsets.all(4),
-                            constraints: const BoxConstraints(minWidth: 24, minHeight: 24),
+                            constraints: const BoxConstraints(
+                              minWidth: 24,
+                              minHeight: 24,
+                            ),
                             color: Colors.white,
                             tooltip: 'Layar besar',
                             icon: const Icon(Icons.fullscreen),

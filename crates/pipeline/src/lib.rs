@@ -43,6 +43,7 @@ impl PreparedMotion {
             progress: None,
             effects: &self.effects,
             media: &self.media,
+            base_output: None,
         }
     }
 }
@@ -56,12 +57,32 @@ fn preview_cache_key(
     with_captions: bool,
 ) -> String {
     use std::hash::{Hash, Hasher};
+    let mut spec = edit_spec.clone();
+    if let Some(o) = spec.as_object_mut() {
+        o.remove("editor_mode");
+    }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     env!("CARGO_PKG_VERSION").hash(&mut h);
     format!("{start_s:.3}|{end_s:.3}|{with_captions}").hash(&mut h);
-    edit_spec.to_string().hash(&mut h);
+    spec.to_string().hash(&mut h);
     motion_spec.to_string().hash(&mut h);
     format!("{:016x}", h.finish())
+}
+
+/// Bagian edit_spec yang hanya memengaruhi teks ASS; tidak ikut kunci video dasar (tanpa teks).
+const TEXT_ONLY_SPEC_KEYS: &[&str] = &[
+    "text_layout", "captions", "show_captions", "caption_style", "show_headline", "hook_template",
+    "font", "weight", "align", "case", "resolution",
+];
+
+fn base_preview_cache_key(start_s: f64, end_s: f64, edit_spec: &serde_json::Value, motion_spec: &serde_json::Value) -> String {
+    let mut spec = edit_spec.clone();
+    if let Some(o) = spec.as_object_mut() {
+        for k in TEXT_ONLY_SPEC_KEYS {
+            o.remove(*k);
+        }
+    }
+    preview_cache_key(start_s, end_s, &spec, motion_spec, false)
 }
 
 /// Mode crop yang dipaksa gaya klip (`clip_style.camera.framing`), bila ada.
@@ -2077,6 +2098,15 @@ impl PipelineOrchestrator {
         let cache_key = range_s.is_none().then(|| {
             preview_cache_key(start_s, end_s, &raw_edit_spec, &motion_spec, with_captions)
         });
+        let base_path = previews_dir.join(format!("{}_preview_base.mp4", clip_id));
+        let base_key_path = previews_dir.join(format!("{}_preview_base.key", clip_id));
+        let base_key = range_s
+            .is_none()
+            .then(|| base_preview_cache_key(start_s, end_s, &raw_edit_spec, &motion_spec));
+        if base_key.is_some() {
+            let _ = tokio::fs::remove_file(&base_key_path).await;
+            let _ = tokio::fs::remove_file(&base_path).await;
+        }
 
 
 
@@ -2124,6 +2154,9 @@ impl PipelineOrchestrator {
         if progress.is_some() {
             opts.progress = Some(&render_cb);
         }
+        if base_key.is_some() {
+            opts.base_output = Some(&base_path);
+        }
         FfmpegMedia::render_clip_with_motion(
             &source_path,
             &output_path,
@@ -2144,6 +2177,10 @@ impl PipelineOrchestrator {
         info!("Preview render successfully saved to {:?}", output_path);
         if let Some(key) = cache_key {
             let _ = tokio::fs::write(&key_path, key).await;
+        }
+        let base_written = tokio::fs::metadata(&base_path).await.map(|m| m.len() > 0).unwrap_or(false);
+        if let (Some(key), true) = (base_key, base_written) {
+            let _ = tokio::fs::write(&base_key_path, key).await;
         }
 
         Ok(output_path)
@@ -2169,6 +2206,29 @@ impl PipelineOrchestrator {
         let dir = self.config.work_dir.join("previews");
         let video = dir.join(format!("{}_preview.mp4", clip_id));
         let stored = tokio::fs::read_to_string(dir.join(format!("{}_preview.key", clip_id))).await.ok()?;
+        (stored == key && tokio::fs::metadata(&video).await.map(|m| m.len() > 0).unwrap_or(false)).then_some(video)
+    }
+
+    /// Video dasar (tanpa teks) dari preview penuh terakhir, bila kamera/efek/media klip belum berubah.
+    /// Tetap berlaku walau teks digeser atau gaya caption diganti.
+    pub async fn cached_preview_base(&self, clip_id: Uuid) -> Option<PathBuf> {
+        let row = sqlx::query(
+            "SELECT start_s::float8 AS start_s, end_s::float8 AS end_s, edit_spec, motion_spec FROM clips WHERE id = $1",
+        )
+        .bind(clip_id)
+        .fetch_optional(&self.pool)
+        .await
+        .ok()??;
+        let edit_spec: serde_json::Value = row.try_get("edit_spec").unwrap_or_default();
+        let motion_spec: serde_json::Value = row
+            .try_get::<Option<serde_json::Value>, _>("motion_spec")
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let key = base_preview_cache_key(row.get("start_s"), row.get("end_s"), &edit_spec, &motion_spec);
+        let dir = self.config.work_dir.join("previews");
+        let video = dir.join(format!("{}_preview_base.mp4", clip_id));
+        let stored = tokio::fs::read_to_string(dir.join(format!("{}_preview_base.key", clip_id))).await.ok()?;
         (stored == key && tokio::fs::metadata(&video).await.map(|m| m.len() > 0).unwrap_or(false)).then_some(video)
     }
 

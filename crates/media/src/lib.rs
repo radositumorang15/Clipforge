@@ -33,6 +33,8 @@ pub struct MotionRenderOptions<'a> {
     pub effects: &'a [transform::TimedEffect],
     /// Video/foto dari track Media timeline (B-roll, stiker).
     pub media: &'a [transform::MediaOverlay],
+    /// Bila diisi, ikut tulis video tanpa teks ASS (setengah resolusi, tanpa audio) ke path ini.
+    pub base_output: Option<&'a Path>,
 }
 
 /// Parameter kualitas encode klip final. Tanpa ini NVENC memakai bitrate default ~2 Mbps
@@ -1100,6 +1102,7 @@ impl FfmpegMedia {
             duration_s: duration,
             ass_suffix: &ass_suffix,
             time_offset_s: opts.time_offset_s,
+            base_out: opts.base_output.is_some(),
         });
 
         // Filter ditulis ke file: ekspresi kamera bisa melebihi batas panjang command line Windows
@@ -1153,6 +1156,16 @@ impl FfmpegMedia {
                 cmd.args(["-progress", "pipe:1", "-nostats"]);
             }
             cmd.arg(output_path.as_os_str());
+            if let Some(base) = opts.base_output {
+                let quality: &[&str] = match vcodec {
+                    "h264_nvenc" => &["-preset", "p4", "-rc", "vbr", "-cq", "27", "-b:v", "0"],
+                    _ => &["-preset", "veryfast", "-crf", "26"],
+                };
+                cmd.args(["-map", "[vbase]", "-an", "-c:v", vcodec])
+                    .args(quality)
+                    .args(["-pix_fmt", "yuv420p", "-r", "30", "-movflags", "+faststart", "-t", &duration_str])
+                    .arg(base.as_os_str());
+            }
 
             match run_ffmpeg(cmd, duration, opts.progress).await {
                 Ok((true, _)) => {
