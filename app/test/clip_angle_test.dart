@@ -31,6 +31,22 @@ void main() {
     expect(ClipAngle.gapAt(angles, 9000, 0, 10000), (8000, 10000));
   });
 
+  test('newAt membuat segmen 5 dtk di playhead, withRange tidak menabrak tetangga', () {
+    const b = ClipAngle(id: 'b', startMs: 8000, endMs: 9000);
+    final created = ClipAngle.newAt([b], 2000, 0, 20000)!;
+    expect((created.startMs, created.endMs), (2000, 7000));
+    final nearB = ClipAngle.newAt([b], 6000, 0, 20000)!;
+    expect((nearB.startMs, nearB.endMs), (6000, 8000));
+    final tail = ClipAngle.newAt([b], 19900, 0, 20000)!;
+    expect((tail.startMs, tail.endMs), (15000, 20000));
+
+    final list = [created, b];
+    final grown = ClipAngle.withRange(list, created.id, 1000, 12000, 0, 20000);
+    expect((grown[0].startMs, grown[0].endMs), (1000, 8000));
+    final flipped = ClipAngle.withRange(list, created.id, 5000, 4000, 0, 20000);
+    expect(flipped[0].endMs - flipped[0].startMs, ClipAngle.minLengthMs);
+  });
+
   test('angle split: panel bawah terpisah, round-trip edit_spec, jendela panel', () {
     const base = ClipAngle(id: 's', startMs: 4000, endMs: 7000);
     final a = base

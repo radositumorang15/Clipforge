@@ -370,9 +370,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     var target = ClipAngle.activeAt(angles, ms);
     var list = angles;
     if (target == null) {
-      final (s, e) = ClipAngle.gapAt(angles, ms, clip.startMs, clip.endMs);
-      if (e - s < 100) return;
-      target = ClipAngle(id: ClipAngle.newId(), startMs: s, endMs: e);
+      target = ClipAngle.newAt(angles, ms, clip.startMs, clip.endMs);
+      if (target == null) return;
       list = [...angles, target];
     }
     final next = fn(target);
@@ -3720,6 +3719,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               _activeTabIndex = tabIdx;
               _showToolPanel = true;
             }),
+            onAngleTap: (a) {
+              setState(() {
+                _activeTabIndex = _angleTab;
+                _showToolPanel = true;
+                _angleEditPanel = 0;
+              });
+              _videoController?.seekTo(Duration(milliseconds: a.startMs));
+              _playbackMs.value = a.startMs;
+            },
             onEditSpecChanged: (patch) {
               setState(() {
                 if (patch.containsKey('show_headline')) {

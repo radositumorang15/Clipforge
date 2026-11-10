@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:video_player/video_player.dart';
 
 import '../models/clip.dart';
+import '../models/clip_angle.dart';
 import '../models/timeline_effects.dart';
 import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
@@ -172,6 +173,7 @@ class ClipTimeline extends StatefulWidget {
     this.showTracks = true,
     this.existingClips = const [],
     this.onTrackTap,
+    this.onAngleTap,
     this.onEditSpecChanged,
     this.controller,
     this.fitHeight = false,
@@ -191,6 +193,9 @@ class ClipTimeline extends StatefulWidget {
 
   /// 0: Format, 1: Audio, 2: Text, 3: Effects, 5: Captions
   final ValueChanged<int>? onTrackTap;
+
+  /// Penanda segmen angle di track video diklik.
+  final ValueChanged<ClipAngle>? onAngleTap;
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
 
   @override
@@ -2061,6 +2066,7 @@ class _ClipTimelineState extends State<ClipTimeline>
                       else
                         ..._orderedSegs(t).map((s) => _segWidget(t, s)),
                     ],
+                    ..._angleMarkers(),
 
                     // Ruler: tap / drag untuk scrub
                     Positioned(
@@ -2165,6 +2171,74 @@ class _ClipTimelineState extends State<ClipTimeline>
     l.sort((a, b) =>
         (a.id == _selectedId ? 1 : 0) - (b.id == _selectedId ? 1 : 0));
     return l;
+  }
+
+  /// Blok kecil di dasar track video untuk tiap segmen angle manual; klik = buka & edit.
+  List<Widget> _angleMarkers() {
+    if (widget.onAngleTap == null) return const [];
+    final angles = ClipAngle.fromEditSpec(widget.clip.editSpec);
+    if (angles.isEmpty) return const [];
+    final h = math.min(16.0, _heightOf(_Track.video) * 0.36);
+    final top = _topOf(_Track.video) + _heightOf(_Track.video) - h - 2;
+    return [
+      for (final a in angles)
+        () {
+          final w = math.max((a.endMs - a.startMs) / 1000.0 * _pps, 10.0);
+          final color = a.split ? const Color(0xFFF59E0B) : CfColors.brand;
+          return Positioned(
+            key: ValueKey('angle_${a.id}'),
+            left: _xOf(a.startMs),
+            top: top,
+            width: w,
+            height: h,
+            child: Tooltip(
+              message:
+                  '${a.split ? 'Angle split atas-bawah' : 'Angle manual'} · '
+                  '${_fmt(a.startMs - _activeStart)} – ${_fmt(a.endMs - _activeStart)} · klik untuk edit',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => widget.onAngleTap!(a),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 4),
+                    decoration: BoxDecoration(
+                      color: color.withValues(alpha: 0.85),
+                      borderRadius: BorderRadius.circular(3),
+                      border: Border.all(color: Colors.black45),
+                    ),
+                    child: w < 40
+                        ? null
+                        : Row(
+                            children: [
+                              Icon(
+                                a.split ? Icons.view_agenda_outlined : Icons.videocam_outlined,
+                                size: h - 5,
+                                color: Colors.black87,
+                              ),
+                              const SizedBox(width: 3),
+                              Flexible(
+                                child: Text(
+                                  a.split ? 'Split' : 'Angle',
+                                  maxLines: 1,
+                                  overflow: TextOverflow.clip,
+                                  style: TextStyle(
+                                    color: Colors.black87,
+                                    fontSize: h - 6,
+                                    fontWeight: FontWeight.w700,
+                                    height: 1,
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }(),
+    ];
   }
 
   Widget _emptySlot(_Track t) {

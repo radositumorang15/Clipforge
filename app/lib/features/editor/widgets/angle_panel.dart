@@ -58,24 +58,39 @@ class AnglePanel extends StatelessWidget {
     return null;
   }
 
-  /// Segmen yang diedit = yang aktif di playhead; dibuat di rentang kosong bila belum ada.
-  (List<ClipAngle>, ClipAngle) _target() {
+  /// Segmen yang diedit = yang aktif di playhead; dibuat (5 detik) di playhead bila belum ada.
+  (List<ClipAngle>, ClipAngle)? _target() {
     final sel = ClipAngle.activeAt(angles, playbackMs.value);
     if (sel != null) return (angles, sel);
-    final (s, e) = ClipAngle.gapAt(
+    final created = ClipAngle.newAt(
       angles,
       playbackMs.value,
       clip.startMs,
       clip.endMs,
     );
-    final created = ClipAngle(id: ClipAngle.newId(), startMs: s, endMs: e);
+    if (created == null) return null;
     return ([...angles, created], created);
   }
 
   void _update(ClipAngle Function(ClipAngle a) fn) {
-    final (list, t) = _target();
+    final target = _target();
+    if (target == null) return;
+    final (list, t) = target;
     final next = fn(t);
     onChanged([for (final a in list) a.id == t.id ? next : a]);
+  }
+
+  void _setRange(ClipAngle a, int startMs, int endMs) {
+    onChanged(
+      ClipAngle.withRange(
+        angles,
+        a.id,
+        startMs,
+        endMs,
+        clip.startMs,
+        clip.endMs,
+      ),
+    );
   }
 
   /// Ubah pandangan panel yang sedang diedit (atau angle tunggal).
@@ -116,10 +131,8 @@ class AnglePanel extends StatelessWidget {
       ]);
       return;
     }
-    final (s, e) = ClipAngle.gapAt(angles, ms, clip.startMs, clip.endMs);
-    final start = ms - s < 300 ? s : ms;
-    final created = ClipAngle(id: ClipAngle.newId(), startMs: start, endMs: e);
-    onChanged([...angles, created]);
+    final created = ClipAngle.newAt(angles, ms, clip.startMs, clip.endMs);
+    if (created != null) onChanged([...angles, created]);
   }
 
   String _fmt(int ms) {
@@ -187,9 +200,13 @@ class AnglePanel extends StatelessWidget {
                   const SizedBox(height: CfSpace.s4),
                   _sectionTitle(
                     active == null
-                        ? 'Atur angle (membuat segmen di playhead)'
+                        ? 'Atur angle (membuat segmen 5 dtk di playhead)'
                         : 'Angle ${_fmt(active.startMs)} – ${_fmt(active.endMs)}',
                   ),
+                  if (active != null) ...[
+                    const SizedBox(height: 8),
+                    _rangeEditor(active, ms),
+                  ],
                   const SizedBox(height: 8),
                   _layoutToggle(active),
                   if (active?.split == true) ...[
@@ -313,6 +330,51 @@ class AnglePanel extends StatelessWidget {
           ),
         ),
       ],
+    );
+  }
+
+  /// Rentang segmen dalam detik (relatif awal klip): ketik langsung atau ambil dari playhead.
+  Widget _rangeEditor(ClipAngle a, int ms) {
+    final rel = clip.startMs;
+    return Container(
+      padding: const EdgeInsets.all(8),
+      decoration: BoxDecoration(
+        color: CfColors.surfaceRaised,
+        borderRadius: CfRadius.bSm,
+        border: Border.all(color: CfColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Expanded(
+                child: _TimeField(
+                  label: 'Mulai',
+                  relMs: a.startMs - rel,
+                  onSubmit: (v) => _setRange(a, rel + v, a.endMs),
+                  onPlayhead: () => _setRange(a, ms, a.endMs),
+                ),
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: _TimeField(
+                  label: 'Selesai',
+                  relMs: a.endMs - rel,
+                  onSubmit: (v) => _setRange(a, a.startMs, rel + v),
+                  onPlayhead: () => _setRange(a, a.startMs, ms),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 6),
+          Text(
+            'Durasi ${((a.endMs - a.startMs) / 1000).toStringAsFixed(1)} dtk · '
+            'ketik detik (28.5 atau 0:28.5) lalu Enter; ikon ⌖ = ambil posisi playhead.',
+            style: const TextStyle(color: CfColors.textTertiary, fontSize: 10),
+          ),
+        ],
+      ),
     );
   }
 
@@ -756,6 +818,123 @@ class AnglePanel extends StatelessWidget {
       : x > 0.6
       ? 'kanan'
       : 'tengah';
+}
+
+/// Kolom waktu (detik relatif klip) yang tetap bisa diketik walau panel dibangun ulang tiap frame.
+class _TimeField extends StatefulWidget {
+  const _TimeField({
+    required this.label,
+    required this.relMs,
+    required this.onSubmit,
+    required this.onPlayhead,
+  });
+
+  final String label;
+  final int relMs;
+  final ValueChanged<int> onSubmit;
+  final VoidCallback onPlayhead;
+
+  @override
+  State<_TimeField> createState() => _TimeFieldState();
+}
+
+class _TimeFieldState extends State<_TimeField> {
+  late final _ctl = TextEditingController(text: _format(widget.relMs));
+  final _focus = FocusNode();
+
+  static String _format(int ms) {
+    final s = ms / 1000;
+    final m = s ~/ 60;
+    return m > 0
+        ? '$m:${(s - m * 60).toStringAsFixed(1).padLeft(4, '0')}'
+        : s.toStringAsFixed(1);
+  }
+
+  /// "28.5", "28,5", "0:28.5" -> ms.
+  static int? _parse(String raw) {
+    final t = raw.trim().replaceAll(',', '.');
+    if (t.isEmpty) return null;
+    final parts = t.split(':');
+    double total = 0;
+    for (final p in parts) {
+      final v = double.tryParse(p);
+      if (v == null || v < 0) return null;
+      total = total * 60 + v;
+    }
+    return (total * 1000).round();
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    _focus.addListener(() {
+      if (!_focus.hasFocus) _submit();
+    });
+  }
+
+  @override
+  void didUpdateWidget(_TimeField old) {
+    super.didUpdateWidget(old);
+    if (!_focus.hasFocus && old.relMs != widget.relMs) {
+      _ctl.text = _format(widget.relMs);
+    }
+  }
+
+  void _submit() {
+    final v = _parse(_ctl.text);
+    if (v == null || v == widget.relMs) {
+      _ctl.text = _format(widget.relMs);
+      return;
+    }
+    widget.onSubmit(v);
+  }
+
+  @override
+  void dispose() {
+    _ctl.dispose();
+    _focus.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return Row(
+      children: [
+        Expanded(
+          child: TextField(
+            controller: _ctl,
+            focusNode: _focus,
+            onSubmitted: (_) => _submit(),
+            style: const TextStyle(
+              color: CfColors.textPrimary,
+              fontSize: 12,
+              fontFamily: 'GeistMono',
+            ),
+            decoration: InputDecoration(
+              labelText: widget.label,
+              labelStyle: const TextStyle(fontSize: 11),
+              suffixText: 'dtk',
+              isDense: true,
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 8,
+                vertical: 8,
+              ),
+              border: const OutlineInputBorder(),
+            ),
+          ),
+        ),
+        Tooltip(
+          message: '${widget.label} = posisi playhead',
+          child: IconButton(
+            visualDensity: VisualDensity.compact,
+            iconSize: 15,
+            onPressed: widget.onPlayhead,
+            icon: const Icon(LucideIcons.crosshair, color: CfColors.brand),
+          ),
+        ),
+      ],
+    );
+  }
 }
 
 class _DimOutside extends CustomPainter {

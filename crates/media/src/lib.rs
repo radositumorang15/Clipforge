@@ -37,6 +37,8 @@ pub struct MotionRenderOptions<'a> {
     pub base_output: Option<&'a Path>,
     /// Angle kamera manual dari tab Angle editor.
     pub angles: &'a [transform::ManualAngle],
+    /// Preview: encode cepat berkualitas cukup, bukan pengaturan export final.
+    pub draft: bool,
 }
 
 /// Parameter kualitas encode klip final. Tanpa ini NVENC memakai bitrate default ~2 Mbps
@@ -1150,7 +1152,15 @@ impl FfmpegMedia {
             }
             cmd.arg("-/filter_complex").arg(filter_path.as_os_str());
             cmd.args(["-map", "[vout]", "-map", if graph.has_audio_mix { "[aout]" } else { "0:a?" }]);
-            cmd.args(["-c:v", vcodec]).args(video_quality_args(vcodec));
+            cmd.args(["-c:v", vcodec]);
+            if opts.draft {
+                cmd.args(match vcodec {
+                    "h264_nvenc" => &["-preset", "p2", "-rc", "vbr", "-cq", "23", "-b:v", "0"][..],
+                    _ => &["-preset", "veryfast", "-crf", "22"][..],
+                });
+            } else {
+                cmd.args(video_quality_args(vcodec));
+            }
             cmd.args([
                 "-pix_fmt", "yuv420p",
                 "-r", "30",

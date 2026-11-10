@@ -47,6 +47,7 @@ impl PreparedMotion {
             media: &self.media,
             base_output: None,
             angles: &self.angles,
+            draft: false,
         }
     }
 }
@@ -2150,6 +2151,9 @@ impl PipelineOrchestrator {
             _ => (1080, 1920),
 
         };
+        // Preview dirender 2/3 resolusi export: tata letak teks/kamera berskala proporsional,
+        // filter & encode jauh lebih ringan.
+        let (target_w, target_h) = (target_w * 2 / 3, target_h * 2 / 3);
 
 
 
@@ -2174,6 +2178,7 @@ impl PipelineOrchestrator {
         report(PreviewStage::Render, 0.0);
         let render_cb = |f: f64| report(PreviewStage::Render, f);
         let mut opts = prepared.options(preview_start - start_s);
+        opts.draft = true;
         if progress.is_some() {
             opts.progress = Some(&render_cb);
         }

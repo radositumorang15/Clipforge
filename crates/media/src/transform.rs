@@ -1320,7 +1320,10 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let unshift = if shift.is_empty() { "" } else { ",setpts=PTS-STARTPTS" };
     if p.base_out {
         chains.push(format!("[{last}]split=2[vpre][vbsrc]"));
-        chains.push(format!("[vbsrc]scale=trunc(iw/4)*2:trunc(ih/4)*2{unshift}[vbase]"));
+        // Sisi terpendek 540 px berapa pun resolusi render (preview 720p maupun 1080p).
+        let f = (540.0 / w.min(h) as f64).min(1.0);
+        let (bw, bh) = (even(w as f64 * f), even(h as f64 * f));
+        chains.push(format!("[vbsrc]scale={bw}:{bh}{unshift}[vbase]"));
         last = "vpre".to_string();
     }
     if ass.is_empty() {
@@ -2013,6 +2016,7 @@ mod tests {
         assert!(fc.contains("[vpre]ass='x.ass'[vout]"), "{fc}");
         let base = fc.split(';').find(|c| c.ends_with("[vbase]")).expect("rantai vbase");
         assert!(!base.contains("ass="), "{base}");
+        assert!(base.contains("scale=540:960"), "{base}");
     }
 
     #[test]

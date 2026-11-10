@@ -172,6 +172,69 @@ class ClipAngle {
     return (s, e);
   }
 
+  static const int minLengthMs = 300;
+  static const int defaultLengthMs = 5000;
+
+  /// Segmen baru sepanjang [lengthMs] mulai di playhead, di dalam rentang kosongnya.
+  /// Null bila rentang kosong terlalu sempit.
+  static ClipAngle? newAt(
+    List<ClipAngle> angles,
+    int ms,
+    int clipStart,
+    int clipEnd, {
+    int lengthMs = defaultLengthMs,
+  }) {
+    final (gs, ge) = gapAt(angles, ms, clipStart, clipEnd);
+    if (ge - gs < minLengthMs) return null;
+    var start = ms - gs < minLengthMs ? gs : ms;
+    if (ge - start < minLengthMs) start = math.max(gs, ge - lengthMs);
+    return ClipAngle(
+      id: newId(),
+      startMs: start,
+      endMs: math.min(ge, start + lengthMs),
+    );
+  }
+
+  /// Batas geser segmen [a]: akhir tetangga sebelumnya .. awal tetangga sesudahnya.
+  static (int, int) rangeBounds(
+    List<ClipAngle> angles,
+    ClipAngle a,
+    int clipStart,
+    int clipEnd,
+  ) {
+    var lo = clipStart;
+    var hi = clipEnd;
+    for (final o in angles) {
+      if (o.id == a.id) continue;
+      if (o.endMs <= a.startMs) lo = math.max(lo, o.endMs);
+      if (o.startMs >= a.endMs) hi = math.min(hi, o.startMs);
+    }
+    return (lo, hi);
+  }
+
+  /// Ganti rentang segmen [id], dijepit agar tidak menabrak tetangga dan minimal [minLengthMs].
+  static List<ClipAngle> withRange(
+    List<ClipAngle> angles,
+    String id,
+    int startMs,
+    int endMs,
+    int clipStart,
+    int clipEnd,
+  ) {
+    return [
+      for (final a in angles)
+        if (a.id != id)
+          a
+        else
+          () {
+            final (lo, hi) = rangeBounds(angles, a, clipStart, clipEnd);
+            final s = startMs.clamp(lo, hi - minLengthMs);
+            final e = endMs.clamp(s + minLengthMs, hi);
+            return a.copyWith(startMs: s, endMs: e);
+          }(),
+    ];
+  }
+
   /// Momen split-screen dari motion plan AI (ms relatif klip) sebagai ms absolut sumber.
   static List<(int, int)> splitMoments(
     Map<String, dynamic>? motionSpec,

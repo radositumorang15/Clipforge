@@ -109,6 +109,7 @@ async fn main() {
             media: &[],
             base_output: None,
             angles: &[],
+            draft: false,
         },
     )
     .await
