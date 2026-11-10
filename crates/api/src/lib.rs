@@ -134,6 +134,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/clips/{id}/media/{name}", axum::routing::delete(media::delete_media_handler))
         .route("/api/v1/clips/{id}/media/{name}/cutout", post(media::cutout_media_handler))
         .route("/api/v1/clips/{id}/broll-suggest", post(media::broll_suggest_handler))
+        .route("/api/v1/clips/{id}/text-layout", get(text_layout_handler))
         .route("/api/v1/stock/search", get(media::stock_search_handler))
         .route("/api/v1/stock/keys", get(media::stock_status_handler).put(media::save_stock_keys_handler))
         .route("/api/v1/clips/{id}/approve", post(approve_clip))
@@ -1251,6 +1252,15 @@ async fn preview_render_handler(
         "with_captions": with_captions,
         "status": "ready"
     })))
+}
+
+/// Teks motion klip & posisi efektifnya untuk lapisan drag/resize editor.
+async fn text_layout_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
+    Ok(Json(orchestrator.clip_text_layout(clip_id).await.map_err(ApiError)?))
 }
 
 #[derive(Deserialize, Default)]

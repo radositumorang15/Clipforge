@@ -1,0 +1,177 @@
+[Script Info]
+Title: ClipForge Auto Captions
+ScriptType: v4.00+
+PlayResX: 1080
+PlayResY: 1920
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Cap,Montserrat,88,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H66000000&,-1,0,0,0,100,100,0,0,1,6,2,2,60,60,538,1
+Style: KineticBold,Montserrat Black,96,&H00FFFFFF&,&H0000E6FF&,&H00000000&,&H80000000&,0,0,0,0,100,100,0,0,1,6,4,5,60,60,60,1
+Style: KineticSerif,Playfair Display,104,&H0000E6FF&,&H00FFFFFF&,&H00000000&,&H80000000&,0,-1,0,0,100,100,0,0,1,6,4,5,60,60,60,1
+Style: MG,Arial,48,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H80000000&,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1
+Style: UBox,Montserrat Black,48,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,3,10,0,5,0,0,0,1
+Style: LkE,Poppins ExtraBold,180,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&HD2000000&,0,0,0,0,100,100,0,0,1,0.0,4.5,5,0,0,0,1
+Style: LkS,Poppins SemiBold,70,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&HD2000000&,0,0,0,0,100,100,0,0,1,0.0,4.5,5,0,0,0,1
+Style: LkA,Poppins ExtraBold,180,&H002B26E5&,&H002B26E5&,&H00000000&,&HD2000000&,0,0,0,0,100,100,0,0,1,0.0,4.5,5,0,0,0,1
+Style: LkB,Poppins ExtraBold,180,&H00FFFFFF&,&H00FFFFFF&,&H002B26E5&,&H002B26E5&,0,0,0,0,100,100,0,0,3,21.7,0,5,0,0,0,1
+Style: LkL,Poppins SemiBold,38,&H00FFFFFF&,&H00FFFFFF&,&H002B26E5&,&H002B26E5&,0,0,0,0,100,100,0,0,3,4.6,0,5,0,0,0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 12,0:00:00.00,0:00:01.10,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(920,1080,\fscx100\fscy100)\t(920,970,\alpha&H00&)\blur9.0\t(920,1100,\blur0)}DULU
+Dialogue: 11,0:00:00.00,0:00:01.10,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}NGERJAGO {\alpha&HFF&\t(300,360,\alpha&H00&)}MATEMATIKA
+Dialogue: 10,0:00:00.00,0:00:01.10,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(920,1080,\fscx100\fscy100)\t(920,970,\3a&H77&)}DULU
+Dialogue: 12,0:00:01.10,0:00:01.86,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(400,560,\fscx100\fscy100)\t(400,450,\alpha&H00&)\blur9.0\t(400,580,\blur0)}KEBANYAKAN
+Dialogue: 11,0:00:01.10,0:00:01.86,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}KARENA {\alpha&HFF&\t(180,240,\alpha&H00&)}MEREKA
+Dialogue: 10,0:00:01.10,0:00:01.86,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(400,560,\fscx100\fscy100)\t(400,450,\3a&H77&)}KEBANYAKAN
+Dialogue: 12,0:00:01.86,0:00:03.24,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}ALJABARNYA
+Dialogue: 11,0:00:01.86,0:00:03.24,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(500,560,\alpha&H00&)}BELEPOTAN {\alpha&HFF&\t(1000,1060,\alpha&H00&)}GIMANA
+Dialogue: 10,0:00:01.86,0:00:03.24,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}ALJABARNYA
+Dialogue: 12,0:00:03.24,0:00:03.96,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}BELAJAR
+Dialogue: 11,0:00:03.24,0:00:03.96,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(260,320,\alpha&H00&)}GAME {\alpha&HFF&\t(440,500,\alpha&H00&)}TEORI
+Dialogue: 10,0:00:03.24,0:00:03.96,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}BELAJAR
+Dialogue: 12,0:00:03.96,0:00:04.72,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(220,380,\fscx100\fscy100)\t(220,270,\alpha&H00&)\blur9.0\t(220,400,\blur0)}BALIK
+Dialogue: 11,0:00:03.96,0:00:04.72,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}JADI
+Dialogue: 11,0:00:03.96,0:00:04.72,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(460,520,\alpha&H00&)}LAGI
+Dialogue: 10,0:00:03.96,0:00:04.72,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(220,380,\fscx100\fscy100)\t(220,270,\3a&H77&)}BALIK
+Dialogue: 12,0:00:05.24,0:00:05.92,LkB,,0,0,0,,{\an4\pos(401,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(540,700,\fscx100\fscy100)\t(540,590,\alpha&H00&)\blur9.0\t(540,720,\blur0)\bord21.7\shad0}KATA
+Dialogue: 11,0:00:05.24,0:00:05.92,LkS,,0,0,0,,{\an6\pos(386,960)\fs70\fad(0,80)}{\alpha&H00&}INI\N{\alpha&HFF&\t(440,500,\alpha&H00&)}TUH
+Dialogue: 13,0:00:05.24,0:00:05.92,LkL,,0,0,0,,{\an2\pos(596,848)\fs38\fad(0,80)\bord13.5\shad0\alpha&HFF&\t(540,620,\alpha&H00&)}SOROTAN
+Dialogue: 12,0:00:05.92,0:00:06.50,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}TERTARIKAN
+Dialogue: 11,0:00:05.92,0:00:06.50,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(340,400,\alpha&H00&)}GUE {\alpha&HFF&\t(500,560,\alpha&H00&)}DARI
+Dialogue: 10,0:00:05.92,0:00:06.50,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}TERTARIKAN
+Dialogue: 12,0:00:06.50,0:00:08.12,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}KECIL
+Dialogue: 11,0:00:06.50,0:00:08.12,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(240,300,\alpha&H00&)}GUE {\alpha&HFF&\t(900,960,\alpha&H00&)}DARI
+Dialogue: 10,0:00:06.50,0:00:08.12,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}KECIL
+Dialogue: 12,0:00:08.12,0:00:09.08,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(280,440,\fscx100\fscy100)\t(280,330,\alpha&H00&)\blur9.0\t(280,460,\blur0)}TERTARIK
+Dialogue: 11,0:00:08.12,0:00:09.08,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}KECIL {\alpha&HFF&\t(200,260,\alpha&H00&)}LO
+Dialogue: 10,0:00:08.12,0:00:09.08,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(280,440,\fscx100\fscy100)\t(280,330,\3a&H77&)}TERTARIK
+Dialogue: 12,0:00:09.08,0:00:10.38,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}BANGET
+Dialogue: 11,0:00:09.08,0:00:10.38,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(240,300,\alpha&H00&)}UNTUK {\alpha&HFF&\t(1040,1100,\alpha&H00&)}KAYAK
+Dialogue: 10,0:00:09.08,0:00:10.38,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}BANGET
+Dialogue: 12,0:00:11.04,0:00:12.10,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(520,680,\fscx100\fscy100)\t(520,570,\alpha&H00&)\blur9.0\t(520,700,\blur0)}GAME
+Dialogue: 11,0:00:11.04,0:00:12.10,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}DI
+Dialogue: 11,0:00:11.04,0:00:12.10,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(880,940,\alpha&H00&)}APA
+Dialogue: 10,0:00:11.04,0:00:12.10,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(520,680,\fscx100\fscy100)\t(520,570,\3a&H77&)}GAME
+Dialogue: 12,0:00:12.10,0:00:13.04,LkB,,0,0,0,,{\an4\pos(329,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(140,300,\fscx100\fscy100)\t(140,190,\alpha&H00&)\blur9.0\t(140,320,\blur0)\bord21.7\shad0}CARI
+Dialogue: 11,0:00:12.10,0:00:13.04,LkS,,0,0,0,,{\an6\pos(314,960)\fs70\fad(0,80)}{\alpha&H00&}GUE
+Dialogue: 11,0:00:12.10,0:00:13.04,LkS,,0,0,0,,{\an4\pos(734,960)\fs70\fad(0,80)}{\alpha&HFF&\t(460,520,\alpha&H00&)}MOST
+Dialogue: 13,0:00:12.10,0:00:13.04,LkL,,0,0,0,,{\an2\pos(524,848)\fs38\fad(0,80)\bord13.5\shad0\alpha&HFF&\t(140,220,\alpha&H00&)}SOROTAN
+Dialogue: 12,0:00:13.04,0:00:14.38,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}EFFECTIVE
+Dialogue: 11,0:00:13.04,0:00:14.38,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(580,640,\alpha&H00&)}METANYA {\alpha&HFF&\t(1140,1200,\alpha&H00&)}LAH
+Dialogue: 10,0:00:13.04,0:00:14.38,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}EFFECTIVE
+Dialogue: 12,0:00:14.38,0:00:15.92,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(920,1080,\fscx100\fscy100)\t(920,970,\alpha&H00&)\blur9.0\t(920,1100,\blur0)}TERTARIK
+Dialogue: 11,0:00:14.38,0:00:15.92,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}GUE
+Dialogue: 11,0:00:14.38,0:00:15.92,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(1340,1400,\alpha&H00&)}BANGET
+Dialogue: 10,0:00:14.38,0:00:15.92,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(920,1080,\fscx100\fscy100)\t(920,970,\3a&H77&)}TERTARIK
+Dialogue: 12,0:00:15.92,0:00:16.56,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(180,340,\fscx100\fscy100)\t(180,230,\alpha&H00&)\blur9.0\t(180,360,\blur0)}DULU
+Dialogue: 11,0:00:15.92,0:00:16.56,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}DARI
+Dialogue: 11,0:00:15.92,0:00:16.56,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(360,420,\alpha&H00&)}UNTUK
+Dialogue: 10,0:00:15.92,0:00:16.56,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(180,340,\fscx100\fscy100)\t(180,230,\3a&H77&)}DULU
+Dialogue: 12,0:00:16.56,0:00:17.56,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(720,880,\fscx100\fscy100)\t(720,770,\alpha&H00&)\blur9.0\t(720,900,\blur0)}PALING
+Dialogue: 11,0:00:16.56,0:00:17.56,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}CARI {\alpha&HFF&\t(380,440,\alpha&H00&)}CARA
+Dialogue: 10,0:00:16.56,0:00:17.56,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(720,880,\fscx100\fscy100)\t(720,770,\3a&H77&)}PALING
+Dialogue: 12,0:00:17.56,0:00:18.40,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}EFISIEN
+Dialogue: 11,0:00:17.56,0:00:18.40,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(400,460,\alpha&H00&)}UNTUK {\alpha&HFF&\t(540,600,\alpha&H00&)}MENANG
+Dialogue: 10,0:00:17.56,0:00:18.40,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}EFISIEN
+Dialogue: 12,0:00:18.40,0:00:18.96,LkB,,0,0,0,,{\an4\pos(280,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(120,280,\fscx100\fscy100)\t(120,170,\alpha&H00&)\blur9.0\t(120,300,\blur0)\bord21.7\shad0}SUATU
+Dialogue: 11,0:00:18.40,0:00:18.96,LkS,,0,0,0,,{\an6\pos(265,960)\fs70\fad(0,80)}{\alpha&H00&}DI
+Dialogue: 11,0:00:18.40,0:00:18.96,LkS,,0,0,0,,{\an4\pos(783,960)\fs70\fad(0,80)}{\alpha&HFF&\t(340,400,\alpha&H00&)}HAL
+Dialogue: 13,0:00:18.40,0:00:18.96,LkL,,0,0,0,,{\an2\pos(524,848)\fs38\fad(0,80)\bord13.5\shad0\alpha&HFF&\t(120,200,\alpha&H00&)}SOROTAN
+Dialogue: 12,0:00:18.96,0:00:20.08,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(820,980,\fscx100\fscy100)\t(820,870,\alpha&H00&)\blur9.0\t(820,1000,\blur0)}AKHIRNYA
+Dialogue: 11,0:00:18.96,0:00:20.08,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}DAN {\alpha&HFF&\t(680,740,\alpha&H00&)}ITU
+Dialogue: 10,0:00:18.96,0:00:20.08,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(820,980,\fscx100\fscy100)\t(820,870,\3a&H77&)}AKHIRNYA
+Dialogue: 12,0:00:20.08,0:00:21.64,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(860,1020,\fscx100\fscy100)\t(860,910,\alpha&H00&)\blur9.0\t(860,1040,\blur0)}SUATU
+Dialogue: 11,0:00:20.08,0:00:21.64,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}ADA
+Dialogue: 10,0:00:20.08,0:00:21.64,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(860,1020,\fscx100\fscy100)\t(860,910,\3a&H77&)}SUATU
+Dialogue: 12,0:00:22.50,0:00:23.60,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(580,740,\fscx100\fscy100)\t(580,630,\alpha&H00&)\blur9.0\t(580,760,\blur0)}DISIPLIN
+Dialogue: 11,0:00:22.50,0:00:23.60,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}STUDI {\alpha&HFF&\t(520,580,\alpha&H00&)}LAH
+Dialogue: 10,0:00:22.50,0:00:23.60,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(580,740,\fscx100\fscy100)\t(580,630,\3a&H77&)}DISIPLIN
+Dialogue: 12,0:00:23.60,0:00:25.14,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}NAMANYA
+Dialogue: 11,0:00:23.60,0:00:25.14,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(280,340,\alpha&H00&)}GAME {\alpha&HFF&\t(1180,1240,\alpha&H00&)}TEORI
+Dialogue: 10,0:00:23.60,0:00:25.14,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}NAMANYA
+Dialogue: 12,0:00:25.14,0:00:26.16,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}KADANG
+Dialogue: 11,0:00:25.14,0:00:26.16,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(780,840,\alpha&H00&)}KAN {\alpha&HFF&\t(880,940,\alpha&H00&)}KAYAK
+Dialogue: 10,0:00:25.14,0:00:26.16,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}KADANG
+Dialogue: 12,0:00:26.16,0:00:26.64,LkB,,0,0,0,,{\an4\pos(257,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)\bord21.7\shad0}GITU
+Dialogue: 11,0:00:26.16,0:00:26.64,LkS,,0,0,0,,{\an4\pos(662,960)\fs70\fad(0,80)}{\alpha&HFF&\t(160,220,\alpha&H00&)}LO\N{\alpha&HFF&\t(280,340,\alpha&H00&)}HARUS
+Dialogue: 13,0:00:26.16,0:00:26.64,LkL,,0,0,0,,{\an2\pos(452,848)\fs38\fad(0,80)\bord13.5\shad0\alpha&HFF&\t(0,80,\alpha&H00&)}SOROTAN
+Dialogue: 12,0:00:26.64,0:00:27.60,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}BERANDAI
+Dialogue: 11,0:00:26.64,0:00:27.60,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(580,640,\alpha&H00&)}-ANDAI {\alpha&HFF&\t(840,900,\alpha&H00&)}KAN
+Dialogue: 10,0:00:26.64,0:00:27.60,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}BERANDAI
+Dialogue: 12,0:00:27.60,0:00:28.06,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}KAYAK
+Dialogue: 11,0:00:27.60,0:00:28.06,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(180,240,\alpha&H00&)}TADI,
+Dialogue: 10,0:00:27.60,0:00:28.06,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}KAYAK
+Dialogue: 12,0:00:28.32,0:00:29.26,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}GAMENYA
+Dialogue: 11,0:00:28.32,0:00:29.26,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(560,620,\alpha&H00&)}GIMANA {\alpha&HFF&\t(840,900,\alpha&H00&)}TUH
+Dialogue: 10,0:00:28.32,0:00:29.26,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}GAMENYA
+Dialogue: 12,0:00:29.26,0:00:30.02,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(460,620,\fscx100\fscy100)\t(460,510,\alpha&H00&)\blur9.0\t(460,640,\blur0)}ORANG
+Dialogue: 11,0:00:29.26,0:00:30.02,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}KALAU {\alpha&HFF&\t(140,200,\alpha&H00&)}20
+Dialogue: 10,0:00:29.26,0:00:30.02,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(460,620,\fscx100\fscy100)\t(460,510,\3a&H77&)}ORANG
+Dialogue: 12,0:00:30.02,0:00:31.38,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(180,340,\fscx100\fscy100)\t(180,230,\alpha&H00&)\blur9.0\t(180,360,\blur0)}PAMPIR
+Dialogue: 11,0:00:30.02,0:00:31.38,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}TERUS
+Dialogue: 11,0:00:30.02,0:00:31.38,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(540,600,\alpha&H00&)}ITU
+Dialogue: 10,0:00:30.02,0:00:31.38,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(180,340,\fscx100\fscy100)\t(180,230,\3a&H77&)}PAMPIR
+Dialogue: 12,0:00:31.38,0:00:31.84,LkB,,0,0,0,,{\an4\pos(322,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)\bord21.7\shad0}KAN
+Dialogue: 11,0:00:31.38,0:00:31.84,LkS,,0,0,0,,{\an4\pos(630,960)\fs70\fad(0,80)}{\alpha&HFF&\t(120,180,\alpha&H00&)}GUE\N{\alpha&HFF&\t(300,360,\alpha&H00&)}TADI
+Dialogue: 13,0:00:31.38,0:00:31.84,LkL,,0,0,0,,{\an2\pos(468,848)\fs38\fad(0,80)\bord13.5\shad0\alpha&HFF&\t(0,80,\alpha&H00&)}SOROTAN
+Dialogue: 12,0:00:31.84,0:00:32.80,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}LANGSUNG
+Dialogue: 11,0:00:31.84,0:00:32.80,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(260,320,\alpha&H00&)}SECARA {\alpha&HFF&\t(560,620,\alpha&H00&)}SPONTAN
+Dialogue: 10,0:00:31.84,0:00:32.80,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}LANGSUNG
+Dialogue: 12,0:00:32.80,0:00:33.60,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(420,580,\fscx100\fscy100)\t(420,470,\alpha&H00&)\blur9.0\t(420,600,\blur0)}SEBUAH
+Dialogue: 11,0:00:32.80,0:00:33.60,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}TUH {\alpha&HFF&\t(120,180,\alpha&H00&)}BIKIN
+Dialogue: 10,0:00:32.80,0:00:33.60,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(420,580,\fscx100\fscy100)\t(420,470,\3a&H77&)}SEBUAH
+Dialogue: 12,0:00:33.60,0:00:34.86,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}GAME
+Dialogue: 11,0:00:33.60,0:00:34.86,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(180,240,\alpha&H00&)}KAN {\alpha&HFF&\t(360,420,\alpha&H00&)}CARA
+Dialogue: 10,0:00:33.60,0:00:34.86,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}GAME
+Dialogue: 12,0:00:34.86,0:00:35.52,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}MENANGNYA
+Dialogue: 11,0:00:34.86,0:00:35.52,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(340,400,\alpha&H00&)}UNTUK {\alpha&HFF&\t(500,560,\alpha&H00&)}GUE
+Dialogue: 10,0:00:34.86,0:00:35.52,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}MENANGNYA
+Dialogue: 12,0:00:35.52,0:00:36.04,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(140,300,\fscx100\fscy100)\t(140,190,\alpha&H00&)\blur9.0\t(140,320,\blur0)}LEADER
+Dialogue: 11,0:00:35.52,0:00:36.04,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}JADI
+Dialogue: 11,0:00:35.52,0:00:36.04,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(360,420,\alpha&H00&)}YA
+Dialogue: 10,0:00:35.52,0:00:36.04,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(140,300,\fscx100\fscy100)\t(140,190,\3a&H77&)}LEADER
+Dialogue: 12,0:00:36.04,0:00:36.70,LkB,,0,0,0,,{\an4\pos(280,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(240,400,\fscx100\fscy100)\t(240,290,\alpha&H00&)\blur9.0\t(240,420,\blur0)\bord21.7\shad0}BUKAN
+Dialogue: 11,0:00:36.04,0:00:36.70,LkS,,0,0,0,,{\an6\pos(265,960)\fs70\fad(0,80)}{\alpha&H00&}YA
+Dialogue: 11,0:00:36.04,0:00:36.70,LkS,,0,0,0,,{\an4\pos(783,960)\fs70\fad(0,80)}{\alpha&HFF&\t(400,460,\alpha&H00&)}GUE
+Dialogue: 13,0:00:36.04,0:00:36.70,LkL,,0,0,0,,{\an2\pos(524,848)\fs38\fad(0,80)\bord13.5\shad0\alpha&HFF&\t(240,320,\alpha&H00&)}SOROTAN
+Dialogue: 12,0:00:36.70,0:00:37.62,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}YAKININ
+Dialogue: 11,0:00:36.70,0:00:37.62,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(540,600,\alpha&H00&)}DENGAN {\alpha&HFF&\t(660,720,\alpha&H00&)}MULUT
+Dialogue: 10,0:00:36.70,0:00:37.62,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}YAKININ
+Dialogue: 12,0:00:37.62,0:00:38.40,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(140,300,\fscx100\fscy100)\t(140,190,\alpha&H00&)\blur9.0\t(140,320,\blur0)}POTONG
+Dialogue: 11,0:00:37.62,0:00:38.40,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}GUE
+Dialogue: 11,0:00:37.62,0:00:38.40,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(540,600,\alpha&H00&)}TANGAN
+Dialogue: 10,0:00:37.62,0:00:38.40,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(140,300,\fscx100\fscy100)\t(140,190,\3a&H77&)}POTONG
+Dialogue: 12,0:00:38.40,0:00:38.68,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}GUE
+Dialogue: 10,0:00:38.40,0:00:38.68,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}GUE
+Dialogue: 12,0:00:39.58,0:00:40.38,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(320,480,\fscx100\fscy100)\t(320,370,\alpha&H00&)\blur9.0\t(320,500,\blur0)}SI
+Dialogue: 11,0:00:39.58,0:00:40.38,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}KOK
+Dialogue: 11,0:00:39.58,0:00:40.38,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(480,540,\alpha&H00&)}ANJINGNYA
+Dialogue: 10,0:00:39.58,0:00:40.38,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(320,480,\fscx100\fscy100)\t(320,370,\3a&H77&)}SI
+Dialogue: 12,0:00:40.38,0:00:41.02,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}ORANG
+Dialogue: 11,0:00:40.38,0:00:41.02,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(100,160,\alpha&H00&)}GILA {\alpha&HFF&\t(380,440,\alpha&H00&)}WADUH
+Dialogue: 10,0:00:40.38,0:00:41.02,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}ORANG
+Dialogue: 12,0:00:41.02,0:00:41.28,LkB,,0,0,0,,{\an4\pos(289,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)\bord21.7\shad0}GITU
+Dialogue: 11,0:00:41.02,0:00:41.28,LkS,,0,0,0,,{\an4\pos(694,960)\fs70\fad(0,80)}{\alpha&HFF&\t(100,160,\alpha&H00&)}YA\N{\alpha&HFF&\t(200,260,\alpha&H00&)}DEH
+Dialogue: 13,0:00:41.02,0:00:41.28,LkL,,0,0,0,,{\an2\pos(484,848)\fs38\fad(0,80)\bord13.5\shad0\alpha&HFF&\t(0,80,\alpha&H00&)}SOROTAN
+Dialogue: 12,0:00:41.28,0:00:42.14,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(740,900,\fscx100\fscy100)\t(740,790,\alpha&H00&)\blur9.0\t(740,920,\blur0)}HARUSNYA
+Dialogue: 11,0:00:41.28,0:00:42.14,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}KARENA {\alpha&HFF&\t(620,680,\alpha&H00&)}LO
+Dialogue: 10,0:00:41.28,0:00:42.14,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(740,900,\fscx100\fscy100)\t(740,790,\3a&H77&)}HARUSNYA
+Dialogue: 12,0:00:42.14,0:00:42.65,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)}VAMPIR
+Dialogue: 11,0:00:42.14,0:00:42.65,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(252,312,\alpha&H00&)}NIH {\alpha&HFF&\t(372,432,\alpha&H00&)}GUE
+Dialogue: 10,0:00:42.14,0:00:42.65,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\3a&H77&)}VAMPIR
+Dialogue: 12,0:00:42.65,0:00:43.35,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(320,480,\fscx100\fscy100)\t(320,370,\alpha&H00&)\blur9.0\t(320,500,\blur0)}PRESIDEN
+Dialogue: 11,0:00:42.65,0:00:43.35,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}GAK {\alpha&HFF&\t(100,160,\alpha&H00&)}BUTUH
+Dialogue: 10,0:00:42.65,0:00:43.35,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(320,480,\fscx100\fscy100)\t(320,370,\3a&H77&)}PRESIDEN
+Dialogue: 12,0:00:43.35,0:00:43.87,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(160,320,\fscx100\fscy100)\t(160,210,\alpha&H00&)\blur9.0\t(160,340,\blur0)}MANA
+Dialogue: 11,0:00:43.35,0:00:43.87,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}DI
+Dialogue: 10,0:00:43.35,0:00:43.87,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(160,320,\fscx100\fscy100)\t(160,210,\3a&H77&)}MANA
+Dialogue: 12,0:00:44.45,0:00:45.27,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(440,600,\fscx100\fscy100)\t(440,490,\alpha&H00&)\blur9.0\t(440,620,\blur0)}BUTUHIN
+Dialogue: 11,0:00:44.45,0:00:45.27,LkS,,0,0,0,,{\an2\pos(540,884)\fs70\fad(0,80)}{\alpha&H00&}GUE
+Dialogue: 11,0:00:44.45,0:00:45.27,LkS,,0,0,0,,{\an8\pos(540,1036)\fs70\fad(0,80)}{\alpha&HFF&\t(780,840,\alpha&H00&)}NIH
+Dialogue: 10,0:00:44.45,0:00:45.27,LkE,,0,0,0,,{\an5\pos(540,960)\fs180\fad(0,80)\1a&HFF&\3a&HFF&\4a&HFF&\3c&H00000000&\bord13.6\blur21.7\fscx86\fscy86\t(440,600,\fscx100\fscy100)\t(440,490,\3a&H77&)}BUTUHIN
+Dialogue: 12,0:00:45.27,0:00:45.87,LkB,,0,0,0,,{\an4\pos(224,960)\fs180\fad(0,80)\alpha&HFF&\fscx86\fscy86\t(0,160,\fscx100\fscy100)\t(0,50,\alpha&H00&)\blur9.0\t(0,180,\blur0)\bord21.7\shad0}ORANG
+Dialogue: 11,0:00:45.27,0:00:45.87,LkS,,0,0,0,,{\an4\pos(727,960)\fs70\fad(0,80)}{\alpha&HFF&\t(120,180,\alpha&H00&)}GILA\N{\alpha&HFF&\t(400,460,\alpha&H00&)}NIH
+Dialogue: 13,0:00:45.27,0:00:45.87,LkL,,0,0,0,,{\an2\pos(468,848)\fs38\fad(0,80)\bord13.5\shad0\alpha&HFF&\t(0,80,\alpha&H00&)}SOROTAN

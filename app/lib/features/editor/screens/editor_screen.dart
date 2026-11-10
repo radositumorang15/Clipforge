@@ -1,4 +1,5 @@
 // ignore_for_file: unused_element_parameter, unused_field, prefer_final_fields
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui';
 
@@ -26,7 +27,10 @@ import '../../../core/widgets/motion_preview_player.dart';
 import '../../../core/widgets/motion_beats_timeline_strip.dart';
 import '../../../core/widgets/clip_timeline.dart';
 import '../../../core/models/media_overlay.dart';
+import '../../../core/models/motion_text_layout.dart';
+import '../../../core/providers/motion_text_providers.dart';
 import '../widgets/media_panel.dart';
+import '../widgets/motion_text_layer.dart';
 
 class EditorScreen extends ConsumerStatefulWidget {
   const EditorScreen({super.key, this.initialClip, this.clipId});
@@ -291,8 +295,46 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
+  Timer? _textLayoutSave;
+
+  /// Simpan posisi teks motion hasil geser/resize ke edit_spec.text_layout (`null` = kembali otomatis).
+  void _setTextXform(String key, TextXform? xform) {
+    final clip = _currentClip;
+    if (clip == null) return;
+    final spec = {...?clip.editSpec};
+    final tl = Map<String, dynamic>.from(spec['text_layout'] as Map? ?? const {});
+    if (xform == null) {
+      tl.remove(key);
+    } else {
+      tl[key] = xform.toJson();
+    }
+    spec['text_layout'] = tl;
+    setState(() => _currentClip = clip.copyWith(editSpec: spec));
+    _textLayoutSave?.cancel();
+    _textLayoutSave = Timer(const Duration(milliseconds: 500), () async {
+      final synced = _liveSyncedClip;
+      if (synced == null) return;
+      await updateClipData(ref, synced.id, {'edit_spec': synced.editSpec});
+      if (mounted) ref.invalidate(motionTextLayoutProvider(synced.id));
+    });
+  }
+
+  /// Lapisan teks motion yang bisa digeser & diubah ukurannya di Live Edit.
+  Widget _buildMotionTextLayer(Clip clip, MotionTextLayout? layout) {
+    if (layout == null || layout.isEmpty) return const SizedBox.shrink();
+    return MotionTextLayer(
+      layout: layout,
+      clipStartMs: clip.startMs,
+      playbackMs: _playbackMs,
+      overrides: TextXform.parse(clip.editSpec),
+      onChanged: _setTextXform,
+      onReset: (key) => _setTextXform(key, null),
+    );
+  }
+
   @override
   void dispose() {
+    _textLayoutSave?.cancel();
     HardwareKeyboard.instance.removeHandler(_onPasteKey);
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
@@ -320,6 +362,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (render) await _handleApplySettings(showToast: false);
     final path = await renderMotionPreview(ref, clip.id, cachedOnly: !render);
     if (!mounted || _motionPreviewClipId != clip.id) return;
+    if (render) ref.invalidate(motionTextLayoutProvider(clip.id));
 
     final baseUrl = ref.read(dioProvider).options.baseUrl;
     final mediaHost = baseUrl.replaceFirst(RegExp(r'/api/v1/?$'), '');
@@ -1089,6 +1132,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   Widget _buildVideoPreviewContainer(Clip? clip) {
     final controller = _videoController;
+    final textLayout = clip == null || clip.motionSpec == null
+        ? null
+        : ref.watch(motionTextLayoutProvider(clip.id)).value;
+    final hasLockupCaption =
+        textLayout?.elements.any((e) => e.kind == 'caption') ?? false;
 
     return Center(
       child: AspectRatio(
@@ -1190,7 +1238,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   ),
 
                 // Dynamic Karaoke Subtitle Animasi CapCut (Sinkron dengan CaptionOverride dari ReviewScreen!)
-                if (_showCaptions && clip != null)
+                if (_showCaptions && clip != null && !hasLockupCaption)
                   () {
                     final transcriptAsync = ref.watch(
                       clipTranscriptProvider(clip.id),
@@ -1310,6 +1358,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         minHeight: 3,
                       ),
                     ),
+                  ),
+
+                // Teks motion: geser & ubah ukuran ala CapCut
+                if (clip != null)
+                  Positioned.fill(
+                    child: _buildMotionTextLayer(clip, textLayout),
                   ),
               ],
             ),

@@ -1,0 +1,399 @@
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+
+import '../../../core/models/motion_text_layout.dart';
+import '../../../core/theme/cf_colors.dart';
+
+Color _hex(String? s, [Color fallback = Colors.white]) {
+  final h = (s ?? '').replaceFirst('#', '');
+  if (h.length != 6) return fallback;
+  final v = int.tryParse(h, radix: 16);
+  return v == null ? fallback : Color(0xFF000000 | v);
+}
+
+bool _italic(String font) => font.contains('Serif') || font.contains('Playfair');
+
+/// Teks motion (caption lockup, judul hook, teks scene) di atas video Live Edit yang bisa
+/// dipilih, digeser, dan diubah ukurannya seperti di CapCut. Hasil akhir tetap dirender libass;
+/// lapisan ini meniru tampilannya agar posisi bisa diatur tanpa menunggu render.
+class MotionTextLayer extends StatefulWidget {
+  const MotionTextLayer({
+    super.key,
+    required this.layout,
+    required this.clipStartMs,
+    required this.playbackMs,
+    required this.overrides,
+    required this.onChanged,
+    required this.onReset,
+  });
+
+  final MotionTextLayout layout;
+  final int clipStartMs;
+  final ValueListenable<int> playbackMs;
+
+  /// Posisi yang sudah diatur pengguna (edit_spec.text_layout), menimpa posisi dari server.
+  final Map<String, TextXform> overrides;
+  final void Function(String key, TextXform xform) onChanged;
+  final void Function(String key) onReset;
+
+  @override
+  State<MotionTextLayer> createState() => _MotionTextLayerState();
+}
+
+class _MotionTextLayerState extends State<MotionTextLayer> {
+  String? _selected;
+  String? _dragKey;
+  TextXform? _drag;
+  TextXform? _gestureStart;
+  Offset _focalStart = Offset.zero;
+  double _handleStartDist = 1;
+
+  TextXform _xformOf(MotionTextElement e, CaptionPageLayout? page) {
+    if (_dragKey == e.key && _drag != null) return _drag!;
+    final o = widget.overrides[e.key];
+    if (o != null) return o;
+    if (page != null && !e.custom) {
+      return TextXform(x: page.x, y: page.y, scale: e.scale);
+    }
+    return TextXform(x: e.x, y: e.y, scale: e.scale);
+  }
+
+  void _commit(String key) {
+    final x = _drag;
+    setState(() {
+      _dragKey = null;
+      _drag = null;
+    });
+    if (x != null) widget.onChanged(key, x);
+  }
+
+  TextXform _clamp(TextXform x) => TextXform(
+        x: x.x.clamp(-0.1, 1.1),
+        y: x.y.clamp(-0.1, 1.1),
+        scale: x.scale.clamp(0.3, 3.0),
+      );
+
+  @override
+  Widget build(BuildContext context) {
+    return LayoutBuilder(
+      builder: (context, box) {
+        final size = box.biggest;
+        return ValueListenableBuilder<int>(
+          valueListenable: widget.playbackMs,
+          builder: (context, ms, _) {
+            final rel = ms - widget.clipStartMs;
+            final active = widget.layout.elements
+                .where((e) => e.isActiveAt(rel) || e.key == _dragKey)
+                .toList();
+            final selected = active.where((e) => e.key == _selected).firstOrNull;
+            return Stack(
+              clipBehavior: Clip.none,
+              children: [
+                // Ketuk area kosong untuk melepas pilihan
+                if (_selected != null)
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () => setState(() => _selected = null),
+                    ),
+                  ),
+                for (final e in active) _element(e, rel, size),
+                if (selected != null) _toolbar(selected),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  Widget _toolbar(MotionTextElement e) {
+    final custom = widget.overrides.containsKey(e.key) || e.custom;
+    return Positioned(
+      left: 6,
+      right: 6,
+      bottom: 6,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.72),
+          borderRadius: BorderRadius.circular(6),
+        ),
+        child: Row(
+          children: [
+            const Icon(LucideIcons.move, size: 12, color: Colors.white70),
+            const SizedBox(width: 6),
+            Expanded(
+              child: Text(
+                '${e.kind == 'caption' ? 'Semua caption' : e.label} · geser / tarik sudut',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(color: Colors.white, fontSize: 10),
+              ),
+            ),
+            if (custom)
+              InkWell(
+                onTap: () {
+                  widget.onReset(e.key);
+                  setState(() => _selected = null);
+                },
+                child: const Padding(
+                  padding: EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Text(
+                    'Reset',
+                    style: TextStyle(
+                      color: CfColors.brand,
+                      fontSize: 10,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _element(MotionTextElement e, int rel, Size size) {
+    final page = e.kind == 'caption' ? e.pageAt(rel) : null;
+    final x = _xformOf(e, page);
+    final k = size.width / widget.layout.width * x.scale;
+    final center = Offset(x.x * size.width, x.y * size.height);
+    final selected = _selected == e.key;
+    final content = switch (e.kind) {
+      'caption' => page == null ? const SizedBox.shrink() : _caption(e, page, k),
+      'hook' => _hook(e, k),
+      _ => _scene(e, k),
+    };
+
+    return Positioned(
+      left: center.dx,
+      top: center.dy,
+      child: FractionalTranslation(
+        translation: const Offset(-0.5, -0.5),
+        child: MouseRegion(
+          cursor: SystemMouseCursors.move,
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () => setState(() => _selected = e.key),
+            onScaleStart: (d) {
+              _focalStart = d.focalPoint;
+              _gestureStart = x;
+              setState(() {
+                _selected = e.key;
+                _dragKey = e.key;
+                _drag = x;
+              });
+            },
+            onScaleUpdate: (d) {
+              final s = _gestureStart;
+              if (s == null) return;
+              final delta = d.focalPoint - _focalStart;
+              setState(() {
+                _drag = _clamp(TextXform(
+                  x: s.x + delta.dx / size.width,
+                  y: s.y + delta.dy / size.height,
+                  scale: s.scale * d.scale,
+                ));
+              });
+            },
+            onScaleEnd: (_) => _commit(e.key),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Container(
+                  padding: const EdgeInsets.all(3),
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: selected
+                          ? CfColors.brand
+                          : Colors.white.withValues(alpha: 0.0),
+                      width: 1.2,
+                    ),
+                  ),
+                  child: content,
+                ),
+                if (selected)
+                  Positioned(
+                    right: -7,
+                    bottom: -7,
+                    child: _resizeHandle(e, x, center),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  /// Tarik sudut menjauh/mendekat pusat teks untuk memperbesar/memperkecil.
+  Widget _resizeHandle(MotionTextElement e, TextXform x, Offset center) {
+    Offset local(Offset global) {
+      final rb = context.findRenderObject() as RenderBox?;
+      return rb?.globalToLocal(global) ?? global;
+    }
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.resizeDownRight,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onPanStart: (d) {
+          _gestureStart = x;
+          _handleStartDist = math.max(8, (local(d.globalPosition) - center).distance);
+          setState(() {
+            _dragKey = e.key;
+            _drag = x;
+          });
+        },
+        onPanUpdate: (d) {
+          final s = _gestureStart;
+          if (s == null) return;
+          final dist = (local(d.globalPosition) - center).distance;
+          setState(() {
+            _drag = _clamp(TextXform(x: s.x, y: s.y, scale: s.scale * dist / _handleStartDist));
+          });
+        },
+        onPanEnd: (_) => _commit(e.key),
+        child: Container(
+          width: 14,
+          height: 14,
+          decoration: BoxDecoration(
+            color: Colors.white,
+            shape: BoxShape.circle,
+            border: Border.all(color: CfColors.brand, width: 2),
+          ),
+        ),
+      ),
+    );
+  }
+
+  TextStyle _style(String font, double size, Color color, {bool shadow = true}) => TextStyle(
+        fontFamily: font,
+        fontSize: size,
+        color: color,
+        height: 1.05,
+        fontStyle: _italic(font) ? FontStyle.italic : FontStyle.normal,
+        shadows: shadow
+            ? [Shadow(color: Colors.black.withValues(alpha: 0.55), blurRadius: size * 0.12)]
+            : null,
+      );
+
+  Widget _caption(MotionTextElement e, CaptionPageLayout p, double k) {
+    final st = e.style;
+    final emphFont = st['emph_font'] as String? ?? 'Poppins ExtraBold';
+    final supFont = st['support_font'] as String? ?? 'Poppins SemiBold';
+    final emphEm = (st['emph_em'] as num?)?.toDouble() ?? 90;
+    final supEm = (st['support_em'] as num?)?.toDouble() ?? 35;
+    final white = _hex(st['color'] as String?);
+    final emphColor = _hex(st['emph_color'] as String?);
+    final accent = _hex(st['accent_color'] as String?, CfColors.brand);
+    final sup = _style(supFont, supEm * k, white);
+
+    if (p.variant == 3) {
+      final rs = emphEm * ((st['box_scale'] as num?)?.toDouble() ?? 0.8) * k;
+      final cap = rs * 0.7;
+      final label = (st['accent_label'] as String?)?.trim().toUpperCase() ?? '';
+      final boxed = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (label.isNotEmpty) ...[
+            Container(
+              color: accent,
+              padding: EdgeInsets.symmetric(horizontal: cap * 0.16, vertical: cap * 0.05),
+              child: Text(label, style: _style(supFont, cap * 0.42, Colors.white, shadow: false)),
+            ),
+            SizedBox(height: cap * 0.16),
+          ],
+          Container(
+            color: accent,
+            padding: EdgeInsets.symmetric(horizontal: cap * 0.3, vertical: cap * 0.02),
+            child: Text(p.emph, style: _style(emphFont, rs, Colors.white, shadow: false)),
+          ),
+        ],
+      );
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (p.pre.isNotEmpty) ...[
+                Padding(
+                  padding: EdgeInsets.only(bottom: cap * 0.02),
+                  child: Text(p.pre, style: _style(emphFont, rs, Colors.white)),
+                ),
+                SizedBox(width: cap * 0.22),
+              ],
+              boxed,
+            ],
+          ),
+          if (p.post.isNotEmpty) Text(p.post, style: sup),
+        ],
+      );
+    }
+
+    final (font, color, em) = switch (p.accent) {
+      'serif' => (
+          st['accent_font'] as String? ?? emphFont,
+          accent,
+          (st['accent_em'] as num?)?.toDouble() ?? emphEm,
+        ),
+      'color' => (emphFont, accent, emphEm),
+      _ => (emphFont, emphColor, emphEm),
+    };
+    final emph = Text(p.emph, style: _style(font, em * k, color));
+    if (p.variant == 1) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (p.pre.isNotEmpty) Text(p.pre, style: sup),
+          emph,
+          if (p.post.isNotEmpty) Text(p.post, style: sup),
+        ],
+      );
+    }
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (p.pre.isNotEmpty) ...[
+          Text(p.pre.replaceFirst(' ', '\n'), textAlign: TextAlign.right, style: sup),
+          SizedBox(width: supEm * k * 0.22),
+        ],
+        emph,
+        if (p.post.isNotEmpty) ...[
+          SizedBox(width: supEm * k * 0.22),
+          Text(p.post.replaceFirst(' ', '\n'), style: sup),
+        ],
+      ],
+    );
+  }
+
+  Widget _hook(MotionTextElement e, double k) {
+    final size = e.em * k;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        for (final l in e.lines)
+          Container(
+            margin: EdgeInsets.only(bottom: size * 0.12),
+            padding: EdgeInsets.symmetric(horizontal: size * 0.2, vertical: size * 0.04),
+            color: _hex(e.boxColor, Colors.black),
+            child: Text(l, style: _style(e.font, size, _hex(e.color), shadow: false)),
+          ),
+      ],
+    );
+  }
+
+  Widget _scene(MotionTextElement e, double k) => Text(
+        e.lines.join('\n'),
+        textAlign: TextAlign.center,
+        style: _style(e.font, e.em * k, _hex(e.color)),
+      );
+}

@@ -17,6 +17,7 @@ use clipforge_media::caption::{
 };
 
 use clipforge_media::motion_scene::{build_motion_scene, resolve_motion_spec, words_from_pages};
+use clipforge_media::text_layout::{TextLayout, describe as describe_text_layout};
 use clipforge_media::transform::BaseFill;
 use clipforge_media::{
     FaceSample, FaceTrack, FfmpegMedia, MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan, TimedEffect,
@@ -1764,6 +1765,78 @@ impl PipelineOrchestrator {
         Some(track)
     }
 
+    /// Posisi teks motion: atur-an pengguna dari `edit_spec.text_layout` plus garis dagu dari track wajah.
+    async fn text_layout_for(
+        &self,
+        raw_edit_spec: &serde_json::Value,
+        motion_spec: &serde_json::Value,
+        face: Option<&FaceTrack>,
+        video_path: &Path,
+    ) -> TextLayout {
+        let src = match face {
+            Some(_) => FfmpegMedia::probe_dimensions(video_path).await.ok(),
+            None => None,
+        };
+        TextLayout::from_edit_spec(raw_edit_spec).with_face(face, src, Some(motion_spec))
+    }
+
+    /// Semua teks motion klip (caption lockup, judul hook, teks scene) beserta posisi efektifnya,
+    /// untuk lapisan drag & resize di editor.
+    pub async fn clip_text_layout(&self, clip_id: Uuid) -> Result<serde_json::Value, CoreError> {
+        let row = sqlx::query(
+            r#"
+            SELECT c.start_s::float8 as start_s, c.end_s::float8 as end_s,
+                   c.edit_spec, c.motion_spec, s.path as source_path, s.proxy_video_path
+            FROM clips c
+            JOIN sources s ON s.id = c.source_id
+            WHERE c.id = $1
+            "#,
+        )
+        .bind(clip_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to fetch clip: {}", e)))?;
+        let start_s: f64 = row.get("start_s");
+        let end_s: f64 = row.get("end_s");
+        let source_path: String = row.get("source_path");
+        let proxy: Option<String> = row.get("proxy_video_path");
+        let edit_spec: serde_json::Value = row.get("edit_spec");
+        let motion_spec: serde_json::Value = row.try_get("motion_spec").unwrap_or_else(|_| serde_json::json!({}));
+        let video_path = proxy.map(PathBuf::from).filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from(&source_path));
+
+        let edit_crop = edit_spec.get("crop_mode").and_then(|v| v.as_str()).unwrap_or("blur_fill");
+        let crop_mode = style_framing(&motion_spec).unwrap_or(edit_crop);
+        let (w, h) = match edit_spec.get("aspect_ratio").and_then(|v| v.as_str()).unwrap_or("9:16") {
+            "1:1" | "1_1" | "square" => (1080, 1080),
+            "16:9" | "16_9" | "landscape" => (1920, 1080),
+            _ => (1080, 1920),
+        };
+
+        let pages = match self.get_clip_captions(clip_id).await {
+            Ok((pages, _, _)) => pages,
+            Err(_) => Vec::new(),
+        };
+        let show_captions = edit_spec.get("show_captions").and_then(|v| v.as_bool()).unwrap_or(true);
+        let words = words_from_pages(&pages);
+        let scene = resolve_motion_spec(&motion_spec, &words).map(|p| build_motion_scene(&p, w, h, &words));
+        let face = if BaseFill::from_crop_mode(crop_mode) == BaseFill::Crop {
+            self.fetch_face_track(clip_id, &video_path, start_s, end_s).await
+        } else {
+            None
+        };
+        let layout = self.text_layout_for(&edit_spec, &motion_spec, face.as_ref(), &video_path).await;
+        let caption_pages: &[CaptionPage] = if show_captions { &pages } else { &[] };
+        Ok(describe_text_layout(
+            caption_pages,
+            Some(&motion_spec),
+            scene.as_ref(),
+            &layout,
+            |mid_s| scene.as_ref().is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32)),
+            w,
+            h,
+        ))
+    }
+
     /// Siapkan plan motion ter-resolve, scene motion graphics, ASS (caption opsional + motion + overlay
     /// teks pengguna), dan track wajah untuk satu render.
     #[allow(clippy::too_many_arguments)]
@@ -1792,10 +1865,20 @@ impl PipelineOrchestrator {
         };
         let words = words_from_pages(&pages);
         let plan = resolve_motion_spec(motion_spec, &words);
-        let scene = plan
+        let mut scene = plan
             .as_ref()
             .map(|p| build_motion_scene(p, target_w, target_h, &words));
         let overlays = parse_user_overlays(raw_edit_spec);
+
+        let face = if BaseFill::from_crop_mode(crop_mode) == BaseFill::Crop {
+            self.fetch_face_track(clip_id, video_path, start_s, end_s).await
+        } else {
+            None
+        };
+        let layout = self.text_layout_for(raw_edit_spec, motion_spec, face.as_ref(), video_path).await;
+        if let Some(s) = scene.as_mut() {
+            layout.apply_scene(s);
+        }
 
         let caption_pages: &[CaptionPage] = if show_captions { &pages } else { &[] };
         let has_ass_content = !caption_pages.is_empty()
@@ -1812,6 +1895,7 @@ impl PipelineOrchestrator {
                 Some(motion_spec),
                 scene.as_ref(),
                 &overlays,
+                &layout,
             );
             tokio::fs::write(ass_path, ass).await?;
             true
@@ -1819,11 +1903,6 @@ impl PipelineOrchestrator {
             false
         };
 
-        let face = if BaseFill::from_crop_mode(crop_mode) == BaseFill::Crop {
-            self.fetch_face_track(clip_id, video_path, start_s, end_s).await
-        } else {
-            None
-        };
         let mut effects = TimedEffect::from_style_grade(motion_spec, end_s - start_s);
         effects.extend(TimedEffect::from_edit_spec(raw_edit_spec, start_s, end_s - start_s));
         let media_dir = self.config.work_dir.join("media").join(clip_id.to_string());

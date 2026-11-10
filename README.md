@@ -266,6 +266,20 @@ Gaya ada di `seed/styles/*.json` (disalin ke `workspace/styles/` oleh `build.ps1
 
 Font yang dipakai (Poppins, Anton, DM Serif Display) sudah ada di `assets/fonts/` beserta lisensi OFL.
 
+Pembaruan tampilan template:
+
+- **Kotak SOROTAN lebih rapat** (Podcast Sorotan): kotak merah digambar pas setinggi huruf kapital, satu baris dengan kata sebelumnya (mis. `PERNAH [MALU!]`), label SOROTAN kecil rata kiri di atas kotak. Lebar kotak dihitung dari tabel lebar glyph font (`crates/media/src/font_widths.rs`, dibangkitkan dari `assets/fonts` dengan fontTools).
+- **Teks tidak menutupi wajah**: bila framing *crop* dan wajah terdeteksi, caption & judul hook otomatis turun ke bawah dagu (garis dagu dari track wajah). Saat split-screen dua wajah, caption ditaruh di garis sambungan atas-bawah.
+
+### Teks motion: geser & ubah ukuran (ala CapCut)
+
+Di panel **Live Edit** Editor, semua teks yang dibuat motion (caption lockup, judul hook, teks scene) tampil sebagai lapisan yang bisa diatur:
+
+- **Klik** teks untuk memilih, **seret** untuk memindah, **tarik bulatan sudut** (atau pinch trackpad) untuk memperbesar/memperkecil.
+- Caption berlaku untuk semua halaman caption sekaligus; judul hook dan tiap teks scene diatur sendiri-sendiri.
+- **Reset** di bilah bawah mengembalikan posisi otomatis (termasuk penghindaran wajah).
+- Posisi disimpan di `edit_spec.text_layout` (`{ "caption": {x, y, scale}, "hook": {...}, "scene_0": {...} }`, x/y = titik tengah 0..1) dan dipakai Preview Motion serta export. Klik ikon refresh di *Preview Motion* untuk melihat hasil render akhir.
+
 ### Media & B-roll di Editor (ala CapCut)
 
 Tab **Media** di Editor menambah track **Media** di timeline (di bawah track video):

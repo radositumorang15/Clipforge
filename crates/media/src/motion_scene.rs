@@ -272,6 +272,45 @@ pub fn font_scale(font: &str) -> f64 {
     }
 }
 
+/// Metrik vertikal font dibundel sebagai pecahan ukuran ASS `\fs` (= usWinAscent+usWinDescent):
+/// (ascent, descent, tinggi huruf kapital).
+pub fn font_metrics(font: &str) -> (f64, f64, f64) {
+    let f = font.to_lowercase();
+    if f.contains("poppins") {
+        (0.644, 0.356, 0.402)
+    } else if f.contains("anton") {
+        (0.810, 0.190, 0.496)
+    } else if f.contains("dm serif") {
+        (0.756, 0.244, 0.481)
+    } else if f.contains("playfair") {
+        (0.822, 0.178, 0.502)
+    } else {
+        (0.710, 0.290, 0.448)
+    }
+}
+
+/// Jarak baseline dari titik `\an5` (positif = di bawah) dan tinggi kapital, dalam px untuk ukuran `fs`.
+pub fn baseline_and_cap(font: &str, fs: f64) -> (f64, f64) {
+    let (asc, desc, cap) = font_metrics(font);
+    ((asc - desc) / 2.0 * fs, cap * fs)
+}
+
+/// Lebar teks satu baris (px) dari tabel advance glyph font dibundel; `None` bila font tak dikenal.
+/// Karakter non-ASCII memakai lebar rata-rata huruf kapital.
+pub fn measure_text_width(text: &str, fs: f64, font: &str) -> Option<f64> {
+    let f = font.to_lowercase();
+    let (_, table) = crate::font_widths::FONT_WIDTHS.iter().find(|(key, _)| f.contains(key))?;
+    let fallback = table[(b'N' - 32) as usize] as f64;
+    let units: f64 = text
+        .chars()
+        .map(|c| match c as u32 {
+            32..=126 => table[(c as u32 - 32) as usize] as f64,
+            _ => fallback,
+        })
+        .sum();
+    Some(units / 10000.0 * fs)
+}
+
 /// Estimasi lebar teks (px) untuk tata letak pill/kotak & penempatan anotasi.
 pub fn estimate_text_width(text: &str, size: f64, font: &str) -> f64 {
     let f = font.to_lowercase();

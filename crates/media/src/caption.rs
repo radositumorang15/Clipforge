@@ -833,7 +833,18 @@ pub fn generate_ass_with_motion(
     let scene = motion_spec
         .and_then(|m| crate::motion_scene::resolve_motion_spec(m, &words))
         .map(|plan| crate::motion_scene::build_motion_scene(&plan, res_x, res_y, &words));
-    generate_ass_full(pages, preset, edit_spec, res_x, res_y, fonts_dir, motion_spec, scene.as_ref(), &[])
+    generate_ass_full(
+        pages,
+        preset,
+        edit_spec,
+        res_x,
+        res_y,
+        fonts_dir,
+        motion_spec,
+        scene.as_ref(),
+        &[],
+        &crate::text_layout::TextLayout::default(),
+    )
 }
 
 /// Pembuatan file ASS lengkap: motion graphics dari scene, caption karaoke, dan overlay pengguna.
@@ -848,6 +859,7 @@ pub fn generate_ass_full(
     motion_spec: Option<&serde_json::Value>,
     scene: Option<&crate::motion_scene::MotionScene>,
     user_overlays: &[UserTextOverlay],
+    layout: &crate::text_layout::TextLayout,
 ) -> String {
     let styled = crate::caption_lockup::karaoke_override(preset, edit_spec, motion_spec);
     let (preset, edit_spec) = match &styled {
@@ -981,9 +993,11 @@ pub fn generate_ass_full(
     ass.push_str(&crate::caption_lockup::hit_events(motion_spec, res_x, res_y));
 
     if let Some(style) = &lockup {
-        ass.push_str(&crate::caption_lockup::hook_events(motion_spec, style, res_x, res_y));
+        let hook_place = layout.hook_placement(style, res_x, res_y);
+        ass.push_str(&crate::caption_lockup::hook_events(motion_spec, style, res_x, res_y, hook_place));
         let chosen = crate::caption_lockup::emphasis_words(motion_spec);
-        ass.push_str(&crate::caption_lockup::events(pages, style, &chosen, &hits, res_x, res_y, |mid_s| {
+        let place = |mid_s: f64| layout.caption_placement(style, res_x, res_y, mid_s);
+        ass.push_str(&crate::caption_lockup::events(pages, style, &chosen, &hits, res_x, res_y, place, |mid_s| {
             scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32))
         }));
         ass.push_str(&user_overlay_events(user_overlays, res_x, res_y));
@@ -1219,7 +1233,7 @@ mod tests {
         let overlays = parse_user_overlays(&spec);
         assert_eq!(overlays.len(), 1);
         let preset = get_builtin_preset("futuristic");
-        let ass = generate_ass_full(&[], &preset, None, 1080, 1920, None, None, None, &overlays);
+        let ass = generate_ass_full(&[], &preset, None, 1080, 1920, None, None, None, &overlays, &Default::default());
         assert!(ass.contains("UBox"));
         assert!(ass.contains("HOOK KEREN"));
         assert!(ass.contains("\\move(540,"));

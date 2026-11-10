@@ -6,7 +6,7 @@ use clipforge_motion::style::{ClipStyle, TypographyRules};
 use crate::caption::{
     format_ass_time, rgb_to_ass_color, CaptionEditSpec, CaptionPage, CaptionPresetSpec, CaptionWord,
 };
-use crate::motion_scene::{estimate_text_width, font_scale};
+use crate::motion_scene::{baseline_and_cap, estimate_text_width, font_metrics, font_scale, measure_text_width};
 
 const STOPWORDS: &[&str] = &[
     "yang", "dan", "di", "ke", "dari", "itu", "ini", "kalau", "jadi", "aja", "saja", "gitu", "kan", "ya", "nya", "sih",
@@ -97,8 +97,13 @@ pub fn styles(t: &TypographyRules, res_x: u32, res_y: u32) -> String {
     let mut out = line("LkE", &t.emphasis_font, t.emphasis_size, &t.emphasis_color) + &line("LkS", &t.support_font, t.support_size, &t.color);
     if let Some(accent) = &t.accent_color {
         out += &line("LkA", t.accent_font.as_deref().unwrap_or(&t.emphasis_font), t.emphasis_size, accent);
-        out += &boxed("LkB", &t.emphasis_font, t.emphasis_size as f64, &t.emphasis_color, accent);
-        out += &boxed("LkL", &t.support_font, (t.support_size as f64 * 0.55).max(22.0), "#FFFFFF", accent);
+        // Kotak aksen & label digambar sebagai vektor rapat (LkD); teksnya tanpa kotak bawaan libass
+        out += &line("LkB", &t.emphasis_font, t.emphasis_size, "#FFFFFF");
+        out += &line("LkL", &t.support_font, (t.support_size * 0.55).max(22.0), "#FFFFFF");
+        out += &format!(
+            "Style: LkD,Arial,20,{c},{c},&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1\n",
+            c = rgb_to_ass_color(accent)
+        );
     }
     if t.hook_title {
         out += &boxed("LkH", &t.emphasis_font, hook_size(t), "#FFFFFF", "#000000");
@@ -119,13 +124,46 @@ pub fn hook_range(motion_spec: &serde_json::Value) -> Option<(f64, f64)> {
 }
 
 /// Judul hook: tiap baris di kotak hitam sendiri, muncul bergantian lalu hilang saat kalimat pembuka selesai.
-pub fn hook_events(motion_spec: Option<&serde_json::Value>, style: &ClipStyle, res_x: u32, res_y: u32) -> String {
+pub fn hook_events(
+    motion_spec: Option<&serde_json::Value>,
+    style: &ClipStyle,
+    res_x: u32,
+    res_y: u32,
+    place: Placement,
+) -> String {
     let t = &style.typography;
     let Some(spec) = motion_spec.filter(|_| t.hook_title) else { return String::new() };
     let Some((s, e)) = hook_range(spec) else { return String::new() };
-    let Some(text) = spec.pointer("/hook_title/text").and_then(|v| v.as_str()).map(str::trim).filter(|x| !x.is_empty()) else {
-        return String::new();
-    };
+    let Some(text) = hook_text(spec) else { return String::new() };
+    let (fs, lines) = hook_lines(t, text, res_x, res_y, place.scale);
+    let step = fs * 1.32;
+    let block_h = step * lines.len() as f64;
+    let mut center = place.y;
+    if let Some(min_top) = place.min_top {
+        center = center.max(min_top + block_h / 2.0).min(res_y as f64 * 0.85 - block_h / 2.0);
+    }
+    let cy = center - step * (lines.len() as f64 - 1.0) / 2.0;
+    let end = format_ass_time(e);
+    let mut out = String::new();
+    for (i, l) in lines.iter().enumerate() {
+        let delay = (i as f64 * 0.09).min((e - s) / 3.0);
+        out.push_str(&format!(
+            "Dialogue: 22,{},{end},LkH,,0,0,0,,{{\\an5\\pos({:.0},{:.0})\\fs{fs:.0}\\bord{:.1}\\fscx118\\fscy118\\t(0,140,\\fscx100\\fscy100)\\fad(60,120)}}{l}\n",
+            format_ass_time(s + delay),
+            place.x,
+            cy + step * i as f64,
+            fs * 0.14,
+        ));
+    }
+    out
+}
+
+pub fn hook_text(motion_spec: &serde_json::Value) -> Option<&str> {
+    motion_spec.pointer("/hook_title/text").and_then(|v| v.as_str()).map(str::trim).filter(|x| !x.is_empty())
+}
+
+/// Ukuran font & baris judul hook (maks. 3 baris selebar 78% kanvas, sebelum pengali `scale`).
+pub fn hook_lines(t: &TypographyRules, text: &str, res_x: u32, res_y: u32, scale: f64) -> (f64, Vec<String>) {
     let k = res_x.min(res_y) as f64 / 1080.0;
     let max_w = res_x as f64 * 0.78;
     let mut fs = hook_size(t) * k * font_scale(&t.emphasis_font);
@@ -138,21 +176,7 @@ pub fn hook_events(motion_spec: Option<&serde_json::Value>, style: &ClipStyle, r
         }
         fs *= 0.85;
     }
-    let step = fs * 1.32;
-    let cy = (t.position_y as f64 - 0.1).max(0.25) * res_y as f64 - step * (lines.len() as f64 - 1.0) / 2.0;
-    let end = format_ass_time(e);
-    let mut out = String::new();
-    for (i, l) in lines.iter().enumerate() {
-        let delay = (i as f64 * 0.09).min((e - s) / 3.0);
-        out.push_str(&format!(
-            "Dialogue: 22,{},{end},LkH,,0,0,0,,{{\\an5\\pos({:.0},{:.0})\\fs{fs:.0}\\bord{:.1}\\fscx118\\fscy118\\t(0,140,\\fscx100\\fscy100)\\fad(60,120)}}{l}\n",
-            format_ass_time(s + delay),
-            res_x as f64 / 2.0,
-            cy + step * i as f64,
-            fs * 0.14,
-        ));
-    }
-    out
+    (fs * scale, lines)
 }
 
 /// Indeks kata penekanan: kata yang dipilih Gemini, atau kata paling "berat" di halaman.
@@ -195,7 +219,17 @@ fn reveal_text(words: &[&CaptionWord], page_start: f64, uppercase: bool, line_br
     out
 }
 
-/// Satu potong teks lockup; posisi relatif titik jangkar blok (pusat horizontal, garis tengah `y`).
+/// Posisi blok teks (titik tengah, px kanvas) dan pengali ukurannya.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placement {
+    pub x: f64,
+    pub y: f64,
+    pub scale: f64,
+    /// Batas atas blok (px) agar tidak menutupi wajah; hanya untuk posisi otomatis.
+    pub min_top: Option<f64>,
+}
+
+/// Satu potong teks lockup; posisi relatif titik jangkar blok.
 struct Item {
     layer: u8,
     style: &'static str,
@@ -206,6 +240,19 @@ struct Item {
     size: f64,
     text: String,
     extra: String,
+    /// Persegi vektor (lebar, tinggi) berpusat di (dx, dy); `text` & `size` diabaikan.
+    rect: Option<(f64, f64)>,
+}
+
+impl Item {
+    #[allow(clippy::too_many_arguments)]
+    fn text(layer: u8, style: &'static str, an: u8, dx: f64, dy: f64, size: f64, text: String, extra: String) -> Self {
+        Item { layer, style, an, dx, dy, size, text, extra, rect: None }
+    }
+}
+
+fn text_width(s: &str, size: f64, font: &str) -> f64 {
+    measure_text_width(s, size, font).unwrap_or_else(|| estimate_text_width(s, size, font))
 }
 
 /// Rentang halaman yang tidak bertabrakan dengan hit frame (None = halaman dilewati).
@@ -228,6 +275,297 @@ fn clear_of_hits(start: f64, end: f64, hits: &[(f64, f64)]) -> Option<(f64, f64)
     (e - s > 0.25).then_some((s, e))
 }
 
+/// Halaman caption yang tampil: pembagian kata, aksen, dan varian tata letak.
+pub struct PagePlan<'a> {
+    pub start_s: f64,
+    pub end_s: f64,
+    pub pre: Vec<&'a CaptionWord>,
+    pub emph: &'a CaptionWord,
+    pub post: Vec<&'a CaptionWord>,
+    /// `serif` | `box` | `color` pada halaman beraksen.
+    pub accent: Option<&'a str>,
+    /// 0 = mendatar, 1 = bertingkat, 2 = tiga ukuran (kinetic), 3 = baris berkotak aksen.
+    pub variant: usize,
+}
+
+pub fn plan_pages<'a>(
+    pages: &'a [CaptionPage],
+    style: &'a ClipStyle,
+    chosen: &[String],
+    hits: &[(f64, f64)],
+    muted: impl Fn(f64) -> bool,
+) -> Vec<PagePlan<'a>> {
+    let t = &style.typography;
+    let every = t.accent_every.max(2) as usize;
+    let mut out = Vec::new();
+    let mut n = 0usize;
+    for page in pages {
+        if page.words.is_empty() || muted((page.start_s + page.end_s) / 2.0) {
+            continue;
+        }
+        let Some((start_s, end_s)) = clear_of_hits(page.start_s, page.end_s, hits) else {
+            continue;
+        };
+        let accent = (t.accent_color.is_some() && n % every == every - 1).then_some(t.accent_style.as_str());
+        let variant = match (t.layout.as_str(), accent) {
+            (_, Some("box")) => 3,
+            ("kinetic", _) => n % 3,
+            ("stacked", _) => 1,
+            _ => 0,
+        };
+        n += 1;
+        let e = pick_emphasis(&page.words, chosen);
+        out.push(PagePlan {
+            start_s,
+            end_s,
+            pre: page.words[..e].iter().collect(),
+            emph: &page.words[e],
+            post: page.words[e + 1..].iter().collect(),
+            accent,
+            variant,
+        });
+    }
+    out
+}
+
+/// Teks kata penekanan sesuai aksen & aturan huruf besar gaya.
+pub fn emphasis_text(t: &TypographyRules, accent: Option<&str>, word: &str) -> String {
+    match accent {
+        Some("serif") => word.to_lowercase(),
+        Some("box") => word.to_uppercase(),
+        _ if t.emphasis_uppercase || t.uppercase => word.to_uppercase(),
+        _ => word.to_string(),
+    }
+}
+
+/// Ukuran (px) kata besar & kata pendukung setelah normalisasi font.
+fn sizes(t: &TypographyRules, k: f64, emph_font: &str, boxed: bool) -> (f64, f64) {
+    let es = t.emphasis_size as f64 * k * font_scale(emph_font) * if boxed { BOX_ROW_SCALE } else { 1.0 };
+    (es, t.support_size as f64 * k * font_scale(&t.support_font))
+}
+
+/// Baris berkotak aksen memakai kata besar yang sedikit diperkecil agar kata pendukung muat sebaris.
+const BOX_ROW_SCALE: f64 = 0.8;
+
+/// Geometri kotak aksen untuk ukuran baris `rs`: (padding x, tinggi kotak, tinggi kapital).
+fn box_geometry(font: &str, rs: f64) -> (f64, f64, f64) {
+    let (_, cap) = baseline_and_cap(font, rs);
+    (0.30 * cap, cap * 1.48, cap)
+}
+
+/// Label kecil di atas kotak: (ukuran font, tinggi kapital).
+fn label_size(support_font: &str, row_cap: f64) -> (f64, f64) {
+    let (_, _, cap_ratio) = font_metrics(support_font);
+    let cap = 0.30 * row_cap;
+    (cap / cap_ratio, cap)
+}
+
+/// Jarak terjauh tepi atas blok caption di atas titik jangkarnya (px), untuk menghindari wajah.
+fn caption_top_extent(t: &TypographyRules, k: f64) -> f64 {
+    let (es, ss) = sizes(t, k, &t.emphasis_font, false);
+    let (_, ec) = baseline_and_cap(&t.emphasis_font, es);
+    let (_, sc) = baseline_and_cap(&t.support_font, ss);
+    let stacked = ec / 2.0 + STACK_GAP * sc + sc * 1.15;
+    let boxed = if t.accent_style == "box" && t.accent_color.is_some() {
+        let (rs, _) = sizes(t, k, &t.emphasis_font, true);
+        let (_, bh, rc) = box_geometry(&t.emphasis_font, rs);
+        let (_, lc) = label_size(&t.support_font, rc);
+        bh / 2.0 + LABEL_GAP * rc + lc * LABEL_H
+    } else {
+        0.0
+    };
+    stacked.max(boxed)
+}
+
+const STACK_GAP: f64 = 0.42;
+const LABEL_GAP: f64 = 0.16;
+const LABEL_H: f64 = 2.0;
+
+/// Posisi otomatis blok caption: `position_y` gaya, diturunkan ke bawah dagu bila wajah terdeteksi.
+pub fn auto_caption_placement(t: &TypographyRules, res_x: u32, res_y: u32, face_floor: Option<f64>) -> Placement {
+    let k = res_x.min(res_y) as f64 / 1080.0;
+    let h = res_y as f64;
+    let mut y = t.position_y as f64 * h;
+    if let Some(floor) = face_floor {
+        let need = floor * h + 0.018 * h + caption_top_extent(t, k);
+        y = y.max(need).min(0.8 * h);
+    }
+    Placement { x: res_x as f64 / 2.0, y, scale: 1.0, min_top: None }
+}
+
+/// Posisi otomatis judul hook (pusat blok), di atas posisi caption kecuali wajah menghalangi.
+pub fn auto_hook_placement(t: &TypographyRules, res_x: u32, res_y: u32, face_floor: Option<f64>) -> Placement {
+    let h = res_y as f64;
+    Placement {
+        x: res_x as f64 / 2.0,
+        y: (t.position_y as f64 - 0.1).max(0.25) * h,
+        scale: 1.0,
+        min_top: face_floor.map(|f| f * h + 0.018 * h),
+    }
+}
+
+/// Item satu halaman dan lebar total bloknya (px sebelum diskalakan).
+fn page_items(p: &PagePlan, t: &TypographyRules, k: f64, accent: Option<&str>) -> (Vec<Item>, f64) {
+    let (emph_style, emph_font) = match p.accent {
+        Some("serif") => ("LkA", t.accent_font.as_deref().unwrap_or(&t.emphasis_font)),
+        Some("box") => ("LkB", t.emphasis_font.as_str()),
+        _ => ("LkE", t.emphasis_font.as_str()),
+    };
+    let emph_text = emphasis_text(t, p.accent, &p.emph.text);
+    let case = |s: String| if t.uppercase { s.to_uppercase() } else { s };
+    let join = |ws: &[&CaptionWord]| case(ws.iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" "));
+    let half = |ws: &[&CaptionWord]| (ws.len() >= 2).then(|| ws.len().div_ceil(2));
+
+    let (es, ss) = sizes(t, k, emph_font, p.accent == Some("box"));
+    let (eb, ec) = baseline_and_cap(emph_font, es);
+    let (sb, sc) = baseline_and_cap(&t.support_font, ss);
+    // Titik an5 yang menaruh pusat huruf kapital tepat di garis jangkar
+    let ey = -(eb - ec / 2.0);
+    let sy = -(sb - sc / 2.0);
+    let gap = 0.22 * ss;
+    let emph_w = text_width(&emph_text, es, emph_font);
+    let dt = ((p.emph.start_s - p.start_s) * 1000.0).max(0.0).round() as u32;
+    let pop = format!("\\fscx86\\fscy86\\t({dt},{},\\fscx100\\fscy100)", dt + 160);
+    let accent_tags = match (p.accent, accent) {
+        (Some("serif"), Some(c)) => format!("\\3c{c}\\bord{:.1}\\blur{:.1}", 2.5 * k, 7.0 * k),
+        (Some("box"), _) => "\\shad0".to_string(),
+        (Some(_), Some(c)) => format!("\\1c{c}"),
+        _ => String::new(),
+    };
+    let blur_in = if t.glow > 0.0 && p.accent != Some("box") {
+        format!("\\blur{:.1}\\t({dt},{},\\blur0)", 9.0 * k, dt + 180)
+    } else {
+        String::new()
+    };
+    let fade_in = |delay: u32| format!("\\alpha&HFF&{pop}\\t({},{},\\alpha&H00&)", dt + delay, dt + delay + 50);
+    let emph_extra = format!("{}{blur_in}{accent_tags}", fade_in(0));
+    let emph_item = |an: u8, dx: f64, dy: f64| Item::text(12, emph_style, an, dx, dy, es, emph_text.clone(), emph_extra.clone());
+    let sup = |an: u8, dx: f64, dy: f64, size: f64, ws: &[&CaptionWord], brk: Option<usize>| {
+        Item::text(11, "LkS", an, dx, dy, size, reveal_text(ws, p.start_s, t.uppercase, brk), String::new())
+    };
+
+    let (mut items, total_w): (Vec<Item>, f64) = match p.variant {
+        // Bertingkat vertikal: pendukung di atas, kata besar, pendukung di bawah (jarak dari tinggi huruf)
+        1 => {
+            let mut v = vec![emph_item(5, 0.0, ey)];
+            let mut w = emph_w;
+            if !p.pre.is_empty() {
+                v.push(sup(5, 0.0, -ec / 2.0 - STACK_GAP * sc - sb, ss, &p.pre, None));
+                w = w.max(text_width(&join(&p.pre), ss, &t.support_font));
+            }
+            if !p.post.is_empty() {
+                let descends = !emph_text.chars().all(|c| !"gjpqy".contains(c));
+                let below = ec / 2.0 + STACK_GAP * sc + if descends { 0.24 * ec } else { 0.0 };
+                v.push(sup(5, 0.0, below - (sb - sc), ss, &p.post, None));
+                w = w.max(text_width(&join(&p.post), ss, &t.support_font));
+            }
+            (v, w)
+        }
+        // Tiga ukuran: pendukung sedang di atas-kiri, kata besar, pendukung kecil di kanan bawah
+        2 => {
+            let mid = ss * 1.4;
+            let small = ss * 0.85;
+            let post_w = if p.post.is_empty() { 0.0 } else { text_width(&join(&p.post), small, &t.support_font) };
+            let row = emph_w + if p.post.is_empty() { 0.0 } else { gap + post_w };
+            let x0 = -row / 2.0;
+            let mut v = vec![emph_item(4, x0, ey)];
+            let mut w = row;
+            if !p.pre.is_empty() {
+                v.push(sup(1, x0 + es * 0.04, -ec / 2.0 - 0.3 * sc, mid, &p.pre, None));
+                w = w.max(text_width(&join(&p.pre), mid, &t.support_font));
+            }
+            if !p.post.is_empty() {
+                let long = half(&p.post).filter(|_| p.post.len() > 2);
+                v.push(sup(4, x0 + emph_w + gap, ec * 0.3, small, &p.post, long));
+            }
+            (v, w)
+        }
+        // Sebaris "PERNAH [MALU!]": kata sebelum + kata berkotak rapat, label di atas kotak,
+        // kata sesudahnya kecil di bawah
+        3 => {
+            let (rb, rc) = (eb, ec);
+            let (padx, bh, _) = box_geometry(emph_font, es);
+            let bw = emph_w + 2.0 * padx;
+            let pre_text = join(&p.pre).to_uppercase();
+            let pre_w = if p.pre.is_empty() { 0.0 } else { text_width(&pre_text, es, emph_font) };
+            let row_gap = if p.pre.is_empty() { 0.0 } else { 0.22 * rc };
+            let row = pre_w + row_gap + bw;
+            let x0 = -row / 2.0;
+            let bx = x0 + pre_w + row_gap + bw / 2.0;
+            let ty = -(rb - rc / 2.0);
+            let mut v = Vec::new();
+            if !p.pre.is_empty() {
+                let text = reveal_text(&p.pre, p.start_s, true, None);
+                v.push(Item::text(11, "LkB", 6, x0 + pre_w, ty, es, text, "\\shad0".to_string()));
+            }
+            v.push(Item { rect: Some((bw, bh)), ..Item::text(12, "LkD", 5, bx, 0.0, 0.0, String::new(), fade_in(0)) });
+            v.push(emph_item(5, bx, ty));
+            if let Some(label) = t.accent_label.as_deref().map(str::trim).filter(|l| !l.is_empty()) {
+                let label = label.to_uppercase();
+                let (ls, lc) = label_size(&t.support_font, rc);
+                let (lb, _) = baseline_and_cap(&t.support_font, ls);
+                let lw = text_width(&label, ls, &t.support_font) + 1.1 * lc;
+                let lh = lc * LABEL_H;
+                let lx = bx - bw / 2.0 + lw / 2.0;
+                let ly = -bh / 2.0 - LABEL_GAP * rc - lh / 2.0;
+                v.push(Item { rect: Some((lw, lh)), ..Item::text(12, "LkD", 5, lx, ly, 0.0, String::new(), fade_in(60)) });
+                v.push(Item::text(13, "LkL", 5, lx, ly - (lb - lc / 2.0), ls, label, format!("\\bord0\\shad0{}", fade_in(60))));
+            }
+            if !p.post.is_empty() {
+                let below = bh / 2.0 + STACK_GAP * sc;
+                v.push(sup(5, 0.0, below - (sb - sc), ss, &p.post, None));
+            }
+            let post_w = if p.post.is_empty() { 0.0 } else { text_width(&join(&p.post), ss, &t.support_font) };
+            (v, row.max(post_w))
+        }
+        // Mendatar: pendukung bertumpuk | KATA | pendukung bertumpuk
+        _ => {
+            let stack_w = |ws: &[&CaptionWord]| match half(ws) {
+                Some(m) => text_width(&join(&ws[..m]), ss, &t.support_font).max(text_width(&join(&ws[m..]), ss, &t.support_font)),
+                None => ws.first().map(|w| text_width(&case(w.text.clone()), ss, &t.support_font)).unwrap_or(0.0),
+            };
+            let pre_w = stack_w(&p.pre);
+            let post_w = stack_w(&p.post);
+            let gaps = gap * (!p.pre.is_empty() as u8 + !p.post.is_empty() as u8) as f64;
+            let total = pre_w + emph_w + post_w + gaps;
+            let x0 = -total / 2.0;
+            let x_emph = x0 + pre_w + if p.pre.is_empty() { 0.0 } else { gap };
+            let mut v = vec![emph_item(4, x_emph, ey)];
+            if !p.pre.is_empty() {
+                v.push(sup(6, x0 + pre_w, sy, ss, &p.pre, half(&p.pre)));
+            }
+            if !p.post.is_empty() {
+                v.push(sup(4, x_emph + emph_w + gap, sy, ss, &p.post, half(&p.post)));
+            }
+            (v, total)
+        }
+    };
+
+    // Cahaya lembut: salinan kata besar di bawahnya, isi transparan, outline lebar yang di-blur
+    if let Some(main) = items.iter().find(|it| it.style == "LkE").filter(|_| t.glow > 0.0) {
+        let a = (255.0 - 170.0 * t.glow as f64).round().clamp(0.0, 255.0) as u8;
+        let glow = Item::text(
+            10,
+            "LkE",
+            main.an,
+            main.dx,
+            main.dy,
+            main.size,
+            main.text.clone(),
+            format!(
+                "\\1a&HFF&\\3a&HFF&\\4a&HFF&\\3c{}\\bord{:.1}\\blur{:.1}{pop}\\t({dt},{},\\3a&H{a:02X}&)",
+                rgb_to_ass_color(t.glow_color.as_deref().unwrap_or(&t.emphasis_color)),
+                es * 0.08 * t.glow as f64 + 2.0 * k,
+                es * 0.12,
+                dt + 50
+            ),
+        );
+        items.push(glow);
+    }
+    (items, total_w)
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn events(
     pages: &[CaptionPage],
     style: &ClipStyle,
@@ -235,204 +573,43 @@ pub fn events(
     hits: &[(f64, f64)],
     res_x: u32,
     res_y: u32,
+    placement: impl Fn(f64) -> Placement,
     muted: impl Fn(f64) -> bool,
 ) -> String {
     let t = &style.typography;
     let k = res_x.min(res_y) as f64 / 1080.0;
     let accent = t.accent_color.as_deref().map(rgb_to_ass_color);
-    let every = t.accent_every.max(2) as usize;
     let mut out = String::new();
-    let mut n = 0usize;
-
-    for page in pages {
-        if page.words.is_empty() || muted((page.start_s + page.end_s) / 2.0) {
-            continue;
-        }
-        let Some((p_start, p_end)) = clear_of_hits(page.start_s, page.end_s, hits) else {
-            continue;
-        };
-        let accent_here = accent.as_ref().filter(|_| n % every == every - 1);
-        let accent_kind = accent_here.map(|_| t.accent_style.as_str());
-        let variant = match (t.layout.as_str(), accent_kind) {
-            // Kotak aksen + label butuh ruang di atas kata besar
-            (_, Some("box")) => 0,
-            ("kinetic", _) => n % 3,
-            ("stacked", _) => 1,
-            _ => 0,
-        };
-        n += 1;
-
-        let e = pick_emphasis(&page.words, chosen);
-        let pre: Vec<&CaptionWord> = page.words[..e].iter().collect();
-        let post: Vec<&CaptionWord> = page.words[e + 1..].iter().collect();
-        let emph = &page.words[e];
-        let (emph_style, emph_font) = match accent_kind {
-            Some("serif") => ("LkA", t.accent_font.as_deref().unwrap_or(&t.emphasis_font)),
-            Some("box") => ("LkB", t.emphasis_font.as_str()),
-            _ => ("LkE", t.emphasis_font.as_str()),
-        };
-        let emph_text = if accent_kind == Some("serif") {
-            emph.text.to_lowercase()
-        } else if t.emphasis_uppercase || t.uppercase {
-            emph.text.to_uppercase()
-        } else {
-            emph.text.clone()
-        };
-        let case = |s: String| if t.uppercase { s.to_uppercase() } else { s };
-        let join = |ws: &[&CaptionWord]| case(ws.iter().map(|w| w.text.clone()).collect::<Vec<_>>().join(" "));
-        let half = |ws: &[&CaptionWord]| (ws.len() >= 2).then(|| ws.len().div_ceil(2));
-        let width = |s: &str, size: f64, font: &str| estimate_text_width(s, size, font);
-
-        let es = t.emphasis_size as f64 * k * font_scale(emph_font);
-        let ss = t.support_size as f64 * k * font_scale(&t.support_font);
-        let gap = 0.22 * ss;
-        let emph_w = width(&emph_text, es, emph_font);
-        let dt = ((emph.start_s - p_start) * 1000.0).max(0.0).round() as u32;
-        let pop = format!("\\fscx86\\fscy86\\t({dt},{},\\fscx100\\fscy100)", dt + 160);
-        let accent_tags = match (accent_kind, accent_here) {
-            (Some("serif"), Some(c)) => format!("\\3c{c}\\bord{:.1}\\blur{:.1}", 2.5 * k, 7.0 * k),
-            (Some("box"), _) => format!("\\bord{:.1}\\shad0", es * 0.12),
-            (Some(_), Some(c)) => format!("\\1c{c}"),
-            _ => String::new(),
-        };
-        let blur_in = if t.glow > 0.0 { format!("\\blur{:.1}\\t({dt},{},\\blur0)", 9.0 * k, dt + 180) } else { String::new() };
-        let emph_extra = format!("\\alpha&HFF&{pop}\\t({dt},{},\\alpha&H00&){blur_in}{accent_tags}", dt + 50);
-        let emph_item = |an: u8, dx: f64, dy: f64| Item {
-            layer: 12,
-            style: emph_style,
-            an,
-            dx,
-            dy,
-            size: es,
-            text: emph_text.clone(),
-            extra: emph_extra.clone(),
-        };
-        // Cahaya lembut: salinan kata di bawahnya, isi transparan, outline lebar yang di-blur
-        let glow_item = |it: &Item| {
-            let a = (255.0 - 170.0 * t.glow as f64).round().clamp(0.0, 255.0) as u8;
-            Item {
-                layer: 10,
-                style: "LkE",
-                an: it.an,
-                dx: it.dx,
-                dy: it.dy,
-                size: it.size,
-                text: it.text.clone(),
-                extra: format!(
-                    "\\1a&HFF&\\3a&HFF&\\4a&HFF&\\3c{}\\bord{:.1}\\blur{:.1}{pop}\\t({dt},{},\\3a&H{a:02X}&)",
-                    rgb_to_ass_color(t.glow_color.as_deref().unwrap_or(&t.emphasis_color)),
-                    es * 0.08 * t.glow as f64 + 2.0 * k,
-                    es * 0.12,
-                    dt + 50
-                ),
-            }
-        };
-        let sup = |an: u8, dx: f64, dy: f64, size: f64, ws: &[&CaptionWord], brk: Option<usize>| Item {
-            layer: 11,
-            style: "LkS",
-            an,
-            dx,
-            dy,
-            size,
-            text: reveal_text(ws, p_start, t.uppercase, brk),
-            extra: String::new(),
-        };
-
-        // Susun item & lebar total blok untuk varian ini
-        let (mut items, total_w): (Vec<Item>, f64) = match variant {
-            // Bertingkat vertikal: pendukung di atas, kata besar, pendukung di bawah
-            1 => {
-                let mut v = vec![emph_item(5, 0.0, 0.0)];
-                let mut w = emph_w;
-                if !pre.is_empty() {
-                    v.push(sup(2, 0.0, -es * 0.42, ss, &pre, None));
-                    w = w.max(width(&join(&pre), ss, &t.support_font));
-                }
-                if !post.is_empty() {
-                    v.push(sup(8, 0.0, es * 0.42, ss, &post, None));
-                    w = w.max(width(&join(&post), ss, &t.support_font));
-                }
-                (v, w)
-            }
-            // Tiga ukuran: pendukung sedang di atas-kiri, kata besar, pendukung kecil di kanan bawah
-            2 => {
-                let mid = ss * 1.4;
-                let small = ss * 0.85;
-                let post_w = if post.is_empty() { 0.0 } else { width(&join(&post), small, &t.support_font) };
-                let row = emph_w + if post.is_empty() { 0.0 } else { gap + post_w };
-                let x0 = -row / 2.0;
-                let mut v = vec![emph_item(4, x0, 0.0)];
-                let mut w = row;
-                if !pre.is_empty() {
-                    v.push(sup(1, x0 + es * 0.04, -es * 0.38, mid, &pre, None));
-                    w = w.max(width(&join(&pre), mid, &t.support_font));
-                }
-                if !post.is_empty() {
-                    v.push(sup(4, x0 + emph_w + gap, es * 0.16, small, &post, half(&post).filter(|_| post.len() > 2)));
-                }
-                (v, w)
-            }
-            // Mendatar: pendukung bertumpuk | KATA | pendukung bertumpuk
-            _ => {
-                let stack_w = |ws: &[&CaptionWord]| match half(ws) {
-                    Some(m) => width(&join(&ws[..m]), ss, &t.support_font).max(width(&join(&ws[m..]), ss, &t.support_font)),
-                    None => ws.first().map(|w| width(&case(w.text.clone()), ss, &t.support_font)).unwrap_or(0.0),
-                };
-                let pre_w = stack_w(&pre);
-                let post_w = stack_w(&post);
-                let gaps = gap * (!pre.is_empty() as u8 + !post.is_empty() as u8) as f64;
-                let total = pre_w + emph_w + post_w + gaps;
-                let x0 = -total / 2.0;
-                let x_emph = x0 + pre_w + if pre.is_empty() { 0.0 } else { gap };
-                let mut v = vec![emph_item(4, x_emph, 0.0)];
-                if !pre.is_empty() {
-                    v.push(sup(6, x0 + pre_w, 0.0, ss, &pre, half(&pre)));
-                }
-                if !post.is_empty() {
-                    v.push(sup(4, x_emph + emph_w + gap, 0.0, ss, &post, half(&post)));
-                }
-                (v, total)
-            }
-        };
-
-        if let Some(main) = items.iter().find(|it| it.style == "LkE").filter(|_| t.glow > 0.0) {
-            let g = glow_item(main);
-            items.push(g);
-        }
-        if let (Some("box"), Some(label), Some(main)) = (accent_kind, &t.accent_label, items.iter().find(|it| it.style == "LkB")) {
-            let ls = (ss * 0.55).max(22.0 * k);
-            let x = if main.an == 4 { main.dx + emph_w / 2.0 } else { main.dx };
-            items.push(Item {
-                layer: 13,
-                style: "LkL",
-                an: 2,
-                dx: x,
-                dy: -es * 0.62,
-                size: ls,
-                text: label.to_uppercase(),
-                extra: format!("\\bord{:.1}\\shad0\\alpha&HFF&\\t({dt},{},\\alpha&H00&)", ls * 0.35, dt + 80),
-            });
-        }
-
+    for p in plan_pages(pages, style, chosen, hits, muted) {
+        let place = placement((p.start_s + p.end_s) / 2.0);
+        let (items, total_w) = page_items(&p, t, k, accent.as_deref());
         let max_w = res_x as f64 * 0.9;
-        let f = if total_w > max_w { max_w / total_w } else { 1.0 };
-        let cx = res_x as f64 / 2.0;
-        let jitter = if t.layout == "kinetic" { [0.0, -0.025, 0.02][variant] } else { 0.0 };
-        let cy = (t.position_y as f64 + jitter) * res_y as f64;
-        let start = format_ass_time(p_start);
-        let end = format_ass_time(p_end);
+        let f = if total_w * place.scale > max_w { max_w / total_w } else { place.scale };
+        let jitter = if t.layout == "kinetic" { [0.0, -0.025, 0.02][p.variant.min(2)] * res_y as f64 } else { 0.0 };
+        let (cx, cy) = (place.x, place.y + jitter);
+        let start = format_ass_time(p.start_s);
+        let end = format_ass_time(p.end_s);
         for it in items {
-            out.push_str(&format!(
-                "Dialogue: {},{start},{end},{},,0,0,0,,{{\\an{}\\pos({:.0},{:.0})\\fs{:.0}\\fad(0,80){}}}{}\n",
-                it.layer,
-                it.style,
-                it.an,
-                cx + it.dx * f,
-                cy + it.dy * f,
-                it.size * f,
-                it.extra,
-                it.text
-            ));
+            let (x, y) = (cx + it.dx * f, cy + it.dy * f);
+            match it.rect {
+                Some((w, h)) => out.push_str(&format!(
+                    "Dialogue: {},{start},{end},{},,0,0,0,,{{\\an5\\pos({x:.0},{y:.0})\\bord0\\shad0\\fad(0,80){}\\p1}}m 0 0 l {w:.0} 0 l {w:.0} {h:.0} l 0 {h:.0}{{\\p0}}\n",
+                    it.layer,
+                    it.style,
+                    it.extra,
+                    w = w * f,
+                    h = h * f,
+                )),
+                None => out.push_str(&format!(
+                    "Dialogue: {},{start},{end},{},,0,0,0,,{{\\an{}\\pos({x:.0},{y:.0})\\fs{:.0}\\fad(0,80){}}}{}\n",
+                    it.layer,
+                    it.style,
+                    it.an,
+                    it.size * f,
+                    it.extra,
+                    it.text
+                )),
+            }
         }
     }
     out
@@ -534,11 +711,32 @@ mod tests {
         let s = style("podcast_sorotan");
         let css = styles(&s.typography, 1080, 1920);
         assert!(css.contains("Style: LkE,Poppins ExtraBold,"));
-        assert!(css.contains("Style: LkB,Poppins ExtraBold,") && css.contains(",3,"));
-        let ev = events(&pages(6), &s, &[], &[], 1080, 1920, |_| false);
-        assert_eq!(ev.matches(",LkB,").count(), 1, "aksen kotak tiap 6 halaman");
+        assert!(css.contains("Style: LkB,Poppins ExtraBold,") && css.contains("Style: LkD,"));
+        let ev = events(&pages(6), &s, &[], &[], 1080, 1920, |_| place(), |_| false);
+        assert_eq!(ev.matches(",LkD,").count(), 2, "kotak kata + label, tiap 6 halaman");
+        assert!(ev.contains("\\p1}m 0 0 l "));
         assert!(ev.contains(",LkL,") && ev.contains("SOROTAN"));
+        assert!(ev.contains("}DULU") && ev.contains("}YANG"), "baris kotak huruf besar: LU YANG [DULU]");
         assert!(ev.matches("Dialogue: 10,").count() >= 5, "glow di bawah kata besar non-aksen");
+    }
+
+    fn place() -> Placement {
+        Placement { x: 540.0, y: 960.0, scale: 1.0, min_top: None }
+    }
+
+    #[test]
+    fn face_floor_pushes_captions_below_chin_and_scale_applies() {
+        let t = style("podcast_sorotan").typography;
+        let free = auto_caption_placement(&t, 1080, 1920, None);
+        assert_eq!(free.y, 960.0);
+        let below = auto_caption_placement(&t, 1080, 1920, Some(0.55));
+        assert!(below.y > 0.55 * 1920.0 + 100.0 && below.y <= 0.8 * 1920.0, "{}", below.y);
+
+        let s = style("podcast_sorotan");
+        let big = events(&pages(1), &s, &[], &[], 1080, 1920, |_| Placement { scale: 1.5, ..place() }, |_| false);
+        let normal = events(&pages(1), &s, &[], &[], 1080, 1920, |_| place(), |_| false);
+        let fs = |ev: &str| ev.lines().find(|l| l.contains(",LkE,")).and_then(|l| l.split("\\fs").nth(1)).and_then(|r| r.split('\\').next()).and_then(|v| v.parse::<f64>().ok()).unwrap();
+        assert!(fs(&big) > fs(&normal) * 1.4);
     }
 
     #[test]
@@ -547,15 +745,18 @@ mod tests {
         let css = styles(&s.typography, 1080, 1920);
         assert!(css.contains("Style: LkA,DM Serif Display,") && css.contains("Style: LkE,Anton,"));
         assert!(css.contains("Style: LkH,Anton,"));
-        let ev = events(&pages(4), &s, &[], &[], 1080, 1920, |_| false);
+        let ev = events(&pages(4), &s, &[], &[], 1080, 1920, |_| place(), |_| false);
         assert_eq!(ev.matches(",LkA,").count(), 2);
         assert!(ev.contains("}dulu") && ev.contains("}DULU"));
 
         let spec = serde_json::json!({ "hook_title": { "text": "NGE-SAVE NAMA ANAK? CV?", "start_ms": 0, "end_ms": 2500 } });
-        let hook = hook_events(Some(&spec), &s, 1080, 1920);
+        let hook = hook_events(Some(&spec), &s, 1080, 1920, auto_hook_placement(&s.typography, 1080, 1920, None));
         assert!(hook.contains(",LkH,") && hook.contains("NGE-SAVE"));
+        let low = hook_events(Some(&spec), &s, 1080, 1920, auto_hook_placement(&s.typography, 1080, 1920, Some(0.6)));
+        let first_y = |ev: &str| ev.split("\\pos(").nth(1).and_then(|r| r.split(',').nth(1)).and_then(|v| v.split(')').next()).and_then(|v| v.parse::<f64>().ok()).unwrap();
+        assert!(first_y(&low) > 0.6 * 1920.0, "hook di bawah wajah");
         assert_eq!(hook_range(&spec), Some((0.0, 2.5)));
-        let muted = events(&pages(4), &s, &[], &[(0.0, 2.5)], 1080, 1920, |_| false);
+        let muted = events(&pages(4), &s, &[], &[(0.0, 2.5)], 1080, 1920, |_| place(), |_| false);
         assert!(!muted.contains("Dialogue: 12,0:00:00.00,"), "caption tidak tampil bersamaan dengan hook");
     }
 }

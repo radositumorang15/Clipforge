@@ -2,7 +2,7 @@
 //! cargo run -p clipforge-media --example motion_render -- <video> <start_s> <end_s> <plan.json> <out.mp4> [crop_mode] [face.json] [kata kata transkrip...]
 use clipforge_media::caption::{generate_ass_full, get_builtin_preset, group_caption_pages, parse_user_overlays, TranscriptWord};
 use clipforge_media::motion_scene::{build_motion_scene, resolve_motion_spec, words_from_pages};
-use clipforge_media::{FaceTrack, FfmpegMedia, MotionRenderOptions};
+use clipforge_media::{text_layout, FaceTrack, FfmpegMedia, MotionRenderOptions};
 use std::path::PathBuf;
 
 #[tokio::main]
@@ -59,9 +59,15 @@ async fn main() {
     let pages = group_caption_pages(&transcript, 0.0, dur, &preset, None);
     let words = words_from_pages(&pages);
     let plan = resolve_motion_spec(&spec, &words);
-    let scene = plan.as_ref().map(|p| build_motion_scene(p, w, h, &words));
+    let mut scene = plan.as_ref().map(|p| build_motion_scene(p, w, h, &words));
     let overlays = parse_user_overlays(&spec);
-    let ass = generate_ass_full(&pages, &preset, None, w, h, None, Some(&spec), scene.as_ref(), &overlays);
+    let src = FfmpegMedia::probe_dimensions(&input).await.ok();
+    let layout = text_layout::TextLayout::from_edit_spec(&spec).with_face(face.as_ref(), src, Some(&spec));
+    if let Some(s) = scene.as_mut() {
+        layout.apply_scene(s);
+    }
+    println!("face floor {:?}, split {:?}", layout.face_floor, layout.split);
+    let ass = generate_ass_full(&pages, &preset, None, w, h, None, Some(&spec), scene.as_ref(), &overlays, &layout);
     let ass_path = output.with_extension("ass");
     std::fs::write(&ass_path, ass).unwrap();
     if let Some(s) = &scene {

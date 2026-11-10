@@ -8,9 +8,11 @@ use tracing::{info, warn};
 
 pub mod caption;
 pub mod caption_lockup;
+mod font_widths;
 pub mod motion_ass;
 pub mod motion_scene;
 pub mod overlay;
+pub mod text_layout;
 pub mod transform;
 
 pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
