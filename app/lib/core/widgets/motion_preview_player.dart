@@ -22,7 +22,15 @@ class MotionPreviewPlayer extends StatefulWidget {
     this.followPlaying,
     this.onFollowTogglePlay,
     this.bare = false,
+    this.onPlayStarted,
+    this.pauseSignal,
   });
+
+  /// Dipanggil saat pemutar ini mulai play (mis. untuk menjeda pemutar lain).
+  final VoidCallback? onPlayStarted;
+
+  /// Setiap kali berubah, pemutar ini dijeda.
+  final Listenable? pauseSignal;
 
   /// Hanya gambar video (cover), tanpa kontrol/bingkai: untuk latar Live Edit.
   final bool bare;
@@ -62,7 +70,15 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
   void initState() {
     super.initState();
     widget.followPositionMs?.addListener(_syncToLeader);
+    widget.pauseSignal?.addListener(_pause);
     _load(); // jangan setState di sini; _loading sudah true
+  }
+
+  bool _wasPlaying = false;
+
+  void _pause() {
+    final c = _c;
+    if (c != null && c.value.isPlaying) c.pause();
   }
 
   /// Selisih maksimum sebelum preview diseek ulang (hindari seek tiap frame).
@@ -107,6 +123,10 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
       old.followPositionMs?.removeListener(_syncToLeader);
       widget.followPositionMs?.addListener(_syncToLeader);
     }
+    if (old.pauseSignal != widget.pauseSignal) {
+      old.pauseSignal?.removeListener(_pause);
+      widget.pauseSignal?.addListener(_pause);
+    }
     if (old.followPlaying != widget.followPlaying ||
         old.followOffsetMs != widget.followOffsetMs) {
       _syncPlaying();
@@ -127,6 +147,7 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
   @override
   void dispose() {
     widget.followPositionMs?.removeListener(_syncToLeader);
+    widget.pauseSignal?.removeListener(_pause);
     _gen++;
     _c?.dispose();
     super.dispose();
@@ -146,6 +167,9 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
       c.addListener(() {
         if (!mounted || _c != c) return;
         widget.onPositionChanged?.call(c.value.position);
+        final playing = c.value.isPlaying;
+        if (playing && !_wasPlaying) widget.onPlayStarted?.call();
+        _wasPlaying = playing;
       });
       if (widget.autoPlay && !widget._following) await c.play();
       if (!mounted || gen != _gen) {

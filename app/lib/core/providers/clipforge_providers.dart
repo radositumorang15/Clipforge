@@ -472,7 +472,7 @@ Future<String?> renderMotionPreview(
 /// Seperti [renderMotionPreview], ditambah `base`: video motion tanpa teks
 /// (latar Live Edit mode Motion). `base` bisa ada walau `preview` sudah basi
 /// karena teks digeser.
-Future<({String? preview, String? base})> fetchMotionPreview(
+Future<({String? preview, String? base, bool cached})> fetchMotionPreview(
   WidgetRef ref,
   String clipId, {
   bool force = false,
@@ -493,10 +493,11 @@ Future<({String? preview, String? base})> fetchMotionPreview(
     return (
       preview: data?['status'] == 'ready' ? preview : null,
       base: data?['base_url'] as String?,
+      cached: data?['cached'] == true,
     );
   } catch (e) {
     debugPrint('Error rendering motion preview for clip $clipId: $e');
-    return (preview: null, base: null);
+    return (preview: null, base: null, cached: false);
   }
 }
 

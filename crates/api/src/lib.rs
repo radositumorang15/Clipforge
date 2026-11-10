@@ -1225,8 +1225,8 @@ async fn preview_render_handler(
 ) -> Result<impl IntoResponse, ApiError> {
     let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
     let with_captions = payload.with_captions.unwrap_or(true);
-    let base_url = |o: Option<std::path::PathBuf>| {
-        o.map(|_| format!("/media/previews/{}_preview_base.mp4", clip_id))
+    let base_url = |o: Option<(std::path::PathBuf, String)>| {
+        o.map(|(_, key)| format!("/media/previews/{}_preview_base.mp4?v={}", clip_id, key))
     };
     if payload.range_s.is_none() && !payload.force {
         if let Some(path) = orchestrator.cached_preview(clip_id, with_captions).await {

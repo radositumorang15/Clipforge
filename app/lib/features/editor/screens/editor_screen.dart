@@ -442,7 +442,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       final synced = _liveSyncedClip;
       if (synced == null) return;
       await updateClipData(ref, synced.id, {'edit_spec': synced.editSpec});
-      if (mounted) ref.invalidate(motionTextLayoutProvider(synced.id));
+      if (!mounted) return;
+      ref.invalidate(motionTextLayoutProvider(synced.id));
+      _scheduleMotionRefresh();
     });
   }
 
@@ -469,6 +471,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _watermarkController.dispose();
     _playbackMs.dispose();
     _timelineCtl.dispose();
+    _motionRefreshTimer?.cancel();
+    _pausePreview.dispose();
     super.dispose();
   }
 
@@ -480,37 +484,89 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Klip yang preview motion-nya sudah dicek/dimuat (cek cache hanya sekali per klip).
   String? _motionPreviewClipId;
 
+  /// Menjeda Preview Motion saat Live Edit mulai play.
+  final ValueNotifier<int> _pausePreview = ValueNotifier<int>(0);
+
+  Timer? _motionRefreshTimer;
+
+  /// Render ulang Preview Motion di latar (preview lama tetap tampil).
+  bool _motionRefreshing = false;
+  bool _motionRefreshQueued = false;
+
+  /// Perubahan di Live Edit ikut ke Preview Motion: render ulang otomatis sesaat setelah edit terakhir.
+  void _scheduleMotionRefresh() {
+    final clip = _currentClip;
+    if (clip == null || !_isMotionMode(clip)) return;
+    _motionRefreshTimer?.cancel();
+    _motionRefreshTimer = Timer(const Duration(milliseconds: 1500), () {
+      final c = _currentClip;
+      if (mounted && c != null) {
+        _loadMotionPreview(c, render: true, background: true);
+      }
+    });
+  }
+
+  void _pauseLiveEdit() {
+    final c = _videoController;
+    if (c != null && c.value.isPlaying) {
+      c.pause();
+      setState(() => _isPlaying = false);
+    }
+  }
+
   /// [render] false: hanya pakai preview yang sudah ada (instan).
   /// [render] true: simpan pengaturan editor dulu, lalu render bila preview tidak cocok lagi.
-  Future<void> _loadMotionPreview(Clip clip, {bool render = false}) async {
+  /// [background] true: preview lama tetap diputar selama render.
+  Future<void> _loadMotionPreview(
+    Clip clip, {
+    bool render = false,
+    bool background = false,
+  }) async {
+    if (background) {
+      if (_motionRefreshing) {
+        _motionRefreshQueued = true;
+        return;
+      }
+      setState(() => _motionRefreshing = true);
+    } else {
+      setState(() {
+        _motionPreviewError = null;
+        _isMotionPreviewLoading = true;
+        _isMotionPreviewRendering = render;
+      });
+    }
     _motionPreviewClipId = clip.id;
-    setState(() {
-      _motionPreviewError = null;
-      _isMotionPreviewLoading = true;
-      _isMotionPreviewRendering = render;
-    });
-    if (render) await _handleApplySettings(showToast: false);
+    if (render) {
+      await _handleApplySettings(showToast: false, refreshMotion: false);
+    }
     final urls = await fetchMotionPreview(ref, clip.id, cachedOnly: !render);
-    if (!mounted || _motionPreviewClipId != clip.id) return;
+    if (!mounted) return;
+    if (_motionPreviewClipId != clip.id) {
+      _motionRefreshing = false;
+      return;
+    }
     if (render) ref.invalidate(motionTextLayoutProvider(clip.id));
 
     final v = DateTime.now().millisecondsSinceEpoch;
     setState(() {
       final base = urls.base;
-      if (base == null) {
-        _motionBaseUrl = null;
-      } else if (render || _motionBaseUrl == null) {
-        _motionBaseUrl = '$_mediaHost$base?v=$v';
-      }
+      _motionBaseUrl = base == null ? null : '$_mediaHost$base';
       final path = urls.preview;
       if (path != null) {
-        _motionPreviewUrl = '$_mediaHost$path?v=$v';
-      } else if (render) {
+        if (!(background && urls.cached && _motionPreviewUrl != null)) {
+          _motionPreviewUrl = '$_mediaHost$path?v=$v';
+        }
+      } else if (render && !background) {
         _motionPreviewError = 'Render preview motion gagal. Coba lagi.';
       }
       _isMotionPreviewLoading = false;
       _isMotionPreviewRendering = false;
+      _motionRefreshing = false;
     });
+    if (background && _motionRefreshQueued) {
+      _motionRefreshQueued = false;
+      _scheduleMotionRefresh();
+    }
   }
 
   Future<void> _generateTextFromSpokenWords(Clip? clip) async {
@@ -628,6 +684,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
     final isPlaying = controller.value.isPlaying;
     if (isPlaying != _isPlaying) {
+      if (isPlaying) _pausePreview.value++;
       setState(() => _isPlaying = isPlaying);
     }
 
@@ -657,6 +714,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       controller.pause();
       setState(() => _isPlaying = false);
     } else {
+      _pausePreview.value++;
       controller.play();
       setState(() => _isPlaying = true);
     }
@@ -666,13 +724,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final controller = _videoController;
     final clip = _currentClip;
     if (controller == null || clip == null) return;
+    _pausePreview.value++;
     controller.seekTo(Duration(milliseconds: clip.startMs));
     controller.play();
     setState(() => _isPlaying = true);
   }
 
   /// Simpan semua perubahan ke backend dan invalidate provider agar ReviewScreen langsung sinkron
-  Future<void> _handleApplySettings({bool showToast = true}) async {
+  Future<void> _handleApplySettings({
+    bool showToast = true,
+    bool refreshMotion = true,
+  }) async {
+    if (refreshMotion) _scheduleMotionRefresh();
     final synced = _liveSyncedClip;
     if (synced != null) {
       await updateClipData(ref, synced.id, {
@@ -772,7 +835,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       ],
     );
     if (variants.isEmpty || !mounted) return;
-    await _handleApplySettings(showToast: false);
+    await _handleApplySettings(showToast: false, refreshMotion: false);
     if (!mounted) return;
     await runExportJobs(context, clip: clip, variants: variants);
   }
@@ -857,7 +920,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           padding: const EdgeInsets.all(8.0),
           child: InkWell(
             onTap: () async {
-              await _handleApplySettings(showToast: false);
+              await _handleApplySettings(
+                showToast: false,
+                refreshMotion: false,
+              );
               if (context.mounted) context.go('/review');
             },
             borderRadius: BorderRadius.circular(20),
@@ -1159,20 +1225,35 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           const SizedBox(width: 12),
           Expanded(
             child: _buildPreviewPane(
-              label: 'Preview Motion',
+              label: _motionRefreshing
+                  ? 'Preview Motion · memperbarui…'
+                  : 'Preview Motion',
               icon: LucideIcons.sparkles,
-              trailing: IconButton(
-                tooltip: 'Simpan pengaturan & perbarui preview',
-                iconSize: 13,
-                visualDensity: VisualDensity.compact,
-                padding: EdgeInsets.zero,
-                constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
-                color: CfColors.textSecondary,
-                onPressed: _isMotionPreviewLoading
-                    ? null
-                    : () => _loadMotionPreview(clip, render: true),
-                icon: const Icon(LucideIcons.refreshCw),
-              ),
+              trailing: _motionRefreshing
+                  ? const Padding(
+                      padding: EdgeInsets.all(4),
+                      child: SizedBox(
+                        width: 12,
+                        height: 12,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 1.6,
+                          color: CfColors.brand,
+                        ),
+                      ),
+                    )
+                  : IconButton(
+                      tooltip: 'Simpan pengaturan & perbarui preview',
+                      iconSize: 13,
+                      visualDensity: VisualDensity.compact,
+                      padding: EdgeInsets.zero,
+                      constraints:
+                          const BoxConstraints(minWidth: 22, minHeight: 22),
+                      color: CfColors.textSecondary,
+                      onPressed: _isMotionPreviewLoading
+                          ? null
+                          : () => _loadMotionPreview(clip, render: true),
+                      icon: const Icon(LucideIcons.refreshCw),
+                    ),
               child: _buildMotionPreviewBody(clip),
             ),
           ),
@@ -1226,10 +1307,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         url: url,
         autoPlay: false,
         maxHeight: double.infinity,
-        followPositionMs: _playbackMs,
-        followOffsetMs: clip.startMs,
-        followPlaying: _isPlaying,
-        onFollowTogglePlay: _togglePlayPause,
+        onPlayStarted: _pauseLiveEdit,
+        pauseSignal: _pausePreview,
         onFullscreen: () => showMotionPreviewDialog(context, url),
       );
     }

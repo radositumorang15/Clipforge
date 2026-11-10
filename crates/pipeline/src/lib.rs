@@ -69,6 +69,24 @@ fn preview_cache_key(
     format!("{:016x}", h.finish())
 }
 
+/// Ganti `dst` dengan `tmp`. Di Windows rename bisa gagal sesaat saat file sedang dibaca (streaming preview).
+async fn replace_file(tmp: &Path, dst: &Path) -> Result<(), CoreError> {
+    let mut last = None;
+    for _ in 0..10 {
+        match tokio::fs::rename(tmp, dst).await {
+            Ok(()) => return Ok(()),
+            Err(e) => last = Some(e),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+    let _ = tokio::fs::remove_file(tmp).await;
+    Err(CoreError::ExternalService(format!(
+        "Gagal mengganti {}: {}",
+        dst.display(),
+        last.map(|e| e.to_string()).unwrap_or_default()
+    )))
+}
+
 /// Bagian edit_spec yang hanya memengaruhi teks ASS; tidak ikut kunci video dasar (tanpa teks).
 const TEXT_ONLY_SPEC_KEYS: &[&str] = &[
     "text_layout", "captions", "show_captions", "caption_style", "show_headline", "hook_template",
@@ -2099,14 +2117,15 @@ impl PipelineOrchestrator {
             preview_cache_key(start_s, end_s, &raw_edit_spec, &motion_spec, with_captions)
         });
         let base_path = previews_dir.join(format!("{}_preview_base.mp4", clip_id));
+        let base_tmp = previews_dir.join(format!("{}_preview_base.tmp.mp4", clip_id));
         let base_key_path = previews_dir.join(format!("{}_preview_base.key", clip_id));
-        let base_key = range_s
-            .is_none()
-            .then(|| base_preview_cache_key(start_s, end_s, &raw_edit_spec, &motion_spec));
-        if base_key.is_some() {
-            let _ = tokio::fs::remove_file(&base_key_path).await;
-            let _ = tokio::fs::remove_file(&base_path).await;
-        }
+        // Video dasar hanya dirender ulang bila kamera/efek/media berubah (bukan saat teks digeser)
+        let base_key = match range_s {
+            Some(_) => None,
+            None if self.cached_preview_base(clip_id).await.is_some() => None,
+            None => Some(base_preview_cache_key(start_s, end_s, &raw_edit_spec, &motion_spec)),
+        };
+        let output_tmp = previews_dir.join(format!("{}_preview.tmp.mp4", clip_id));
 
 
 
@@ -2155,11 +2174,11 @@ impl PipelineOrchestrator {
             opts.progress = Some(&render_cb);
         }
         if base_key.is_some() {
-            opts.base_output = Some(&base_path);
+            opts.base_output = Some(&base_tmp);
         }
         FfmpegMedia::render_clip_with_motion(
             &source_path,
-            &output_path,
+            &output_tmp,
             preview_start,
             preview_end,
             crop_mode,
@@ -2174,13 +2193,21 @@ impl PipelineOrchestrator {
 
 
 
+        // Render ke file sementara lalu ganti, agar pemutar yang sedang memutar versi lama tidak rusak
+        replace_file(&output_tmp, &output_path).await?;
         info!("Preview render successfully saved to {:?}", output_path);
         if let Some(key) = cache_key {
             let _ = tokio::fs::write(&key_path, key).await;
         }
-        let base_written = tokio::fs::metadata(&base_path).await.map(|m| m.len() > 0).unwrap_or(false);
+        let base_written = tokio::fs::metadata(&base_tmp).await.map(|m| m.len() > 0).unwrap_or(false);
         if let (Some(key), true) = (base_key, base_written) {
-            let _ = tokio::fs::write(&base_key_path, key).await;
+            let _ = tokio::fs::remove_file(&base_key_path).await;
+            match replace_file(&base_tmp, &base_path).await {
+                Ok(()) => {
+                    let _ = tokio::fs::write(&base_key_path, key).await;
+                }
+                Err(e) => warn!("Video dasar preview tidak bisa diganti: {}", e),
+            }
         }
 
         Ok(output_path)
@@ -2211,7 +2238,8 @@ impl PipelineOrchestrator {
 
     /// Video dasar (tanpa teks) dari preview penuh terakhir, bila kamera/efek/media klip belum berubah.
     /// Tetap berlaku walau teks digeser atau gaya caption diganti.
-    pub async fn cached_preview_base(&self, clip_id: Uuid) -> Option<PathBuf> {
+    /// Mengembalikan path dan kuncinya (untuk cache-buster URL).
+    pub async fn cached_preview_base(&self, clip_id: Uuid) -> Option<(PathBuf, String)> {
         let row = sqlx::query(
             "SELECT start_s::float8 AS start_s, end_s::float8 AS end_s, edit_spec, motion_spec FROM clips WHERE id = $1",
         )
@@ -2229,7 +2257,8 @@ impl PipelineOrchestrator {
         let dir = self.config.work_dir.join("previews");
         let video = dir.join(format!("{}_preview_base.mp4", clip_id));
         let stored = tokio::fs::read_to_string(dir.join(format!("{}_preview_base.key", clip_id))).await.ok()?;
-        (stored == key && tokio::fs::metadata(&video).await.map(|m| m.len() > 0).unwrap_or(false)).then_some(video)
+        (stored == key && tokio::fs::metadata(&video).await.map(|m| m.len() > 0).unwrap_or(false))
+            .then_some((video, key))
     }
 
 
