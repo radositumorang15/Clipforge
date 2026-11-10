@@ -694,6 +694,83 @@ Future<bool> applyAllWordOverrides(
   }
 }
 
+/// Usulan perbaikan typo satu kata transkrip dari AI.
+class TypoFix {
+  const TypoFix({
+    required this.idx,
+    required this.from,
+    required this.to,
+    this.reason = '',
+  });
+
+  final int idx;
+  final String from;
+  final String to;
+  final String reason;
+
+  factory TypoFix.fromJson(Map<String, dynamic> json) => TypoFix(
+    idx: (json['idx'] as num).toInt(),
+    from: json['from'] as String? ?? '',
+    to: json['to'] as String? ?? '',
+    reason: json['reason'] as String? ?? '',
+  );
+}
+
+/// Minta usulan typo ke AI. [engine]: `gemini` (cloud, fallback Qwen) atau `qwen` (lokal).
+/// [words]: pasangan idx → teks kata yang sedang tampil (sudah termasuk override).
+Future<({List<TypoFix> fixes, String engine})> fetchTypoFixes(
+  WidgetRef ref,
+  String clipId, {
+  required String engine,
+  required Map<int, String> words,
+}) async {
+  final api = ref.read(apiClientProvider);
+  final res = await api.post<Map<String, dynamic>>(
+    '/clips/$clipId/transcript/fix-typos',
+    data: {
+      'engine': engine,
+      'words': [
+        for (final e in words.entries) {'idx': e.key, 'word': e.value},
+      ],
+    },
+  );
+  final data = res.data ?? const {};
+  final fixes = (data['fixes'] as List<dynamic>? ?? [])
+      .map((f) => TypoFix.fromJson(f as Map<String, dynamic>))
+      .toList();
+  return (fixes: fixes, engine: data['engine'] as String? ?? engine);
+}
+
+/// Terapkan teks pengganti per idx sebagai override, mempertahankan override lain.
+Future<bool> applyTypoFixes(
+  WidgetRef ref,
+  String clipId,
+  Map<int, String> replacements,
+) async {
+  if (replacements.isEmpty) return true;
+  final api = ref.read(apiClientProvider);
+  try {
+    final currentRes = await api.get<Map<String, dynamic>>(
+      '/clips/$clipId/edit',
+    );
+    final currentEdit =
+        currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
+    final currentCaptions =
+        currentEdit['captions'] as Map<String, dynamic>? ?? {};
+    final overrides = (currentCaptions['overrides'] as List<dynamic>? ?? [])
+        .map((o) => CaptionOverride.fromJson(o as Map<String, dynamic>))
+        .where((o) => o.idx == null || !replacements.containsKey(o.idx))
+        .toList();
+    for (final e in replacements.entries) {
+      overrides.add(CaptionOverride(idx: e.key, text: e.value));
+    }
+    return applyAllWordOverrides(ref, clipId, overrides);
+  } catch (e) {
+    debugPrint('Error applying typo fixes for clip $clipId: $e');
+    return false;
+  }
+}
+
 /// Mengatur batas awal (trim in) atau batas akhir (trim out) dari kata tertentu (PRD FR-46).
 Future<bool> trimClipBoundaries(
   WidgetRef ref,

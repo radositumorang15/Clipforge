@@ -299,6 +299,13 @@ Tab **Media** di Editor menambah track **Media** di timeline (di bawah track vid
 - **Potong latar → stiker**: hapus latar foto/frame video menjadi PNG transparan (rembg di sidecar).
 - Caption, hook, dan teks tetap tampil di atas B-roll; suara B-roll dibisukan. Berlaku untuk Preview Motion dan export (motion maupun biasa).
 
+### Transkrip ucapan & perbaikan typo AI
+
+Panel **Transkrip Ucapan** di layar Review menampilkan kata Whisper sebagai teks mengalir, dikelompokkan per kalimat/jeda dengan **timestamp** di kiri (klik untuk lompat). Klik kata untuk edit/trim; arahkan kursor ke kata lalu ✕ untuk menghapus. Warna menandai status: kuning diedit, merah dihapus, hijau sisipan, garis oranye waktu hasil estimasi. Ringkasan jumlah kata/diedit/dihapus ada di header.
+
+- **Perbaiki Typo AI** → pilih **Gemini (cloud)** (paling akurat, otomatis fallback ke Qwen bila gagal) atau **Qwen lokal (Ollama)** (offline/privat; model 1.5b kurang akurat). AI hanya *mengusulkan*: dialog tinjauan menampilkan `salah → benar` + alasan; centang yang mau dipakai, teks pengganti bisa diubah, lalu **Terapkan**. Hasilnya disimpan sebagai override caption (bisa dibatalkan dengan *Pulihkan Asli*).
+- Endpoint: `POST /api/v1/clips/{id}/transcript/fix-typos` body `{ "engine": "gemini"|"qwen", "words": [{ "idx", "word" }] }` → `{ fixes: [{ idx, from, to, reason }], engine }`. Untuk Gemini, kata yang terdeteksi PII (email/nomor panjang) tidak dikirim bila *redact PII* aktif.
+
 ### 6. Verifikasi dengan doctor
 
 ```powershell

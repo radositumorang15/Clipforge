@@ -2,6 +2,7 @@
 // Lihat DESIGN.md §5.2 dan PRD Bagian 12.
 
 import 'dart:ui' as ui;
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -4045,6 +4046,388 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
     }
   }
 
+  bool _isFixingTypos = false;
+
+  String _fmtMs(int ms) {
+    final s = ms ~/ 1000;
+    return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}';
+  }
+
+  /// Kelompokkan kata per kalimat/jeda agar transkrip terbaca seperti paragraf bertimestamp.
+  List<List<TranscriptWord>> _segments(List<TranscriptWord> words) {
+    final out = <List<TranscriptWord>>[];
+    var cur = <TranscriptWord>[];
+    for (final w in words) {
+      final gap = cur.isEmpty ? 0 : w.startMs - cur.last.endMs;
+      if (cur.isNotEmpty && (gap > 700 || cur.length >= 16)) {
+        out.add(cur);
+        cur = <TranscriptWord>[];
+      }
+      cur.add(w);
+      if (cur.length >= 4 && RegExp(r'[.?!]$').hasMatch(w.word.trim())) {
+        out.add(cur);
+        cur = <TranscriptWord>[];
+      }
+    }
+    if (cur.isNotEmpty) out.add(cur);
+    return out;
+  }
+
+  Future<void> _removeInsertedWord(int afterIdx, String text) async {
+    final currentRes = await ref
+        .read(apiClientProvider)
+        .get<Map<String, dynamic>>('/clips/${widget.clip.id}/edit');
+    final currentEdit =
+        currentRes.data?['edit_spec'] as Map<String, dynamic>? ?? {};
+    final currentCaptions =
+        currentEdit['captions'] as Map<String, dynamic>? ?? {};
+    final rawOverrides = (currentCaptions['overrides'] as List<dynamic>? ?? [])
+        .map((ov) => CaptionOverride.fromJson(ov as Map<String, dynamic>))
+        .toList();
+    rawOverrides.removeWhere(
+      (ov) => ov.afterIdx == afterIdx && ov.text == text,
+    );
+    await applyAllWordOverrides(ref, widget.clip.id, rawOverrides);
+  }
+
+  Future<void> _runTypoFix(
+    String engine,
+    List<TranscriptWord> words,
+    Map<int, CaptionOverride> overrideMap,
+  ) async {
+    final shown = <int, String>{
+      for (final w in words)
+        if (overrideMap[w.idx]?.delete != true)
+          w.idx: overrideMap[w.idx]?.text ?? w.word,
+    };
+    if (shown.isEmpty) return;
+    setState(() => _isFixingTypos = true);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final res = await fetchTypoFixes(
+        ref,
+        widget.clip.id,
+        engine: engine,
+        words: shown,
+      );
+      if (!mounted) return;
+      if (res.fixes.isEmpty) {
+        messenger.showSnackBar(
+          SnackBar(
+            content: Text('Tidak ada typo ditemukan (${res.engine}).'),
+            backgroundColor: CfColors.surfaceHigh,
+          ),
+        );
+        return;
+      }
+      final startOf = {for (final w in words) w.idx: w.startMs};
+      final chosen = await showDialog<Map<int, String>>(
+        context: context,
+        builder: (_) => _TypoReviewDialog(
+          fixes: res.fixes,
+          engine: res.engine,
+          startOf: startOf,
+          fmtMs: _fmtMs,
+        ),
+      );
+      if (chosen == null || chosen.isEmpty || !mounted) return;
+      final ok = await applyTypoFixes(ref, widget.clip.id, chosen);
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            ok
+                ? '${chosen.length} kata diperbaiki & disinkronkan ke subtitle.'
+                : 'Gagal menyimpan perbaikan typo.',
+          ),
+          backgroundColor: ok ? CfColors.surfaceHigh : CfColors.error,
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e is DioException
+          ? ((e.response?.data as Map?)?['error']?.toString() ?? e.message)
+          : e.toString();
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text('Perbaikan typo gagal: $msg'),
+          backgroundColor: CfColors.error,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isFixingTypos = false);
+    }
+  }
+
+  Widget _modeTab({
+    required String label,
+    required IconData icon,
+    required bool active,
+    required VoidCallback onTap,
+  }) {
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(5),
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+        decoration: BoxDecoration(
+          color: active
+              ? CfColors.brand.withValues(alpha: 0.18)
+              : Colors.transparent,
+          borderRadius: BorderRadius.circular(5),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              icon,
+              size: 12,
+              color: active ? CfColors.brand : CfColors.textTertiary,
+            ),
+            const SizedBox(width: 5),
+            Text(
+              label,
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+                color: active ? CfColors.brand : CfColors.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _statPill(String text, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.12),
+        borderRadius: CfRadius.bPill,
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          color: color,
+          fontSize: 10,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+
+  Widget _legendDot(Color color, String label) {
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(
+            color: color.withValues(alpha: 0.35),
+            border: Border.all(color: color),
+            borderRadius: BorderRadius.circular(2),
+          ),
+        ),
+        const SizedBox(width: 4),
+        Text(
+          label,
+          style: const TextStyle(color: CfColors.textTertiary, fontSize: 10),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTypoButton(
+    List<TranscriptWord> words,
+    Map<int, CaptionOverride> overrideMap,
+  ) {
+    return PopupMenuButton<String>(
+      enabled: !_isFixingTypos && words.isNotEmpty,
+      tooltip: 'Perbaiki kata typo dengan AI',
+      color: CfColors.surfaceHigh,
+      onSelected: (engine) => _runTypoFix(engine, words, overrideMap),
+      itemBuilder: (_) => const [
+        PopupMenuItem(
+          value: 'gemini',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(LucideIcons.cloud, size: 16, color: CfColors.info),
+            title: Text('Gemini (cloud)', style: TextStyle(fontSize: 12)),
+            subtitle: Text(
+              'Paling akurat · fallback ke Qwen bila gagal',
+              style: TextStyle(fontSize: 10),
+            ),
+          ),
+        ),
+        PopupMenuItem(
+          value: 'qwen',
+          child: ListTile(
+            dense: true,
+            contentPadding: EdgeInsets.zero,
+            leading: Icon(LucideIcons.cpu, size: 16, color: CfColors.success),
+            title: Text('Qwen lokal (Ollama)', style: TextStyle(fontSize: 12)),
+            subtitle: Text(
+              'Offline & privat · kurang akurat, cek usulannya',
+              style: TextStyle(fontSize: 10),
+            ),
+          ),
+        ),
+      ],
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: CfColors.brand.withValues(alpha: 0.12),
+          borderRadius: BorderRadius.circular(6),
+          border: Border.all(color: CfColors.brand.withValues(alpha: 0.6)),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (_isFixingTypos)
+              const SizedBox(
+                width: 12,
+                height: 12,
+                child: CircularProgressIndicator(
+                  strokeWidth: 1.6,
+                  color: CfColors.brand,
+                ),
+              )
+            else
+              const Icon(LucideIcons.wand2, size: 12, color: CfColors.brand),
+            const SizedBox(width: 6),
+            Text(
+              _isFixingTypos ? 'Memeriksa typo…' : 'Perbaiki Typo AI',
+              style: const TextStyle(
+                color: CfColors.brand,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            if (!_isFixingTypos) ...[
+              const SizedBox(width: 2),
+              const Icon(
+                LucideIcons.chevronDown,
+                size: 12,
+                color: CfColors.brand,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildWordView(
+    List<TranscriptWord> words,
+    List<CaptionOverride> overrides,
+    Map<int, CaptionOverride> overrideMap,
+  ) {
+    final segments = _segments(words);
+    return Container(
+      constraints: const BoxConstraints(maxHeight: 280),
+      decoration: BoxDecoration(
+        color: CfColors.surfaceRaised,
+        borderRadius: CfRadius.bSm,
+        border: Border.all(color: CfColors.border),
+      ),
+      child: Scrollbar(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(10, 8, 10, 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              for (final seg in segments)
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 3),
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      InkWell(
+                        onTap: widget.onSeekWord == null
+                            ? null
+                            : () => widget.onSeekWord!(seg.first.startMs),
+                        borderRadius: BorderRadius.circular(4),
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(2, 4, 6, 4),
+                          child: Text(
+                            _fmtMs(seg.first.startMs),
+                            style: TextStyle(
+                              color: widget.currentPlaybackMs >=
+                                          seg.first.startMs &&
+                                      widget.currentPlaybackMs <=
+                                          seg.last.endMs
+                                  ? CfColors.selection
+                                  : CfColors.textTertiary,
+                              fontSize: 10,
+                              fontFamily: 'GeistMono',
+                            ),
+                          ),
+                        ),
+                      ),
+                      Expanded(
+                        child: Wrap(
+                          spacing: 2,
+                          runSpacing: 2,
+                          children: [
+                            for (final w in seg) ...[
+                              _TranscriptWordToken(
+                                text: overrideMap[w.idx]?.text ?? w.word,
+                                deleted: overrideMap[w.idx]?.delete == true,
+                                edited: overrideMap[w.idx]?.text != null &&
+                                    overrideMap[w.idx]!.text != w.word,
+                                current: widget.currentPlaybackMs >=
+                                        w.startMs &&
+                                    widget.currentPlaybackMs <= w.endMs,
+                                interpolated: w.interpolated,
+                                onTap: () => _showWordEditDialog(
+                                  context,
+                                  ref,
+                                  widget.clip,
+                                  w,
+                                  isDeleted:
+                                      overrideMap[w.idx]?.delete == true,
+                                  overriddenText: overrideMap[w.idx]?.text,
+                                  onSeekWord: widget.onSeekWord,
+                                  allWords: words,
+                                ),
+                                onToggleDelete: () => updateClipWordOverride(
+                                  ref,
+                                  widget.clip.id,
+                                  CaptionOverride(
+                                    idx: w.idx,
+                                    delete:
+                                        overrideMap[w.idx]?.delete != true,
+                                  ),
+                                ),
+                              ),
+                              for (final ins in overrides.where(
+                                (ov) =>
+                                    ov.afterIdx == w.idx &&
+                                    ov.text != null &&
+                                    ov.text!.isNotEmpty,
+                              ))
+                                _TranscriptWordToken(
+                                  text: ins.text!,
+                                  inserted: true,
+                                  onToggleDelete: () =>
+                                      _removeInsertedWord(w.idx, ins.text!),
+                                ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final transcriptAsync = ref.watch(clipTranscriptProvider(widget.clip.id));
@@ -4056,6 +4439,18 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
       for (final o in overrides)
         if (o.idx != null) o.idx!: o,
     };
+    final wordIdx = {for (final w in words) w.idx: w.word};
+    final editedCount = overrides
+        .where(
+          (o) =>
+              o.idx != null &&
+              o.delete != true &&
+              o.text != null &&
+              o.text != wordIdx[o.idx],
+        )
+        .length;
+    final deletedCount = overrides.where((o) => o.delete == true).length;
+    final insertedCount = overrides.where((o) => o.afterIdx != null).length;
 
     return Container(
       decoration: BoxDecoration(
@@ -4069,73 +4464,73 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
         children: [
           Row(
             children: [
-              const Icon(LucideIcons.mic, size: 16, color: CfColors.brand),
-              const SizedBox(width: 8),
-              const Expanded(
-                child: Text(
-                  'Transkrip Ucapan AI (Whisper)',
-                  style: TextStyle(
-                    color: CfColors.textPrimary,
-                    fontSize: 13,
-                    fontWeight: FontWeight.w600,
-                  ),
-                  overflow: TextOverflow.ellipsis,
+              Container(
+                padding: const EdgeInsets.all(6),
+                decoration: BoxDecoration(
+                  color: CfColors.brand.withValues(alpha: 0.12),
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: const Icon(
+                  LucideIcons.mic,
+                  size: 14,
+                  color: CfColors.brand,
                 ),
               ),
-              const SizedBox(width: 6),
-              // Segmented Switch Mode Kata vs Mode Editor Paragraf Penuh
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'Transkrip Ucapan',
+                      style: TextStyle(
+                        color: CfColors.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    const SizedBox(height: 3),
+                    Wrap(
+                      spacing: 4,
+                      runSpacing: 4,
+                      children: [
+                        _statPill(
+                          'Whisper · ${words.length} kata',
+                          CfColors.textSecondary,
+                        ),
+                        if (editedCount > 0)
+                          _statPill('$editedCount diedit', Colors.amber),
+                        if (deletedCount > 0)
+                          _statPill('$deletedCount dihapus', CfColors.error),
+                        if (insertedCount > 0)
+                          _statPill('$insertedCount sisipan', CfColors.success),
+                      ],
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
               Container(
+                padding: const EdgeInsets.all(2),
                 decoration: BoxDecoration(
                   color: CfColors.surfaceRaised,
-                  borderRadius: BorderRadius.circular(6),
+                  borderRadius: BorderRadius.circular(7),
                   border: Border.all(color: CfColors.border),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    InkWell(
+                    _modeTab(
+                      label: 'Kata',
+                      icon: LucideIcons.tag,
+                      active: !_isParagraphMode,
                       onTap: () => setState(() => _isParagraphMode = false),
-                      borderRadius: const BorderRadius.horizontal(
-                        left: Radius.circular(5),
-                      ),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: !_isParagraphMode
-                              ? CfColors.brand.withValues(alpha: 0.2)
-                              : Colors.transparent,
-                          borderRadius: const BorderRadius.horizontal(
-                            left: Radius.circular(5),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              LucideIcons.tag,
-                              size: 12,
-                              color: !_isParagraphMode
-                                  ? CfColors.brand
-                                  : CfColors.textTertiary,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Kata',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: !_isParagraphMode
-                                    ? CfColors.brand
-                                    : CfColors.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                     ),
-                    InkWell(
+                    _modeTab(
+                      label: 'Teks Bebas',
+                      icon: LucideIcons.fileText,
+                      active: _isParagraphMode,
                       onTap: () {
                         _paragraphController.text = _buildFullText(
                           words,
@@ -4143,85 +4538,35 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
                         );
                         setState(() => _isParagraphMode = true);
                       },
-                      borderRadius: const BorderRadius.horizontal(
-                        right: Radius.circular(5),
-                      ),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 8,
-                          vertical: 4,
-                        ),
-                        decoration: BoxDecoration(
-                          color: _isParagraphMode
-                              ? CfColors.brand.withValues(alpha: 0.2)
-                              : Colors.transparent,
-                          borderRadius: const BorderRadius.horizontal(
-                            right: Radius.circular(5),
-                          ),
-                        ),
-                        child: Row(
-                          children: [
-                            Icon(
-                              LucideIcons.fileText,
-                              size: 12,
-                              color: _isParagraphMode
-                                  ? CfColors.brand
-                                  : CfColors.textTertiary,
-                            ),
-                            const SizedBox(width: 4),
-                            Text(
-                              'Teks Bebas',
-                              style: TextStyle(
-                                fontSize: 11,
-                                fontWeight: FontWeight.bold,
-                                color: _isParagraphMode
-                                    ? CfColors.brand
-                                    : CfColors.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
                     ),
                   ],
                 ),
               ),
             ],
           ),
-          const SizedBox(height: 6),
-          Text(
-            _isParagraphMode
-                ? 'Mode Editor Bebas: Ketik, hapus (backspace), atau edit teks seperti di dokumen biasa.'
-                : 'Klik teks kata untuk edit/trim. Klik [✕] pada kata untuk langsung hapus dari subtitle.',
-            style: const TextStyle(color: CfColors.textTertiary, fontSize: 11),
-          ),
           const SizedBox(height: CfSpace.s3),
-
-          // Toolbar Aksi (Tambah Kata & Pulihkan Asli)
           if (!_isParagraphMode) ...[
-            Wrap(
-              spacing: 8,
-              runSpacing: 6,
-              crossAxisAlignment: WrapCrossAlignment.center,
+            Row(
               children: [
-                OutlinedButton.icon(
-                  style: OutlinedButton.styleFrom(
-                    foregroundColor: CfColors.brand,
-                    side: const BorderSide(color: CfColors.brand),
+                _buildTypoButton(words, overrideMap),
+                const SizedBox(width: 6),
+                TextButton.icon(
+                  style: TextButton.styleFrom(
+                    foregroundColor: CfColors.textSecondary,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 10,
+                      horizontal: 8,
                       vertical: 6,
                     ),
                     minimumSize: Size.zero,
                   ),
                   icon: const Icon(LucideIcons.plus, size: 12),
-                  label: const Text(
-                    'Sisipkan Kata Baru',
-                    style: TextStyle(fontSize: 11),
-                  ),
-                  onPressed: () =>
-                      _showAddWordDialog(context, ref, widget.clip, words),
+                  label: const Text('Sisipkan', style: TextStyle(fontSize: 11)),
+                  onPressed: words.isEmpty
+                      ? null
+                      : () =>
+                            _showAddWordDialog(context, ref, widget.clip, words),
                 ),
+                const Spacer(),
                 if (overrides.isNotEmpty)
                   TextButton.icon(
                     style: TextButton.styleFrom(
@@ -4250,15 +4595,6 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
                       }
                     },
                   ),
-                if (words.isNotEmpty)
-                  Text(
-                    '${words.length} kata',
-                    style: const TextStyle(
-                      color: CfColors.textSecondary,
-                      fontSize: 11,
-                      fontFamily: 'GeistMono',
-                    ),
-                  ),
               ],
             ),
             const SizedBox(height: CfSpace.s2),
@@ -4284,15 +4620,19 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
               style: TextStyle(color: CfColors.textTertiary, fontSize: 12),
             )
           else if (_isParagraphMode) ...[
-            // Tampilan Mode Editor Paragraf Penuh (Bebas Ketik & Hapus)
+            const Text(
+              'Ketik, hapus, atau edit teks seperti dokumen biasa, lalu terapkan ke subtitle.',
+              style: TextStyle(color: CfColors.textTertiary, fontSize: 11),
+            ),
+            const SizedBox(height: CfSpace.s2),
             TextField(
               controller: _paragraphController,
-              minLines: 4,
-              maxLines: 7,
+              minLines: 5,
+              maxLines: 10,
               style: const TextStyle(
                 color: Colors.white,
                 fontSize: 13,
-                height: 1.4,
+                height: 1.5,
               ),
               decoration: InputDecoration(
                 filled: true,
@@ -4327,242 +4667,22 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
               ],
             ),
           ] else ...[
-            // Tampilan Mode Kata Interaktif dengan Tombol Hapus Cepat pada Tiap Chip
-            ConstrainedBox(
-              constraints: const BoxConstraints(maxHeight: 180),
-              child: SingleChildScrollView(
-                child: Wrap(
-                  spacing: 6,
-                  runSpacing: 6,
-                  children: [
-                    ...words.map((w) {
-                      final o = overrideMap[w.idx];
-                      final isDeleted = o?.delete == true;
-                      final isEdited = o?.text != null && o!.text != w.word;
-                      final displayWord = o?.text ?? w.word;
-                      final isCurrent =
-                          widget.currentPlaybackMs >= w.startMs &&
-                          widget.currentPlaybackMs <= w.endMs;
-
-                      // Kata sisipan setelah w.idx jika ada
-                      final insertedAfter = overrides
-                          .where(
-                            (ov) =>
-                                ov.afterIdx == w.idx &&
-                                ov.text != null &&
-                                ov.text!.isNotEmpty,
-                          )
-                          .toList();
-
-                      return Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Container(
-                            padding: const EdgeInsets.only(
-                              left: 6,
-                              right: 3,
-                              top: 2,
-                              bottom: 2,
-                            ),
-                            decoration: BoxDecoration(
-                              color: isDeleted
-                                  ? Colors.red.withValues(alpha: 0.15)
-                                  : isCurrent
-                                  ? CfColors.selection.withValues(alpha: 0.25)
-                                  : isEdited
-                                  ? Colors.amber.withValues(alpha: 0.15)
-                                  : CfColors.surfaceRaised,
-                              borderRadius: BorderRadius.circular(4),
-                              border: Border.all(
-                                color: isDeleted
-                                    ? Colors.red.shade700
-                                    : isCurrent
-                                    ? CfColors.selection
-                                    : isEdited
-                                    ? Colors.amber
-                                    : CfColors.border,
-                                width: (isCurrent || isEdited || isDeleted)
-                                    ? 1.5
-                                    : 1.0,
-                              ),
-                            ),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                if (w.interpolated) ...[
-                                  const Icon(
-                                    LucideIcons.alertTriangle,
-                                    size: 10,
-                                    color: Colors.orange,
-                                  ),
-                                  const SizedBox(width: 3),
-                                ],
-                                if (isEdited) ...[
-                                  const Icon(
-                                    LucideIcons.pencil,
-                                    size: 10,
-                                    color: Colors.amber,
-                                  ),
-                                  const SizedBox(width: 3),
-                                ],
-                                InkWell(
-                                  onTap: () => _showWordEditDialog(
-                                    context,
-                                    ref,
-                                    widget.clip,
-                                    w,
-                                    isDeleted: isDeleted,
-                                    overriddenText: o?.text,
-                                    onSeekWord: widget.onSeekWord,
-                                    allWords: words,
-                                  ),
-                                  child: Text(
-                                    displayWord,
-                                    style: TextStyle(
-                                      decoration: isDeleted
-                                          ? TextDecoration.lineThrough
-                                          : null,
-                                      color: isDeleted
-                                          ? Colors.redAccent
-                                          : isCurrent
-                                          ? CfColors.selection
-                                          : isEdited
-                                          ? Colors.amberAccent
-                                          : CfColors.textPrimary,
-                                      fontSize: 12,
-                                      fontWeight: (isCurrent || isEdited)
-                                          ? FontWeight.bold
-                                          : FontWeight.normal,
-                                    ),
-                                  ),
-                                ),
-                                const SizedBox(width: 4),
-                                // Tombol Cepat Hapus / Pulihkan Kata
-                                InkWell(
-                                  onTap: () async {
-                                    await updateClipWordOverride(
-                                      ref,
-                                      widget.clip.id,
-                                      CaptionOverride(
-                                        idx: w.idx,
-                                        delete: !isDeleted,
-                                      ),
-                                    );
-                                  },
-                                  borderRadius: BorderRadius.circular(8),
-                                  child: Padding(
-                                    padding: const EdgeInsets.all(2),
-                                    child: Icon(
-                                      isDeleted
-                                          ? LucideIcons.undo2
-                                          : LucideIcons.x,
-                                      size: 11,
-                                      color: isDeleted
-                                          ? Colors.greenAccent
-                                          : CfColors.textTertiary,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          // Tampilkan kata sisipan langsung setelah kata ini
-                          ...insertedAfter.map((ins) {
-                            return Padding(
-                              padding: const EdgeInsets.only(left: 4),
-                              child: Container(
-                                padding: const EdgeInsets.only(
-                                  left: 6,
-                                  right: 3,
-                                  top: 2,
-                                  bottom: 2,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: Colors.green.withValues(alpha: 0.15),
-                                  borderRadius: BorderRadius.circular(4),
-                                  border: Border.all(
-                                    color: Colors.greenAccent,
-                                    width: 1.2,
-                                  ),
-                                ),
-                                child: Row(
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    const Icon(
-                                      LucideIcons.plus,
-                                      size: 10,
-                                      color: Colors.greenAccent,
-                                    ),
-                                    const SizedBox(width: 2),
-                                    Text(
-                                      ins.text!,
-                                      style: const TextStyle(
-                                        color: Colors.greenAccent,
-                                        fontSize: 12,
-                                        fontWeight: FontWeight.bold,
-                                      ),
-                                    ),
-                                    const SizedBox(width: 4),
-                                    InkWell(
-                                      onTap: () async {
-                                        // Hapus kata sisipan ini
-                                        final currentRes = await ref
-                                            .read(apiClientProvider)
-                                            .get<Map<String, dynamic>>(
-                                              '/clips/${widget.clip.id}/edit',
-                                            );
-                                        final currentEdit =
-                                            currentRes.data?['edit_spec']
-                                                as Map<String, dynamic>? ??
-                                            {};
-                                        final currentCaptions =
-                                            currentEdit['captions']
-                                                as Map<String, dynamic>? ??
-                                            {};
-                                        final rawOverrides =
-                                            (currentCaptions['overrides']
-                                                        as List<dynamic>? ??
-                                                    [])
-                                                .map(
-                                                  (
-                                                    ov,
-                                                  ) => CaptionOverride.fromJson(
-                                                    ov as Map<String, dynamic>,
-                                                  ),
-                                                )
-                                                .toList();
-                                        rawOverrides.removeWhere(
-                                          (ov) =>
-                                              ov.afterIdx == w.idx &&
-                                              ov.text == ins.text,
-                                        );
-                                        await applyAllWordOverrides(
-                                          ref,
-                                          widget.clip.id,
-                                          rawOverrides,
-                                        );
-                                      },
-                                      borderRadius: BorderRadius.circular(8),
-                                      child: const Padding(
-                                        padding: EdgeInsets.all(2),
-                                        child: Icon(
-                                          LucideIcons.x,
-                                          size: 11,
-                                          color: Colors.greenAccent,
-                                        ),
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                            );
-                          }),
-                        ],
-                      );
-                    }),
-                  ],
+            _buildWordView(words, overrides, overrideMap),
+            const SizedBox(height: 6),
+            Wrap(
+              spacing: 10,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                const Text(
+                  'Klik kata untuk edit · arahkan kursor lalu ✕ untuk hapus · klik waktu untuk lompat',
+                  style: TextStyle(color: CfColors.textTertiary, fontSize: 10),
                 ),
-              ),
+                _legendDot(Colors.amber, 'diedit'),
+                _legendDot(CfColors.error, 'dihapus'),
+                _legendDot(CfColors.success, 'sisipan'),
+                _legendDot(Colors.orange, 'estimasi waktu'),
+              ],
             ),
           ],
           const SizedBox(height: CfSpace.s3),
@@ -4585,6 +4705,348 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
           ],
         ],
       ),
+    );
+  }
+}
+
+/// Satu kata transkrip: teks polos, warna menandai status; tombol ✕ muncul saat hover.
+class _TranscriptWordToken extends StatefulWidget {
+  const _TranscriptWordToken({
+    required this.text,
+    this.deleted = false,
+    this.edited = false,
+    this.current = false,
+    this.interpolated = false,
+    this.inserted = false,
+    this.onTap,
+    this.onToggleDelete,
+  });
+
+  final String text;
+  final bool deleted;
+  final bool edited;
+  final bool current;
+  final bool interpolated;
+  final bool inserted;
+  final VoidCallback? onTap;
+  final VoidCallback? onToggleDelete;
+
+  @override
+  State<_TranscriptWordToken> createState() => _TranscriptWordTokenState();
+}
+
+class _TranscriptWordTokenState extends State<_TranscriptWordToken> {
+  bool _hover = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final Color? tone = widget.deleted
+        ? CfColors.error
+        : widget.inserted
+        ? CfColors.success
+        : widget.edited
+        ? Colors.amber
+        : null;
+    final bg = widget.current
+        ? CfColors.selection.withValues(alpha: 0.28)
+        : tone != null
+        ? tone.withValues(alpha: 0.14)
+        : _hover
+        ? CfColors.surfaceHigh
+        : Colors.transparent;
+    final fg = widget.current
+        ? CfColors.selection
+        : tone ?? CfColors.textPrimary;
+    final showAction =
+        widget.onToggleDelete != null && (_hover || widget.deleted);
+
+    return MouseRegion(
+      onEnter: (_) => setState(() => _hover = true),
+      onExit: (_) => setState(() => _hover = false),
+      child: GestureDetector(
+        onTap: widget.onTap,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 120),
+          padding: EdgeInsets.only(
+            left: 4,
+            right: showAction ? 2 : 4,
+            top: 2,
+            bottom: 2,
+          ),
+          decoration: BoxDecoration(
+            color: bg,
+            borderRadius: BorderRadius.circular(4),
+            border: widget.interpolated && tone == null
+                ? const Border(
+                    bottom: BorderSide(color: Colors.orange, width: 1.2),
+                  )
+                : null,
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (widget.inserted)
+                Padding(
+                  padding: const EdgeInsets.only(right: 2),
+                  child: Icon(LucideIcons.plus, size: 10, color: fg),
+                ),
+              Text(
+                widget.text,
+                style: TextStyle(
+                  color: fg,
+                  fontSize: 13,
+                  height: 1.35,
+                  fontWeight: widget.current || tone != null
+                      ? FontWeight.w600
+                      : FontWeight.normal,
+                  decoration: widget.deleted
+                      ? TextDecoration.lineThrough
+                      : null,
+                  decorationColor: CfColors.error,
+                ),
+              ),
+              if (showAction)
+                InkWell(
+                  onTap: widget.onToggleDelete,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.only(left: 2),
+                    child: Icon(
+                      widget.deleted ? LucideIcons.undo2 : LucideIcons.x,
+                      size: 11,
+                      color: widget.deleted
+                          ? CfColors.success
+                          : CfColors.textTertiary,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Tinjau usulan typo dari AI; hanya yang dicentang yang diterapkan (teks pengganti bisa diubah).
+class _TypoReviewDialog extends StatefulWidget {
+  const _TypoReviewDialog({
+    required this.fixes,
+    required this.engine,
+    required this.startOf,
+    required this.fmtMs,
+  });
+
+  final List<TypoFix> fixes;
+  final String engine;
+  final Map<int, int> startOf;
+  final String Function(int ms) fmtMs;
+
+  @override
+  State<_TypoReviewDialog> createState() => _TypoReviewDialogState();
+}
+
+class _TypoReviewDialogState extends State<_TypoReviewDialog> {
+  late final Set<int> _checked = {for (final f in widget.fixes) f.idx};
+  late final Map<int, TextEditingController> _ctrls = {
+    for (final f in widget.fixes) f.idx: TextEditingController(text: f.to),
+  };
+
+  @override
+  void dispose() {
+    for (final c in _ctrls.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final local = widget.engine.contains('qwen') ||
+        widget.engine.startsWith('ollama');
+    return AlertDialog(
+      backgroundColor: CfColors.surface,
+      titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
+      title: Row(
+        children: [
+          const Icon(LucideIcons.wand2, size: 18, color: CfColors.brand),
+          const SizedBox(width: 8),
+          const Expanded(
+            child: Text(
+              'Usulan Perbaikan Typo',
+              style: TextStyle(fontSize: 15, fontWeight: FontWeight.w600),
+            ),
+          ),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+            decoration: BoxDecoration(
+              color: (local ? CfColors.success : CfColors.info).withValues(
+                alpha: 0.15,
+              ),
+              borderRadius: CfRadius.bPill,
+            ),
+            child: Text(
+              widget.engine,
+              style: TextStyle(
+                fontSize: 10,
+                color: local ? CfColors.success : CfColors.info,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 520,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              'Centang perbaikan yang ingin diterapkan. Teks pengganti boleh diubah.',
+              style: const TextStyle(
+                color: CfColors.textTertiary,
+                fontSize: 11,
+              ),
+            ),
+            const SizedBox(height: 10),
+            Flexible(
+              child: ListView.separated(
+                shrinkWrap: true,
+                itemCount: widget.fixes.length,
+                separatorBuilder: (_, _) =>
+                    const Divider(height: 1, color: CfColors.border),
+                itemBuilder: (_, i) {
+                  final f = widget.fixes[i];
+                  final on = _checked.contains(f.idx);
+                  final at = widget.startOf[f.idx];
+                  return Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 6),
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Checkbox(
+                          value: on,
+                          visualDensity: VisualDensity.compact,
+                          activeColor: CfColors.brand,
+                          onChanged: (v) => setState(
+                            () => v == true
+                                ? _checked.add(f.idx)
+                                : _checked.remove(f.idx),
+                          ),
+                        ),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  if (at != null) ...[
+                                    Text(
+                                      widget.fmtMs(at),
+                                      style: const TextStyle(
+                                        color: CfColors.textTertiary,
+                                        fontSize: 10,
+                                        fontFamily: 'GeistMono',
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  Flexible(
+                                    child: Text(
+                                      f.from,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: CfColors.error,
+                                        fontSize: 13,
+                                        decoration: TextDecoration.lineThrough,
+                                        decorationColor: CfColors.error,
+                                      ),
+                                    ),
+                                  ),
+                                  const Padding(
+                                    padding: EdgeInsets.symmetric(
+                                      horizontal: 8,
+                                    ),
+                                    child: Icon(
+                                      LucideIcons.arrowRight,
+                                      size: 13,
+                                      color: CfColors.textTertiary,
+                                    ),
+                                  ),
+                                  Expanded(
+                                    child: TextField(
+                                      controller: _ctrls[f.idx],
+                                      enabled: on,
+                                      style: const TextStyle(
+                                        color: CfColors.success,
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                      decoration: const InputDecoration(
+                                        isDense: true,
+                                        contentPadding: EdgeInsets.symmetric(
+                                          horizontal: 8,
+                                          vertical: 6,
+                                        ),
+                                        border: OutlineInputBorder(),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              if (f.reason.isNotEmpty)
+                                Padding(
+                                  padding: const EdgeInsets.only(top: 3),
+                                  child: Text(
+                                    f.reason,
+                                    style: const TextStyle(
+                                      color: CfColors.textTertiary,
+                                      fontSize: 10,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => setState(
+            () => _checked.length == widget.fixes.length
+                ? _checked.clear()
+                : _checked.addAll(widget.fixes.map((f) => f.idx)),
+          ),
+          child: Text(
+            _checked.length == widget.fixes.length
+                ? 'Hapus centang'
+                : 'Centang semua',
+          ),
+        ),
+        TextButton(
+          onPressed: () => Navigator.pop(context),
+          child: const Text('Batal'),
+        ),
+        FilledButton.icon(
+          onPressed: _checked.isEmpty
+              ? null
+              : () => Navigator.pop(context, {
+                  for (final idx in _checked)
+                    if (_ctrls[idx]!.text.trim().isNotEmpty)
+                      idx: _ctrls[idx]!.text.trim(),
+                }),
+          icon: const Icon(LucideIcons.check, size: 14),
+          label: Text('Terapkan ${_checked.length}'),
+        ),
+      ],
     );
   }
 }

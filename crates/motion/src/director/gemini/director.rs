@@ -156,6 +156,46 @@ impl GeminiDirector {
         (broll::rule_based_slots(words, clip_ms), "rule_based".into())
     }
 
+    /// Usulan perbaikan typo transkrip. `local_only`: langsung Qwen lokal (tanpa cloud).
+    /// Mengembalikan usulan + nama engine yang dipakai.
+    pub async fn fix_typos(
+        &self,
+        words: &[crate::typo::TypoWord],
+        local_only: bool,
+    ) -> Result<(Vec<crate::typo::TypoFix>, String), CoreError> {
+        use crate::typo;
+        if words.is_empty() {
+            return Ok((Vec::new(), "none".into()));
+        }
+        let user_prompt = typo::prompt(words);
+        let (content, engine) = if local_only {
+            let content = self.fallback.execute_local_qwen(Some(typo::SYSTEM), &user_prompt).await?;
+            (content, "qwen-lokal".to_string())
+        } else {
+            let transcript: String = words.iter().map(|w| w.word.as_str()).collect::<Vec<_>>().join(" ");
+            let req = DirectorExecutionRequest {
+                task: "typo_fix".to_string(),
+                system_instruction: Some(typo::SYSTEM.into()),
+                user_prompt,
+                response_schema: Some(typo::response_schema()),
+                transcript_words_normalized: transcript,
+                brief_json: String::new(),
+                manifest_hash: String::new(),
+                schema_version: CURRENT_SCHEMA_VERSION.to_string(),
+                prompt_version: "typo_v1".to_string(),
+            };
+            let res = self
+                .router
+                .run(Role::DirectorFast, &req, self.get_api_key().as_deref(), Some(self.fallback.as_ref()))
+                .await?;
+            (res.content, res.director_engine)
+        };
+        let clean = RepairManager::clean_markdown_json(&content);
+        let v: Value = serde_json::from_str(&clean)
+            .map_err(|e| CoreError::Validation(format!("Jawaban {} bukan JSON valid: {}", engine, e)))?;
+        Ok((typo::parse_fixes(&v, words), engine))
+    }
+
     /// Plan motion yang mengikuti aturan gaya klip; `None` = perilaku bawaan.
     pub async fn generate_motion_plan_styled(
         &self,

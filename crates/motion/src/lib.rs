@@ -9,6 +9,7 @@ pub mod pacing;
 pub mod resolve;
 pub mod spec;
 pub mod style;
+pub mod typo;
 pub mod validate;
 pub mod validator;
 

@@ -114,6 +114,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/ai/models", get(ai::get_ai_models))
         .route("/api/v1/ai/usage", get(ai::get_ai_usage_handler))
         .route("/api/v1/clips/{id}/text/generate", post(ai::generate_clip_text_v3))
+        .route("/api/v1/clips/{id}/transcript/fix-typos", post(ai::fix_transcript_typos))
         .route("/api/v1/clips/{id}/motion/concepts", post(ai::suggest_motion_concepts))
         .route("/api/v1/clips/{id}/motion/plan", post(ai::generate_motion_plan_handler))
         .route("/api/v1/clips/{id}/motion/progress", get(ai::get_motion_progress_handler))

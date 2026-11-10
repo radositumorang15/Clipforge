@@ -531,6 +531,44 @@ pub struct TextGenerationResponse {
     pub usage: UsageMetrics,
 }
 
+#[derive(Deserialize)]
+pub struct FixTyposRequest {
+    /// "gemini" (cloud, fallback ke Qwen bila gagal) atau "qwen" (lokal saja).
+    #[serde(default)]
+    pub engine: String,
+    pub words: Vec<clipforge_motion::typo::TypoWord>,
+}
+
+/// Usulan perbaikan typo kata transkrip; tidak mengubah apa pun sampai klien menerapkan override.
+pub async fn fix_transcript_typos(
+    State(state): State<Arc<AppState>>,
+    Path(_clip_id): Path<String>,
+    Json(req): Json<FixTyposRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    refresh_ai_settings(&state).await?;
+    let local_only = req.engine.eq_ignore_ascii_case("qwen");
+    let redact = !local_only && state.ai.settings.lock().unwrap().redact_pii;
+    let words: Vec<clipforge_motion::typo::TypoWord> = req
+        .words
+        .into_iter()
+        .filter(|w| !w.word.trim().is_empty())
+        .filter(|w| !redact || redact_pii(&w.word) == w.word)
+        .take(1500)
+        .collect();
+    let (fixes, engine) = state
+        .ai
+        .director
+        .fix_typos(&words, local_only)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("Gagal memeriksa typo: {}", e) })),
+            )
+        })?;
+    Ok(Json(json!({ "fixes": fixes, "engine": engine, "checked": words.len() })))
+}
+
 pub async fn generate_clip_text_v3(
     State(state): State<Arc<AppState>>,
     Path(clip_id): Path<String>,

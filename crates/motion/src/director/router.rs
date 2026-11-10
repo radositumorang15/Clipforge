@@ -113,7 +113,7 @@ impl DirectorRouter {
             "learn_style" => Duration::from_secs(150),
             "generate_motion_plan" => Duration::from_secs(90),
             "suggest_concepts" => Duration::from_secs(30),
-            "broll_suggest" => Duration::from_secs(60),
+            "broll_suggest" | "typo_fix" => Duration::from_secs(60),
             "revise_beat" | "generate_hook_text" => Duration::from_secs(15),
             _ => Duration::from_secs(30),
         };
