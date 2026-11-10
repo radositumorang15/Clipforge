@@ -307,7 +307,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   static double _timelineFrac = 0.46;
 
   bool _isMotionMode(Clip? clip) =>
-      clip?.motionSpec != null && _editorMode != 'plain';
+      (clip?.hasMotionPlan ?? false) && _editorMode != 'plain';
 
   void _setEditorMode(String mode) {
     if (_editorMode == mode) return;
@@ -319,7 +319,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   Widget _buildModeSwitch(Clip? clip) {
-    final hasMotion = clip?.motionSpec != null;
+    final hasMotion = (clip?.hasMotionPlan ?? false);
     final motion = _isMotionMode(clip);
     Widget seg(String mode, String label, IconData icon, bool active,
         {String? disabledTip}) {
@@ -892,7 +892,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
 
     if (activeClip != null &&
-        activeClip.motionSpec != null &&
+        activeClip.hasMotionPlan &&
         _motionPreviewClipId != activeClip.id) {
       final clip = activeClip;
       _motionPreviewClipId = clip.id;

@@ -86,7 +86,7 @@ class ClipCard extends StatelessWidget {
                     width: 58,
                     height: 100,
                     durationLabel: clip.durationLabel,
-                    isMotion: clip.motionSpec != null,
+                    isMotion: clip.hasMotionPlan,
                   ),
                   const SizedBox(width: CfSpace.s3),
                   // Informasi utama klip
@@ -175,6 +175,8 @@ class ClipCard extends StatelessWidget {
                   ),
                 ],
               ),
+              const SizedBox(height: CfSpace.s2),
+              _ClipInfoChips(clip: clip),
               const SizedBox(height: CfSpace.s3),
               // Bar sinyal skor (top 3 di mode kartu)
               ScoreBarGroup(signals: signals, compact: true),
@@ -183,5 +185,107 @@ class ClipCard extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+/// Ringkasan status klip: motion (template & jumlah beat), split-screen, B-roll, status.
+class _ClipInfoChips extends StatelessWidget {
+  const _ClipInfoChips({required this.clip});
+
+  final Clip clip;
+
+  static const _motionColor = Color(0xFF8B5CF6);
+
+  @override
+  Widget build(BuildContext context) {
+    final chips = <Widget>[
+      if (clip.hasMotionPlan)
+        _chip(
+          LucideIcons.sparkles,
+          [
+            clip.motionStyleName ?? 'Motion',
+            '${clip.motionBeatCount} beat',
+          ].join(' · '),
+          _motionColor,
+          filled: true,
+          tooltip: 'Motion AI sudah dibuat. Buka di Editor mode Motion.',
+        )
+      else
+        _chip(
+          LucideIcons.sparkles,
+          'Belum ada motion',
+          CfColors.textTertiary,
+          tooltip: 'Generate AI Motion untuk klip ini di panel kanan.',
+        ),
+      if (clip.splitCount > 0)
+        _chip(
+          LucideIcons.rows2,
+          '${clip.splitCount} split',
+          const Color(0xFF38BDF8),
+          tooltip: 'Momen split-screen dua pembicara',
+        ),
+      if (clip.mediaCount > 0)
+        _chip(
+          LucideIcons.imagePlus,
+          '${clip.mediaCount} B-roll',
+          const Color(0xFFF59E0B),
+          tooltip: 'Segmen di track Media',
+        ),
+      ?_statusChip(),
+    ];
+    return Wrap(spacing: 6, runSpacing: 6, children: chips);
+  }
+
+  Widget? _statusChip() {
+    return switch (clip.status) {
+      ClipStatus.approved =>
+        _chip(LucideIcons.check, 'Disetujui', const Color(0xFF22B866)),
+      ClipStatus.rejected =>
+        _chip(LucideIcons.x, 'Ditolak', const Color(0xFFEF4444)),
+      ClipStatus.rendering =>
+        _chip(LucideIcons.loader, 'Merender', const Color(0xFF38BDF8)),
+      ClipStatus.rendered =>
+        _chip(LucideIcons.film, 'Sudah dirender', const Color(0xFF22B866)),
+      ClipStatus.uploading =>
+        _chip(LucideIcons.upload, 'Mengunggah', const Color(0xFF38BDF8)),
+      ClipStatus.uploaded =>
+        _chip(LucideIcons.cloudUpload, 'Terunggah', const Color(0xFF22B866)),
+      ClipStatus.failed =>
+        _chip(LucideIcons.triangleAlert, 'Gagal', const Color(0xFFEF4444)),
+      ClipStatus.candidate => null,
+    };
+  }
+
+  Widget _chip(
+    IconData icon,
+    String label,
+    Color color, {
+    bool filled = false,
+    String? tooltip,
+  }) {
+    final chip = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: filled ? 0.18 : 0.08),
+        borderRadius: CfRadius.bPill,
+        border: Border.all(color: color.withValues(alpha: filled ? 0.7 : 0.35)),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 11, color: color),
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              color: color,
+              fontSize: 10.5,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+    return tooltip == null ? chip : Tooltip(message: tooltip, child: chip);
   }
 }

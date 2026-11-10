@@ -305,6 +305,27 @@ class Clip {
     );
   }
 
+  /// Klip punya motion plan sungguhan (bukan `motion_spec` kosong `{}`).
+  bool get hasMotionPlan => motionBeatCount > 0;
+
+  int get motionBeatCount => (motionSpec?['beats'] as List?)?.length ?? 0;
+
+  /// Nama template motion, mis. "Podcast Sorotan".
+  String? get motionStyleName {
+    final style = motionSpec?['clip_style'];
+    final name = style is Map ? style['name'] as String? : null;
+    return name ?? motionSpec?['style_pack_id'] as String?;
+  }
+
+  /// Jumlah momen split-screen di motion plan.
+  int get splitCount => (motionSpec?['split_moments'] as List?)?.length ?? 0;
+
+  /// Jumlah segmen di track Media (B-roll, foto, stiker).
+  int get mediaCount {
+    final tl = editSpec?['timeline_segments'];
+    return tl is Map ? (tl['media'] as List?)?.length ?? 0 : 0;
+  }
+
   /// Format durasi yang mudah dibaca, misalnya "00:14".
   String get durationLabel {
     final totalSeconds = durationMs ~/ 1000;
@@ -313,13 +334,17 @@ class Clip {
     return '${minutes.toString().padLeft(2, '0')}:${seconds.toString().padLeft(2, '0')}';
   }
 
-  /// Format rentang waktu, misalnya "00:14 – 01:08".
+  /// Format rentang waktu, misalnya "00:14 – 01:08" atau "2:36:17 – 2:37:03".
   String get timeRangeLabel {
+    final withHours = endMs >= 3600000;
     String formatMs(int ms) {
       final totalSec = ms ~/ 1000;
-      final m = totalSec ~/ 60;
+      final h = totalSec ~/ 3600;
+      final m = withHours ? (totalSec % 3600) ~/ 60 : totalSec ~/ 60;
       final s = totalSec % 60;
-      return '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+      final mmss =
+          '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+      return withHours ? '$h:$mmss' : mmss;
     }
 
     return '${formatMs(startMs)} – ${formatMs(endMs)}';

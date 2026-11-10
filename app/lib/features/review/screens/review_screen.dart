@@ -661,7 +661,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     final baseUrl = ref.read(dioProvider).options.baseUrl;
     final mediaHost = baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
     final motionPreviewUrl = _motionPreviewUrls[clip.id] ??
-        (clip.motionSpec != null
+        (clip.hasMotionPlan
             ? '$mediaHost/media/previews/${clip.id}_preview.mp4?v=$_previewVersion'
             : null);
 
@@ -1481,7 +1481,7 @@ class _ReviewCompactView extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: CfSpace.s2),
-                if (clip.motionSpec != null) ...[
+                if (clip.hasMotionPlan) ...[
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: ValueListenableBuilder<int>(
@@ -1819,7 +1819,7 @@ class _ReviewDesktopView extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: CfSpace.s2),
-                if (clip.motionSpec != null) ...[
+                if (clip.hasMotionPlan) ...[
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                     child: ValueListenableBuilder<int>(
@@ -4710,7 +4710,7 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
     String canvasTheme,
     Color themeColor,
   ) {
-    final hasMotion = clip.motionSpec != null;
+    final hasMotion = clip.hasMotionPlan;
     return Container(
       padding: const EdgeInsets.all(2),
       decoration: BoxDecoration(
