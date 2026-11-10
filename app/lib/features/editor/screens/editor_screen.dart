@@ -310,7 +310,35 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   bool get _isAngleTab => _activeTabIndex == _angleTab && _showToolPanel;
 
+  /// Angle sudah diubah tetapi video motion belum dirender ulang: Live Edit menampilkan
+  /// klip asli yang di-frame sesuai angle sampai render latar selesai.
+  bool _angleDirty = false;
+
   List<ClipAngle> get _angles => ClipAngle.fromEditSpec(_currentClip?.editSpec);
+
+  /// Format kanvas yang benar-benar dipakai render: framing gaya klip menang atas tab Format.
+  String get _effectiveCropMode {
+    final motion = _currentClip?.motionSpec;
+    final style = motion?['clip_style'];
+    final camera = style is Map ? style['camera'] : null;
+    final framing = camera is Map ? camera['framing'] : null;
+    switch (framing) {
+      case 'crop':
+        return 'auto_frame';
+      case 'letterbox':
+        return 'black_bg';
+      case 'blur_fill':
+        return 'blur_bg';
+    }
+    final beats = motion?['beats'];
+    if (beats is List &&
+        beats.isNotEmpty &&
+        beats.first is Map &&
+        (beats.first as Map)['camera'] == 'CAM_PUNCH_IN_SPEAKER') {
+      return 'auto_frame';
+    }
+    return _selectedCropMode;
+  }
 
   /// Simpan angle manual ke edit_spec (debounce), lalu perbarui Preview Motion.
   void _setAngles(List<ClipAngle> angles) {
@@ -319,8 +347,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final spec = {...?clip.editSpec, 'reframe': ClipAngle.toEditSpec(angles)};
     setState(() {
       _currentClip = clip.copyWith(editSpec: spec);
-      // Video dasar lama tidak memuat angle baru; Live Edit memakai klip asli sampai dirender ulang.
-      _motionBaseUrl = null;
+      _angleDirty = true;
     });
     _angleSave?.cancel();
     _angleSave = Timer(const Duration(milliseconds: 600), () async {
@@ -357,7 +384,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         final h = box.maxHeight;
         void pan(Offset d) {
           _editAngleAtPlayhead((a) {
-            if (_selectedCropMode == 'auto_frame') {
+            if (_effectiveCropMode == 'auto_frame') {
               final win = a.cropWindow(
                 srcAspect: controller.value.aspectRatio,
                 targetAspect: 9 / 16,
@@ -709,6 +736,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _isMotionPreviewLoading = false;
       _isMotionPreviewRendering = false;
       _motionRefreshing = false;
+      // Render ini sudah memuat angle terbaru bila tidak ada perubahan baru yang menunggu.
+      if (render &&
+          !failed &&
+          !_motionRefreshQueued &&
+          !(_angleSave?.isActive ?? false) &&
+          !(_motionRefreshTimer?.isActive ?? false)) {
+        _angleDirty = false;
+      }
     });
     if (failed && background && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -1061,6 +1096,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _motionBaseUrl = null;
       _motionPreviewError = null;
       _motionPreviewStale = false;
+      _angleDirty = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadMotionPreview(clip);
       });
@@ -1303,9 +1339,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final angle = ClipAngle.activeAt(_angles, ms);
     if (angle == null) return _buildVideoLayerBase(controller);
     final srcAspect = controller.value.aspectRatio;
-    if (_selectedCropMode == 'auto_frame' ||
+    if (_effectiveCropMode == 'auto_frame' ||
         !const ['blur_bg', 'white_bg', 'black_bg', 'square', 'gaming']
-            .contains(_selectedCropMode)) {
+            .contains(_effectiveCropMode)) {
       return AngleCropVideo(
         controller: controller,
         window: angle.cropWindow(srcAspect: srcAspect, targetAspect: 9 / 16),
@@ -1316,7 +1352,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       focus: angle.canvasFocus(
         srcAspect: srcAspect,
         targetAspect: 9 / 16,
-        square: _selectedCropMode == 'square' || _selectedCropMode == 'gaming',
+        square: _effectiveCropMode == 'square' || _effectiveCropMode == 'gaming',
       ),
       child: _buildVideoLayerBase(controller),
     );
@@ -1332,7 +1368,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       ),
     );
 
-    switch (_selectedCropMode) {
+    switch (_effectiveCropMode) {
       case 'blur_bg':
         return Stack(
           fit: StackFit.expand,
@@ -1569,8 +1605,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         textLayout?.elements.any((e) => e.kind == 'caption') ?? false;
     final hasMotionHook =
         textLayout?.elements.any((e) => e.kind == 'hook') ?? false;
-    // Saat mengatur angle, Live Edit selalu memakai klip asli agar perubahan langsung terlihat.
-    final baseUrl = clip != null && _isMotionMode(clip) && !_isAngleTab
+    // Video motion asli (tanpa teks) jadi dasar Live Edit; hanya saat angle baru belum dirender,
+    // klip asli yang di-frame sesuai angle dipakai agar perubahan langsung terlihat.
+    final baseUrl = clip != null && _isMotionMode(clip) && !_angleDirty
         ? _motionBaseUrl
         : null;
 
@@ -1847,9 +1884,49 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     controller.value.isInitialized)
                   Positioned.fill(child: _buildAngleGestureLayer(controller)),
 
+                if (clip != null && _isMotionMode(clip) && _angleDirty)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black.withValues(alpha: 0.6),
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          const SizedBox(
+                            width: 10,
+                            height: 10,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 1.5,
+                              color: Colors.white,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                          Text(
+                            _motionRefreshing
+                                ? 'Angle baru · merender motion…'
+                                : 'Angle baru · motion segera diperbarui',
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 10,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+
                 if (clip != null &&
                     _isMotionMode(clip) &&
-                    !_isAngleTab &&
+                    !_angleDirty &&
                     baseUrl == null &&
                     !_isMotionPreviewLoading)
                   Positioned(
@@ -2185,7 +2262,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           angles: _angles,
           playbackMs: _playbackMs,
           controller: _videoController,
-          cropMode: _selectedCropMode,
+          cropMode: _effectiveCropMode,
           header: _panelHeader('Angle Kamera', isDesktop: isDesktop),
           onChanged: _setAngles,
           onSeek: (ms) {

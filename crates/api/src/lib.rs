@@ -1226,8 +1226,19 @@ async fn preview_render_handler(
 ) -> Result<impl IntoResponse, ApiError> {
     let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
     let with_captions = payload.with_captions.unwrap_or(true);
-    let base_url = |o: Option<(std::path::PathBuf, String)>| {
-        o.map(|(_, key)| format!("/media/previews/{}_preview_base.mp4?v={}", clip_id, key))
+    let base_file = state.config.work_dir.join("previews").join(format!("{}_preview_base.mp4", clip_id));
+    // Video dasar basi tetap dikirim (`?v=stale-<mtime>`): Live Edit lebih baik memakai motion lama
+    // daripada kembali ke klip asli sampai render berikutnya selesai.
+    let base_url = |o: Option<(std::path::PathBuf, String)>| -> Option<String> {
+        let v = match o {
+            Some((_, key)) => key,
+            None => {
+                let meta = std::fs::metadata(&base_file).ok().filter(|m| m.len() > 0)?;
+                let t = meta.modified().ok()?.duration_since(std::time::UNIX_EPOCH).ok()?;
+                format!("stale-{}", t.as_millis())
+            }
+        };
+        Some(format!("/media/previews/{}_preview_base.mp4?v={}", clip_id, v))
     };
     let preview_file = state.config.work_dir.join("previews").join(format!("{}_preview.mp4", clip_id));
     // Versi = mtime file: URL sama selama file tidak berubah, jadi pemutar tidak memuat ulang tanpa perlu.

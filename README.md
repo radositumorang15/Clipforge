@@ -295,6 +295,8 @@ Di panel **Live Edit** Editor, semua teks yang dibuat motion (caption lockup, ju
 Tab **Angle** di Editor memilih bagian video yang tampil di frame 9:16, per segmen waktu:
 
 - **Langsung di Live Edit**: saat tab Angle terbuka, seret video untuk menggeser angle, scroll mouse / cubit untuk zoom (1–3×). Bila playhead belum punya angle, segmen dibuat otomatis di rentang kosong tempat playhead berada.
+- Live Edit tetap memakai **video motion asli** (tanpa teks). Begitu angle diubah, Live Edit sementara menampilkan klip sumber yang di-frame persis sesuai angle (chip "Angle baru · merender motion…"), lalu otomatis kembali ke video motion setelah render latar selesai. Video dasar yang sudah basi tetap dikirim server (`?v=stale-<mtime>`) agar Live Edit tidak jatuh ke klip asli.
+- Format kanvas di Live Edit/tab Angle mengikuti yang dipakai render: framing gaya klip (`clip_style.camera.framing`) menang atas pilihan tab Format.
 - **Potong angle di playhead** membagi segmen jadi dua (mis. pembicara kiri lalu kanan); preset *Kiri / Tengah / Kanan / Close-up / Lebar*, slider zoom & geser, serta peta mini frame sumber dengan kotak bagian yang tampil (bisa diseret).
 - Bagian tanpa angle tetap otomatis mengikuti wajah; *Kembali otomatis* menghapus semua angle.
 - Disimpan di `edit_spec.reframe` (`[{id, start_ms, end_ms, x, y, zoom}]`, ms absolut sumber; `x`/`y` = pusat pandangan 0..1). Saat render, angle menggantikan reframe wajah & offset kamera AI di rentangnya (zoom beat AI tetap dikalikan, split-screen yang bertabrakan dilewati). Berlaku untuk Preview Motion dan export motion maupun biasa. Paling pas dengan Format Kanvas **Auto Frame**; pada mode blur/latar polos angle bekerja lewat zoom.
