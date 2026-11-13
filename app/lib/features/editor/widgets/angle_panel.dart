@@ -9,6 +9,7 @@ import '../../../core/models/clip_angle.dart';
 import '../../../core/theme/cf_colors.dart';
 import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
+import '../../../core/widgets/mirror_video.dart';
 
 /// Warna kotak panel di peta mini & Live Edit: atas / bawah.
 const kAnglePanelColors = [CfColors.brand, Color(0xFFF59E0B)];
@@ -658,7 +659,7 @@ class AnglePanel extends StatelessWidget {
               child: Stack(
                 fit: StackFit.expand,
                 children: [
-                  VideoPlayer(c),
+                  MirrorVideo(controller: c),
                   if (wins.isNotEmpty) ...[
                     CustomPaint(painter: _DimOutside(wins)),
                     for (var i = 0; i < wins.length; i++)

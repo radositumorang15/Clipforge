@@ -91,6 +91,103 @@ async fn replace_file(tmp: &Path, dst: &Path) -> Result<(), CoreError> {
     )))
 }
 
+/// Satu render preview per klip pada satu waktu: render paralel klip yang sama menulis file
+/// sementara yang sama (rename gagal) dan saling berebut GPU.
+fn preview_lock(clip_id: Uuid) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    static LOCKS: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<Uuid, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    LOCKS.lock().unwrap().entry(clip_id).or_default().clone()
+}
+
+/// Teks motion buatan AI disalin dari transkrip saat plan dibuat; koreksi kata transkrip
+/// (`(kata asli, kata baru)`) diterapkan ke field teksnya saat render agar ikut terbarui.
+fn apply_word_fixes(v: &mut serde_json::Value, fixes: &[(String, String)]) {
+    const TEXT_KEYS: &[&str] = &["text", "headline", "emphasis_words", "items", "label"];
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, x) in m.iter_mut() {
+                match x {
+                    serde_json::Value::String(s) if TEXT_KEYS.contains(&k.as_str()) => *s = fix_words(s, fixes),
+                    serde_json::Value::Array(a) if TEXT_KEYS.contains(&k.as_str()) => {
+                        for e in a {
+                            match e {
+                                serde_json::Value::String(s) => *s = fix_words(s, fixes),
+                                other => apply_word_fixes(other, fixes),
+                            }
+                        }
+                    }
+                    other => apply_word_fixes(other, fixes),
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|x| apply_word_fixes(x, fixes)),
+        _ => {}
+    }
+}
+
+fn fix_words(s: &str, fixes: &[(String, String)]) -> String {
+    fn flush(word: &mut String, out: &mut String, fixes: &[(String, String)]) {
+        if word.is_empty() {
+            return;
+        }
+        let lower = word.to_lowercase();
+        match fixes.iter().find(|(from, _)| from.to_lowercase() == lower) {
+            Some((_, to)) => {
+                let letters: Vec<char> = word.chars().filter(|c| c.is_alphabetic()).collect();
+                if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
+                    out.push_str(&to.to_uppercase());
+                } else if word.chars().next().is_some_and(char::is_uppercase) {
+                    let mut cs = to.chars();
+                    if let Some(f) = cs.next() {
+                        out.extend(f.to_uppercase());
+                        out.push_str(cs.as_str());
+                    }
+                } else {
+                    out.push_str(to);
+                }
+            }
+            None => out.push_str(word),
+        }
+        word.clear();
+    }
+    let (mut out, mut word, mut escaped) = (String::with_capacity(s.len()), String::new(), false);
+    for c in s.chars() {
+        if !escaped && (c.is_alphanumeric() || c == '_') {
+            word.push(c);
+            continue;
+        }
+        flush(&mut word, &mut out, fixes);
+        out.push(c);
+        // `\N` (baris baru ASS): huruf setelah backslash bukan bagian kata
+        escaped = c == '\\' && !escaped;
+    }
+    flush(&mut word, &mut out, fixes);
+    out
+}
+
+#[cfg(test)]
+mod word_fix_tests {
+    use super::*;
+
+    #[test]
+    fn fixes_motion_texts_keeping_case() {
+        let fixes = vec![("majemok".to_string(), "majemuk".to_string())];
+        let mut spec = serde_json::json!({ "beats": [{
+            "camera": "CAM_MAJEMOK",
+            "content": { "headline": ["BUNGA MAJEMOK!"], "emphasis_words": ["majemok"] },
+            "layers": [{ "text": "Bunga\\NMajemok", "label": "MAJEMOK" }]
+        }]});
+        apply_word_fixes(&mut spec, &fixes);
+        let b = &spec["beats"][0];
+        assert_eq!(b["camera"], "CAM_MAJEMOK");
+        assert_eq!(b["content"]["headline"][0], "BUNGA MAJEMUK!");
+        assert_eq!(b["content"]["emphasis_words"][0], "majemuk");
+        assert_eq!(b["layers"][0]["text"], "Bunga\\NMajemuk");
+        assert_eq!(b["layers"][0]["label"], "MAJEMUK");
+    }
+}
+
 /// Bagian edit_spec yang hanya memengaruhi teks ASS; tidak ikut kunci video dasar (tanpa teks).
 const TEXT_ONLY_SPEC_KEYS: &[&str] = &[
     "text_layout", "captions", "show_captions", "caption_style", "show_headline", "hook_template",
@@ -111,6 +208,7 @@ fn base_preview_cache_key(start_s: f64, end_s: f64, edit_spec: &serde_json::Valu
 fn style_framing(motion_spec: &serde_json::Value) -> Option<&'static str> {
     match motion_spec.pointer("/clip_style/camera/framing")?.as_str()? {
         "letterbox" => Some("black"),
+        "frame_3x4" => Some("frame_3x4"),
         "crop" => Some("center"),
         "blur_fill" => Some("blur_fill"),
         _ => None,
@@ -1815,12 +1913,15 @@ impl PipelineOrchestrator {
         motion_spec: &serde_json::Value,
         face: Option<&FaceTrack>,
         video_path: &Path,
+        clip_range: (f64, f64),
     ) -> TextLayout {
         let src = match face {
             Some(_) => FfmpegMedia::probe_dimensions(video_path).await.ok(),
             None => None,
         };
-        TextLayout::from_edit_spec(raw_edit_spec).with_face(face, src, Some(motion_spec))
+        TextLayout::from_edit_spec(raw_edit_spec)
+            .with_face(face, src, Some(motion_spec))
+            .with_broll(raw_edit_spec, clip_range.0, clip_range.1 - clip_range.0)
     }
 
     /// Semua teks motion klip (caption lockup, judul hook, teks scene) beserta posisi efektifnya,
@@ -1855,19 +1956,20 @@ impl PipelineOrchestrator {
             _ => (1080, 1920),
         };
 
-        let pages = match self.get_clip_captions(clip_id).await {
-            Ok((pages, _, _)) => pages,
-            Err(_) => Vec::new(),
+        let (pages, overrides) = match self.get_clip_captions(clip_id).await {
+            Ok((pages, _, spec)) => (pages, spec.overrides),
+            Err(_) => (Vec::new(), Vec::new()),
         };
         let show_captions = edit_spec.get("show_captions").and_then(|v| v.as_bool()).unwrap_or(true);
         let words = words_from_pages(&pages);
-        let scene = resolve_motion_spec(&motion_spec, &words).map(|p| build_motion_scene(&p, w, h, &words));
-        let face = if BaseFill::from_crop_mode(crop_mode) == BaseFill::Crop {
+        let fixed_spec = self.motion_spec_with_word_fixes(clip_id, &motion_spec, &overrides).await;
+        let scene = resolve_motion_spec(&fixed_spec, &words).map(|p| build_motion_scene(&p, w, h, &words));
+        let face = if BaseFill::from_crop_mode(crop_mode).follows_face() {
             self.fetch_face_track(clip_id, &video_path, start_s, end_s).await
         } else {
             None
         };
-        let layout = self.text_layout_for(&edit_spec, &motion_spec, face.as_ref(), &video_path).await;
+        let layout = self.text_layout_for(&edit_spec, &motion_spec, face.as_ref(), &video_path, (start_s, end_s)).await;
         let caption_pages: &[CaptionPage] = if show_captions { &pages } else { &[] };
         Ok(describe_text_layout(
             caption_pages,
@@ -1878,6 +1980,49 @@ impl PipelineOrchestrator {
             w,
             h,
         ))
+    }
+
+    /// `motion_spec` dengan koreksi kata transkrip (override teks satu kata) diterapkan ke teks motion.
+    async fn motion_spec_with_word_fixes(
+        &self,
+        clip_id: Uuid,
+        motion_spec: &serde_json::Value,
+        overrides: &[clipforge_media::caption::CaptionOverride],
+    ) -> serde_json::Value {
+        let edits: Vec<(i32, &str)> = overrides
+            .iter()
+            .filter(|o| o.after_idx.is_none() && o.delete != Some(true))
+            .filter_map(|o| Some((o.idx?, o.text.as_deref()?)))
+            .collect();
+        let mut spec = motion_spec.clone();
+        if edits.is_empty() {
+            return spec;
+        }
+        let idx: Vec<i32> = edits.iter().map(|e| e.0).collect();
+        let rows = sqlx::query(
+            "SELECT t.idx, t.word FROM transcript_words t JOIN clips c ON c.source_id = t.source_id \
+             WHERE c.id = $1 AND t.idx = ANY($2)",
+        )
+        .bind(clip_id)
+        .bind(&idx)
+        .fetch_all(&self.pool)
+        .await
+        .unwrap_or_default();
+        let orig: std::collections::HashMap<i32, String> =
+            rows.into_iter().map(|r| (r.get("idx"), r.get("word"))).collect();
+        let core = |s: &str| s.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+        let fixes: Vec<(String, String)> = edits
+            .iter()
+            .filter_map(|(i, text)| {
+                let (from, to) = (core(orig.get(i)?), core(text));
+                (!from.is_empty() && !to.is_empty() && !to.contains(' ') && from.to_lowercase() != to.to_lowercase())
+                    .then_some((from, to))
+            })
+            .collect();
+        if !fixes.is_empty() {
+            apply_word_fixes(&mut spec, &fixes);
+        }
+        spec
     }
 
     /// Siapkan plan motion ter-resolve, scene motion graphics, ASS (caption opsional + motion + overlay
@@ -1907,18 +2052,19 @@ impl PipelineOrchestrator {
             Err(e) => return Err(e),
         };
         let words = words_from_pages(&pages);
-        let plan = resolve_motion_spec(motion_spec, &words);
+        let fixed_spec = self.motion_spec_with_word_fixes(clip_id, motion_spec, &edit_spec.overrides).await;
+        let plan = resolve_motion_spec(&fixed_spec, &words);
         let mut scene = plan
             .as_ref()
             .map(|p| build_motion_scene(p, target_w, target_h, &words));
         let overlays = parse_user_overlays(raw_edit_spec);
 
-        let face = if BaseFill::from_crop_mode(crop_mode) == BaseFill::Crop {
+        let face = if BaseFill::from_crop_mode(crop_mode).follows_face() {
             self.fetch_face_track(clip_id, video_path, start_s, end_s).await
         } else {
             None
         };
-        let layout = self.text_layout_for(raw_edit_spec, motion_spec, face.as_ref(), video_path).await;
+        let layout = self.text_layout_for(raw_edit_spec, motion_spec, face.as_ref(), video_path, (start_s, end_s)).await;
         if let Some(s) = scene.as_mut() {
             layout.apply_scene(s);
         }
@@ -1994,6 +2140,20 @@ impl PipelineOrchestrator {
         let report = |stage: PreviewStage, frac: f64| {
             if let Some(cb) = progress {
                 cb(stage, frac);
+            }
+        };
+        let lock = preview_lock(clip_id);
+        let _guard = match lock.try_lock() {
+            Ok(g) => g,
+            Err(_) => {
+                info!("Preview clip {} sedang dirender, menunggu render tersebut", clip_id);
+                let g = lock.lock().await;
+                if range_s.is_none() {
+                    if let Some(path) = self.cached_preview(clip_id, with_captions).await {
+                        return Ok(path);
+                    }
+                }
+                g
             }
         };
         info!("Starting preview render for clip {}", clip_id);
@@ -2439,6 +2599,11 @@ impl PipelineOrchestrator {
             opts,
         )
         .await?;
+
+        // Bagian tengah yang dihapus di track video editor ikut dibuang dari hasil export
+        if let Some(keep) = clipforge_media::transform::timeline_keep_ranges(&raw_edit_spec, start_s, end_s) {
+            FfmpegMedia::cut_to_ranges(&output_clip_path, &keep, true).await?;
+        }
 
 
 

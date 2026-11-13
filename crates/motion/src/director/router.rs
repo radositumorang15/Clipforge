@@ -423,13 +423,20 @@ impl DirectorRouter {
                             break;
                         }
 
-                        // Timeout dicoba ulang sekali hanya bila tidak ada kandidat cloud lain;
-                        // bila ada, lebih cepat pindah ke model berikutnya.
-                        let retry_limit = if e.is_timeout() {
-                            if has_next_cloud { 0 } else { 1 }
-                        } else {
-                            max_retries
-                        };
+                        // Kuota habis / overload / timeout: bila masih ada kandidat cloud lain, langsung
+                        // pindah dan istirahatkan model ini agar generate berikutnya tidak menunggunya lagi.
+                        if has_next_cloud && e.is_retryable() {
+                            let cooldown = match &e {
+                                GeminiError::RateLimited { retry_after_s, .. } => {
+                                    Duration::from_secs(retry_after_s.unwrap_or(300).clamp(30, 3600))
+                                }
+                                GeminiError::Timeout => Duration::from_secs(120),
+                                _ => Duration::from_secs(60),
+                            };
+                            self.limiter.trip(model_id, cooldown);
+                            break;
+                        }
+                        let retry_limit = if e.is_timeout() { 1 } else { max_retries };
                         if e.is_retryable() && attempt < retry_limit {
                             let retry_after =
                                 if let GeminiError::RateLimited { retry_after_s, .. } = e {

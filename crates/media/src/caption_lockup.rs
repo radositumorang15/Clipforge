@@ -8,7 +8,7 @@ use crate::caption::{
 };
 use crate::motion_scene::{baseline_and_cap, estimate_text_width, font_metrics, font_scale, measure_text_width};
 
-const STOPWORDS: &[&str] = &[
+pub(crate) const STOPWORDS: &[&str] = &[
     "yang", "dan", "di", "ke", "dari", "itu", "ini", "kalau", "jadi", "aja", "saja", "gitu", "kan", "ya", "nya", "sih",
     "tapi", "atau", "untuk", "dengan", "pada", "ada", "adalah", "akan", "juga", "lagi", "udah", "sudah", "kita", "kamu",
     "aku", "saya", "gue", "gua", "lu", "lo", "dia", "mereka", "kayak", "seperti", "karena", "bahwa", "the", "and", "to",
@@ -58,7 +58,7 @@ pub fn emphasis_words(motion_spec: Option<&serde_json::Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn norm(s: &str) -> String {
+pub(crate) fn norm(s: &str) -> String {
     s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase()
 }
 
@@ -71,6 +71,9 @@ fn font_flags(font: &str) -> (i8, i8) {
 
 /// Baris `Style:` untuk kata penekanan (LkE), pendukung (LkS), aksen (LkA/LkB/LkL), dan judul hook (LkH).
 pub fn styles(t: &TypographyRules, res_x: u32, res_y: u32) -> String {
+    if t.layout == "build" {
+        return crate::caption_build::styles(t, res_x, res_y);
+    }
     let k = res_x.min(res_y) as f64 / 1080.0;
     let back_alpha = (255.0 - 150.0 * t.shadow as f64).round().clamp(0.0, 255.0) as u8;
     let line = |name: &str, font: &str, size: f32, color: &str| {
@@ -251,7 +254,7 @@ impl Item {
     }
 }
 
-fn text_width(s: &str, size: f64, font: &str) -> f64 {
+pub(crate) fn text_width(s: &str, size: f64, font: &str) -> f64 {
     measure_text_width(s, size, font).unwrap_or_else(|| estimate_text_width(s, size, font))
 }
 

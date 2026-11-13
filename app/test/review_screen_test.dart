@@ -52,10 +52,15 @@ void main() {
 
     // Pastikan app bar memuat nomor klip
     expect(find.textContaining('Klip 1 dari'), findsOneWidget);
-    // Pastikan tombol Tolak dan Approve tersedia
-    expect(find.text('Tolak'), findsOneWidget);
-    expect(find.text('Approve'), findsOneWidget);
-    // Pastikan kontrol waktu muncul
-    expect(find.text('00:14 / 00:54'), findsOneWidget);
+    // Tombol Tolak / Approve / Editor ada di bilah transport (ikon di layar sempit)
+    expect(find.byTooltip('Tolak'), findsOneWidget);
+    expect(find.byTooltip('Approve'), findsOneWidget);
+    expect(find.byTooltip('Buka di Editor'), findsWidgets);
+    // Timecode relatif terhadap klip, dan nomor klip
+    expect(find.text('00:00.0 / 00:40.0', findRichText: true), findsOneWidget);
+    expect(find.text('#1 / 1'), findsOneWidget);
+    // Dua pane preview
+    expect(find.textContaining('Live Edit', findRichText: true), findsOneWidget);
+    expect(find.textContaining('Preview Motion', findRichText: true), findsOneWidget);
   });
 }

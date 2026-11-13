@@ -7,6 +7,7 @@ use tokio::process::Command;
 use tracing::{info, warn};
 
 pub mod caption;
+pub mod caption_build;
 pub mod caption_lockup;
 mod font_widths;
 pub mod motion_ass;
@@ -899,6 +900,17 @@ impl FfmpegMedia {
 
             }
 
+            "frame_3x4" => {
+                let fh = transform::BaseFill::Frame34.frame_height(target_w, target_h).unwrap_or(target_h);
+                format!(
+                    "crop=min(iw\\,ih*{w}/{fh}):min(ih\\,iw*{fh}/{w}),scale={w}:{fh},pad={w}:{h}:0:(oh-ih)/2:color=black{ass_suffix}",
+                    w = target_w,
+                    h = target_h,
+                    fh = fh,
+                    ass_suffix = ass_filter_suffix
+                )
+            }
+
             "square_frame" | "square" | "gaming" => {
 
                 format!(
@@ -1061,7 +1073,7 @@ impl FfmpegMedia {
             }
         };
 
-        let wants_face_follow = matches!(crop_mode, "face_follow" | "face" | "face_tracking" | "center" | "crop_9_16");
+        let wants_face_follow = matches!(crop_mode, "face_follow" | "face" | "face_tracking" | "center" | "crop_9_16" | "frame_3x4");
         let empty_plan;
         let plan = match resolved_plan {
             Some(p) => p,
@@ -1206,5 +1218,72 @@ impl FfmpegMedia {
             filter_path.display(),
             last_err
         )))
+    }
+
+    /// Apakah file punya stream audio.
+    pub async fn probe_has_audio(path: &Path) -> bool {
+        Command::new("ffprobe")
+            .args(["-v", "error", "-select_streams", "a", "-show_entries", "stream=index", "-of", "csv=p=0"])
+            .arg(path.as_os_str())
+            .output()
+            .await
+            .map(|o| !String::from_utf8_lossy(&o.stdout).trim().is_empty())
+            .unwrap_or(false)
+    }
+
+    /// Buang bagian di luar `keep` (detik relatif file) dan sambung sisanya (jump cut).
+    /// Dipakai setelah render final bila track video editor punya celah; file ditimpa.
+    pub async fn cut_to_ranges(path: &Path, keep: &[(f64, f64)], try_nvenc: bool) -> Result<(), CoreError> {
+        if keep.is_empty() {
+            return Ok(());
+        }
+        let has_audio = Self::probe_has_audio(path).await;
+        let mut graph = String::new();
+        let mut concat_in = String::new();
+        for (i, (a, b)) in keep.iter().enumerate() {
+            graph.push_str(&format!("[0:v]trim=start={a:.3}:end={b:.3},setpts=PTS-STARTPTS[v{i}];"));
+            concat_in.push_str(&format!("[v{i}]"));
+            if has_audio {
+                graph.push_str(&format!("[0:a]atrim=start={a:.3}:end={b:.3},asetpts=PTS-STARTPTS[a{i}];"));
+                concat_in.push_str(&format!("[a{i}]"));
+            }
+        }
+        let n = keep.len();
+        if has_audio {
+            graph.push_str(&format!("{concat_in}concat=n={n}:v=1:a=1[vout][aout]"));
+        } else {
+            graph.push_str(&format!("{concat_in}concat=n={n}:v=1:a=0[vout]"));
+        }
+
+        let tmp = path.with_extension("cut.tmp.mp4");
+        let codecs = if try_nvenc { vec!["h264_nvenc", "libx264"] } else { vec!["libx264"] };
+        let mut last_err = String::new();
+        for vcodec in codecs {
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
+                .arg(path.as_os_str())
+                .args(["-filter_complex", &graph, "-map", "[vout]"]);
+            if has_audio {
+                cmd.args(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]);
+            }
+            cmd.args(["-c:v", vcodec])
+                .args(video_quality_args(vcodec))
+                .args(["-pix_fmt", "yuv420p", "-r", "30", "-movflags", "+faststart"])
+                .arg(tmp.as_os_str());
+            match cmd.output().await {
+                Ok(out) if out.status.success() => {
+                    tokio::fs::rename(&tmp, path).await?;
+                    info!("Jump cut: {} rentang dipertahankan -> {:?}", n, path);
+                    return Ok(());
+                }
+                Ok(out) => {
+                    last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    warn!("FFmpeg cut with {} failed: {}", vcodec, last_err);
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        let _ = tokio::fs::remove_file(&tmp).await;
+        Err(CoreError::ExternalService(format!("FFmpeg jump cut failed: {}", last_err)))
     }
 }

@@ -94,13 +94,16 @@ pub struct EffectRules {
     /// "glitch_rec" (glitch RGB + HUD kamera REC) | "flash" (hitam-putih kontras tanpa HUD)
     #[serde(default = "glitch_rec")]
     pub hit_style: String,
+    /// Kartu teks hitam: satu kalimat utuh disusun di layar hitam polos, kira-kira tiap N detik (0 = tidak ada).
+    #[serde(default)]
+    pub text_card_every_s: u32,
 }
 
 fn glitch_rec() -> String { "glitch_rec".into() }
 
 impl Default for EffectRules {
     fn default() -> Self {
-        Self { hit_frames: 0, hit_style: glitch_rec() }
+        Self { hit_frames: 0, hit_style: glitch_rec(), text_card_every_s: 0 }
     }
 }
 
@@ -166,9 +169,17 @@ pub struct TypographyRules {
     /// Judul hook berkotak (teks putih di kotak hitam) di detik-detik awal klip.
     #[serde(default)]
     pub hook_title: bool,
+    /// Layout "build": warna kata kunci yang bergiliran per kalimat (kosong = `emphasis_color`).
+    #[serde(default)]
+    pub palette: Vec<String>,
+    /// Layout "build": perataan blok "auto" (kanan di shot pembicara, kiri di B-roll, tengah di kartu)
+    /// | "left" | "center" | "right"
+    #[serde(default = "auto")]
+    pub align: String,
 }
 
 fn fixed() -> String { "fixed".into() }
+fn auto() -> String { "auto".into() }
 fn accent_plain() -> String { "color".into() }
 fn accent_every() -> u32 { 3 }
 
@@ -236,6 +247,8 @@ impl Default for TypographyRules {
             glow: 0.0,
             glow_color: None,
             hook_title: false,
+            palette: Vec::new(),
+            align: auto(),
         }
     }
 }
@@ -256,9 +269,13 @@ pub const FONTS: &[&str] = &[
     "Poppins SemiBold",
     "Anton",
     "DM Serif Display",
+    "Archivo Black",
+    "Crimson Text",
 ];
 pub const ACCENT_STYLES: &[&str] = &["color", "box", "serif"];
-pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked"];
+pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked", "build"];
+pub const ALIGNS: &[&str] = &["auto", "left", "center", "right"];
+pub const FRAMINGS: &[&str] = &["crop", "blur_fill", "letterbox", "frame_3x4"];
 
 impl ClipStyle {
     pub fn is_lockup(&self) -> bool {
@@ -289,7 +306,7 @@ impl ClipStyle {
         c.punch_zoom = finite_or(c.punch_zoom, 1.25).clamp(1.0, 1.6);
         c.cut_min_ms = c.cut_min_ms.clamp(1200, 6000);
         c.cut_max_ms = c.cut_max_ms.clamp(c.cut_min_ms + 500, 9000);
-        c.framing = c.framing.take().filter(|f| matches!(f.as_str(), "crop" | "blur_fill" | "letterbox"));
+        c.framing = c.framing.take().filter(|f| FRAMINGS.contains(&f.as_str()));
         c.split_every = c.split_every.clamp(2, 6);
 
         let t = &mut self.typography;
@@ -332,11 +349,19 @@ impl ClipStyle {
         t.accent_every = t.accent_every.clamp(2, 8);
         t.glow = finite_or(t.glow, 0.0).clamp(0.0, 1.0);
         t.glow_color = t.glow_color.take().filter(|c| is_hex(c));
+        t.palette.retain(|c| is_hex(c));
+        t.palette.truncate(8);
+        if !ALIGNS.contains(&t.align.as_str()) {
+            t.align = auto();
+        }
 
         let fx = &mut self.effects;
         fx.hit_frames = fx.hit_frames.min(4);
         if fx.hit_style != "flash" {
             fx.hit_style = glitch_rec();
+        }
+        if fx.text_card_every_s > 0 {
+            fx.text_card_every_s = fx.text_card_every_s.clamp(6, 60);
         }
 
         let g = &mut self.grade;
@@ -490,16 +515,17 @@ Aturan keputusan (periksa SETIAP frame):
 - typography.mode = "lockup" bila di frame mana pun satu kata caption tampil JAUH lebih besar (≥1.8x) dari kata lain di sebelahnya. "karaoke" hanya bila semua kata caption berukuran sama.
 - Pada lockup: emphasis_size = tinggi kata besar, support_size = tinggi kata kecil (skala lebar 1080). Pada karaoke: emphasis_size = ukuran caption.
 - graphics.enabled = true HANYA bila kartu, ikon, stiker, panah, judul, atau grafik terlihat berulang di atas video (minimal di 3 frame berbeda). Satu stiker/label kecil sesekali = false. Caption saja BUKAN grafis. Frame hit (hitam-putih/glitch/HUD REC/kata raksasa), split-screen, dan caption lockup/kinetik juga BUKAN grafis — catat di effects/camera/typography, bukan graphics.
-- camera.framing: "letterbox" bila ada pita hitam lebar di atas & bawah video; "blur_fill" bila sisi video diisi versi blur; selain itu "crop".
+- camera.framing: "frame_3x4" bila video (termasuk B-roll) selalu tampil dalam bingkai hampir 3:4 selebar layar dengan pita hitam di atas & bawah; "letterbox" bila pita hitamnya lebar (video lanskap utuh); "blur_fill" bila sisi video diisi versi blur; selain itu "crop".
 - camera.mode = "jump_cut" bila ukuran wajah/framing berubah mendadak antar frame atau pergantian shot terdeteksi; "smooth" bila satu take tanpa potongan.
 - uppercase = true bila caption pendukung ditulis kapital semua; emphasis_uppercase = true bila kata besar kapital semua.
 - position_y: perkiraan posisi vertikal pusat caption terhadap tinggi frame penuh.
-- typography.layout = "stacked" bila kata kecil selalu di atas/bawah kata besar (bertumpuk vertikal); "kinetic" bila susunan/posisi caption lockup berubah-ubah antar frame (bertingkat, kiri-kanan, ukuran kata bervariasi); "fixed" bila kata kecil di samping kata besar.
+- typography.layout = "build" bila kata-kata satu kalimat menumpuk baris demi baris (satu kata besar per baris, kata sambung kecil terselip di samping) dan bertahan sampai kalimat selesai; palette = daftar warna kata kunci yang bergiliran tiap kalimat; align = "auto" bila blok teks pindah sisi mengikuti shot. "stacked" bila kata kecil selalu di atas/bawah kata besar (bertumpuk vertikal); "kinetic" bila susunan/posisi caption lockup berubah-ubah antar frame (bertingkat, kiri-kanan, ukuran kata bervariasi); "fixed" bila kata kecil di samping kata besar.
 - typography.accent_color = warna hex bila sesekali kata penekanan diberi warna berbeda (mis. hijau/kuning/oranye); null bila semua putih.
 - typography.accent_style = "box" bila kata aksen diberi kotak berwarna (accent_label = teks label kecil di atas kotak bila ada, mis. "SOROTAN"); "serif" bila kata aksen memakai font serif miring huruf kecil bercahaya (accent_font = font serif-nya); "color" bila hanya warnanya beda. accent_every = aksen muncul tiap N caption (2-8).
 - typography.glow = 0-1 bila kata besar punya cahaya/halo lembut di sekelilingnya; glow_color = warna halo (mis. "#000000" untuk halo gelap), null = sewarna kata.
 - typography.hook_title = true bila detik awal menampilkan judul/pertanyaan besar di kotak hitam.
-- Font: Poppins = sans geometris bulat (huruf "a" satu tingkat); Anton = sans sangat sempit & tinggi; Montserrat = sans geometris lebar; DM Serif Display/Playfair Display = serif.
+- Font: Poppins = sans geometris bulat (huruf "a" satu tingkat); Anton = sans sangat sempit & tinggi; Montserrat = sans geometris lebar; Archivo Black = grotesk tebal ala Helvetica Heavy (di layout build tampil miring); DM Serif Display/Playfair Display = serif miring; Crimson Text = serif tegak ala Times.
+- effects.text_card_every_s = jarak kira-kira (detik) antar kartu teks hitam (layar hitam polos berisi satu kalimat caption utuh); 0 bila tidak ada.
 - effects.hit_frames = jumlah frame "hit" per 30 detik (0-4): frame sekejap dengan kontras ekstrem/hitam-putih, glitch RGB, HUD kamera (REC, timecode), atau satu kata raksasa di layar gelap. 0 bila tidak ada.
 - effects.hit_style = "glitch_rec" bila hit frame memakai glitch warna / HUD REC; "flash" bila hanya hitam-putih kontras.
 - camera.split_screen = true bila ada frame yang menumpuk dua pembicara atas-bawah; split_every = 2 bila split sering muncul, 3 sedang, 5 jarang.
@@ -508,10 +534,10 @@ Field (pakai HANYA nilai yang diizinkan):
 - "name": nama gaya pendek (maks 40 karakter){name_rule}
 - "description": 1 kalimat ciri khas gaya
 - "graphics": {{"enabled": bool, "families": [subset dari {families}] (kosong = semua, hanya relevan bila enabled), "annotations": bool, "micro_items": bool, "sfx": bool}}
-- "camera": {{"mode": "smooth"|"jump_cut", "punch_zoom": 1.0-1.6, "cut_min_ms": 1200-6000, "cut_max_ms": 1700-9000, "framing": null|"crop"|"blur_fill"|"letterbox", "split_screen": bool, "split_every": 2-6}}
-- "typography": {{"mode": "karaoke"|"lockup", "emphasis_font": {fonts}, "support_font": {fonts}, "emphasis_size": 70-200 (px pada lebar 1080), "support_size": 30-90, "color": "#RRGGBB", "emphasis_color": "#RRGGBB", "uppercase": bool, "emphasis_uppercase": bool, "position_y": 0.3-0.85 (pusat vertikal caption), "shadow": 0-1, "outline": 0-8, "layout": "fixed"|"kinetic"|"stacked", "accent_color": null|"#RRGGBB", "accent_style": "color"|"box"|"serif", "accent_font": null|{fonts}, "accent_label": null|string, "accent_every": 2-8, "glow": 0-1, "glow_color": null|"#RRGGBB", "hook_title": bool}}
+- "camera": {{"mode": "smooth"|"jump_cut", "punch_zoom": 1.0-1.6, "cut_min_ms": 1200-6000, "cut_max_ms": 1700-9000, "framing": null|"crop"|"blur_fill"|"letterbox"|"frame_3x4", "split_screen": bool, "split_every": 2-6}}
+- "typography": {{"mode": "karaoke"|"lockup", "emphasis_font": {fonts}, "support_font": {fonts}, "emphasis_size": 70-200 (px pada lebar 1080), "support_size": 30-90, "color": "#RRGGBB", "emphasis_color": "#RRGGBB", "uppercase": bool, "emphasis_uppercase": bool, "position_y": 0.3-0.85 (pusat vertikal caption), "shadow": 0-1, "outline": 0-8, "layout": "fixed"|"kinetic"|"stacked"|"build", "palette": ["#RRGGBB", ...], "align": "auto"|"left"|"center"|"right", "accent_color": null|"#RRGGBB", "accent_style": "color"|"box"|"serif", "accent_font": null|{fonts}, "accent_label": null|string, "accent_every": 2-8, "glow": 0-1, "glow_color": null|"#RRGGBB", "hook_title": bool}}
 - "grade": {{"preset": {grades}, "intensity": 0-1, "vignette": 0-1, "grain": 0-1}}
-- "effects": {{"hit_frames": 0-4, "hit_style": "glitch_rec"|"flash"}}
+- "effects": {{"hit_frames": 0-4, "hit_style": "glitch_rec"|"flash", "text_card_every_s": 0|6-60}}
 - "director_notes": 2-4 kalimat arahan kreatif untuk sutradara AI: ritme, kapan punch-in, kata apa yang ditekankan, apa yang harus dihindari.
 
 Sesuaikan cut_min_ms/cut_max_ms dengan rata-rata shot terukur. Keluarkan HANYA JSON."##,
@@ -553,7 +579,7 @@ pub fn learn_style_response_schema() -> serde_json::Value {
             "camera": { "type": "OBJECT", "properties": {
                 "mode": s(Some(&["smooth", "jump_cut"])), "punch_zoom": n(),
                 "cut_min_ms": { "type": "INTEGER" }, "cut_max_ms": { "type": "INTEGER" },
-                "framing": { "type": "STRING", "enum": ["crop", "blur_fill", "letterbox"], "nullable": true },
+                "framing": { "type": "STRING", "enum": FRAMINGS, "nullable": true },
                 "split_screen": b(), "split_every": { "type": "INTEGER" }
             }},
             "typography": { "type": "OBJECT", "properties": {
@@ -566,13 +592,15 @@ pub fn learn_style_response_schema() -> serde_json::Value {
                 "accent_label": { "type": "STRING", "nullable": true },
                 "accent_every": { "type": "INTEGER" }, "glow": n(), "hook_title": b(),
                 "glow_color": { "type": "STRING", "nullable": true },
+                "palette": { "type": "ARRAY", "items": s(None) }, "align": s(Some(ALIGNS)),
                 "uppercase": b(), "emphasis_uppercase": b(), "position_y": n(), "shadow": n(), "outline": n()
             }},
             "grade": { "type": "OBJECT", "properties": {
                 "preset": s(Some(GRADE_PRESETS)), "intensity": n(), "vignette": n(), "grain": n()
             }},
             "effects": { "type": "OBJECT", "properties": {
-                "hit_frames": { "type": "INTEGER" }, "hit_style": s(Some(&["glitch_rec", "flash"]))
+                "hit_frames": { "type": "INTEGER" }, "hit_style": s(Some(&["glitch_rec", "flash"])),
+                "text_card_every_s": { "type": "INTEGER" }
             }}
         },
         "required": ["name", "description", "director_notes", "graphics", "camera", "typography", "grade", "effects"]
@@ -745,8 +773,54 @@ pub fn apply_to_plan(plan: &mut SemanticMotionPlan, style: &ClipStyle, words: &[
     } else {
         Vec::new()
     };
+    let mut busy: Vec<TimeRange> = plan.hit_moments.iter().map(|h| TimeRange { start_ms: h.start_ms, end_ms: h.end_ms }).collect();
+    busy.extend(plan.hook_title.as_ref().map(|h| TimeRange { start_ms: 0, end_ms: h.end_ms }));
+    plan.card_moments = pick_card_moments(words, style.effects.text_card_every_s, total, &busy);
+    let cards = &plan.card_moments;
+    plan.split_moments.retain(|s| cards.iter().all(|c| c.end_ms <= s.start_ms || c.start_ms >= s.end_ms));
     plan.emphasis_words = emphasis;
     plan.clip_style = Some(style.clone());
+}
+
+const CARD_MIN_MS: u32 = 1500;
+const CARD_MAX_MS: u32 = 5000;
+const CARD_MIN_WORDS: usize = 3;
+const CARD_MAX_WORDS: usize = 12;
+const CARD_HOLD_MS: u32 = 500;
+const CARD_PAUSE_MS: u32 = 550;
+
+/// Kartu teks hitam: kalimat pendek utuh (batas tanda baca atau jeda bicara) kira-kira tiap `every_s`
+/// detik. Kalimat pertama (hook) dan beberapa detik terakhir klip tetap menampilkan pembicara.
+pub fn pick_card_moments(words: &[WordTimestamp], every_s: u32, total_ms: u32, busy: &[TimeRange]) -> Vec<TimeRange> {
+    if every_s == 0 || words.len() < CARD_MIN_WORDS {
+        return Vec::new();
+    }
+    let ends_sentence = |w: &WordTimestamp| crate::resolve::strip_timing_tags(&w.word).trim_end().ends_with(['.', '?', '!']);
+    let mut sentences: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    for i in 0..words.len() {
+        let pause = words.get(i + 1).is_none_or(|n| n.start_ms.saturating_sub(words[i].end_ms) >= CARD_PAUSE_MS);
+        if pause || ends_sentence(&words[i]) {
+            sentences.push((start, i));
+            start = i + 1;
+        }
+    }
+    let mut out: Vec<TimeRange> = Vec::new();
+    let mut next_ok = 0u32;
+    for &(a, b) in sentences.iter().skip(1) {
+        let s = words[a].start_ms.saturating_sub(80);
+        let last_end = words[b].end_ms;
+        let next_start = words.get(b + 1).map_or(total_ms, |w| w.start_ms);
+        let e = (last_end + CARD_HOLD_MS).min(next_start.max(last_end + 150)).min(total_ms);
+        let n = b - a + 1;
+        let fits = (CARD_MIN_WORDS..=CARD_MAX_WORDS).contains(&n) && (CARD_MIN_MS..=CARD_MAX_MS).contains(&e.saturating_sub(s));
+        let clear = busy.iter().all(|r| r.end_ms <= s || r.start_ms >= e);
+        if fits && clear && s >= next_ok && e + 1500 <= total_ms {
+            out.push(TimeRange { start_ms: s, end_ms: e });
+            next_ok = s + every_s * 1000;
+        }
+    }
+    out
 }
 
 const HIT_MIN_GAP_MS: u32 = 7000;
@@ -1141,6 +1215,36 @@ mod tests {
         assert_eq!(s.typography.color, "#FFFFFF");
         assert_eq!(s.grade.preset, "none");
         assert_eq!(s.grade.vignette, 1.0);
+    }
+
+    #[test]
+    fn word_stack_template_picks_spaced_text_cards_on_whole_sentences() {
+        let lib = StyleLibrary::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles"));
+        let s = lib.get("word_stack_cinematic").expect("template word_stack_cinematic");
+        assert_eq!((s.typography.layout.as_str(), s.camera.framing.as_deref()), ("build", Some("frame_3x4")));
+        assert!(FONTS.contains(&s.typography.emphasis_font.as_str()) && FONTS.contains(&s.typography.support_font.as_str()));
+        assert_eq!(s.typography.palette.len(), 8);
+
+        // Kalimat 4 kata (1.2 s) dipisah jeda 0.8 s, 40 detik
+        let mut w = Vec::new();
+        let mut t = 0u32;
+        for i in 0..80u32 {
+            let end_sentence = i % 4 == 3;
+            w.push(WordTimestamp { word: if end_sentence { "akhir.".into() } else { "kata".into() }, start_ms: t, end_ms: t + 250 });
+            t += if end_sentence { 1100 } else { 300 };
+        }
+        let total = t;
+        let mut plan = SemanticMotionPlan::default();
+        apply_to_plan(&mut plan, &s, &w);
+        let cards = &plan.card_moments;
+        assert!(cards.len() >= 2, "{cards:?}");
+        assert!(cards[0].start_ms > 0, "kalimat pertama (hook) bukan kartu");
+        assert!(cards.windows(2).all(|c| c[1].start_ms >= c[0].start_ms + 15_000));
+        for c in cards {
+            assert!(w.iter().filter(|x| x.start_ms >= c.start_ms && x.end_ms <= c.end_ms).count() == 4, "satu kalimat utuh");
+            assert!(c.end_ms + 1500 <= total);
+        }
+        assert!(pick_card_moments(&w, 0, total, &[]).is_empty());
     }
 
     #[test]

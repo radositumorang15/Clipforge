@@ -28,26 +28,33 @@ class ClipStylePicker extends ConsumerWidget {
           children: [
             const Icon(LucideIcons.palette, size: 13, color: CfColors.textSecondary),
             const SizedBox(width: 6),
-            const Expanded(
-              child: Text(
-                'Gaya Edit',
-                style: TextStyle(
-                  color: CfColors.textSecondary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
-                ),
+            const Text(
+              'Gaya Edit',
+              maxLines: 1,
+              style: TextStyle(
+                color: CfColors.textSecondary,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
               ),
             ),
-            TextButton.icon(
-              style: TextButton.styleFrom(
-                foregroundColor: CfColors.brand,
-                padding: const EdgeInsets.symmetric(horizontal: 8),
-                minimumSize: const Size(0, 28),
-                textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+            const Spacer(),
+            Flexible(
+              flex: 4,
+              child: TextButton.icon(
+                style: TextButton.styleFrom(
+                  foregroundColor: CfColors.brand,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 28),
+                  textStyle: const TextStyle(fontSize: 11, fontWeight: FontWeight.w600),
+                ),
+                icon: const Icon(LucideIcons.wandSparkles, size: 13),
+                label: const Text(
+                  'Pelajari gaya baru',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                ),
+                onPressed: enabled ? () => _showLearnDialog(context, ref) : null,
               ),
-              icon: const Icon(LucideIcons.wandSparkles, size: 13),
-              label: const Text('Pelajari gaya baru'),
-              onPressed: enabled ? () => _showLearnDialog(context, ref) : null,
             ),
           ],
         ),

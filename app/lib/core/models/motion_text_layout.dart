@@ -56,6 +56,19 @@ class TextXform {
   }
 }
 
+/// Satu kata caption dan waktu mulai ucapannya (ms relatif klip).
+class RevealWord {
+  const RevealWord(this.text, this.ms);
+
+  final String text;
+  final int ms;
+
+  static List<RevealWord> parseList(Object? raw) => [
+        for (final m in (raw as List? ?? const []).whereType<Map>())
+          RevealWord(m['text'] as String? ?? '', (m['ms'] as num?)?.toInt() ?? 0),
+      ];
+}
+
 class CaptionPageLayout {
   const CaptionPageLayout({
     required this.startMs,
@@ -67,6 +80,9 @@ class CaptionPageLayout {
     required this.x,
     required this.y,
     this.accent,
+    this.preWords = const [],
+    this.postWords = const [],
+    this.emphMs,
   });
 
   final int startMs;
@@ -74,6 +90,11 @@ class CaptionPageLayout {
   final String pre;
   final String emph;
   final String post;
+
+  /// Kata pendukung per kata untuk reveal saat diucapkan; kosong = tampil sekaligus.
+  final List<RevealWord> preWords;
+  final List<RevealWord> postWords;
+  final int? emphMs;
 
   /// serif | box | color
   final String? accent;
@@ -93,6 +114,9 @@ class CaptionPageLayout {
         variant: (j['variant'] as num?)?.toInt() ?? 0,
         x: (j['x'] as num?)?.toDouble() ?? 0.5,
         y: (j['y'] as num?)?.toDouble() ?? 0.5,
+        preWords: RevealWord.parseList(j['pre_words']),
+        postWords: RevealWord.parseList(j['post_words']),
+        emphMs: (j['emph_ms'] as num?)?.toInt(),
       );
 }
 

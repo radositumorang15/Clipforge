@@ -26,6 +26,7 @@ struct ModelRateState {
     // Circuit Breaker
     consecutive_failures: u32,
     circuit_state: CircuitState,
+    cooldown: Duration,
 }
 
 impl ModelRateState {
@@ -39,6 +40,7 @@ impl ModelRateState {
             day_start: Instant::now(),
             consecutive_failures: 0,
             circuit_state: CircuitState::Closed,
+            cooldown: DEFAULT_COOLDOWN,
         }
     }
 
@@ -56,7 +58,7 @@ impl ModelRateState {
         }
 
         // Transisi circuit breaker dari Open -> HalfOpen setelah 60s
-        if matches!(self.circuit_state, CircuitState::Open(open_time) if now.duration_since(open_time) >= Duration::from_secs(60))
+        if matches!(self.circuit_state, CircuitState::Open(open_time) if now.duration_since(open_time) >= self.cooldown)
         {
             self.circuit_state = CircuitState::HalfOpen;
         }
@@ -101,9 +103,12 @@ impl ModelRateState {
         self.consecutive_failures += 1;
         if self.consecutive_failures >= 3 {
             self.circuit_state = CircuitState::Open(Instant::now());
+            self.cooldown = DEFAULT_COOLDOWN;
         }
     }
 }
+
+const DEFAULT_COOLDOWN: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Default)]
 pub struct RateLimiter {
@@ -136,6 +141,16 @@ impl RateLimiter {
         let mut guard = self.models.lock().unwrap();
         if let Some(state) = guard.get_mut(model_id) {
             state.record_failure();
+        }
+    }
+
+    /// Buka circuit segera selama `cooldown` (kuota habis, overload, timeout): permintaan
+    /// berikutnya langsung memakai kandidat lain tanpa menunggu model ini gagal lagi.
+    pub fn trip(&self, model_id: &str, cooldown: Duration) {
+        let mut guard = self.models.lock().unwrap();
+        if let Some(state) = guard.get_mut(model_id) {
+            state.circuit_state = CircuitState::Open(Instant::now());
+            state.cooldown = cooldown;
         }
     }
 

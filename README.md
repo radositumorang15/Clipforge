@@ -117,45 +117,20 @@ Tanpa GPU NVIDIA aplikasi tetap jalan, tetapi Whisper dan encode memakai CPU seh
 
 ## 🖥️ Setup di PC Baru (mis. laptop GTX 1650 Ti) agar Hasilnya Sama
 
-Hasil render (caption, gaya motion, ketajaman) bergantung pada **kode + tool + aset + data**. Kode, aset, gaya, video, dan database ikut `git pull`. Yang harus disiapkan sendiri di setiap PC hanya tool sistem dan Gemini API key. Ikuti langkah di bawah berurutan, lalu jalankan `.\scripts\doctor.ps1` untuk memastikan semuanya sama.
+Hasil render (caption, gaya motion, ketajaman) bergantung pada **kode + tool + aset**. Repo hanya berisi kode, aset, dan gaya bawaan; data proyek (video, render, database) tetap lokal di tiap PC. Ikuti langkah di bawah berurutan, lalu jalankan `.\scripts\doctor.ps1` untuk memastikan semuanya sama.
 
 ### Data apa saja yang ikut git
 
 | Data | Ikut git? | Keterangan |
 |---|---|---|
 | Kode, aset (`assets/`, `app/assets/`), font | Ya | |
-| `workspace/styles/` (gaya hasil "belajar gaya": caption lockup, hit frame, split-screen) | Ya | juga cadangan di `seed/styles/` |
-| `workspace/downloads`, `previews`, `renders` (video) | Ya, via **Git LFS** | perlu `git lfs install` sebelum clone/pull |
-| `workspace/thumbnails`, `faces`, file `.ass` | Ya | |
-| Database (sumber, klip, transkrip, motion plan, pengaturan AI) | Ya, sebagai `seed/db/clipforge.sql` | dipulihkan dengan `scripts\data_sync.ps1 -Import` |
-| `workspace/proxies` (proxy 720p + audio 16 kHz) | **Tidak** (±4,4 GB) | dibuat ulang otomatis oleh `-Import`, hasil render identik |
+| Gaya bawaan `seed/styles/` | Ya | disalin ke `workspace/styles/` oleh `build.ps1` |
+| `workspace/` (video unduhan, proxy, preview, render, thumbnail, media, gaya) | **Tidak** | data lokal; dibuat ulang saat proyek diproses di PC itu |
+| Database (sumber, klip, transkrip, motion plan) | **Tidak** | lokal di PostgreSQL masing-masing PC |
 | Gemini API key | **Tidak** (secret) | isi lagi: menu **Settings** → panel **AI Creative Director** (tersimpan di Windows Credential Manager per PC) |
 | API key stok Pexels / Pixabay | **Tidak** (secret) | isi lagi di Editor → tab **Media** → bagian *API key stok* (Windows Credential Manager) |
-| `workspace/media/` (B-roll, foto, stiker per klip) | Ya | video besar ikut Git LFS seperti `downloads` |
 | `.env` | Tidak | hanya URL tunnel dari `start-tunnel.ps1`, berbeda per PC |
 | FFmpeg, yt-dlp + Node.js, paket Python, driver | Tidak | pasang sesuai langkah 1–3 |
-
-### Sinkron data antar PC
-
-Di PC sumber (yang datanya ingin disalin):
-
-```powershell
-.\scripts\data_sync.ps1 -Export        # dump database ke seed\db\clipforge.sql
-git add -A
-git commit -m "Sinkron data"
-git push
-```
-
-Di PC tujuan (mis. GTX 1650 Ti):
-
-```powershell
-git lfs install                        # sekali saja per PC
-git pull
-.\scripts\data_sync.ps1 -Import        # restore database + buat ulang proxy (beberapa menit per video panjang)
-.\build.ps1
-```
-
-`-Import` menimpa database di PC tujuan dengan isi dari PC sumber. Data yang hanya ada di PC tujuan akan hilang, jadi lakukan `-Export` dari PC yang datanya paling baru.
 
 ### Versi acuan
 
@@ -215,13 +190,10 @@ Tabel dibuat otomatis oleh daemon Rust saat start (migrasi di `migrations/`), te
 ### 3. Clone repo & pasang paket Python
 
 ```powershell
-winget install GitHub.GitLFS
-git lfs install                        # wajib sebelum clone agar video ikut terunduh
 git clone https://github.com/radositumorang15/Clipforge.git
 cd Clipforge
 python -m pip install -r sidecar\requirements.txt
 ollama pull qwen2.5:1.5b
-.\scripts\data_sync.ps1 -Import        # pulihkan semua proyek, klip & transkrip + buat ulang proxy
 ```
 
 `requirements.txt` sudah dipin ke versi PC referensi. Isinya antara lain:
@@ -263,8 +235,11 @@ Gaya ada di `seed/styles/*.json` (disalin ke `workspace/styles/` oleh `build.ps1
 |---|---|---|
 | **Podcast Sorotan** | `podcast_sorotan.json` | Caption Poppins ExtraBold bertumpuk, kotak merah berlabel **SOROTAN** tiap ±6 halaman, glow hitam, grade gelap + vignette, jump cut + punch 1.15×, split-screen dua wajah tiap 2 momen |
 | **Clipper Hook Oranye** | `clipper_hook_oranye.json` | Judul hook di kotak hitam di awal klip, kata besar Anton kapital, aksen serif miring oranye (DM Serif Display), grade teal-orange, hit frame flash, split-screen dua wajah |
+| **Word Stack Sinematik** | `word_stack_cinematic.json` | Kalimat menumpuk kata demi kata (layout `build`): kata isi besar Archivo Black miring & rapat, kata sambung kecil serif tegak (Crimson Text) terselip di samping, kata kunci berwarna palet bergiliran (magenta, kuning, mint, lavender, biru, ...), tiap kata fade-in saat diucapkan. Bingkai potret ~3:4 berpita hitam (`frame_3x4`, B-roll ikut dibingkai), potongan keras tanpa zoom, kartu teks hitam berisi satu kalimat utuh kira-kira tiap 15 detik. Blok rata kanan di shot pembicara, rata kiri di B-roll sepenuh frame, di tengah pada kartu |
 
-Font yang dipakai (Poppins, Anton, DM Serif Display) sudah ada di `assets/fonts/` beserta lisensi OFL.
+Font yang dipakai (Poppins, Anton, DM Serif Display, Archivo Black, Crimson Text) sudah ada di `assets/fonts/` beserta lisensi OFL.
+
+Field gaya untuk Word Stack (bisa dipakai gaya lain / hasil belajar): `typography.layout: "build"`, `typography.palette` (daftar warna kata kunci), `typography.align` (`auto`/`left`/`center`/`right`), `camera.framing: "frame_3x4"`, `effects.text_card_every_s` (0 = tanpa kartu hitam). Watermark logo dan outro bermerek dari video referensi belum ditiru (butuh file logo milik sendiri).
 
 Pembaruan tampilan template:
 

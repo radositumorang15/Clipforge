@@ -1,7 +1,9 @@
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:cross_file/cross_file.dart';
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -72,12 +74,34 @@ class MediaActions {
   Future<List<MediaItem>> importPaths(List<String> paths) =>
       importClipMedia(ref, clip.id, paths);
 
+  /// Upload isi file dari browser (web tidak punya path lokal yang bisa dibaca server).
+  Future<List<MediaItem>> uploadFiles(List<XFile> files) async {
+    final out = <MediaItem>[];
+    for (final f in files) {
+      final ext = f.name.split('.').last.toLowerCase();
+      if (!_videoExt.contains(ext) && !_imageExt.contains(ext)) continue;
+      final bytes = await f.readAsBytes();
+      if (bytes.isEmpty) continue;
+      out.add(await uploadClipMedia(ref, clip.id, bytes, f.name));
+    }
+    return out;
+  }
+
+  /// Item hasil drag & drop: path lokal di desktop, isi file di web.
+  Future<List<MediaItem>> importDropped(List<XFile> files) {
+    if (kIsWeb) return uploadFiles(files);
+    final paths = files.map((f) => f.path).where((p) => p.isNotEmpty).toList();
+    if (paths.isEmpty) return Future.value(const []);
+    return importPaths(paths);
+  }
+
   Future<List<MediaItem>> pickAndImport() async {
     final files = await FilePicker.pickFiles(
       dialogTitle: 'Impor video / foto untuk B-roll',
       type: FileType.custom,
       allowedExtensions: [..._videoExt, ..._imageExt],
     );
+    if (kIsWeb) return uploadFiles([for (final f in files) f.xFile]);
     final paths = files.map((f) => f.path).whereType<String>().toList();
     if (paths.isEmpty) return const [];
     return importPaths(paths);
@@ -295,11 +319,41 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
     }
   }
 
+  /// Taruh media dan beri tahu bila gagal (tidak ada celah kosong di rentang klip).
+  String? _place(MediaItem item, {String? intoSlotId, bool fillSelected = true}) {
+    final id = _actions.place(item, intoSlotId: intoSlotId, fillSelected: fillSelected);
+    if (id == null) {
+      _toast(
+        'Track Media penuh di rentang klip ini. Hapus / perpendek media lain, '
+        'atau pilih slot untuk diganti.',
+        error: true,
+      );
+    }
+    return id;
+  }
+
+  void _placeAll(List<MediaItem> items) {
+    var placed = 0;
+    for (final (i, it) in items.indexed) {
+      if (_actions.place(it, fillSelected: i == 0) == null) break;
+      placed++;
+    }
+    if (placed == items.length) {
+      _toast(placed == 1
+          ? '${items.first.name} ditaruh di timeline.'
+          : '$placed media ditaruh di timeline.');
+    } else {
+      _toast(
+        '$placed dari ${items.length} media ditaruh; sisanya ada di Library '
+        '(track Media penuh di rentang klip).',
+        error: placed == 0,
+      );
+    }
+  }
+
   Future<void> _import() async {
     final items = await _run('Mengimpor...', _actions.pickAndImport);
-    if (items != null && items.isNotEmpty) {
-      _toast('${items.length} media masuk library. Klik untuk menaruh di timeline.');
-    }
+    if (items != null && items.isNotEmpty) _placeAll(items);
   }
 
   Future<void> _paste() async {
@@ -309,10 +363,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
       _toast('Clipboard tidak berisi gambar atau file video/foto.');
       return;
     }
-    final a = _actions;
-    for (final (i, it) in items.indexed) {
-      a.place(it, fillSelected: i == 0);
-    }
+    _placeAll(items);
   }
 
   Future<void> _suggest() async {
@@ -344,7 +395,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
       ),
     );
     if (item == null) return;
-    _actions.place(item, intoSlotId: slot?.id);
+    _place(item, intoSlotId: slot?.id);
   }
 
   Future<void> _cutout(MediaItem item, {TimelineMedia? replaceIn}) async {
@@ -801,8 +852,8 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       itemCount: items.length,
-      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-        crossAxisCount: 3,
+      gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: 120,
         mainAxisSpacing: 6,
         crossAxisSpacing: 6,
         childAspectRatio: 0.62,
@@ -814,7 +865,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
           message: selected?.isSlot == true ? 'Isi slot "${selected!.visual}"' : 'Taruh di playhead',
           child: InkWell(
             borderRadius: CfRadius.bMd,
-            onTap: () => _actions.place(it, intoSlotId: selected?.isSlot == true ? selected!.id : null),
+            onTap: () => _place(it, intoSlotId: selected?.isSlot == true ? selected!.id : null),
             onSecondaryTapDown: (d) => _itemMenu(it, d.globalPosition),
             onLongPress: () => _itemMenu(it, null),
             child: Container(
@@ -892,7 +943,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
   void _onItemAction(MediaItem it, String v) {
     switch (v) {
       case 'place':
-        _actions.place(it, fillSelected: false);
+        _place(it, fillSelected: false);
       case 'cutout':
         _cutout(it);
       case 'delete':

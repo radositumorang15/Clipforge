@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:video_player/video_player.dart';
 
+import 'mirror_video.dart';
+
 /// Video sumber yang hanya menampilkan [window] (koordinat 0..1) dan memenuhi kotaknya.
 /// Rasio [window] harus sama dengan rasio kotak agar tidak gepeng (lihat `ClipAngle.cropWindow`).
 class AngleCropVideo extends StatelessWidget {
@@ -8,10 +10,14 @@ class AngleCropVideo extends StatelessWidget {
     super.key,
     required this.controller,
     required this.window,
+    this.mirror = false,
   });
 
   final VideoPlayerController controller;
   final Rect window;
+
+  /// `true` bila [controller] sudah tampil di tempat lain (lihat [MirrorVideo]).
+  final bool mirror;
 
   @override
   Widget build(BuildContext context) {
@@ -27,7 +33,9 @@ class AngleCropVideo extends StatelessWidget {
                 top: -window.top * dh,
                 width: dw,
                 height: dh,
-                child: VideoPlayer(controller),
+                child: mirror
+                    ? MirrorVideo(controller: controller)
+                    : VideoPlayer(controller),
               ),
             ],
           ),

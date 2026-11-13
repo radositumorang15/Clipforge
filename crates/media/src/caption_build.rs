@@ -1,0 +1,575 @@
+//! Tipografi "build" (word-stack sinematik): kata-kata satu kalimat menumpuk baris demi baris.
+//! Kata isi tampil besar (sans tebal miring, rapat), kata sambung kecil (serif tegak) terselip di
+//! sampingnya, dan satu kata kunci per kalimat diberi warna palet yang bergiliran. Tiap kata muncul
+//! (fade) saat diucapkan; susunan blok sudah final sejak awal sehingga tidak bergeser, dan blok
+//! bertahan sampai kalimat berikutnya. Di kartu hitam blok di tengah, di B-roll rata kiri, selain
+//! itu rata kanan di atas pembicara.
+
+use clipforge_motion::style::{ClipStyle, TypographyRules};
+
+use crate::caption::{format_ass_time, rgb_to_ass_color, CaptionPage, CaptionWord};
+use crate::caption_lockup::{norm, pick_emphasis, text_width, Placement, STOPWORDS};
+use crate::motion_scene::{baseline_and_cap, font_scale};
+use crate::transform::FRAME34_ASPECT;
+
+/// Kata sambung yang selalu kecil (selain `STOPWORDS`).
+const SMALL_WORDS: &[&str] = &[
+    "a", "an", "the", "to", "of", "in", "on", "at", "for", "is", "are", "was", "were", "be", "been", "am", "it", "its",
+    "you", "your", "i", "we", "he", "she", "they", "them", "their", "my", "me", "us", "our", "what", "that", "this",
+    "will", "would", "can", "could", "should", "or", "but", "so", "if", "as", "by", "from", "with", "not", "just",
+    "than", "then", "there", "when", "who", "how", "all", "into", "about", "very", "really", "every", "some", "any",
+    "has", "have", "had", "may", "might", "must", "own", "also", "too", "yg", "dgn", "utk", "dalam", "oleh", "para",
+    "si", "sang", "agar", "supaya", "namun", "walau", "meski", "pernah", "sedang", "masih", "belum", "tidak", "nggak",
+    "gak", "ga", "enggak", "bukan", "jangan", "kami", "anda", "kalian", "ia", "beliau", "lebih", "paling", "sangat",
+];
+
+const MAX_BIG_ROWS: usize = 4;
+const MAX_WORDS: usize = 10;
+const CARD_MAX_WORDS: usize = 14;
+const MAX_STANZA_S: f64 = 4.5;
+const PAUSE_S: f64 = 0.6;
+const HOLD_S: f64 = 1.2;
+const FADE_MS: u32 = 260;
+/// Lebar huruf kata besar (persen `fscx`): grotesk tebal tampil rapat seperti Helvetica Heavy.
+const BIG_SCALE_X: f64 = 0.86;
+/// Lebar target satu baris terhadap lebar kanvas.
+const ROW_W: f64 = 0.56;
+const CARD_ROW_W: f64 = 0.62;
+
+/// Satu kalimat/frasa yang disusun sebagai satu blok.
+#[derive(Debug)]
+pub struct Stanza<'a> {
+    pub start_s: f64,
+    pub end_s: f64,
+    pub words: Vec<&'a CaptionWord>,
+    /// Blok berada di kartu hitam.
+    pub card: bool,
+    /// B-roll sepenuh frame tampil di tengah blok.
+    pub broll: bool,
+}
+
+fn in_ranges(t: f64, ranges: &[(f64, f64)]) -> Option<usize> {
+    ranges.iter().position(|&(a, b)| t >= a && t < b)
+}
+
+/// Kelompokkan kata caption menjadi blok: batas kalimat, jeda bicara, pergantian kartu/B-roll,
+/// atau blok sudah penuh. Kata di dalam hit frame / rentang yang dibisukan dilewati.
+pub fn plan_stanzas<'a>(
+    pages: &'a [CaptionPage],
+    hits: &[(f64, f64)],
+    cards: &[(f64, f64)],
+    broll: &[(f64, f64)],
+    muted: impl Fn(f64) -> bool,
+) -> Vec<Stanza<'a>> {
+    let words: Vec<&CaptionWord> = pages
+        .iter()
+        .flat_map(|p| p.words.iter())
+        .filter(|w| !w.text.trim().is_empty())
+        .filter(|w| {
+            let mid = (w.start_s + w.end_s) / 2.0;
+            in_ranges(mid, hits).is_none() && !muted(mid)
+        })
+        .collect();
+    let mut groups: Vec<Vec<&CaptionWord>> = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        let mid = (w.start_s + w.end_s) / 2.0;
+        let split = match (i.checked_sub(1).map(|j| words[j]), groups.last()) {
+            (Some(prev), Some(g)) => {
+                let pmid = (prev.start_s + prev.end_s) / 2.0;
+                let card = in_ranges(mid, cards);
+                if card != in_ranges(pmid, cards) || in_ranges(mid, broll) != in_ranges(pmid, broll) {
+                    true
+                } else if card.is_some() {
+                    g.len() >= CARD_MAX_WORDS
+                } else {
+                    let bigs = g.iter().filter(|x| !is_small(&x.text)).count();
+                    prev.text.trim_end().ends_with(['.', '?', '!'])
+                        || w.start_s - prev.end_s >= PAUSE_S
+                        || g.len() >= MAX_WORDS
+                        || (bigs >= MAX_BIG_ROWS && !is_small(&w.text))
+                        || w.end_s - g[0].start_s > MAX_STANZA_S
+                }
+            }
+            _ => true,
+        };
+        if split {
+            groups.push(Vec::new());
+        }
+        groups.last_mut().unwrap().push(*w);
+    }
+    let mut out: Vec<Stanza> = Vec::new();
+    for (i, g) in groups.iter().enumerate() {
+        let first = g[0];
+        let last = g[g.len() - 1];
+        let mid = (first.start_s + first.end_s) / 2.0;
+        let card = in_ranges(mid, cards);
+        let start = match card {
+            Some(c) => cards[c].0.max(first.start_s - 0.3),
+            None => (first.start_s - 0.05).max(0.0),
+        };
+        let mut end = last.end_s + HOLD_S;
+        if let Some(c) = card {
+            end = cards[c].1;
+        }
+        if let Some(next) = groups.get(i + 1) {
+            end = end.min(next[0].start_s - 0.05);
+        }
+        for &(a, _) in hits.iter().chain(cards).chain(broll) {
+            if a > last.start_s && a < end {
+                end = a;
+            }
+        }
+        if end - start > 0.2 {
+            out.push(Stanza { start_s: start, end_s: end, words: g.clone(), card: card.is_some(), broll: in_ranges(mid, broll).is_some() });
+        }
+    }
+    out
+}
+
+fn is_connector(text: &str) -> bool {
+    let n = norm(text);
+    SMALL_WORDS.contains(&n.as_str()) || STOPWORDS.contains(&n.as_str())
+}
+
+fn is_small(text: &str) -> bool {
+    norm(text).chars().count() <= 2 || is_connector(text)
+}
+
+/// Kata besar per posisi: kata isi (kata pembuka blok boleh pendek, mis. "Do"), kecuali kata isi yang
+/// langsung menempel kata besar sebelumnya ("best [advice]", "past [mistakes]") supaya ritme
+/// besar-kecil tetap terasa.
+fn big_flags(words: &[&CaptionWord]) -> Vec<bool> {
+    let mut big: Vec<bool> = Vec::with_capacity(words.len());
+    for (i, w) in words.iter().enumerate() {
+        let after_big = i > 0 && big[i - 1];
+        let content = if i == 0 { !is_connector(&w.text) && !norm(&w.text).is_empty() } else { !is_small(&w.text) };
+        big.push(content && !after_big);
+    }
+    if !big.iter().any(|b| *b)
+        && let Some(i) = (0..words.len()).max_by_key(|&i| norm(&words[i].text).chars().count())
+    {
+        big[i] = true;
+    }
+    big
+}
+
+/// Kata berwarna: kata kunci (pilihan Gemini bila ada, selain itu kata besar terberat); blok
+/// dengan 4+ kata besar juga mewarnai kata besar terakhir dengan warna palet berikutnya.
+/// Blok dengan satu kata besar saja tetap putih.
+fn colored_words(words: &[&CaptionWord], big: &mut [bool], chosen: &[String]) -> Vec<usize> {
+    let picked = words.iter().position(|w| {
+        let n = norm(&w.text);
+        !is_connector(&w.text) && chosen.contains(&n)
+    });
+    let key = picked.unwrap_or_else(|| {
+        let bigs: Vec<CaptionWord> = words.iter().zip(big.iter()).filter(|(_, b)| **b).map(|(w, _)| (*w).clone()).collect();
+        let i = pick_emphasis(&bigs, &[]);
+        words.iter().position(|w| bigs.get(i).is_some_and(|b| b.idx == w.idx)).unwrap_or(0)
+    });
+    if !big[key] {
+        // Kata kunci yang dinaikkan menjadi besar: kata isi sesudahnya ganti menjadi kecil ("past [mistakes]")
+        big[key] = true;
+        if let Some(next) = big.get_mut(key + 1) {
+            *next = false;
+        }
+    }
+    let n_big = big.iter().filter(|b| **b).count();
+    if n_big < 2 {
+        return Vec::new();
+    }
+    let mut out = vec![key];
+    if let Some(last) = big.iter().rposition(|b| *b).filter(|&l| l != key && n_big >= 4) {
+        out.push(last);
+    }
+    out
+}
+
+/// Teks kata besar: tanda titik/koma penutup dibuang ("come." -> "come"), elipsis & tanda tanya tetap.
+fn big_text(t: &TypographyRules, s: &str) -> String {
+    let s = if s.ends_with("...") { s } else { s.trim_end_matches(['.', ',']) };
+    case(t, s)
+}
+
+#[derive(Debug, Default)]
+struct Row<'a> {
+    left: Vec<&'a CaptionWord>,
+    big: Option<&'a CaptionWord>,
+    right: Vec<&'a CaptionWord>,
+}
+
+/// Susun baris: tiap kata besar satu baris; maks. dua kata kecil sebelum kata besar terselip di
+/// kirinya (lebih dari dua: semua kecuali yang terakhir menjadi baris kecil tersendiri), sisa kata
+/// kecil di akhir blok di kanan kata besar terakhir.
+fn rows<'a>(words: &[&'a CaptionWord], big: &[bool]) -> Vec<Row<'a>> {
+    let mut rows: Vec<Row> = Vec::new();
+    let mut pending: Vec<&CaptionWord> = Vec::new();
+    for (i, w) in words.iter().enumerate() {
+        if !big[i] {
+            pending.push(*w);
+            continue;
+        }
+        if pending.len() > 2 {
+            let tail = pending.split_off(pending.len() - 1);
+            rows.push(Row { right: std::mem::replace(&mut pending, tail), ..Default::default() });
+        }
+        rows.push(Row { left: std::mem::take(&mut pending), big: Some(*w), right: Vec::new() });
+    }
+    if !pending.is_empty() {
+        match rows.last_mut() {
+            Some(r) if r.big.is_some() && r.right.is_empty() && pending.len() <= 2 => r.right = pending,
+            _ => rows.push(Row { right: pending, ..Default::default() }),
+        }
+    }
+    rows
+}
+
+/// Gaya ASS: kata besar (BdB, miring & rapat) dan kata kecil (BdS). Bayangan digambar sebagai
+/// lapisan terpisah yang di-blur, jadi gaya sendiri tanpa bayangan.
+pub fn styles(t: &TypographyRules, res_x: u32, res_y: u32) -> String {
+    let k = res_x.min(res_y) as f64 / 1080.0;
+    let line = |name: &str, font: &str, size: f64, italic: i8, scale_x: f64, spacing: f64| {
+        format!(
+            "Style: {name},{font},{:.0},{c},{c},&H00000000&,&H00000000&,0,{italic},0,0,{:.0},100,{spacing:.1},0,1,0,0,5,0,0,0,1\n",
+            size * k * font_scale(font),
+            scale_x * 100.0,
+            c = rgb_to_ass_color(&t.color),
+        )
+    };
+    line("BdB", &t.emphasis_font, t.emphasis_size as f64, -1, BIG_SCALE_X, -1.5 * k) + &line("BdS", &t.support_font, t.support_size as f64, 0, 1.0, 0.0)
+}
+
+/// Huruf sesuai gaya. Halaman caption bisa sudah dikapitalkan preset caption editor; tanpa
+/// `uppercase` gaya, kata kapital semua dikembalikan ke huruf kecil seperti diucapkan.
+fn case(t: &TypographyRules, s: &str) -> String {
+    let all_caps = s.chars().filter(|c| c.is_alphabetic()).count() >= 2 && !s.chars().any(|c| c.is_lowercase());
+    if t.uppercase {
+        s.to_uppercase()
+    } else if all_caps {
+        s.to_lowercase()
+    } else {
+        s.to_string()
+    }
+}
+
+/// Potongan teks blok, koordinat relatif pojok kiri-atas blok (px sebelum diskalakan).
+struct Piece {
+    style: &'static str,
+    /// Tepi kiri teks.
+    x: f64,
+    /// Garis dasar (baseline).
+    baseline: f64,
+    size: f64,
+    words: Vec<(f64, String)>,
+    color: Option<String>,
+}
+
+struct Block {
+    pieces: Vec<Piece>,
+    w: f64,
+    h: f64,
+    /// Jumlah warna palet yang terpakai.
+    colors_used: usize,
+}
+
+/// Dua baris seimbang untuk tumpukan kata kecil (satu kata = satu baris).
+fn stack_lines<'a>(ws: &[&'a CaptionWord]) -> Vec<Vec<&'a CaptionWord>> {
+    match ws.len() {
+        0 => Vec::new(),
+        1 => vec![ws.to_vec()],
+        n => {
+            let m = n.div_ceil(2);
+            vec![ws[..m].to_vec(), ws[m..].to_vec()]
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn layout(s: &Stanza, t: &TypographyRules, k: f64, res_x: f64, chosen: &[String], colors: &[String], align: &str) -> Block {
+    let big_font = t.emphasis_font.as_str();
+    let small_font = t.support_font.as_str();
+    let es = t.emphasis_size as f64 * k * font_scale(big_font);
+    let ss = t.support_size as f64 * k * font_scale(small_font);
+    let target = res_x * if s.card { CARD_ROW_W } else { ROW_W };
+    let mut flags = big_flags(&s.words);
+    let colored: Vec<(i32, String)> = colored_words(&s.words, &mut flags, chosen)
+        .into_iter()
+        .zip(colors)
+        .map(|(i, c)| (s.words[i].idx, c.clone()))
+        .collect();
+    let key_idx = colored.first().map(|c| c.0);
+    let (_, scap) = baseline_and_cap(small_font, ss);
+    let gap = 0.18 * ss;
+    let line_step = ss * 0.92;
+    let row_gap = 0.02 * es;
+    let small_w = |ws: &[&CaptionWord]| {
+        stack_lines(ws)
+            .iter()
+            .map(|l| text_width(&case(t, &l.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")), ss, small_font))
+            .fold(0.0, f64::max)
+    };
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut y = 0.0;
+    let mut row_spans: Vec<(usize, f64)> = Vec::new();
+    let mut block_w: f64 = 0.0;
+    let small_piece = |x: f64, baseline: f64, ws: &[&CaptionWord]| Piece {
+        style: "BdS",
+        x,
+        baseline,
+        size: ss,
+        words: ws.iter().map(|w| (w.start_s, case(t, &w.text))).collect(),
+        color: None,
+    };
+    for row in rows(&s.words, &flags) {
+        let first_piece = pieces.len();
+        let Some(bw) = row.big else {
+            let lines = if row.right.len() > 4 { stack_lines(&row.right) } else { vec![row.right.clone()] };
+            let n = lines.len().max(1) as f64;
+            let top = y + 0.1 * ss;
+            let mut w: f64 = 0.0;
+            for (i, l) in lines.iter().enumerate() {
+                pieces.push(small_piece(0.0, top + scap + i as f64 * line_step, l));
+                w = w.max(text_width(&case(t, &l.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")), ss, small_font));
+            }
+            y = top + scap + (n - 1.0) * line_step + 0.3 * ss + row_gap;
+            block_w = block_w.max(w);
+            row_spans.push((first_piece, w));
+            continue;
+        };
+        let is_key = Some(bw.idx) == key_idx;
+        let color = colored.iter().find(|(i, _)| *i == bw.idx).map(|(_, c)| c.clone());
+        let text = big_text(t, &bw.text);
+        let (lw, rw) = (small_w(&row.left), small_w(&row.right));
+        let sides = lw + rw + gap * (!row.left.is_empty() as u8 + !row.right.is_empty() as u8) as f64;
+        let unit = text_width(&text, 1.0, big_font) * BIG_SCALE_X;
+        let (lo, hi) = if is_key { (0.9, 1.6) } else { (0.7, 1.4) };
+        let fs = ((target - sides).max(target * 0.3) / unit.max(1e-6)).clamp(es * lo, es * hi);
+        let (_, cap) = baseline_and_cap(big_font, fs);
+        let big_w = unit * fs + 0.12 * cap;
+        let baseline = y + cap;
+        let mut x = 0.0;
+        if !row.left.is_empty() {
+            let lines = stack_lines(&row.left);
+            let n = lines.len();
+            for (i, l) in lines.iter().enumerate() {
+                let lwi = text_width(&case(t, &l.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")), ss, small_font);
+                pieces.push(small_piece(x + lw - lwi, baseline - (n - 1 - i) as f64 * line_step, l));
+            }
+            x += lw + gap;
+        }
+        pieces.push(Piece {
+            style: "BdB",
+            x,
+            baseline,
+            size: fs,
+            words: vec![(bw.start_s, text.clone())],
+            color,
+        });
+        x += big_w;
+        if !row.right.is_empty() {
+            x += gap;
+            let lines = stack_lines(&row.right);
+            let n = lines.len();
+            for (i, l) in lines.iter().enumerate() {
+                pieces.push(small_piece(x, baseline - (n - 1 - i) as f64 * line_step, l));
+            }
+            x += rw;
+        }
+        let descends = text.chars().any(|c| "gjpqy".contains(c));
+        y = baseline + if descends { 0.12 * fs } else { 0.0 } + row_gap;
+        block_w = block_w.max(x);
+        row_spans.push((first_piece, x));
+    }
+    // Ratakan tiap baris di dalam blok
+    for (i, &(first, w)) in row_spans.iter().enumerate() {
+        let end = row_spans.get(i + 1).map_or(pieces.len(), |r| r.0);
+        let dx = match align {
+            "left" => 0.0,
+            "right" => block_w - w,
+            _ => (block_w - w) / 2.0,
+        };
+        for p in &mut pieces[first..end] {
+            p.x += dx;
+        }
+    }
+    Block { pieces, w: block_w, h: (y - row_gap).max(1.0), colors_used: colored.len() }
+}
+
+/// Teks satu potongan dengan reveal per kata: alfa 0 -> penuh selama `FADE_MS` saat kata diucapkan.
+fn reveal(words: &[(f64, String)], start_s: f64, shadow: bool) -> String {
+    let full = if shadow { "&H70&" } else { "&H00&" };
+    words
+        .iter()
+        .map(|(ws, text)| {
+            let dt = ((ws - start_s) * 1000.0).max(0.0).round() as u32;
+            format!("{{\\alpha&HFF&\\t({dt},{},\\alpha{full})}}{text}", dt + FADE_MS)
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Dialogue ASS semua blok. `custom` = posisi caption yang diatur pengguna (blok rata tengah di titik itu).
+#[allow(clippy::too_many_arguments)]
+pub fn events(
+    stanzas: &[Stanza],
+    style: &ClipStyle,
+    chosen: &[String],
+    res_x: u32,
+    res_y: u32,
+    custom: Option<Placement>,
+) -> String {
+    let t = &style.typography;
+    let k = res_x.min(res_y) as f64 / 1080.0;
+    let (w, h) = (res_x as f64, res_y as f64);
+    let framed = style.camera.framing.as_deref() == Some("frame_3x4");
+    let frame_h = if framed { (w / FRAME34_ASPECT).min(h) } else { h * 0.8 };
+    let frame_top = (h - frame_h) / 2.0;
+    let margin = 0.08 * w;
+    let mut out = String::new();
+    let mut next_color = 0usize;
+    for s in stanzas {
+        let colors: Vec<String> = if t.palette.is_empty() {
+            vec![t.emphasis_color.clone(); 2]
+        } else {
+            (0..2).map(|j| t.palette[(next_color + j) % t.palette.len()].clone()).collect()
+        };
+        let side = match (custom, s.card, t.align.as_str()) {
+            (Some(_), _, _) | (_, true, _) => "center",
+            (_, _, "auto") => if s.broll { "left" } else { "right" },
+            (_, _, a) => a,
+        };
+        let b = layout(s, t, k, w, chosen, &colors, side);
+        next_color += b.colors_used;
+        let max_h = frame_h * 0.78;
+        let mut f = custom.map_or(1.0, |c| c.scale);
+        f = f.min(max_h / b.h).min((w - 2.0 * margin) / b.w);
+        let (bw, bh) = (b.w * f, b.h * f);
+        let (x0, y0) = match (custom, side) {
+            (Some(c), _) => (c.x - bw / 2.0, c.y - bh / 2.0),
+            (None, "left") => (margin, (t.position_y as f64 * h - bh / 2.0).clamp(frame_top + 0.04 * h, frame_top + frame_h - bh - 0.04 * h)),
+            (None, "right") => (w - margin - bw, frame_top + 0.06 * h),
+            _ => ((w - bw) / 2.0, (h - bh) / 2.0),
+        };
+        let start = format_ass_time(s.start_s);
+        let end = format_ass_time(s.end_s);
+        let sh = (2.0 + 4.0 * t.shadow as f64) * k * f;
+        for p in &b.pieces {
+            let (font, scale_x) = if p.style == "BdB" { (t.emphasis_font.as_str(), BIG_SCALE_X) } else { (t.support_font.as_str(), 1.0) };
+            let (bl, _) = baseline_and_cap(font, p.size * f);
+            let x = x0 + p.x * f;
+            let y = y0 + p.baseline * f - bl;
+            let fs = p.size * f;
+            let fscx = (scale_x * 100.0).round();
+            if t.shadow > 0.0 {
+                out.push_str(&format!(
+                    "Dialogue: 10,{start},{end},{},,0,0,0,,{{\\an4\\pos({:.0},{:.0})\\fs{fs:.0}\\fscx{fscx}\\1c&H000000&\\blur{:.1}}}{}\n",
+                    p.style,
+                    x + sh * 0.6,
+                    y + sh,
+                    sh * 1.6,
+                    reveal(&p.words, s.start_s, true)
+                ));
+            }
+            let color = p.color.as_deref().map(|c| format!("\\1c{}", rgb_to_ass_color(c))).unwrap_or_default();
+            out.push_str(&format!(
+                "Dialogue: 11,{start},{end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}\\fscx{fscx}{color}}}{}\n",
+                p.style,
+                reveal(&p.words, s.start_s, false)
+            ));
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clipforge_motion::style::StyleLibrary;
+
+    fn page(text: &str, t0: f64) -> CaptionPage {
+        let words: Vec<CaptionWord> = text
+            .split(' ')
+            .enumerate()
+            .map(|(j, w)| CaptionWord { idx: j as i32, start_s: t0 + j as f64 * 0.3, end_s: t0 + j as f64 * 0.3 + 0.25, text: w.into(), interpolated: false })
+            .collect();
+        CaptionPage { id: 0, start_s: t0, end_s: t0 + words.len() as f64 * 0.3, text: text.into(), words }
+    }
+
+    fn style() -> ClipStyle {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles");
+        StyleLibrary::new(dir).get("word_stack_cinematic").unwrap()
+    }
+
+    #[test]
+    fn content_words_big_connectors_tucked_beside() {
+        let p = [page("Do what you love and the rest will come.", 0.0)];
+        let st = plan_stanzas(&p, &[], &[], &[], |_| false);
+        assert_eq!(st.len(), 1);
+        let mut flags = big_flags(&st[0].words);
+        let big: Vec<&str> = st[0].words.iter().zip(&flags).filter(|(_, b)| **b).map(|(w, _)| w.text.as_str()).collect();
+        assert_eq!(big, ["Do", "love", "rest", "come."]);
+        let colored = colored_words(&st[0].words, &mut flags, &["love".into()]);
+        let texts: Vec<&str> = colored.iter().map(|&i| st[0].words[i].text.as_str()).collect();
+        assert_eq!(texts, ["love", "come."], "kata kunci + kata besar terakhir pada blok 4 baris");
+        let r = rows(&st[0].words, &flags);
+        assert_eq!(r.len(), 4);
+        assert_eq!(r[1].left.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["what", "you"]);
+        assert_eq!(r[2].left.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["and", "the"]);
+        assert_eq!(r[3].left.iter().map(|w| w.text.as_str()).collect::<Vec<_>>(), ["will"]);
+        assert_eq!(big_text(&style().typography, "come."), "come");
+        assert_eq!(big_text(&style().typography, "is..."), "is...");
+    }
+
+    #[test]
+    fn content_word_right_after_big_stays_small_and_long_connector_runs_get_own_row() {
+        let p = [page("acknowledging past mistakes", 0.0), page("changing from them is really important", 2.0)];
+        let st = plan_stanzas(&p, &[], &[], &[], |_| false);
+        let flags = big_flags(&st[0].words);
+        assert_eq!(flags, [true, false, true], "\"past\" menempel kata besar -> kecil, \"mistakes\" besar");
+        let mut flags = flags;
+        colored_words(&st[0].words, &mut flags, &["past".into()]);
+        assert_eq!(flags, [true, true, false], "kata kunci \"past\" besar, \"mistakes\" jadi kecil");
+        let last = st.last().unwrap();
+        let r = rows(&last.words, &big_flags(&last.words));
+        let texts = |ws: &[&CaptionWord]| ws.iter().map(|w| w.text.clone()).collect::<Vec<_>>();
+        assert_eq!(texts(&r[1].right), ["from", "them", "is"]);
+        assert_eq!(texts(&r[2].left), ["really"]);
+    }
+
+    #[test]
+    fn stanzas_break_on_sentences_cards_and_broll() {
+        let p = [page("Best advice is. always be willing to grow and change", 0.0)];
+        let st = plan_stanzas(&p, &[], &[], &[], |_| false);
+        assert_eq!(st.len(), 2);
+        assert!(st[0].end_s <= st[1].start_s);
+        let cards = [(1.15, 4.0)];
+        let st = plan_stanzas(&p, &[], &cards, &[], |_| false);
+        assert!(st.iter().any(|s| s.card && s.start_s >= 1.15 && s.end_s <= 4.0));
+        let broll = [(1.75, 9.0)];
+        let st = plan_stanzas(&p, &[], &[], &broll, |_| false);
+        assert!(st.iter().any(|s| s.broll) && st.iter().any(|s| !s.broll));
+    }
+
+    #[test]
+    fn events_fade_words_color_keyword_and_align_by_shot() {
+        let s = style();
+        assert_eq!(s.typography.layout, "build");
+        let css = styles(&s.typography, 1080, 1920);
+        assert!(css.contains("Style: BdB,Archivo Black,") && css.contains("Style: BdS,Crimson Text,"));
+        let p = [page("Do what you love and the rest will come.", 0.0), page("always be willing to grow", 4.0)];
+        let st = plan_stanzas(&p, &[], &[(0.0, 3.5)], &[(3.9, 8.0)], |_| false);
+        assert_eq!(st.len(), 2);
+        let ev = events(&st, &s, &["love".into()], 1080, 1920, None);
+        assert!(ev.contains("\\t(") && ev.contains("\\alpha&H00&"));
+        let first_color = rgb_to_ass_color(&s.typography.palette[0]);
+        assert!(ev.lines().any(|l| l.contains(&format!("\\1c{first_color}")) && l.contains("love")));
+        let xs = |needle: &str| {
+            ev.lines()
+                .filter(|l| l.starts_with("Dialogue: 11,") && l.contains(needle))
+                .filter_map(|l| l.split("\\pos(").nth(1)?.split(',').next()?.parse::<f64>().ok())
+                .next()
+                .unwrap()
+        };
+        assert!(xs("always") < 300.0, "B-roll: rata kiri");
+        assert!(xs("}Do") > 200.0 && xs("}Do") < 700.0, "kartu: di tengah");
+    }
+}

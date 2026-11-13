@@ -1,6 +1,5 @@
-import 'dart:typed_data';
-
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../models/media_overlay.dart';
@@ -67,7 +66,7 @@ Future<MediaItem> uploadClipMedia(
       data: Stream<List<int>>.value(bytes),
       options: Options(
         contentType: 'application/octet-stream',
-        headers: {Headers.contentLengthHeader: bytes.length},
+        headers: {if (!kIsWeb) Headers.contentLengthHeader: bytes.length},
       ),
     );
     ref.invalidate(clipMediaProvider(clipId));

@@ -1,4 +1,3 @@
-import 'dart:io';
 // Providers Riverpod untuk sinkronisasi state data nyata antara backend dan frontend.
 
 import 'package:dio/dio.dart';
@@ -9,6 +8,7 @@ import '../models/clip.dart';
 import '../models/source.dart';
 import '../models/transcript_word.dart';
 import '../network/api_client.dart';
+import '../platform/file_saver.dart';
 
 /// Notifier untuk ID sumber video yang sedang aktif diproses di Studio.
 class ActiveSourceIdNotifier extends Notifier<String?> {
@@ -23,6 +23,21 @@ class ActiveSourceIdNotifier extends Notifier<String?> {
 final activeSourceIdProvider =
     NotifierProvider<ActiveSourceIdNotifier, String?>(
       ActiveSourceIdNotifier.new,
+    );
+
+/// Klip yang sedang dipilih; dibagi Review ↔ Editor agar pilihan tidak lompat.
+class SelectedClipIdNotifier extends Notifier<String?> {
+  @override
+  String? build() => null;
+
+  void select(String? id) {
+    if (state != id) state = id;
+  }
+}
+
+final selectedClipIdProvider =
+    NotifierProvider<SelectedClipIdNotifier, String?>(
+      SelectedClipIdNotifier.new,
     );
 
 /// Provider daftar video sumber (sources) nyata dari database PostgreSQL.
@@ -864,7 +879,8 @@ Future<Map<String, dynamic>?> fetchRenderProgress(
   }
 }
 
-/// Mengunduh video yang telah dirender ke folder Downloads pengguna
+/// Mengunduh video hasil render: ke folder Downloads (desktop) atau sebagai
+/// download browser (web). Mengembalikan path / nama file tersimpan.
 Future<String?> downloadRenderedClip(
   WidgetRef ref, {
   required String downloadUrl,
@@ -872,51 +888,23 @@ Future<String?> downloadRenderedClip(
   void Function(int received, int total)? onProgress,
 }) async {
   try {
-    String? downloadsDir;
-    if (Platform.isWindows) {
-      final userProfile = Platform.environment['USERPROFILE'];
-      if (userProfile != null) {
-        final d = Directory('$userProfile\\Downloads');
-        if (d.existsSync()) downloadsDir = d.path;
-      }
-    } else if (Platform.isMacOS || Platform.isLinux) {
-      final home = Platform.environment['HOME'];
-      if (home != null) {
-        final d = Directory('$home/Downloads');
-        if (d.existsSync()) downloadsDir = d.path;
-      }
-    }
-    downloadsDir ??= Directory.current.path;
-
-    // Sanitasi nama file dan hindari overwrite
-    String safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-    if (!safeName.toLowerCase().endsWith('.mp4')) {
-      safeName += '.mp4';
-    }
-
-    String targetPath = '$downloadsDir${Platform.pathSeparator}$safeName';
-    int counter = 1;
-    final baseWithoutExt = safeName.substring(0, safeName.length - 4);
-    while (File(targetPath).existsSync()) {
-      targetPath = '$downloadsDir${Platform.pathSeparator}${baseWithoutExt}_$counter.mp4';
-      counter++;
-    }
-
+    var safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
+    if (!safeName.toLowerCase().endsWith('.mp4')) safeName += '.mp4';
     final dio = ref.read(dioProvider);
-    final baseUrl = dio.options.baseUrl;
-    final fullUrl = downloadUrl.startsWith('http')
-        ? downloadUrl
-        : '${baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '')}$downloadUrl';
-
-    await dio.download(
-      fullUrl,
-      targetPath,
-      onReceiveProgress: onProgress,
+    return await saveRemoteFile(
+      dio,
+      url: resolveMediaUrl(dio.options.baseUrl, downloadUrl),
+      fileName: safeName,
+      onProgress: onProgress,
     );
-
-    return targetPath;
   } catch (e) {
     debugPrint('Error downloading rendered clip: $e');
     return null;
   }
+}
+
+/// URL absolut untuk path media server (`/media/...`, `/api/v1/...`).
+String resolveMediaUrl(String apiBaseUrl, String path) {
+  if (path.startsWith('http')) return path;
+  return '${apiBaseUrl.replaceAll(RegExp(r'/api/v1/?$'), '')}$path';
 }

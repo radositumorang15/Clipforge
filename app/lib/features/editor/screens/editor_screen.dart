@@ -1,10 +1,10 @@
 // ignore_for_file: unused_element_parameter, unused_field, prefer_final_fields
 import 'dart:async';
 import 'dart:io';
-import 'dart:math' as math;
 import 'dart:ui';
 
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -28,6 +28,7 @@ import '../widgets/export_dialog.dart';
 import '../../../core/widgets/motion_preview_player.dart';
 import '../../../core/widgets/motion_beats_timeline_strip.dart';
 import '../../../core/widgets/clip_timeline.dart';
+import '../../../core/widgets/preview_timeline_split.dart';
 import '../../../core/models/media_overlay.dart';
 import '../../../core/models/motion_text_layout.dart';
 import '../../../core/providers/motion_text_providers.dart';
@@ -259,6 +260,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ctx.findAncestorWidgetOfExactType<EditableText>() != null)) {
       return false;
     }
+    if (_timelineCtl.pasteSegments()) return true;
     final a = _mediaActions;
     if (a == null) return false;
     _addMediaFrom(a.pasteFromClipboard, emptyMessage: null);
@@ -327,6 +329,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final framing = camera is Map ? camera['framing'] : null;
     switch (framing) {
       case 'crop':
+      case 'frame_3x4':
         return 'auto_frame';
       case 'letterbox':
         return 'black_bg';
@@ -542,9 +545,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// 'motion' | 'plain'; null = otomatis (motion bila klip punya motion plan).
   String? _editorMode;
 
-  /// Porsi tinggi timeline di layout desktop; diingat selama aplikasi berjalan.
-  static double _timelineFrac = 0.46;
-
   bool _isMotionMode(Clip? clip) =>
       (clip?.hasMotionPlan ?? false) && _editorMode != 'plain';
 
@@ -623,42 +623,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   : 'Belum ada motion plan. Generate AI Motion di halaman Review dulu.'),
           seg('plain', 'Tanpa Motion', LucideIcons.film, !motion),
         ],
-      ),
-    );
-  }
-
-  /// Pegangan geser antara preview dan timeline (ala CapCut).
-  Widget _buildSplitHandle(double total) {
-    return MouseRegion(
-      cursor: SystemMouseCursors.resizeRow,
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onVerticalDragUpdate: (d) => setState(() {
-          _timelineFrac =
-              (_timelineFrac - d.delta.dy / total).clamp(0.22, 0.72);
-        }),
-        onDoubleTap: () => setState(() => _timelineFrac = 0.46),
-        child: Tooltip(
-          message: 'Seret untuk mengatur tinggi preview / timeline (klik 2x: reset)',
-          waitDuration: const Duration(milliseconds: 600),
-          child: SizedBox(
-            height: 10,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                const Divider(height: 1, color: CfColors.border),
-                Container(
-                  width: 44,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: CfColors.textTertiary,
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
       ),
     );
   }
@@ -906,7 +870,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _isPlaying = false;
     });
 
-    final localFileCandidates = [
+    final localFileCandidates = kIsWeb
+        ? const <File>[]
+        : [
       File('workspace/proxies/${clip.sourceId}_preview.mp4'),
       File('../workspace/proxies/${clip.sourceId}_preview.mp4'),
       File(
@@ -1141,8 +1107,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
     Clip? activeClip = _currentClip;
     if (activeClip == null) {
-      if (widget.clipId != null) {
-        activeClip = clips.where((c) => c.id == widget.clipId).firstOrNull;
+      final wanted = widget.clipId ?? ref.read(selectedClipIdProvider);
+      if (wanted != null) {
+        activeClip = clips.where((c) => c.id == wanted).firstOrNull;
       }
       activeClip ??= clips.firstOrNull;
       if (activeClip != null && _currentClip == null) {
@@ -1175,6 +1142,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _angleDirty = false;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (mounted) _loadMotionPreview(clip);
+      });
+    }
+
+    if (activeClip != null && ref.read(selectedClipIdProvider) != activeClip.id) {
+      final id = activeClip.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) ref.read(selectedClipIdProvider.notifier).select(id);
       });
     }
 
@@ -1281,10 +1255,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           onDragDone: (d) {
             setState(() => _dragOver = false);
             final a = _mediaActions;
-            final paths = d.files.map((f) => f.path).where((p) => p.isNotEmpty).toList();
-            if (a == null || paths.isEmpty) return;
+            if (a == null || d.files.isEmpty) return;
             _addMediaFrom(
-              () => a.importPaths(paths),
+              () => a.importDropped(d.files),
               emptyMessage: 'Format tidak didukung. Pakai video (mp4/mov/webm) atau foto (png/jpg/webp).',
             );
           },
@@ -1333,15 +1306,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     return Column(
       children: [
         Expanded(
-          flex: _showToolPanel ? 4 : 5,
-          child: _buildPreviewArea(clip),
-        ),
-        _buildPlaybackControlBar(clip),
-        Expanded(
-          flex: 5,
-          child: _showToolPanel
-              ? _buildActiveToolPanel(isDesktop: false)
-              : _buildMultiTrackTimeline(clip, allClips),
+          child: PreviewTimelineSplit(
+            id: 'editor_compact',
+            initialFraction: 0.5,
+            minTop: 180,
+            minBottom: 160,
+            top: _buildPreviewArea(clip),
+            middle: _buildPlaybackControlBar(clip),
+            // Timeline tetap terpasang saat panel alat terbuka: aksi panel (taruh media,
+            // isi slot) berjalan lewat controller timeline.
+            bottom: IndexedStack(
+              index: _showToolPanel ? 1 : 0,
+              sizing: StackFit.expand,
+              children: [
+                _buildMultiTrackTimeline(clip, allClips),
+                _showToolPanel
+                    ? _buildActiveToolPanel(isDesktop: false)
+                    : const SizedBox.shrink(),
+              ],
+            ),
+          ),
         ),
         _EditorToolTabs(
           activeTabIndex: _activeTabIndex,
@@ -1373,24 +1357,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ),
         ),
         Expanded(
-          child: LayoutBuilder(
-            builder: (context, box) {
-              final total = box.maxHeight;
-              final timelineH = (total * _timelineFrac)
-                  .clamp(150.0, math.max(150.0, total - 260))
-                  .toDouble();
-              return Column(
-                children: [
-                  Expanded(child: _buildPreviewArea(clip)),
-                  _buildPlaybackControlBar(clip),
-                  _buildSplitHandle(total),
-                  SizedBox(
-                    height: timelineH,
-                    child: _buildMultiTrackTimeline(clip, allClips),
-                  ),
-                ],
-              );
-            },
+          child: PreviewTimelineSplit(
+            id: 'editor',
+            initialFraction: 0.46,
+            minTop: 260,
+            minBottom: 150,
+            top: _buildPreviewArea(clip),
+            middle: _buildPlaybackControlBar(clip),
+            bottom: _buildMultiTrackTimeline(clip, allClips),
           ),
         ),
         AnimatedContainer(
@@ -1422,6 +1396,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             Expanded(
               child: AngleCropVideo(
                 controller: controller,
+                mirror: i == 1,
                 window: angle.panel(i).cropWindow(
                   srcAspect: srcAspect,
                   targetAspect: AnglePanel.panelAspect,
@@ -1461,6 +1436,31 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
 
     switch (_effectiveCropMode) {
+      case 'blur_bg' when kIsWeb:
+        // Elemen <video> di web tidak bisa di-blur Flutter, jadi latar pakai thumbnail klip.
+        final clipId = _currentClip?.id;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            const ColoredBox(color: Colors.black),
+            if (clipId != null)
+              ImageFiltered(
+                imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                child: Image.network(
+                  '$_mediaHost/api/v1/clips/$clipId/thumbnail',
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                ),
+              ),
+            Container(color: Colors.black.withValues(alpha: 0.35)),
+            Center(
+              child: AspectRatio(
+                aspectRatio: 16 / 9,
+                child: VideoPlayer(controller),
+              ),
+            ),
+          ],
+        );
       case 'blur_bg':
         return Stack(
           fit: StackFit.expand,

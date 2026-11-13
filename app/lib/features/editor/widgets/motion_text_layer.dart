@@ -165,7 +165,7 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
     final center = Offset(x.x * size.width, x.y * size.height);
     final selected = _selected == e.key;
     final content = switch (e.kind) {
-      'caption' => page == null ? const SizedBox.shrink() : _caption(e, page, k),
+      'caption' => page == null ? const SizedBox.shrink() : _caption(e, page, k, rel),
       'hook' => _hook(e, k),
       _ => _scene(e, k),
     };
@@ -283,7 +283,41 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
             : null,
       );
 
-  Widget _caption(MotionTextElement e, CaptionPageLayout p, double k) {
+  /// Kata pendukung yang muncul saat diucapkan; kata yang belum diucapkan transparan agar
+  /// tata letak tidak bergeser (sama dengan reveal per kata di render ASS).
+  Widget _words(
+    List<RevealWord> ws,
+    String fallback,
+    TextStyle style,
+    int rel, {
+    bool breakAfterFirst = false,
+    TextAlign? align,
+  }) {
+    if (ws.isEmpty) {
+      return Text(
+        breakAfterFirst ? fallback.replaceFirst(' ', '\n') : fallback,
+        textAlign: align,
+        style: style,
+      );
+    }
+    const hidden = TextStyle(color: Colors.transparent, shadows: []);
+    return Text.rich(
+      TextSpan(
+        children: [
+          for (var i = 0; i < ws.length; i++)
+            TextSpan(
+              text: '${i == 0 ? '' : (breakAfterFirst && i == 1 ? '\n' : ' ')}${ws[i].text}',
+              style: rel >= ws[i].ms ? null : hidden,
+            ),
+        ],
+      ),
+      textAlign: align,
+      style: style,
+    );
+  }
+
+  Widget _caption(MotionTextElement e, CaptionPageLayout p, double k, int rel) {
+    final emphShown = p.emphMs == null || rel >= p.emphMs!;
     final st = e.style;
     final emphFont = st['emph_font'] as String? ?? 'Poppins ExtraBold';
     final supFont = st['support_font'] as String? ?? 'Poppins SemiBold';
@@ -327,14 +361,14 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
               if (p.pre.isNotEmpty) ...[
                 Padding(
                   padding: EdgeInsets.only(bottom: cap * 0.02),
-                  child: Text(p.pre, style: _style(emphFont, rs, Colors.white)),
+                  child: _words(p.preWords, p.pre, _style(emphFont, rs, Colors.white), rel),
                 ),
                 SizedBox(width: cap * 0.22),
               ],
-              boxed,
+              Opacity(opacity: emphShown ? 1 : 0, child: boxed),
             ],
           ),
-          if (p.post.isNotEmpty) Text(p.post, style: sup),
+          if (p.post.isNotEmpty) _words(p.postWords, p.post, sup, rel),
         ],
       );
     }
@@ -348,14 +382,17 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
       'color' => (emphFont, accent, emphEm),
       _ => (emphFont, emphColor, emphEm),
     };
-    final emph = Text(p.emph, style: _style(font, em * k, color));
+    final emph = Opacity(
+      opacity: emphShown ? 1 : 0,
+      child: Text(p.emph, style: _style(font, em * k, color)),
+    );
     if (p.variant == 1) {
       return Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (p.pre.isNotEmpty) Text(p.pre, style: sup),
+          if (p.pre.isNotEmpty) _words(p.preWords, p.pre, sup, rel),
           emph,
-          if (p.post.isNotEmpty) Text(p.post, style: sup),
+          if (p.post.isNotEmpty) _words(p.postWords, p.post, sup, rel),
         ],
       );
     }
@@ -363,13 +400,13 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
       mainAxisSize: MainAxisSize.min,
       children: [
         if (p.pre.isNotEmpty) ...[
-          Text(p.pre.replaceFirst(' ', '\n'), textAlign: TextAlign.right, style: sup),
+          _words(p.preWords, p.pre, sup, rel, breakAfterFirst: true, align: TextAlign.right),
           SizedBox(width: supEm * k * 0.22),
         ],
         emph,
         if (p.post.isNotEmpty) ...[
           SizedBox(width: supEm * k * 0.22),
-          Text(p.post.replaceFirst(' ', '\n'), style: sup),
+          _words(p.postWords, p.post, sup, rel, breakAfterFirst: true),
         ],
       ],
     );

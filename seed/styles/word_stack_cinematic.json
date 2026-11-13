@@ -1,0 +1,61 @@
+{
+  "id": "word_stack_cinematic",
+  "name": "Word Stack Sinematik",
+  "description": "Kalimat disusun menumpuk kata demi kata: kata isi besar sans tebal miring, kata sambung serif kecil terselip, satu kata kunci berwarna palet bergiliran. Bingkai 3:4 berpita hitam, potongan keras, sesekali kartu teks hitam.",
+  "source": "learned",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": false
+  },
+  "camera": {
+    "mode": "jump_cut",
+    "punch_zoom": 1.0,
+    "cut_min_ms": 1800,
+    "cut_max_ms": 3200,
+    "framing": "frame_3x4",
+    "split_screen": false,
+    "split_every": 3
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Archivo Black",
+    "support_font": "Crimson Text",
+    "emphasis_size": 200.0,
+    "support_size": 80.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": false,
+    "emphasis_uppercase": false,
+    "position_y": 0.45,
+    "shadow": 0.7,
+    "outline": 0.0,
+    "apply_to_karaoke": false,
+    "layout": "build",
+    "accent_color": null,
+    "accent_style": "color",
+    "accent_font": null,
+    "accent_label": null,
+    "accent_every": 3,
+    "glow": 0.0,
+    "glow_color": null,
+    "hook_title": false,
+    "palette": ["#E0158B", "#F5C518", "#3CCFB0", "#B9A6F0", "#2F45FF", "#FF7EB6", "#E8B04A", "#9BE15D"],
+    "align": "auto"
+  },
+  "grade": {
+    "preset": "none",
+    "intensity": 0.0,
+    "vignette": 0.0,
+    "grain": 0.0
+  },
+  "effects": {
+    "hit_frames": 0,
+    "hit_style": "flash",
+    "text_card_every_s": 15
+  },
+  "director_notes": "Gaya kutipan motivasi: biarkan kalimat bicara sendiri. Tanpa grafis, tanpa zoom; potong keras di batas kalimat. Kata kunci per kalimat = kata yang paling bermakna (kata kerja/benda inti), bukan kata sambung. Kalimat pendek yang paling quotable dijadikan kartu teks hitam.",
+  "reference": "c:\\Users\\tamu\\Downloads\\ssstik.io_1794553929041.mp4"
+}

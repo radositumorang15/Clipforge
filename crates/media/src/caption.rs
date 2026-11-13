@@ -996,10 +996,16 @@ pub fn generate_ass_full(
         let hook_place = layout.hook_placement(style, res_x, res_y);
         ass.push_str(&crate::caption_lockup::hook_events(motion_spec, style, res_x, res_y, hook_place));
         let chosen = crate::caption_lockup::emphasis_words(motion_spec);
-        let place = |mid_s: f64| layout.caption_placement(style, res_x, res_y, mid_s);
-        ass.push_str(&crate::caption_lockup::events(pages, style, &chosen, &hits, res_x, res_y, place, |mid_s| {
-            scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32))
-        }));
+        let muted = |mid_s: f64| scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
+        if style.typography.layout == "build" {
+            let cards = motion_spec.map(crate::transform::card_ranges).unwrap_or_default();
+            let stanzas = crate::caption_build::plan_stanzas(pages, &hits, &cards, &layout.broll, muted);
+            let custom = layout.custom_caption(res_x, res_y);
+            ass.push_str(&crate::caption_build::events(&stanzas, style, &chosen, res_x, res_y, custom));
+        } else {
+            let place = |mid_s: f64| layout.caption_placement(style, res_x, res_y, mid_s);
+            ass.push_str(&crate::caption_lockup::events(pages, style, &chosen, &hits, res_x, res_y, place, muted));
+        }
         ass.push_str(&user_overlay_events(user_overlays, res_x, res_y));
         return ass;
     }

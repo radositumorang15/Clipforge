@@ -13,6 +13,37 @@ use crate::director::registry::ModelProbeClient;
 
 const DEFAULT_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 
+/// "Please retry in 57m0.31s" / "retry in 12.5s" dari pesan 429 (header Retry-After sering kosong).
+fn parse_retry_in(msg: &str) -> Option<u64> {
+    let rest = &msg[msg.find("retry in ")? + "retry in ".len()..];
+    let token = rest.split(|c: char| c.is_whitespace() || c == ',').next()?.trim_end_matches('.');
+    let (mut secs, mut num) = (0.0f64, String::new());
+    for c in token.chars() {
+        match c {
+            '0'..='9' | '.' => num.push(c),
+            'h' | 'm' | 's' => {
+                let v: f64 = num.parse().ok()?;
+                secs += v * match c { 'h' => 3600.0, 'm' => 60.0, _ => 1.0 };
+                num.clear();
+            }
+            _ => return None,
+        }
+    }
+    (secs > 0.0).then(|| secs.ceil() as u64)
+}
+
+#[cfg(test)]
+mod retry_in_tests {
+    use super::parse_retry_in;
+
+    #[test]
+    fn parses_google_retry_hint() {
+        assert_eq!(parse_retry_in("limit exceeded.\nPlease retry in 57m0.315425843s."), Some(3421));
+        assert_eq!(parse_retry_in("Please retry in 12.5s."), Some(13));
+        assert_eq!(parse_retry_in("no hint"), None);
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GeminiResponse {
     pub text: String,
@@ -127,7 +158,7 @@ impl GeminiClient {
             StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => GeminiError::AuthError(msg),
             StatusCode::NOT_FOUND => GeminiError::NotFound(msg),
             StatusCode::TOO_MANY_REQUESTS => GeminiError::RateLimited {
-                retry_after_s,
+                retry_after_s: retry_after_s.or_else(|| parse_retry_in(&msg)),
                 message: msg,
             },
             StatusCode::INTERNAL_SERVER_ERROR | StatusCode::SERVICE_UNAVAILABLE => {

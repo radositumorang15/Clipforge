@@ -1,11 +1,13 @@
 import 'dart:async';
-import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../core/models/clip.dart';
+import '../../../core/network/api_client.dart';
+import '../../../core/platform/file_saver.dart';
 import '../../../core/providers/clipforge_providers.dart';
 import '../../../core/theme/cf_colors.dart';
 import '../../../core/theme/cf_radius.dart';
@@ -227,6 +229,7 @@ class _Job {
   double downloadFrac = 0;
   String? savedPath;
   String? fileName;
+  String? playUrl;
   String? error;
 
   double get overall => switch (state) {
@@ -291,6 +294,7 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
 
       final url = res['download_url'] as String? ?? '/media/renders/${widget.clip.id}.mp4';
       job.fileName = res['file_name'] as String? ?? '${widget.clip.title ?? "clip"}_${job.variant.key}.mp4';
+      job.playUrl = resolveMediaUrl(ref.read(dioProvider).options.baseUrl, url);
       setState(() {
         job.renderPct = 100;
         job.state = _JobState.downloading;
@@ -307,7 +311,11 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
       setState(() {
         job.savedPath = saved;
         job.state = saved != null ? _JobState.done : _JobState.failed;
-        if (saved == null) job.error = 'Render selesai tetapi gagal menyimpan ke folder Downloads.';
+        if (saved == null) {
+          job.error = kIsWeb
+              ? 'Render selesai tetapi browser gagal mengunduh. Coba lagi atau buka lewat Putar.'
+              : 'Render selesai tetapi gagal menyimpan ke folder Downloads.';
+        }
       });
     }
     ref.invalidate(clipsProvider);
@@ -369,15 +377,13 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
           ),
         ),
         actions: [
-          if (_finished && ok > 0)
+          if (_finished && ok > 0 && canRevealSavedFiles)
             TextButton.icon(
               icon: const Icon(LucideIcons.folderOpen, size: 14),
               label: const Text('Buka Folder'),
               style: TextButton.styleFrom(foregroundColor: CfColors.textSecondary),
-              onPressed: () {
-                final p = _jobs.firstWhere((j) => j.savedPath != null).savedPath!;
-                if (Platform.isWindows) Process.run('explorer.exe', ['/select,', p]);
-              },
+              onPressed: () =>
+                  revealSavedFile(_jobs.firstWhere((j) => j.savedPath != null).savedPath!),
             ),
           TextButton(
             onPressed: _finished ? () => Navigator.pop(context) : null,
@@ -425,7 +431,8 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
                   style: const TextStyle(color: CfColors.textPrimary, fontSize: 13, fontWeight: FontWeight.bold),
                 ),
               ),
-              if (j.state == _JobState.done && j.savedPath != null)
+              if (j.state == _JobState.done &&
+                  (canRevealSavedFiles ? j.savedPath != null : j.playUrl != null))
                 TextButton.icon(
                   style: TextButton.styleFrom(
                     visualDensity: VisualDensity.compact,
@@ -433,9 +440,9 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
                   ),
                   icon: const Icon(LucideIcons.play, size: 13),
                   label: const Text('Putar', style: TextStyle(fontSize: 11.5)),
-                  onPressed: () {
-                    if (Platform.isWindows) Process.run('explorer.exe', [j.savedPath!]);
-                  },
+                  onPressed: () => canRevealSavedFiles
+                      ? openSavedFile(j.savedPath!)
+                      : openExternalUrl(j.playUrl!),
                 ),
             ],
           ),
@@ -457,7 +464,9 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
           ),
           const SizedBox(height: 6),
           Text(
-            j.state == _JobState.done ? (j.savedPath ?? '') : status,
+            j.state == _JobState.done
+                ? (kIsWeb ? 'Diunduh browser: ${j.savedPath ?? ''}' : (j.savedPath ?? ''))
+                : status,
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
             style: TextStyle(

@@ -181,22 +181,37 @@ impl Track {
         if self.is_constant() {
             return format!("{:.4}", self.initial);
         }
-        let mut e = format!("{:.4}", self.segs.last().map(|s| s.v1).unwrap_or(self.initial));
-        for i in (0..self.segs.len()).rev() {
-            let s = &self.segs[i];
-            let hold = if i == 0 { self.initial } else { self.segs[i - 1].v1 };
+        let mut pieces: Vec<(f64, String)> = vec![(f64::NEG_INFINITY, format!("{:.4}", self.initial))];
+        for s in &self.segs {
             let seg = if (s.v1 - s.v0).abs() < 1e-5 {
                 format!("{:.4}", s.v1)
             } else {
                 let u = format!("clip((t-{:.3})/{:.3}\\,0\\,1)", s.t0, s.t1 - s.t0);
                 format!("({:.4}+({:.4})*{})", s.v0, s.v1 - s.v0, ease_of(s.ease, &u))
             };
-            e = format!(
-                "if(lt(t\\,{:.3})\\,{:.4}\\,if(lt(t\\,{:.3})\\,{}\\,{}))",
-                s.t0, hold, s.t1, seg, e
-            );
+            pieces.push((s.t0, seg));
+            pieces.push((s.t1, format!("{:.4}", s.v1)));
         }
-        e
+        piecewise_expr(&pieces)
+    }
+}
+
+/// Ekspresi piecewise `t`: `pieces[i].1` berlaku mulai `pieces[i].0` (start potongan pertama diabaikan).
+/// Disusun sebagai pohon biner seimbang karena parser ekspresi FFmpeg menolak `if()` bersarang
+/// lebih dari ~96 tingkat; rantai linear gagal untuk motion plan dengan banyak beat.
+fn piecewise_expr(pieces: &[(f64, String)]) -> String {
+    match pieces.len() {
+        0 => "0".into(),
+        1 => pieces[0].1.clone(),
+        n => {
+            let mid = n / 2;
+            format!(
+                "if(lt(t\\,{:.3})\\,{}\\,{})",
+                pieces[mid].0,
+                piecewise_expr(&pieces[..mid]),
+                piecewise_expr(&pieces[mid..])
+            )
+        }
     }
 }
 
@@ -243,12 +258,12 @@ impl CameraPath {
     }
 
     fn zoom_expr(&self) -> String {
-        let mut e = self.zoom.expr();
+        let mut e = format!("({})", self.zoom.expr());
         for (t0, d, a) in &self.zoom_bumps {
-            e = format!(
-                "({})*(1+{:.3}*between(t\\,{:.3}\\,{:.3})*sin(PI*clip((t-{:.3})/{:.3}\\,0\\,1)))",
-                e, a, t0, t0 + d, t0, d
-            );
+            e.push_str(&format!(
+                "*(1+{:.3}*between(t\\,{:.3}\\,{:.3})*sin(PI*clip((t-{:.3})/{:.3}\\,0\\,1)))",
+                a, t0, t0 + d, t0, d
+            ));
         }
         e
     }
@@ -473,7 +488,7 @@ pub fn build_camera_path(
             // Lebar/tinggi jendela crop sumber relatif terhadap frame sumber
             let (cw, ch) = if src_aspect > target_aspect {
                 (target_aspect / src_aspect, 1.0)
-            } else {
+    } else {
                 (1.0, src_aspect / target_aspect)
             };
             // Deadzone ±10% (x) / ±12% (y) dari frame hasil reframe
@@ -567,7 +582,13 @@ pub enum BaseFill {
     Pad(&'static str),
     /// Video dimuat dalam kotak persegi selebar kanvas di atas hitam.
     SquareFrame,
+    /// Crop (mengikuti wajah) ke bingkai potret ~3:4 selebar kanvas, pita hitam atas-bawah;
+    /// B-roll sepenuh frame ikut dimuat ke bingkai yang sama.
+    Frame34,
 }
+
+/// Rasio lebar/tinggi bingkai `BaseFill::Frame34`.
+pub const FRAME34_ASPECT: f64 = 0.77;
 
 impl BaseFill {
     pub fn from_crop_mode(mode: &str) -> Self {
@@ -576,8 +597,19 @@ impl BaseFill {
             "white" | "white_bg" => BaseFill::Pad("white"),
             "black" | "black_bg" => BaseFill::Pad("black"),
             "square_frame" | "square" | "gaming" => BaseFill::SquareFrame,
+            "frame_3x4" => BaseFill::Frame34,
             _ => BaseFill::Crop,
         }
+    }
+
+    /// Mode yang memotong sumber sehingga perlu track wajah.
+    pub fn follows_face(self) -> bool {
+        matches!(self, BaseFill::Crop | BaseFill::Frame34)
+    }
+
+    /// Tinggi bingkai video (px) di kanvas `w`x`h` bila video tidak memenuhi kanvas.
+    pub fn frame_height(self, w: u32, h: u32) -> Option<u32> {
+        (self == BaseFill::Frame34).then(|| even(w as f64 / FRAME34_ASPECT).min(h))
     }
 }
 
@@ -606,6 +638,11 @@ pub fn split_ranges(motion_spec: &serde_json::Value) -> Vec<(f64, f64)> {
     ms_ranges(motion_spec, "split_moments")
 }
 
+/// Rentang kartu teks hitam (video tertutup hitam, kalimat disusun di tengah).
+pub fn card_ranges(motion_spec: &serde_json::Value) -> Vec<(f64, f64)> {
+    ms_ranges(motion_spec, "card_moments")
+}
+
 /// Efek warna/blur dari track Efek di timeline editor; waktu relatif awal klip (detik).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimedEffect {
@@ -613,6 +650,31 @@ pub struct TimedEffect {
     pub intensity: f64,
     pub start_s: f64,
     pub end_s: f64,
+}
+
+/// Rentang yang dipertahankan (detik relatif klip) bila track video timeline punya celah
+/// (bagian tengah dihapus di editor). `None` = klip utuh, tidak perlu dipotong.
+/// Celah lebih pendek dari 0,15 detik dianggap sambungan, bukan potongan.
+pub fn timeline_keep_ranges(spec: &serde_json::Value, clip_start_s: f64, clip_end_s: f64) -> Option<Vec<(f64, f64)>> {
+    const GAP_TOL_S: f64 = 0.15;
+    let list = spec.pointer("/timeline_segments/video")?.as_array()?;
+    let mut ranges: Vec<(f64, f64)> = list
+        .iter()
+        .filter_map(|seg| {
+            let a = (seg.get("start_ms")?.as_f64()? / 1000.0).max(clip_start_s);
+            let b = (seg.get("end_ms")?.as_f64()? / 1000.0).min(clip_end_s);
+            (b - a > 0.05).then_some((a, b))
+        })
+        .collect();
+    ranges.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut merged: Vec<(f64, f64)> = Vec::new();
+    for (a, b) in ranges {
+        match merged.last_mut() {
+            Some(last) if a - last.1 <= GAP_TOL_S => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    (merged.len() > 1).then(|| merged.into_iter().map(|(a, b)| (a - clip_start_s, b - clip_start_s)).collect())
 }
 
 impl TimedEffect {
@@ -667,6 +729,9 @@ impl TimedEffect {
         };
         for h in hit_ranges(motion_spec) {
             out.push(Self { preset: hit_preset.into(), intensity: 0.8, start_s: h.0, end_s: h.1.min(clip_dur_s) });
+        }
+        for c in card_ranges(motion_spec) {
+            out.push(Self { preset: "card_black".into(), intensity: 1.0, start_s: c.0, end_s: c.1.min(clip_dur_s) });
         }
         out.retain(|e| clip_dur_s > 0.05 && !e.filter_chain().is_empty());
         out
@@ -731,6 +796,7 @@ impl TimedEffect {
                 "curves=all='0/0 0.35/0.05 0.7/0.9 1/1'".into(),
                 "vignette=angle=1.0".into(),
             ],
+            "card_black" => vec!["drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill".into()],
             _ => Vec::new(),
         };
         parts.iter().map(|p| format!(",{p}:{en}")).collect()
@@ -833,8 +899,9 @@ pub struct MediaInput {
 
 #[allow(clippy::too_many_arguments)]
 /// Rantai filter satu media: hasil berlabel `[{out}]` yang di-overlay di atas `[{base}]`.
-fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f64, b: f64, w: u32, h: u32, chains: &mut Vec<String>) {
+fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f64, b: f64, w: u32, h: u32, frame_h: Option<u32>, chains: &mut Vec<String>) {
     let d = (b - a).max(0.05);
+    let fh = frame_h.unwrap_or(h);
     let tag = format!("md{input_idx}");
     let look = match m.look.as_str() {
         "bw" => ",hue=s=0,eq=contrast=1.18:brightness=-0.02",
@@ -855,7 +922,7 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
         }
         (!z.is_empty()).then(|| {
             let z = z.join("*");
-            format!(",scale=w='trunc({w}*{z}/2)*2':h='trunc({h}*{z}/2)*2':eval=frame,crop={w}:{h}")
+            format!(",scale=w='trunc({w}*{z}/2)*2':h='trunc({fh}*{z}/2)*2':eval=frame,crop={w}:{fh}")
         })
     };
     let even_fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
@@ -863,7 +930,7 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
     let bh = even(h as f64 * if m.mode == "sticker" { 0.62 } else { 0.8 });
     let y_expr = format!("clip({h}*{:.3}-ih/2\\,0\\,oh-ih)", m.y);
     let fade = if m.transition == "fade" {
-        format!(
+    format!(
             ",fade=t=in:st={a:.3}:d=0.25:alpha=1,fade=t=out:st={:.3}:d=0.2:alpha=1",
             (b - 0.2).max(a)
         )
@@ -873,8 +940,9 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
     let mut overlay_xy = ("0".to_string(), "0".to_string());
     match (m.mode.as_str(), m.bg.as_str()) {
         ("full", _) => chains.push(format!(
-            "{head},scale={w}:{h}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{h}{},setsar=1,format=rgba{fade}[{out}]",
-            full_zoom.unwrap_or_default()
+            "{head},scale={w}:{fh}:force_original_aspect_ratio=increase:flags=lanczos,crop={w}:{fh}{}{},setsar=1,format=rgba{fade}[{out}]",
+            full_zoom.unwrap_or_default(),
+            if fh < h { format!(",pad={w}:{h}:0:(oh-ih)/2:color=black") } else { String::new() }
         )),
         ("card", "black" | "white") => chains.push(format!(
             "{head},scale={bw}:{bh}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit},\
@@ -971,9 +1039,26 @@ impl ManualAngle {
 
 /// `orig` diganti nilai konstan di tiap rentang (rentang pertama yang cocok menang).
 fn override_expr(orig: String, ranges: &[(f64, f64, f64)]) -> String {
-    ranges.iter().rev().fold(orig, |e, (a, b, v)| {
-        format!("if(between(t\\,{a:.3}\\,{b:.3})\\,{v:.4}\\,{e})")
-    })
+    if ranges.len() <= 16 {
+        return ranges.iter().rev().fold(orig, |e, (a, b, v)| {
+            format!("if(between(t\\,{a:.3}\\,{b:.3})\\,{v:.4}\\,{e})")
+        });
+    }
+    let mut cuts: Vec<f64> = ranges.iter().flat_map(|(a, b, _)| [*a, *b]).collect();
+    cuts.sort_by(|p, q| p.partial_cmp(q).unwrap_or(std::cmp::Ordering::Equal));
+    cuts.dedup_by(|p, q| (*p - *q).abs() < 1e-6);
+    let pick = |t: f64| ranges.iter().find(|(a, b, _)| t >= *a && t <= *b).map(|r| r.2);
+    let mut pieces: Vec<(f64, Option<f64>)> = vec![(f64::NEG_INFINITY, None)];
+    for (i, c) in cuts.iter().enumerate() {
+        let v = cuts.get(i + 1).and_then(|n| pick((c + n) / 2.0));
+        if pieces.last().map(|p| p.1) != Some(v) {
+            pieces.push((*c, v));
+        }
+    }
+    let flag: Vec<(f64, String)> =
+        pieces.iter().map(|(t, v)| (*t, if v.is_some() { "1".into() } else { "0".into() })).collect();
+    let val: Vec<(f64, String)> = pieces.iter().map(|(t, v)| (*t, format!("{:.4}", v.unwrap_or(0.0)))).collect();
+    format!("if({}\\,{}\\,{})", piecewise_expr(&flag), piecewise_expr(&val), orig)
 }
 
 pub struct GraphParams<'a> {
@@ -1051,19 +1136,24 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         ang_z.push((r.0, r.1, a.zoom));
     }
 
-    // 1. Reframe sumber ke rasio target (mengikuti wajah bila ada)
+    // 1. Reframe sumber ke rasio target / bingkai (mengikuti wajah bila ada)
+    let frame_h = p.fill.frame_height(w, h);
+    let ca = frame_h.map_or(ta, |fh| w as f64 / fh as f64);
     let base_crop = match p.src_size {
         Some((sw, sh)) => {
-            let (cw, ch) = if (sw as f64 / sh as f64) > ta {
-                (even(sh as f64 * ta).min(sw), sh - sh % 2)
-            } else {
-                (sw - sw % 2, even(sw as f64 / ta).min(sh))
+            let (cw, ch) = if (sw as f64 / sh as f64) > ca {
+                (even(sh as f64 * ca).min(sw), sh - sh % 2)
+                } else {
+                (sw - sw % 2, even(sw as f64 / ca).min(sh))
             };
             let x = if sw > cw { format!("({}*{})", sw - cw, override_expr(cam.base_x.expr(), &ang_bx)) } else { "0".into() };
             let y = if sh > ch { format!("({}*{})", sh - ch, override_expr(cam.base_y.expr(), &ang_by)) } else { "0".into() };
             format!("crop={cw}:{ch}:x='{x}':y='{y}'")
         }
-        None => format!("crop=w='min(iw\\,ih*{w}/{h})':h='min(ih\\,iw*{h}/{w})'"),
+        None => {
+            let ch = frame_h.unwrap_or(h);
+            format!("crop=w='min(iw\\,ih*{w}/{ch})':h='min(ih\\,iw*{ch}/{w})'")
+        }
     };
 
     // 2. Zoom + pan per frame (posisi crop dihitung dari ekspresi zoom yang sama)
@@ -1174,6 +1264,10 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             "{src}{shift}scale={wm}:{wm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit},\
              pad={wm}:{hm}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1"
         ),
+        BaseFill::Frame34 => {
+            let fhm = even(frame_h.unwrap_or(h) as f64 * margin).min(hm);
+            format!("{src}{shift}{base_crop},scale={wm}:{fhm}:flags=lanczos,pad={wm}:{hm}:0:(oh-ih)/2:color=black,setsar=1")
+        }
     };
     let mut v = format!(
         "{base},scale=w='{zw}':h='{zh}':eval=frame:flags=lanczos,crop={wm}:{hm}:x='{cx}':y='{cy}':exact=1"
@@ -1181,7 +1275,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     // Sumber beresolusi rendah yang diperbesar (mis. crop 9:16 dari 1080p = 608px -> 1080px) terlihat lembek.
     let upscale = p.src_size.map_or(1.0, |(sw, sh)| {
         let (fx, fy) = (w as f64 / sw.max(1) as f64, h as f64 / sh.max(1) as f64);
-        if matches!(p.fill, BaseFill::Crop) { fx.max(fy) } else { fx.min(fy) }
+        if p.fill.follows_face() { fx.max(fy) } else { fx.min(fy) }
     });
     if upscale > 1.15 {
         let amount = ((upscale - 1.0) * 0.6).clamp(0.25, 0.7);
@@ -1222,7 +1316,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         let n = split_groups.len();
         if n == 1 {
             chains.push(format!("[srcS]{shift}null[sg0]"));
-        } else {
+            } else {
             let outs: String = (0..n).map(|k| format!("[sg{k}]")).collect();
             chains.push(format!("[srcS]{shift}split={n}{outs}"));
         }
@@ -1311,8 +1405,14 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         let input_idx = 1 + image_inputs.len() + media_inputs.len();
         media_inputs.push(MediaInput { args, path: m.path.clone() });
         let out = format!("mv{}", media_inputs.len() - 1);
-        media_chains(m, input_idx, &last, &out, a, b, p.target_w, p.target_h, &mut chains);
+        media_chains(m, input_idx, &last, &out, a, b, p.target_w, p.target_h, frame_h, &mut chains);
         last = format!("{out}o");
+    }
+    if let Some(bar) = frame_h.map(|fh| (h - fh) / 2).filter(|b| *b > 0) {
+        chains.push(format!(
+            "[{last}]drawbox=x=0:y=0:w=iw:h={bar}:color=black:t=fill,drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill[vframe]"
+        ));
+        last = "vframe".to_string();
     }
 
     // 6. ASS (teks, kartu, caption) paling atas
@@ -1588,6 +1688,55 @@ mod tests {
     use clipforge_motion::resolve::{ResolvedBackground, ResolvedSfx};
     use clipforge_motion::spec::{CameraKeyframe, CompositionFamily, FrameShape, Shake, TransitionSpec, VideoTransform};
 
+    fn max_paren_depth(e: &str) -> usize {
+        let (mut d, mut m) = (0usize, 0usize);
+        for c in e.chars() {
+            match c {
+                '(' => {
+                    d += 1;
+                    m = m.max(d);
+                }
+                ')' => d = d.saturating_sub(1),
+                _ => {}
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn long_track_expr_stays_shallow_and_piecewise() {
+        let mut tr = Track::new(1.0);
+        for i in 0..120 {
+            let t0 = i as f64 * 0.5;
+            tr.push(t0, t0 + 0.3, 1.0 + (i % 3) as f64 * 0.1, 1.0 + ((i + 1) % 3) as f64 * 0.1, Ease::OutCubic);
+        }
+        let e = tr.expr();
+        assert!(max_paren_depth(&e) < 40, "depth {}", max_paren_depth(&e));
+        assert_eq!(e.matches("if(").count(), 240);
+        let ov = override_expr(e, &(0..60).map(|i| (i as f64, i as f64 + 0.4, 2.0)).collect::<Vec<_>>());
+        assert!(max_paren_depth(&ov) < 50, "depth {}", max_paren_depth(&ov));
+    }
+
+    #[test]
+    fn keep_ranges_none_for_contiguous_video() {
+        let spec = serde_json::json!({ "timeline_segments": { "video": [
+            { "start_ms": 10_000, "end_ms": 15_000 },
+            { "start_ms": 15_100, "end_ms": 20_000 },
+        ]}});
+        assert!(timeline_keep_ranges(&spec, 10.0, 20.0).is_none());
+        assert!(timeline_keep_ranges(&serde_json::json!({}), 10.0, 20.0).is_none());
+    }
+
+    #[test]
+    fn keep_ranges_skip_deleted_middle() {
+        let spec = serde_json::json!({ "timeline_segments": { "video": [
+            { "start_ms": 14_000, "end_ms": 20_000 },
+            { "start_ms": 9_000, "end_ms": 12_000 },
+        ]}});
+        let r = timeline_keep_ranges(&spec, 10.0, 20.0).unwrap();
+        assert_eq!(r, vec![(0.0, 2.0), (4.0, 10.0)]);
+    }
+
     fn beat(start: u32, end: u32) -> ResolvedBeat {
         ResolvedBeat {
             beat_id: "beat_001".to_string(),
@@ -1792,6 +1941,45 @@ mod tests {
         assert!(f.contains("if(between(t\\,1.000\\,3.000)\\,1.0000\\,"), "{f}");
         assert!(f.contains("if(between(t\\,1.000\\,3.000)\\,1.5000\\,1)"), "{f}");
         assert!(!f.contains("between(t\\,2.000\\,4.000)"), "split yang bertabrakan dengan angle dilewati");
+    }
+
+    #[test]
+    fn frame_3x4_crops_into_portrait_box_and_masks_broll_and_cards() {
+        let spec = serde_json::json!({
+            "clip_style": { "grade": { "preset": "none" } },
+            "card_moments": [{ "start_ms": 1200, "end_ms": 4000 }],
+            "timeline_segments": { "media": [{ "file": "a.mp4", "kind": "video", "mode": "full", "start_ms": 5000, "end_ms": 8000 }] }
+        });
+        let effects = TimedEffect::from_style_grade(&spec, 10.0);
+        assert!(effects.iter().any(|e| e.preset == "card_black" && e.start_s == 1.2 && e.end_s == 4.0));
+        let media = MediaOverlay::from_edit_spec(&spec, Path::new("m"), 0.0, 10.0);
+        let fill = BaseFill::from_crop_mode("frame_3x4");
+        assert!(fill.follows_face());
+        assert_eq!(fill.frame_height(1080, 1920), Some(1402));
+        let g = build_motion_graph(&GraphParams {
+            angles: &[],
+            media: &media,
+            plan: &plan(vec![beat(0, 10000)]),
+            effects: &effects,
+            fill,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 10.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: false,
+        });
+        let f = &g.filter_complex;
+        // Sumber 16:9 di-crop ke 0.77 (832x1080), diperkecil ke 1080x1402 lalu diberi pita hitam
+        assert!(f.contains("crop=832:1080:"), "{f}");
+        assert!(f.contains("scale=1080:1402:flags=lanczos,pad=1080:1920:0:(oh-ih)/2:color=black"), "{f}");
+        assert!(f.contains("drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill:enable='between(t\\,1.200\\,4.000)'"), "{f}");
+        assert!(f.contains("scale=1080:1402:force_original_aspect_ratio=increase") && f.contains("crop=1080:1402"), "B-roll dimuat ke bingkai: {f}");
+        assert!(f.contains("drawbox=x=0:y=0:w=iw:h=259:color=black:t=fill,drawbox=x=0:y=ih-259"), "{f}");
     }
 
     #[test]

@@ -234,6 +234,10 @@ pub fn ass_font(name: &str) -> (String, bool, bool) {
         ("Playfair Display".to_string(), false, true)
     } else if n.contains("dm serif") || n.contains("dmserif") {
         ("DM Serif Display".to_string(), false, true)
+    } else if n.contains("archivo") {
+        ("Archivo Black".to_string(), false, false)
+    } else if n.contains("crimson") {
+        ("Crimson Text".to_string(), false, false)
     } else if n.contains("anton") {
         ("Anton".to_string(), false, false)
     } else if n.contains("poppins") && n.contains("black") {
@@ -284,6 +288,10 @@ pub fn font_metrics(font: &str) -> (f64, f64, f64) {
         (0.756, 0.244, 0.481)
     } else if f.contains("playfair") {
         (0.822, 0.178, 0.502)
+    } else if f.contains("archivo") {
+        (0.768, 0.232, 0.511)
+    } else if f.contains("crimson") {
+        (0.788, 0.212, 0.468)
     } else {
         (0.710, 0.290, 0.448)
     }
@@ -324,7 +332,7 @@ pub fn estimate_text_width(text: &str, size: f64, font: &str) -> f64 {
         0.66
     } else if f.contains("dm serif") {
         0.42
-    } else if f.contains("playfair") || f.contains("georgia") {
+    } else if f.contains("playfair") || f.contains("georgia") || f.contains("crimson") {
         0.50
     } else {
         0.58

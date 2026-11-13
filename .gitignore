@@ -8,11 +8,9 @@
 *.env
 .env.*
 
-# Workspace runtime data: ikut git (video via LFS) kecuali proxy yang dibuat ulang oleh scripts/data_sync.ps1 -Import
-/workspace/proxies/
-/workspace/**/*.part
-/workspace/**/*.ytdl
-/workspace/**/*.tmp.*
+# Data runtime lokal (video, preview, render, thumbnail, gaya) & dump database: tidak ikut git
+/workspace/
+/seed/db/
 /logs/
 *.log
 *.tmp
@@ -67,6 +65,3 @@ desktop.ini
 tools/
 *.exe
 scratch/
-
-# Video dasar motion (tanpa teks) untuk Live Edit; dibuat ulang saat render preview
-workspace/previews/*_preview_base.*

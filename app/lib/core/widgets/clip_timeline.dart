@@ -120,6 +120,14 @@ class ClipTimelineController {
 
   void removeSegment(String id) => _state?._removeById(id);
 
+  /// Tempel segmen yang disalin di timeline (Ctrl+V) bila timeline sedang fokus.
+  /// `false` = tidak ada yang ditempel, Ctrl+V boleh dipakai untuk hal lain.
+  bool pasteSegments() {
+    final s = _state;
+    if (s == null || !s._focus.hasFocus) return false;
+    return s._pasteSegments();
+  }
+
   void select(String id) => _state?._selectById(id);
 
   void dispose() => selectedId.dispose();
@@ -146,6 +154,9 @@ class _Drag {
     required this.lo,
     required this.hi,
     required this.points,
+    this.group = const [],
+    this.minDelta = 0,
+    this.maxDelta = 0,
   });
 
   final _Seg seg;
@@ -154,6 +165,11 @@ class _Drag {
   final int lo; // batas kiri (akhir segmen tetangga sebelumnya)
   final int hi; // batas kanan (awal segmen tetangga berikutnya)
   final List<int> points;
+
+  /// Geser grup (multi-select): (track, segmen, start awal, end awal) dan batas geser bersama.
+  final List<(_Track, _Seg, int, int)> group;
+  final int minDelta;
+  final int maxDelta;
   double accum = 0;
   bool pushed = false;
 }
@@ -252,6 +268,12 @@ class _ClipTimelineState extends State<ClipTimeline>
   double _pps = 45.0;
   double _viewportW = 600.0;
   String? _selectedId;
+
+  /// Seleksi tambahan (Ctrl/Shift+klik, Ctrl+A); [_selectedId] tetap segmen utama.
+  final Set<String> _multi = {};
+
+  /// Segmen hasil Ctrl+C / Ctrl+X; statis agar tetap ada saat pindah klip.
+  static List<(_Track, _Seg)> _clipboard = const [];
 
   bool _scrubbing = false;
   bool _dragging = false;
@@ -507,6 +529,85 @@ class _ClipTimelineState extends State<ClipTimeline>
     return null;
   }
 
+  bool _isSel(String id) => id == _selectedId || _multi.contains(id);
+
+  /// Semua segmen terpilih (utama + tambahan).
+  List<_Hit> _selectedHits() => [
+        for (final t in _Track.values)
+          for (final s in _segs[t]!)
+            if (_isSel(s.id)) _Hit(t, s),
+      ];
+
+  void _selectOnly(String? id) {
+    _multi.clear();
+    _selectedId = id;
+  }
+
+  /// Ctrl/Shift+klik: tambah atau lepas [id] dari seleksi.
+  void _toggleSel(String id) {
+    setState(() {
+      if (_isSel(id)) {
+        if (id == _selectedId) {
+          _selectedId = _multi.isEmpty ? null : _multi.first;
+          _multi.remove(_selectedId);
+        } else {
+          _multi.remove(id);
+        }
+      } else {
+        if (_selectedId != null) _multi.add(_selectedId!);
+        _selectedId = id;
+      }
+    });
+  }
+
+  void _selectAll() {
+    setState(() {
+      _multi
+        ..clear()
+        ..addAll([
+          for (final t in _visibleTracks)
+            for (final s in _segs[t]!) s.id,
+        ]);
+      _selectedId ??= _multi.isEmpty ? null : _multi.first;
+      _multi.remove(_selectedId);
+    });
+  }
+
+  /// Total durasi yang benar-benar diputar/diexport (celah antar segmen video dilewati).
+  int get _keptMs {
+    final v = [..._segs[_Track.video]!]..sort((a, b) => a.start.compareTo(b.start));
+    var total = 0;
+    var end = -1;
+    for (final s in v) {
+      final from = math.max(s.start, end);
+      if (s.end > from) total += s.end - from;
+      end = math.max(end, s.end);
+    }
+    return total;
+  }
+
+  /// Celah antar segmen video (bagian yang dibuang): (segmen kiri, segmen kanan).
+  List<(_Seg, _Seg)> get _videoGaps {
+    final v = [..._segs[_Track.video]!]..sort((a, b) => a.start.compareTo(b.start));
+    return [
+      for (var i = 0; i + 1 < v.length; i++)
+        if (v[i + 1].start - v[i].end > _gapTolMs) (v[i], v[i + 1]),
+    ];
+  }
+
+  /// Ripple: overlay (media/teks/efek) yang hanya berada di bagian video yang dibuang
+  /// tidak akan pernah tampil, jadi ikut dihapus.
+  void _dropOrphanOverlays(List<(int, int)> removed) {
+    final video = _segs[_Track.video]!;
+    if (removed.isEmpty || video.isEmpty) return;
+    bool overlaps(int s, int e, int a, int b) => s < b && e > a;
+    for (final t in const [_Track.media, _Track.text, _Track.effect]) {
+      _segs[t]!.removeWhere((o) =>
+          removed.any((r) => overlaps(o.start, o.end, r.$1, r.$2)) &&
+          !video.any((v) => overlaps(o.start, o.end, v.start, v.end)));
+    }
+  }
+
   bool _trackOn(_Track t) => switch (t) {
         _Track.video => true,
         _Track.media => _mediaEnabled,
@@ -554,7 +655,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     for (final t in _Track.values) {
       _segs[t] = s.data[t]!.map((e) => e.clone()).toList();
     }
-    _selectedId = s.selectedId;
+    _selectOnly(s.selectedId);
   }
 
   void _undo() {
@@ -780,11 +881,11 @@ class _ClipTimelineState extends State<ClipTimeline>
   /// Snap aktif bila diaktifkan di toolbar dan Alt tidak ditahan.
   bool get _snapActive => _snapOn && !HardwareKeyboard.instance.isAltPressed;
 
-  List<int> _collectSnapPoints(String excludeId) {
+  List<int> _collectSnapPoints(Set<String> excludeIds) {
     final pts = <int>[0, _totalMs, _playhead.value];
     for (final l in _segs.values) {
       for (final s in l) {
-        if (s.id == excludeId) continue;
+        if (excludeIds.contains(s.id)) continue;
         pts
           ..add(s.start)
           ..add(s.end);
@@ -847,24 +948,63 @@ class _ClipTimelineState extends State<ClipTimeline>
     _dragging = true;
     _dragTrack = t;
     _dragMode = mode;
-    _selectedId = seg.id;
+    final groupMove = mode == _DragMode.move && _isSel(seg.id) && _multi.isNotEmpty;
+    if (groupMove) {
+      if (_selectedId != seg.id) {
+        _multi
+          ..add(_selectedId!)
+          ..remove(seg.id);
+        _selectedId = seg.id;
+      }
+    } else {
+      _selectOnly(seg.id);
+    }
     final c = widget.videoController;
     if (c != null && c.value.isInitialized && c.value.isPlaying) c.pause();
-    int lo = 0;
-    int hi = _totalMs;
-    for (final o in _segs[t]!) {
-      if (o.id == seg.id) continue;
-      if (o.end <= seg.start) lo = math.max(lo, o.end);
-      if (o.start >= seg.end) hi = math.min(hi, o.start);
+
+    (int, int) bounds(_Track tr, _Seg s, Set<String> skip) {
+      var lo = 0;
+      var hi = _totalMs;
+      for (final o in _segs[tr]!) {
+        if (skip.contains(o.id)) continue;
+        if (o.end <= s.start) lo = math.max(lo, o.end);
+        if (o.start >= s.end) hi = math.min(hi, o.start);
+      }
+      return (lo, hi);
     }
-    _drag = _Drag(
-      seg: seg,
-      origStart: seg.start,
-      origEnd: seg.end,
-      lo: lo,
-      hi: hi,
-      points: _collectSnapPoints(seg.id),
-    );
+
+    if (groupMove) {
+      final hits = _selectedHits();
+      final ids = {for (final h in hits) h.seg.id};
+      var minD = -_totalMs;
+      var maxD = _totalMs;
+      for (final h in hits) {
+        final (lo, hi) = bounds(h.track, h.seg, ids);
+        minD = math.max(minD, lo - h.seg.start);
+        maxD = math.min(maxD, hi - h.seg.end);
+      }
+      _drag = _Drag(
+        seg: seg,
+        origStart: seg.start,
+        origEnd: seg.end,
+        lo: 0,
+        hi: _totalMs,
+        points: _collectSnapPoints(ids),
+        group: [for (final h in hits) (h.track, h.seg, h.seg.start, h.seg.end)],
+        minDelta: math.min(0, minD),
+        maxDelta: math.max(0, maxD),
+      );
+    } else {
+      final (lo, hi) = bounds(t, seg, {seg.id});
+      _drag = _Drag(
+        seg: seg,
+        origStart: seg.start,
+        origEnd: seg.end,
+        lo: lo,
+        hi: hi,
+        points: _collectSnapPoints({seg.id}),
+      );
+    }
     setState(() {});
   }
 
@@ -884,6 +1024,14 @@ class _ClipTimelineState extends State<ClipTimeline>
 
     setState(() {
       switch (mode) {
+        case _DragMode.move when d.group.isNotEmpty:
+          final dur = d.origEnd - d.origStart;
+          final s = _snapMove(d.origStart + deltaMs, dur, d.points);
+          final delta = _ci(s - d.origStart, d.minDelta, d.maxDelta);
+          for (final (_, g, gs, ge) in d.group) {
+            g.start = gs + delta;
+            g.end = ge + delta;
+          }
         case _DragMode.move:
           final dur = d.origEnd - d.origStart;
           var s = _snapMove(d.origStart + deltaMs, dur, d.points);
@@ -948,11 +1096,16 @@ class _ClipTimelineState extends State<ClipTimeline>
   /// Snapshot "sebelum drag": pakai nilai awal segmen yang di-drag.
   _Snap _takeSnapWith(_Drag d) {
     final snap = _takeSnap();
+    final orig = {
+      d.seg.id: (d.origStart, d.origEnd),
+      for (final (_, g, gs, ge) in d.group) g.id: (gs, ge),
+    };
     for (final l in snap.data.values) {
       for (final s in l) {
-        if (s.id == d.seg.id) {
-          s.start = d.origStart;
-          s.end = d.origEnd;
+        final o = orig[s.id];
+        if (o != null) {
+          s.start = o.$1;
+          s.end = o.$2;
         }
       }
     }
@@ -969,7 +1122,9 @@ class _ClipTimelineState extends State<ClipTimeline>
     _snapGuide.value = null;
     if (d != null && d.pushed) {
       setState(() {});
-      _afterChange(video: t == _Track.video);
+      _afterChange(
+        video: t == _Track.video || d.group.any((g) => g.$1 == _Track.video),
+      );
       if (t == _Track.video) _seek(_playhead.value, force: true);
     } else {
       setState(() {});
@@ -1004,7 +1159,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     );
     setState(() {
       _segs[t]!.add(seg);
-      _selectedId = seg.id;
+      _selectOnly(seg.id);
       switch (t) {
         case _Track.audio:
           _audioMuted = false;
@@ -1048,7 +1203,7 @@ class _ClipTimelineState extends State<ClipTimeline>
         final right = h.seg.copyAs(_newId(h.track.name), start: t, end: oldEnd);
         _segs[h.track]!.add(right);
         if (h.track == _Track.video || sel?.seg.id == h.seg.id) {
-          _selectedId = right.id;
+          _selectOnly(right.id);
         }
       }
     });
@@ -1057,17 +1212,128 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   void _deleteSelected() {
     final sel = _selected();
-    if (sel == null) return;
+    final hits = _selectedHits();
+    if (sel == null || hits.isEmpty) return;
     _push();
+    final removedVideo = [
+      for (final h in hits)
+        if (h.track == _Track.video) (h.seg.start, h.seg.end),
+    ];
     setState(() {
       final list = _segs[sel.track]!;
       final idx = list.indexWhere((s) => s.id == sel.seg.id);
-      list.removeAt(idx);
-      _selectedId = list.isEmpty
-          ? null
-          : list[_ci(idx, 0, list.length - 1)].id;
+      for (final h in hits) {
+        _segs[h.track]!.removeWhere((s) => s.id == h.seg.id);
+      }
+      _dropOrphanOverlays(removedVideo);
+      _selectOnly(list.isEmpty ? null : list[_ci(idx, 0, list.length - 1)].id);
     });
-    _afterChange(video: sel.track == _Track.video);
+    _afterChange(video: removedVideo.isNotEmpty);
+  }
+
+  /// Q / W ala CapCut: buang bagian segmen di kiri / kanan playhead.
+  /// Target: segmen terpilih yang dilewati playhead, selain itu segmen video di playhead.
+  void _trimAtPlayhead({required bool left}) {
+    final t = _playhead.value;
+    bool ok(_Seg s) => left
+        ? t > s.start && s.end - t >= _minDur
+        : t < s.end && t - s.start >= _minDur;
+    final sel = _selected();
+    _Hit? target = sel != null && ok(sel.seg) ? sel : null;
+    target ??= _segs[_Track.video]!
+        .where(ok)
+        .map((s) => _Hit(_Track.video, s))
+        .firstOrNull;
+    if (target == null) return;
+    final seg = target.seg;
+    final isVideo = target.track == _Track.video;
+    _push();
+    setState(() {
+      final removed = left ? (seg.start, t) : (t, seg.end);
+      if (left) {
+        seg.start = t;
+      } else {
+        seg.end = t;
+      }
+      if (isVideo) _dropOrphanOverlays([removed]);
+      _selectOnly(seg.id);
+    });
+    _afterChange(video: isVideo);
+    _seek(t, force: true);
+  }
+
+  /// Pulihkan bagian video yang dibuang: gabungkan dua segmen di sekitar celah.
+  void _restoreGap(_Seg leftSeg, _Seg rightSeg) {
+    _push();
+    setState(() {
+      leftSeg.end = rightSeg.end;
+      _segs[_Track.video]!.removeWhere((s) => s.id == rightSeg.id);
+      _selectOnly(leftSeg.id);
+    });
+    _afterChange(video: true);
+  }
+
+  void _toast(String msg) {
+    ScaffoldMessenger.maybeOf(context)
+      ?..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(msg), duration: const Duration(seconds: 2)));
+  }
+
+  /// Ctrl+C: salin segmen terpilih (track video tidak ikut: isinya ditentukan rentang sumber).
+  bool _copySelected() {
+    final hits = _selectedHits().where((h) => h.track != _Track.video).toList();    if (hits.isEmpty) return false;
+    _clipboard = [for (final h in hits) (h.track, h.seg.clone())];
+    _toast('${hits.length} segmen disalin. Ctrl+V untuk menempel di playhead.');
+    return true;
+  }
+
+  void _cutSelected() {
+    if (!_copySelected()) return;
+    final keep = _selectedHits().where((h) => h.track == _Track.video).map((h) => h.seg.id).toSet();
+    setState(() {
+      _multi.removeWhere(keep.contains);
+      if (keep.contains(_selectedId)) {
+        _selectedId = _multi.isEmpty ? null : _multi.first;
+        _multi.remove(_selectedId);
+      }
+    });
+    _deleteSelected();
+  }
+
+  /// Ctrl+V: tempel isi clipboard di playhead (jarak antar segmen dipertahankan).
+  bool _pasteSegments() {
+    final clip = _clipboard;
+    if (clip.isEmpty) return false;
+    final base = clip.map((c) => c.$2.start).reduce(math.min);
+    final placed = <String>[];
+    _push();
+    setState(() {
+      for (final (track, src) in clip) {
+        final want = _playhead.value + (src.start - base);
+        final start = _freeSlot(track, want, src.dur);
+        if (start == null) continue;
+        final seg = src.copyAs(
+          _newId(track.name),
+          start: start,
+          end: math.min(start + src.dur, _totalMs),
+        );
+        _segs[track]!.add(seg);
+        placed.add(seg.id);
+      }
+      if (placed.isNotEmpty) {
+        _selectedId = placed.last;
+        _multi
+          ..clear()
+          ..addAll(placed.take(placed.length - 1));
+      }
+    });
+    if (placed.isEmpty) {
+      _undoStack.removeLast();
+      _toast('Tidak ada ruang kosong di playhead untuk menempel.');
+      return true;
+    }
+    _afterChange();
+    return true;
   }
 
   void _duplicateSelected() {
@@ -1084,7 +1350,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     );
     setState(() {
       _segs[sel.track]!.add(seg);
-      _selectedId = seg.id;
+      _selectOnly(seg.id);
     });
     _afterChange(video: sel.track == _Track.video);
   }
@@ -1111,7 +1377,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     );
     setState(() {
       _segs[_Track.effect]!.add(seg);
-      _selectedId = seg.id;
+      _selectOnly(seg.id);
       _effectEnabled = true;
     });
     _afterChange();
@@ -1137,6 +1403,27 @@ class _ClipTimelineState extends State<ClipTimeline>
     _afterChange();
   }
 
+  /// Celah kosong di track media, di dalam rentang klip: mulai dari playhead, lalu dari awal klip.
+  (int, int)? _mediaRange(int durMs) {
+    final lo = _activeStart, hi = _activeEnd;
+    final list = [..._segs[_Track.media]!]..sort((a, b) => a.start.compareTo(b.start));
+    (int, int)? gapFrom(int from) {
+      var cand = _ci(from, lo, hi);
+      for (final s in list) {
+        if (s.end <= cand) continue;
+        if (s.start >= cand + _minDur) break;
+        cand = math.max(cand, s.end);
+      }
+      if (cand + _minDur > hi) return null;
+      final next = list.where((s) => s.start >= cand).map((s) => s.start).fold<int>(hi, math.min);
+      final end = math.min(math.min(cand + durMs, next), hi);
+      return end - cand >= _minDur ? (cand, end) : null;
+    }
+
+    final ph = _playhead.value;
+    return gapFrom(ph >= hi - _minDur ? lo : ph) ?? gapFrom(lo);
+  }
+
   String? _addMedia(
       Map<String, dynamic> data, String label, int durMs, String? intoSlotId) {
     final list = _segs[_Track.media]!;
@@ -1155,26 +1442,18 @@ class _ClipTimelineState extends State<ClipTimeline>
           ..addAll(keep)
           ..addAll(data);
         slot.label = label;
-        _selectedId = slot.id;
+        _selectOnly(slot.id);
         _mediaEnabled = true;
       });
       _afterChange();
       return slot.id;
     }
-    final start = _freeSlot(_Track.media, _playhead.value, math.min(durMs, 800));
-    if (start == null) {
+    final range = _mediaRange(durMs);
+    if (range == null) {
       _undoStack.removeLast();
       return null;
     }
-    final next = list
-        .where((s) => s.start >= start)
-        .map((s) => s.start)
-        .fold<int?>(null, (a, b) => a == null ? b : math.min(a, b));
-    final end = math.min(math.min(start + durMs, next ?? _totalMs), _totalMs);
-    if (end - start < _minDur) {
-      _undoStack.removeLast();
-      return null;
-    }
+    final (start, end) = range;
     final seg = _Seg(
       id: _newId('media'),
       label: label,
@@ -1184,7 +1463,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     );
     setState(() {
       list.add(seg);
-      _selectedId = seg.id;
+      _selectOnly(seg.id);
       _mediaEnabled = true;
     });
     _afterChange();
@@ -1236,7 +1515,7 @@ class _ClipTimelineState extends State<ClipTimeline>
   }
 
   void _removeById(String id) {
-    if (_selected()?.seg.id != id) setState(() => _selectedId = id);
+    if (_selected()?.seg.id != id) setState(() => _selectOnly(id));
     _deleteSelected();
   }
 
@@ -1246,7 +1525,7 @@ class _ClipTimelineState extends State<ClipTimeline>
         .where((h) => h.seg.id == id)
         .firstOrNull;
     if (hit == null) return;
-    setState(() => _selectedId = id);
+    setState(() => _selectOnly(id));
     _seek(hit.seg.start, force: true);
     final vx = _xOf(hit.seg.start) - (_scroll.hasClients ? _scroll.offset : 0);
     if (vx < 0 || vx > _viewportW - 60) _jumpTo(_xOf(hit.seg.start) - _viewportW * 0.25);
@@ -1465,7 +1744,7 @@ class _ClipTimelineState extends State<ClipTimeline>
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
-              setState(() => _selectedId = seg.id);
+              setState(() => _selectOnly(seg.id));
               _deleteSelected();
             },
             child: const Text(
@@ -1510,6 +1789,33 @@ class _ClipTimelineState extends State<ClipTimeline>
     }
     if (ctrl && k == LogicalKeyboardKey.keyZ) {
       hw.isShiftPressed ? _redo() : _undo();
+      return KeyEventResult.handled;
+    }
+    if (ctrl && k == LogicalKeyboardKey.keyC) {
+      _copySelected();
+      return KeyEventResult.handled;
+    }
+    if (ctrl && k == LogicalKeyboardKey.keyX) {
+      _cutSelected();
+      return KeyEventResult.handled;
+    }
+    if (ctrl && k == LogicalKeyboardKey.keyV) {
+      return _pasteSegments() ? KeyEventResult.handled : KeyEventResult.ignored;
+    }
+    if (ctrl && k == LogicalKeyboardKey.keyA) {
+      _selectAll();
+      return KeyEventResult.handled;
+    }
+    if (!ctrl && k == LogicalKeyboardKey.keyQ) {
+      _trimAtPlayhead(left: true);
+      return KeyEventResult.handled;
+    }
+    if (!ctrl && k == LogicalKeyboardKey.keyW) {
+      _trimAtPlayhead(left: false);
+      return KeyEventResult.handled;
+    }
+    if (k == LogicalKeyboardKey.escape && (_selectedId != null || _multi.isNotEmpty)) {
+      setState(() => _selectOnly(null));
       return KeyEventResult.handled;
     }
     if (ctrl && k == LogicalKeyboardKey.keyY) {
@@ -1693,16 +1999,21 @@ class _ClipTimelineState extends State<ClipTimeline>
       children: [
         _buildToolbar(),
         Expanded(
-          child: h <= avail
-              ? Align(alignment: Alignment.topLeft, child: canvas)
-              : SingleChildScrollView(child: canvas),
+          // Struktur pohon harus tetap saat tinggi berubah (pembatas diseret): kanvas yang
+          // dipasang ulang membuat _scroll sempat menempel di dua scroll view.
+          child: SingleChildScrollView(
+            physics: h <= avail ? const NeverScrollableScrollPhysics() : null,
+            child: canvas,
+          ),
         ),
       ],
     );
   }
 
   Widget _buildToolbar() {
-    final span = _activeEnd - _activeStart;
+    final span = _keptMs;
+    final cuts = _videoGaps.length;
+    final selCount = _selectedHits().length;
     return SizedBox(
       height: _toolbarH,
       child: SingleChildScrollView(
@@ -1735,7 +2046,8 @@ class _ClipTimelineState extends State<ClipTimeline>
                     ),
                     const SizedBox(width: 4),
                     Text(
-                      'IN ${_fmt(_activeStart)} - OUT ${_fmt(_activeEnd)} (${(span / 1000).round()}s)',
+                      'IN ${_fmt(_activeStart)} - OUT ${_fmt(_activeEnd)} (${(span / 1000).round()}s'
+                      '${cuts > 0 ? ' · $cuts potongan' : ''})',
                       style: const TextStyle(
                         color: CfColors.selection,
                         fontSize: 10,
@@ -1750,9 +2062,21 @@ class _ClipTimelineState extends State<ClipTimeline>
             const SizedBox(width: 6),
             _chip(Icons.content_cut, 'Split', CfColors.selection, _split),
             const SizedBox(width: 6),
+            Tooltip(
+              message: 'Buang bagian kiri playhead (Q)',
+              child: _chip(Icons.first_page_rounded, 'Q', CfColors.selection,
+                  () => _trimAtPlayhead(left: true)),
+            ),
+            const SizedBox(width: 4),
+            Tooltip(
+              message: 'Buang bagian kanan playhead (W)',
+              child: _chip(Icons.last_page_rounded, 'W', CfColors.selection,
+                  () => _trimAtPlayhead(left: false)),
+            ),
+            const SizedBox(width: 6),
             _chip(
               Icons.delete_forever_rounded,
-              'Hapus',
+              selCount > 1 ? 'Hapus $selCount' : 'Hapus',
               Colors.redAccent,
               _selectedId != null ? _deleteSelected : null,
               bg: Colors.red.withValues(alpha: 0.16),
@@ -2014,7 +2338,7 @@ class _ClipTimelineState extends State<ClipTimeline>
                         behavior: HitTestBehavior.opaque,
                         onTapUp: (d) {
                           if (_selectedId != null) {
-                            setState(() => _selectedId = null);
+                            setState(() => _selectOnly(null));
                           }
                           _seek(_msAt(d.localPosition.dx), force: true);
                         },
@@ -2067,6 +2391,7 @@ class _ClipTimelineState extends State<ClipTimeline>
                         ..._orderedSegs(t).map((s) => _segWidget(t, s)),
                     ],
                     ..._angleMarkers(),
+                    if (_visibleTracks.contains(_Track.video)) ..._gapMarkers(),
 
                     // Ruler: tap / drag untuk scrub
                     Positioned(
@@ -2241,6 +2566,65 @@ class _ClipTimelineState extends State<ClipTimeline>
     ];
   }
 
+  /// Bagian video yang dibuang (celah antar segmen): dilewati saat play & export; klik = pulihkan.
+  List<Widget> _gapMarkers() {
+    final top = _topOf(_Track.video);
+    final h = _heightOf(_Track.video);
+    return [
+      for (final (l, r) in _videoGaps)
+        () {
+          final w = math.max((r.start - l.end) / 1000.0 * _pps, 12.0);
+          final secs = ((r.start - l.end) / 1000).toStringAsFixed(1);
+          return Positioned(
+            key: ValueKey('gap_${l.id}_${r.id}'),
+            left: _xOf(l.end),
+            top: top,
+            width: w,
+            height: h,
+            child: Tooltip(
+              message: 'Bagian $secs dtk ini dibuang: dilewati saat play & tidak ikut export.\n'
+                  'Klik untuk memulihkan.',
+              child: MouseRegion(
+                cursor: SystemMouseCursors.click,
+                child: GestureDetector(
+                  behavior: HitTestBehavior.opaque,
+                  onTap: () => _restoreGap(l, r),
+                  child: CustomPaint(
+                    painter: _HatchPainter(),
+                    child: w < 44
+                        ? const SizedBox.expand()
+                        : Center(
+                            child: FittedBox(
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 4),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    const Icon(Icons.content_cut, size: 12, color: Colors.white70),
+                                    const SizedBox(width: 3),
+                                    Text(
+                                      '−${secs}s',
+                                      style: const TextStyle(
+                                        color: Colors.white70,
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w700,
+                                        fontFamily: 'GeistMono',
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          ),
+                  ),
+                ),
+              ),
+            ),
+          );
+        }(),
+    ];
+  }
+
   Widget _emptySlot(_Track t) {
     final prompt = switch (t) {
       _Track.video => '+ Tambah klip video di playhead',
@@ -2330,7 +2714,8 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   Future<void> _showSegMenu(_Track t, _Seg seg, Offset global) async {
     _focus.requestFocus();
-    if (_selectedId != seg.id) setState(() => _selectedId = seg.id);
+    if (!_isSel(seg.id)) setState(() => _selectOnly(seg.id));
+    final count = _selectedHits().length;
     final overlay =
         Overlay.of(context).context.findRenderObject() as RenderBox?;
     if (overlay == null) return;
@@ -2364,12 +2749,21 @@ class _ClipTimelineState extends State<ClipTimeline>
         item('split', Icons.content_cut, 'Split di playhead (S)',
             enabled: canSplit),
         item('dup', Icons.copy_rounded, 'Duplikat (Ctrl+D)'),
+        item('copy', Icons.content_copy_rounded, 'Salin (Ctrl+C)',
+            enabled: t != _Track.video || count > 1),
+        item('paste', Icons.content_paste_rounded, 'Tempel di playhead (Ctrl+V)',
+            enabled: _clipboard.isNotEmpty),
+        item('trimL', Icons.first_page_rounded, 'Buang kiri playhead (Q)',
+            enabled: ph > seg.start && seg.end - ph >= _minDur),
+        item('trimR', Icons.last_page_rounded, 'Buang kanan playhead (W)',
+            enabled: ph < seg.end && ph - seg.start >= _minDur),
         item('edit', Icons.edit_outlined, 'Edit label / durasi'),
         item('jump', Icons.my_location, 'Pindah playhead ke awal'),
         if (trailing != null)
           item('toggle', trailing,
               _trackOn(t) ? 'Sembunyikan / mute track' : 'Tampilkan track'),
-        item('del', Icons.delete_outline, 'Hapus (Del)',
+        item('del', Icons.delete_outline,
+            count > 1 ? 'Hapus $count segmen (Del)' : 'Hapus (Del)',
             color: Colors.redAccent),
       ],
     );
@@ -2379,6 +2773,14 @@ class _ClipTimelineState extends State<ClipTimeline>
         _split();
       case 'dup':
         _duplicateSelected();
+      case 'copy':
+        _copySelected();
+      case 'paste':
+        _pasteSegments();
+      case 'trimL':
+        _trimAtPlayhead(left: true);
+      case 'trimR':
+        _trimAtPlayhead(left: false);
       case 'edit':
         _showEditDialog(t, seg);
       case 'jump':
@@ -2391,7 +2793,7 @@ class _ClipTimelineState extends State<ClipTimeline>
   }
 
   Widget _segWidget(_Track t, _Seg seg) {
-    final sel = seg.id == _selectedId;
+    final sel = _isSel(seg.id);
     final isVideo = t == _Track.video;
     final on = _trackOn(t);
     final w = math.max(seg.dur / 1000.0 * _pps, 24.0);
@@ -2427,11 +2829,17 @@ class _ClipTimelineState extends State<ClipTimeline>
                 behavior: HitTestBehavior.opaque,
                 onTapDown: (_) {
                   _focus.requestFocus();
-                  if (_selectedId != seg.id) {
-                    setState(() => _selectedId = seg.id);
+                  final kb = HardwareKeyboard.instance;
+                  if (kb.isShiftPressed || kb.isControlPressed || kb.isMetaPressed) {
+                    _toggleSel(seg.id);
+                  } else if (!_isSel(seg.id)) {
+                    setState(() => _selectOnly(seg.id));
                   }
                 },
                 onTap: () {
+                  final kb = HardwareKeyboard.instance;
+                  if (kb.isShiftPressed || kb.isControlPressed || kb.isMetaPressed) return;
+                  if (_multi.isNotEmpty) setState(() => _selectOnly(seg.id));
                   final tab = _tabOf(t);
                   if (tab != null) widget.onTrackTap?.call(tab);
                 },
@@ -2505,9 +2913,12 @@ class _ClipTimelineState extends State<ClipTimeline>
                               ],
                               Expanded(
                                 child: isVideo
-                                    ? Column(
-                                        mainAxisAlignment:
-                                            MainAxisAlignment.center,
+                                    ? ClipRect(
+                                      child: OverflowBox(
+                                      alignment: Alignment.centerLeft,
+                                      maxHeight: double.infinity,
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
                                         crossAxisAlignment:
                                             CrossAxisAlignment.start,
                                         children: [
@@ -2545,7 +2956,9 @@ class _ClipTimelineState extends State<ClipTimeline>
                                             ),
                                           ),
                                         ],
-                                      )
+                                      ),
+                                      ),
+                                    )
                                     : Text(
                                         seg.label,
                                         maxLines: 1,
@@ -2670,6 +3083,32 @@ class _ClipTimelineState extends State<ClipTimeline>
 // =============================================================================
 // Painters
 // =============================================================================
+
+class _HatchPainter extends CustomPainter {
+  @override
+  void paint(Canvas canvas, Size size) {
+    final r = RRect.fromRectAndRadius(Offset.zero & size, CfRadius.sm);
+    canvas.drawRRect(r, Paint()..color = Colors.black.withValues(alpha: 0.45));
+    canvas.save();
+    canvas.clipRRect(r);
+    final line = Paint()
+      ..color = Colors.redAccent.withValues(alpha: 0.35)
+      ..strokeWidth = 1.5;
+    for (var x = -size.height; x < size.width; x += 8) {
+      canvas.drawLine(Offset(x, size.height), Offset(x + size.height, 0), line);
+    }
+    canvas.restore();
+    canvas.drawRRect(
+      r.deflate(0.5),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..color = Colors.redAccent.withValues(alpha: 0.6),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _HatchPainter oldDelegate) => false;
+}
 
 class _RulerPainter extends CustomPainter {
   const _RulerPainter({

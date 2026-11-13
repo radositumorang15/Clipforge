@@ -1,4 +1,7 @@
 import 'dart:io';
+import 'dart:math' as math;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -39,7 +42,9 @@ class CfThumbnail extends ConsumerWidget {
     final fileName = isClip ? '$clipId.jpg' : 'source_$sourceId.jpg';
 
     // Cek file lokal terlebih dahulu untuk rendering instan tanpa delay jaringan
-    final localCandidates = [
+    final localCandidates = kIsWeb
+        ? const <File>[]
+        : [
       File('workspace/thumbnails/$fileName'),
       File('../workspace/thumbnails/$fileName'),
       File('D:/flutter_project/Clipforge/workspace/thumbnails/$fileName'),
@@ -69,11 +74,16 @@ class CfThumbnail extends ConsumerWidget {
           ? '$mediaHost/api/v1/clips/$clipId/thumbnail'
           : '$mediaHost/api/v1/sources/$sourceId/thumbnail';
 
+      final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
       imageWidget = Image.network(
         thumbUrl,
         fit: fit,
         width: width,
         height: height,
+        // Sisi terpanjang x2 supaya thumbnail 16:9 tetap tajam saat di-cover ke kotak 9:16.
+        cacheWidth: width.isFinite && height.isFinite
+            ? (math.max(width, height) * dpr * 2).round()
+            : null,
         loadingBuilder: (ctx, child, progress) {
           if (progress == null) return child;
           return _buildLoading();

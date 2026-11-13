@@ -620,6 +620,10 @@ pub struct SemanticMotionPlan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[schemars(skip)]
     pub split_moments: Vec<TimeRange>,
+    /// Kartu teks hitam: video ditutup layar hitam, satu kalimat utuh disusun di tengah.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub card_moments: Vec<TimeRange>,
     /// Judul hook berkotak di awal klip (gaya dengan `typography.hook_title`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]

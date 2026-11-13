@@ -12,7 +12,7 @@ class MotionPreviewPlayer extends StatefulWidget {
   const MotionPreviewPlayer({
     super.key,
     required this.url,
-    this.autoPlay = true,
+    this.autoPlay = false,
     this.loop = true,
     this.maxHeight = 520,
     this.onFullscreen,
@@ -81,9 +81,22 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
     if (c != null && c.value.isPlaying) c.pause();
   }
 
-  /// Selisih maksimum sebelum preview diseek ulang (hindari seek tiap frame).
-  static const int _driftWhilePlayingMs = 400;
+  /// Saat play, selisih kecil dikejar dengan kecepatan putar (tanpa seek yang membuat gambar
+  /// tersendat); hanya selisih besar yang diseek. Posisi pemimpin diperbarui ~100 ms sekali,
+  /// jadi selisih di bawah [_driftDeadbandMs] dianggap sinkron.
+  static const int _driftDeadbandMs = 60;
+  static const int _driftSeekMs = 350;
   static const int _driftWhilePausedMs = 80;
+  static const Duration _seekSettle = Duration(milliseconds: 600);
+
+  double _speed = 1.0;
+  DateTime _lastSeek = DateTime.fromMillisecondsSinceEpoch(0);
+
+  void _setSpeed(VideoPlayerController c, double speed) {
+    if (_speed == speed) return;
+    _speed = speed;
+    c.setPlaybackSpeed(speed);
+  }
 
   void _syncToLeader() {
     final c = _c;
@@ -94,12 +107,25 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
       0,
       duration > 0 ? duration : 0,
     );
-    final current = c.value.position.inMilliseconds;
-    final tolerance = c.value.isPlaying
-        ? _driftWhilePlayingMs
-        : _driftWhilePausedMs;
-    if ((current - target).abs() > tolerance) {
+    final drift = c.value.position.inMilliseconds - target;
+    if (!c.value.isPlaying) {
+      _setSpeed(c, 1.0);
+      if (drift.abs() > _driftWhilePausedMs) {
+        _lastSeek = DateTime.now();
+        c.seekTo(Duration(milliseconds: target));
+      }
+      return;
+    }
+    // Seek butuh waktu; selama itu posisi belum berubah dan jangan diseek lagi
+    if (DateTime.now().difference(_lastSeek) < _seekSettle) return;
+    if (drift.abs() > _driftSeekMs) {
+      _lastSeek = DateTime.now();
+      _setSpeed(c, 1.0);
       c.seekTo(Duration(milliseconds: target));
+    } else if (drift.abs() > _driftDeadbandMs) {
+      _setSpeed(c, drift > 0 ? 0.92 : 1.08);
+    } else {
+      _setSpeed(c, 1.0);
     }
   }
 
@@ -176,6 +202,7 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
         await c.dispose();
         return;
       }
+      _speed = 1.0;
       setState(() {
         _c = c;
         _loading = false;

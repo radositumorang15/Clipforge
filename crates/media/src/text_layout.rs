@@ -35,6 +35,8 @@ pub struct TextLayout {
     /// Rentang split-screen yang benar-benar dirender (detik relatif klip): caption otomatis
     /// ditaruh di garis sambungan agar tidak menutupi wajah atas maupun bawah.
     pub split: Vec<(f64, f64)>,
+    /// Rentang B-roll sepenuh frame dari track Media (detik relatif klip).
+    pub broll: Vec<(f64, f64)>,
 }
 
 pub fn scene_key(i: usize) -> String {
@@ -81,6 +83,21 @@ impl TextLayout {
         };
         self.face_floor = src.and_then(|src| face_floor(&solo, src, punch_zoom(motion_spec)));
         self
+    }
+
+    /// Catat rentang B-roll sepenuh frame (segmen media mode `full` yang punya file).
+    pub fn with_broll(mut self, spec: &Value, clip_start_s: f64, clip_dur_s: f64) -> Self {
+        self.broll = crate::transform::MediaOverlay::from_edit_spec(spec, std::path::Path::new(""), clip_start_s, clip_dur_s)
+            .into_iter()
+            .filter(|m| m.mode == "full")
+            .map(|m| (m.start_s, m.end_s))
+            .collect();
+        self
+    }
+
+    /// Posisi caption yang diatur pengguna, bila ada.
+    pub fn custom_caption(&self, res_x: u32, res_y: u32) -> Option<Placement> {
+        self.custom("caption", res_x, res_y)
     }
 
     fn in_split(&self, t: f64) -> bool {
@@ -259,16 +276,29 @@ pub fn describe(
             let s = ws.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ");
             if t.uppercase { s.to_uppercase() } else { s }
         };
+        let ms = |s: f64| (s * 1000.0).round() as i64;
+        // Kata muncul saat diucapkan (sama dengan reveal per kata di ASS)
+        let reveal = |ws: &[&crate::caption::CaptionWord], upper: bool| -> Vec<Value> {
+            ws.iter()
+                .map(|w| {
+                    let text = if upper || t.uppercase { w.text.to_uppercase() } else { w.text.clone() };
+                    json!({ "text": text, "ms": ms(w.start_s) })
+                })
+                .collect()
+        };
         let page_json: Vec<Value> = plans
             .iter()
             .map(|p| {
                 let at = layout.caption_placement(&style, res_x, res_y, (p.start_s + p.end_s) / 2.0);
                 json!({
-                    "start_ms": (p.start_s * 1000.0).round() as i64,
-                    "end_ms": (p.end_s * 1000.0).round() as i64,
+                    "start_ms": ms(p.start_s),
+                    "end_ms": ms(p.end_s),
                     "pre": if p.variant == 3 { words(&p.pre).to_uppercase() } else { words(&p.pre) },
                     "emph": caption_lockup::emphasis_text(t, p.accent, &p.emph.text),
                     "post": words(&p.post),
+                    "pre_words": reveal(&p.pre, p.variant == 3),
+                    "post_words": reveal(&p.post, false),
+                    "emph_ms": ms(p.emph.start_s),
                     "accent": p.accent,
                     "variant": p.variant,
                     "x": at.x / rx,

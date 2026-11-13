@@ -1,6 +1,8 @@
 // Kartu kandidat klip untuk daftar review dan preview.
 // Lihat DESIGN.md §4.5 dan PRD Bagian 12.
 
+import 'dart:ui' as ui;
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/clip.dart';
@@ -20,6 +22,7 @@ class ClipCard extends StatelessWidget {
     this.onTap,
     this.onApprove,
     this.onReject,
+    this.number,
   });
 
   final Clip clip;
@@ -27,6 +30,31 @@ class ClipCard extends StatelessWidget {
   final VoidCallback? onTap;
   final VoidCallback? onApprove;
   final VoidCallback? onReject;
+
+  /// Nomor urut klip di daftar (1-based), tampil sebagai badge di thumbnail.
+  final int? number;
+
+  Widget _numberBadge(int n) => Container(
+        constraints: const BoxConstraints(minWidth: 24),
+        height: 24,
+        padding: const EdgeInsets.symmetric(horizontal: 6),
+        alignment: Alignment.center,
+        decoration: BoxDecoration(
+          color: isSelected ? CfColors.brand : CfColors.surfaceHigh,
+          borderRadius: CfRadius.bPill,
+          border: Border.all(color: isSelected ? CfColors.brand : CfColors.border, width: 1.5),
+          boxShadow: const [BoxShadow(color: Colors.black54, blurRadius: 4)],
+        ),
+        child: Text(
+          '$n',
+          style: TextStyle(
+            color: isSelected ? Colors.black : CfColors.textPrimary,
+            fontSize: 12,
+            fontWeight: FontWeight.w800,
+            fontFamily: 'GeistMono',
+          ),
+        ),
+      );
 
   @override
   Widget build(BuildContext context) {
@@ -80,13 +108,20 @@ class ClipCard extends StatelessWidget {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   // Thumbnail snapshot nyata 9:16 dari video
-                  CfThumbnail(
-                    clipId: clip.id,
-                    sourceId: clip.sourceId,
-                    width: 58,
-                    height: 100,
-                    durationLabel: clip.durationLabel,
-                    isMotion: clip.hasMotionPlan,
+                  Stack(
+                    clipBehavior: ui.Clip.none,
+                    children: [
+                      CfThumbnail(
+                        clipId: clip.id,
+                        sourceId: clip.sourceId,
+                        width: 58,
+                        height: 100,
+                        durationLabel: clip.durationLabel,
+                        isMotion: clip.hasMotionPlan,
+                      ),
+                      if (number != null)
+                        Positioned(left: -6, top: -6, child: _numberBadge(number!)),
+                    ],
                   ),
                   const SizedBox(width: CfSpace.s3),
                   // Informasi utama klip
