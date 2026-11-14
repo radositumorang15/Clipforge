@@ -60,6 +60,7 @@ Built with a modular monorepo architecture, ClipForge processes hours of video i
                     │  - Faster-Whisper (CUDA)      │      │ (Port 11434│
                     │  - YAMNet Audio Events        │      │ Qwen 2.5)  │
                     │  - MediaPipe & OpenCV Motion  │      └────────────┘
+                    │  - rembg: stiker & mask orang │
                     └───────────────────────────────┘
 ```
 
@@ -112,6 +113,8 @@ Clipforge/
 | Disk | 20 GB kosong (video unduhan + proxy + render) | |
 
 Tanpa GPU NVIDIA aplikasi tetap jalan, tetapi Whisper dan encode memakai CPU sehingga jauh lebih lambat.
+
+Sisakan juga beberapa GB kosong di **drive sistem (C:)**. Python, pip, dan file sementara menulis ke sana; bila C: penuh, sidecar bisa mati di tengah proses (face tracking dan mask orang ikut gagal).
 
 ---
 
@@ -199,7 +202,7 @@ ollama pull qwen2.5:1.5b
 `requirements.txt` sudah dipin ke versi PC referensi. Isinya antara lain:
 - `faster-whisper` + `ctranslate2` (CUDA cuDNN sudah ikut di wheel Windows) + `nvidia-cublas-cu12`;
 - `yt-dlp[default]` (termasuk `yt-dlp-ejs`);
-- `rembg[cpu]` + `onnxruntime` untuk **Potong latar → stiker** (model u2net ±170 MB diunduh otomatis ke `%USERPROFILE%\.u2net` saat pertama dipakai).
+- `rembg[cpu]` + `onnxruntime` untuk **Potong latar → stiker** dan **judul di belakang kepala** (model `u2net` dan `u2net_human_seg`, masing-masing ±170 MB, diunduh otomatis ke `workspace\models\u2net` saat pertama dipakai; ubah lewat env `U2NET_HOME`).
 
 Tanpa `yt-dlp-ejs` + Node.js, YouTube sering hanya memberi video **360p**, sehingga hasil crop 9:16 terlihat buram.
 
@@ -237,7 +240,25 @@ Gaya ada di `seed/styles/*.json` (disalin ke `workspace/styles/` oleh `build.ps1
 | **Clipper Hook Oranye** | `clipper_hook_oranye.json` | Judul hook di kotak hitam di awal klip, kata besar Anton kapital, aksen serif miring oranye (DM Serif Display), grade teal-orange, hit frame flash, split-screen dua wajah |
 | **Word Stack Sinematik** | `word_stack_cinematic.json` | Kalimat menumpuk kata demi kata (layout `build`): kata isi besar Archivo Black miring & rapat, kata sambung kecil serif tegak (Crimson Text) terselip di samping, kata kunci berwarna palet bergiliran (magenta, kuning, mint, lavender, biru, ...), tiap kata fade-in saat diucapkan. Bingkai potret ~3:4 berpita hitam (`frame_3x4`, B-roll ikut dibingkai), potongan keras tanpa zoom, kartu teks hitam berisi satu kalimat utuh kira-kira tiap 15 detik. Blok rata kanan di shot pembicara, rata kiri di B-roll sepenuh frame, di tengah pada kartu |
 
+| **Podcast Kinetik Result** | `podcast_kinetik_result.json` | Dipelajari dari bagian "Result" video referensi. Caption `build` Montserrat ExtraBold + Crimson Text, kata kunci kuning bercahaya yang muncul per kata dengan blur. Kamera `push_cut` (jump cut + dorongan zoom pelan di tiap potongan). Judul pembuka satu kata raksasa **di belakang kepala** pembicara (`hook_behind`). Momen **zoom ke teks** (`zoom_text`): light leak oranye, zoom ±2,2× ke wajah, frasa di pill merah yang bergeser. Kartu teks hitam ±tiap 14 detik, grade terang |
+| **Podcast Kinetik Grid** | `podcast_kinetik_grid.json` | Semua fitur Kinetik Result + grid sinematik ala Podcast Sorotan: split-screen atas-bawah dua pembicara kira-kira tiap potongan ke-3 (hanya bila sumber berisi dua wajah), grade `dark_moody` + vignette |
+
 Font yang dipakai (Poppins, Anton, DM Serif Display, Archivo Black, Crimson Text) sudah ada di `assets/fonts/` beserta lisensi OFL.
+
+### Fitur motion baru (dipakai template Kinetik)
+
+Semua bisa dipakai gaya lain lewat field JSON gaya, dan dikenali otomatis oleh **Pelajari gaya dari video**:
+
+| Field gaya | Nilai | Efek |
+|---|---|---|
+| `camera.mode` | `"push_cut"` | Seperti `jump_cut` (framing berganti di batas kalimat), ditambah zoom +0,1 halus sepanjang tiap potongan |
+| `effects.hit_style` | `"zoom_text"` | Tiap hit frame: kilatan light leak oranye ±0,4 dtk, zoom cepat ke ±2,2× (boleh memotong wajah), frasa 1–3 kata (maks. 22 huruf) putih tebal di pill merah membulat yang masuk dengan blur lalu bergeser ke kiri. Caption biasa disembunyikan selama momen itu |
+| `typography.hook_behind` | `true` (otomatis menyalakan `hook_title`) | Judul pembuka jadi satu kata kunci raksasa (Anton, warna penekanan, selebar ±92% layar) yang **tertutup kepala** pembicara, muncul dengan wipe kiri→kanan |
+| layout `build` | — | Kata kini muncul dari blur ke tajam (bukan hanya fade) |
+
+Cara kerja judul di belakang kepala: video motion dirender seperti biasa, lalu sidecar membuat mask orang dari frame hasil render (`POST /v1/person-matte`, model `u2net_human_seg`; mask otomatis ikut zoom/crop kamera). FFmpeg kemudian menumpuk video → judul → orang ber-mask (`FfmpegMedia::composite_behind`). Batas atas kepala dari mask menentukan tinggi judul agar ±40% bagian bawah huruf tertutup. Menambah ±10–25 detik per render. Bila sidecar gagal, judul tetap tampil di atas video dan render tidak gagal. Judul ini tidak tampil di Live Edit (hanya Preview Motion dan export).
+
+Yang **belum** bisa otomatis dari video referensi: ilustrasi B-roll (karakter, foto), kartu bergrid hijau berisi gambar potongan, dan judul atas berwarna lain per segmen. Tambahkan manual lewat tab Media di Editor.
 
 Field gaya untuk Word Stack (bisa dipakai gaya lain / hasil belajar): `typography.layout: "build"`, `typography.palette` (daftar warna kata kunci), `typography.align` (`auto`/`left`/`center`/`right`), `camera.framing: "frame_3x4"`, `effects.text_card_every_s` (0 = tanpa kartu hitam). Watermark logo dan outro bermerek dari video referensi belum ditiru (butuh file logo milik sendiri).
 
@@ -338,6 +359,10 @@ Target: **0 gagal**. Peringatan versi pip yang berbeda biasanya aman, tetapi unt
 | Ikon/stiker hilang di aplikasi | `app\assets` kosong | `.\build.ps1` (sinkron otomatis) |
 | Motion memakai "Fallback: gemini-…-lite" | Kuota model utama habis / tier berbeda | Samakan panel AI Creative Director, atau tunggu kuota harian reset |
 | Transkrip/caption makin telat di video panjang | Sidecar versi lama (drift 32 ms/menit) | `git pull`, restart `.\build.ps1 -Only sidecar`, proses ulang video |
+| Caption terlambat setelah edit di **Teks Bebas** | Versi lama menyelaraskan paragraf per posisi kata, sehingga sisipan menggeser waktu kata sesudahnya | Sudah diperbaiki (penyelarasan edit-distance di `app/lib/core/models/paragraph_overrides.dart`). Klip yang telanjur rusak: buka Teks Bebas lalu simpan ulang, atau *Pulihkan Asli* |
+| Motion tidak terdeteksi walau API key sudah diganti | Gemini sempat 503 (high demand) dan plan kosong tersimpan di cache respons | Sudah diperbaiki: plan dengan kurang dari 3 beat dibuang dari cache. Tunggu sebentar lalu **Regenerate Motion** |
+| Judul di belakang kepala tidak tertutup kepala | Sidecar mati / model mask gagal diunduh | Cek `logs\sidecar.log`, pastikan drive C: tidak penuh, restart `.\build.ps1 -Only sidecar` |
+| Grid (split-screen) tidak muncul di Podcast Kinetik Grid | Sumber hanya berisi satu wajah | Wajar; split otomatis butuh dua wajah dalam frame. Bisa diatur manual di tab Angle → *Split atas/bawah* |
 
 ---
 

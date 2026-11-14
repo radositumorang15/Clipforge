@@ -281,6 +281,11 @@ impl GeminiDirector {
         }
         .await;
 
+        // Respons rusak/terlalu tipis jangan dipakai ulang dari cache: regenerate harus memanggil model lagi
+        if plan_result.as_ref().map_or(true, |p| p.beats.len() < 3) {
+            self.router.evict(Role::DirectorPrimary, &req).await;
+        }
+
         let mut plan = match plan_result {
             Ok(p) => p,
             Err(e) => {

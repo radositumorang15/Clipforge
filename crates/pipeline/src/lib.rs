@@ -1826,6 +1826,71 @@ impl PipelineOrchestrator {
 
 
 
+    /// Judul hook di belakang subjek (gaya `hook_behind`): mask orang dari frame hasil render (sidecar
+    /// `/v1/person-matte`), lalu teks ditumpuk di antara video dan orang. `offset_s` = awal video relatif
+    /// awal klip. Bila sidecar gagal, judul tetap tampil di atas video.
+    async fn apply_behind_title(
+        &self,
+        video: &Path,
+        motion_spec: &serde_json::Value,
+        offset_s: f64,
+        duration_s: f64,
+        size: (u32, u32),
+    ) -> Result<(), CoreError> {
+        let Some(mut title) = clipforge_media::behind_text::behind_title(motion_spec) else {
+            return Ok(());
+        };
+        title.start_s = (title.start_s - offset_s).max(0.0);
+        title.end_s = (title.end_s - offset_s).min(duration_s);
+        if title.end_s - title.start_s < 0.3 {
+            return Ok(());
+        }
+        let matte_dir = video.with_extension("matte");
+        let url = format!("{}/v1/person-matte", self.config.sidecar_url.trim_end_matches('/'));
+        let res = reqwest::Client::new()
+            .post(&url)
+            .header("X-Sidecar-Token", &self.config.sidecar_token)
+            .timeout(std::time::Duration::from_secs(600))
+            .json(&serde_json::json!({
+                "video_path": video.to_string_lossy(),
+                "start_s": title.start_s,
+                "end_s": title.end_s,
+                "output_dir": matte_dir.to_string_lossy(),
+            }))
+            .send()
+            .await;
+        let matte: Option<(f64, f64, Option<f64>)> = match res {
+            Ok(r) if r.status().is_success() => r.json::<serde_json::Value>().await.ok().and_then(|b| {
+                let fps = b.get("fps")?.as_f64().filter(|f| *f > 1.0)?;
+                let start = b.get("start_frame")?.as_f64()? / fps;
+                Some((start, fps, b.get("top").and_then(|v| v.as_f64())))
+            }),
+            Ok(r) => {
+                let status = r.status();
+                warn!("Mask orang dari sidecar gagal ({}): {}", status, r.text().await.unwrap_or_default());
+                None
+            }
+            Err(e) => {
+                warn!("Sidecar mask orang tidak terjangkau: {}", e);
+                None
+            }
+        };
+        let ass_path = video.with_extension("behind.ass");
+        let ass = clipforge_media::behind_text::behind_ass(&title, size.0, size.1, matte.and_then(|m| m.2));
+        tokio::fs::write(&ass_path, ass).await?;
+        let result = FfmpegMedia::composite_behind(
+            video,
+            &ass_path,
+            matte.map(|(start, fps, _)| (matte_dir.as_path(), start, fps)),
+            true,
+        )
+        .await;
+        let _ = tokio::fs::remove_dir_all(&matte_dir).await;
+        let _ = tokio::fs::remove_file(&ass_path).await;
+        info!("Judul belakang subjek '{}' ({}): {:?}", title.word, if matte.is_some() { "mask" } else { "tanpa mask" }, result.as_ref().err());
+        result
+    }
+
     /// Track wajah klip dari sidecar (`/v1/faces`), di-cache per klip & rentang. `None` bila gagal.
     async fn fetch_face_track(
         &self,
@@ -2359,8 +2424,12 @@ impl PipelineOrchestrator {
             opts,
         )
         .await?;
-
-
+        if let Err(e) = self
+            .apply_behind_title(&output_tmp, &motion_spec, preview_start - start_s, preview_end - preview_start, (target_w, target_h))
+            .await
+        {
+            warn!("Judul belakang subjek dilewati di preview: {}", e);
+        }
 
         // Render ke file sementara lalu ganti, agar pemutar yang sedang memutar versi lama tidak rusak
         replace_file(&output_tmp, &output_path).await?;
@@ -2599,6 +2668,12 @@ impl PipelineOrchestrator {
             opts,
         )
         .await?;
+        if let Err(e) = self
+            .apply_behind_title(&output_clip_path, &motion_spec, 0.0, end_s - start_s, (target_w, target_h))
+            .await
+        {
+            warn!("Judul belakang subjek dilewati di export: {}", e);
+        }
 
         // Bagian tengah yang dihapus di track video editor ikut dibuang dari hasil export
         if let Some(keep) = clipforge_media::transform::timeline_keep_ranges(&raw_edit_spec, start_s, end_s) {

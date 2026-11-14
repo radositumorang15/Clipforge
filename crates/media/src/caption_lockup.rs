@@ -135,7 +135,8 @@ pub fn hook_events(
     place: Placement,
 ) -> String {
     let t = &style.typography;
-    let Some(spec) = motion_spec.filter(|_| t.hook_title) else { return String::new() };
+    // hook_behind: judul digambar terpisah di belakang subjek (`behind_text`)
+    let Some(spec) = motion_spec.filter(|_| t.hook_title && !t.hook_behind) else { return String::new() };
     let Some((s, e)) = hook_range(spec) else { return String::new() };
     let Some(text) = hook_text(spec) else { return String::new() };
     let (fs, lines) = hook_lines(t, text, res_x, res_y, place.scale);
@@ -630,11 +631,45 @@ pub fn hit_styles(res_x: u32, res_y: u32) -> String {
     )
 }
 
+const PILL_RED: &str = "&H2B26E0&";
+
+/// Hit `zoom_text`: frasa putih tebal di pill merah membulat yang bergeser pelan ke kiri, masuk dengan blur.
+fn zoom_text_pill(phrase: &str, upper: bool, s: f64, e: f64, w: f64, h: f64, k: f64) -> String {
+    let text = if upper { phrase.to_uppercase() } else { phrase.to_lowercase() };
+    let chars = text.chars().count().max(1) as f64;
+    let per_char = if upper { 0.64 } else { 0.42 };
+    let fs = (96.0 * k).min(w * 0.78 / (chars * per_char));
+    let (pw, ph) = (chars * fs * per_char + fs * 1.1, fs * 1.35);
+    let r = ph * 0.32;
+    let c = r * 0.448;
+    let pill = format!(
+        "m {r:.0} 0 l {:.0} 0 b {:.0} 0 {pw:.0} {:.0} {pw:.0} {r:.0} l {pw:.0} {:.0} b {pw:.0} {:.0} {:.0} {ph:.0} {:.0} {ph:.0} \
+         l {r:.0} {ph:.0} b {:.0} {ph:.0} 0 {:.0} 0 {:.0} l 0 {r:.0} b 0 {:.0} {:.0} 0 {r:.0} 0",
+        pw - r, pw - r + c, r - c,
+        ph - r, ph - r + c, pw - r + c, pw - r,
+        r - c, ph - r + c, ph - r,
+        r - c, r - c,
+    );
+    let (y, drift) = (h * 0.6, w * 0.07);
+    let (x0, x1) = (w / 2.0 + drift, w / 2.0 - drift);
+    let dur = ((e - s) * 1000.0).round().max(1.0) as u32;
+    let (start, end) = (format_ass_time(s), format_ass_time(e));
+    let mv = format!("\\move({x0:.0},{y:.0},{x1:.0},{y:.0},0,{dur})");
+    let pop = "\\fscx118\\fscy118\\t(0,180,\\fscx100\\fscy100)\\fad(90,110)";
+    format!(
+        "Dialogue: 20,{start},{end},HitW,,0,0,0,,{{\\an5{mv}{pop}\\bord0\\shad{:.1}\\1c{PILL_RED}\\p1}}{pill}{{\\p0}}\n\
+         Dialogue: 21,{start},{end},HitW,,0,0,0,,{{\\an5{mv}{pop}\\fs{fs:.0}\\bord0\\shad0\\blur8\\t(0,200,\\blur0)}}{text}\n",
+        4.0 * k
+    )
+}
+
 /// Event hit frame dari `hit_moments` motion plan: kata raksasa di tengah + HUD REC (gaya glitch_rec).
 pub fn hit_events(motion_spec: Option<&serde_json::Value>, res_x: u32, res_y: u32) -> String {
     let Some(spec) = motion_spec else { return String::new() };
     let Some(list) = spec.get("hit_moments").and_then(|v| v.as_array()) else { return String::new() };
-    let rec = spec.pointer("/clip_style/effects/hit_style").and_then(|v| v.as_str()) != Some("flash");
+    let hit_style = spec.pointer("/clip_style/effects/hit_style").and_then(|v| v.as_str());
+    let rec = !matches!(hit_style, Some("flash") | Some("zoom_text"));
+    let zoom_text = hit_style == Some("zoom_text");
     let upper = spec.pointer("/clip_style/typography/emphasis_uppercase").and_then(|v| v.as_bool()).unwrap_or(false);
     let (w, h) = (res_x as f64, res_y as f64);
     let k = res_x.min(res_y) as f64 / 1080.0;
@@ -646,6 +681,12 @@ pub fn hit_events(motion_spec: Option<&serde_json::Value>, res_x: u32, res_y: u3
         let (s, e) = (s / 1000.0, e / 1000.0);
         let word = hm.get("word").and_then(|v| v.as_str()).unwrap_or("").trim();
         let (start, end) = (format_ass_time(s), format_ass_time(e));
+        if zoom_text {
+            if !word.is_empty() {
+                out.push_str(&zoom_text_pill(word, upper, s, e, w, h, k));
+            }
+            continue;
+        }
         if !word.is_empty() {
             let text = if upper { word.to_uppercase() } else { word.to_lowercase() };
             let fs = (150.0 * k).min(w * 0.9 / (text.chars().count().max(1) as f64 * 0.62));
@@ -707,6 +748,18 @@ mod tests {
                 CaptionPage { id: i, start_s: t0, end_s: t0 + 1.4, text: "lu yang dulu".into(), words }
             })
             .collect()
+    }
+
+    #[test]
+    fn zoom_text_hit_draws_sliding_pill_without_rec_hud() {
+        let spec = serde_json::json!({
+            "hit_moments": [{ "start_ms": 6000, "end_ms": 7500, "word": "dikisah hidupnya" }],
+            "clip_style": { "effects": { "hit_style": "zoom_text" } }
+        });
+        let ev = hit_events(Some(&spec), 1080, 1920);
+        assert!(ev.contains("\\p1") && ev.contains(PILL_RED));
+        assert!(ev.contains("\\move(") && ev.contains("dikisah hidupnya"));
+        assert!(!ev.contains("REC"));
     }
 
     #[test]

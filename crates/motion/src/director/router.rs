@@ -85,6 +85,20 @@ impl DirectorRouter {
         Duration::from_millis(capped_ms + jitter_ms)
     }
 
+    /// Buang respons ter-cache untuk permintaan ini agar panggilan berikutnya ke model lagi.
+    pub async fn evict(&self, role: Role, req: &DirectorExecutionRequest) {
+        let key = ResponseCache::compute_key(
+            &req.task,
+            &req.transcript_words_normalized,
+            &req.brief_json,
+            &req.manifest_hash,
+            &req.schema_version,
+            &req.prompt_version,
+            role.as_key(),
+        );
+        self.cache.remove(&key).await;
+    }
+
     /// Menjalankan rantai fallback terurut sesuai peran (§4.1, §7.1)
     pub async fn run(
         &self,

@@ -88,6 +88,11 @@ impl ResponseCache {
         );
     }
 
+    /// Buang respons dari cache (mis. respons model yang ternyata tidak layak pakai).
+    pub async fn remove(&self, key: &str) {
+        self.store.lock().await.remove(key);
+    }
+
     /// Single-flight coalescing: jika ada request identik yang sedang berjalan,
     /// tunggu hasil dari request tersebut tanpa mengirim panggilan duplikat (§7.4)
     pub async fn get_or_execute<F, Fut>(&self, key: &str, execute_fn: F) -> Result<String, String>

@@ -337,7 +337,7 @@ pub fn describe(
         }));
 
         let hook = motion_spec
-            .filter(|_| t.hook_title)
+            .filter(|_| t.hook_title && !t.hook_behind)
             .and_then(|spec| Some((caption_lockup::hook_range(spec)?, caption_lockup::hook_text(spec)?)));
         if let Some(((s, e), text)) = hook {
             let place = layout.hook_placement(&style, res_x, res_y);

@@ -1,0 +1,65 @@
+{
+  "id": "podcast_kinetik_result",
+  "name": "Podcast Kinetik Result",
+  "description": "Podcast video style with kinetic lockup subtitles, alternating yellow highlights, and dynamic cut pacing.",
+  "source": "learned",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": false
+  },
+  "camera": {
+    "mode": "push_cut",
+    "punch_zoom": 1.25,
+    "cut_min_ms": 1500,
+    "cut_max_ms": 6000,
+    "framing": "crop",
+    "split_screen": false,
+    "split_every": 3
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Montserrat ExtraBold",
+    "support_font": "Crimson Text",
+    "emphasis_size": 120.0,
+    "support_size": 45.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFD700",
+    "uppercase": false,
+    "emphasis_uppercase": true,
+    "position_y": 0.65,
+    "shadow": 0.3,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "build",
+    "accent_color": null,
+    "accent_style": "color",
+    "accent_font": "Montserrat ExtraBold",
+    "accent_label": null,
+    "accent_every": 3,
+    "glow": 0.5,
+    "glow_color": null,
+    "hook_title": true,
+    "hook_behind": true,
+    "palette": [
+      "#FFD700",
+      "#FFFFFF"
+    ],
+    "align": "auto"
+  },
+  "grade": {
+    "preset": "clean_bright",
+    "intensity": 0.8,
+    "vignette": 0.2,
+    "grain": 0.1
+  },
+  "effects": {
+    "hit_frames": 3,
+    "hit_style": "zoom_text",
+    "text_card_every_s": 14
+  },
+  "director_notes": "Gunakan potongan cepat 1.5-6 detik dengan dorongan zoom pelan di setiap potongan. Pada frasa kunci, zoom ekstrem ke wajah pembicara dengan kilatan cahaya oranye dan frasa di pill merah. Kata penekanan kuning bercahaya dengan layout build, muncul per kata dengan blur. Sesekali kartu teks hitam satu kalimat penuh.",
+  "reference": "d:\\flutter_project\\Clipforge\\workspace\\references\\ksatria_result_crop.mp4"
+}

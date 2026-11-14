@@ -414,10 +414,12 @@ pub fn build_camera_path(
             Some((0.65 / rel).clamp(1.0, 2.4))
         })
         .unwrap_or(2.4);
-    let cz = |z: f32| (z as f64).clamp(1.0, zoom_cap);
     let co = |o: f32| (o as f64).clamp(-0.5, 0.5);
 
     for beat in beats {
+        // Hit zoom_text sengaja memotong wajah (close-up ke mulut), jadi tidak ikut batas wajah
+        let cap = if beat.beat_id.starts_with("hit_") { zoom_cap.max(2.4) } else { zoom_cap };
+        let cz = |z: f32| (z as f64).clamp(1.0, cap);
         let bs = beat.start_ms as f64 / 1000.0;
         let be = beat.end_ms as f64 / 1000.0;
         let vt = &beat.video_transform;
@@ -723,12 +725,18 @@ impl TimedEffect {
         if num("grain") > 0.01 {
             out.push(whole("grain", num("grain")));
         }
-        let hit_preset = match motion_spec.pointer("/clip_style/effects/hit_style").and_then(|v| v.as_str()) {
-            Some("flash") => "hit_flash",
-            _ => "hit_glitch",
-        };
+        let hit_style = motion_spec.pointer("/clip_style/effects/hit_style").and_then(|v| v.as_str());
         for h in hit_ranges(motion_spec) {
-            out.push(Self { preset: hit_preset.into(), intensity: 0.8, start_s: h.0, end_s: h.1.min(clip_dur_s) });
+            let end = h.1.min(clip_dur_s);
+            if hit_style == Some("zoom_text") {
+                // Kilatan light leak oranye yang meredup di awal zoom
+                let (a, b) = ((h.0 + 0.16).min(end), (h.0 + 0.42).min(end));
+                out.push(Self { preset: "hit_leak".into(), intensity: 1.0, start_s: h.0, end_s: a });
+                out.push(Self { preset: "hit_leak".into(), intensity: 0.45, start_s: a, end_s: b });
+                continue;
+            }
+            let preset = if hit_style == Some("flash") { "hit_flash" } else { "hit_glitch" };
+            out.push(Self { preset: preset.into(), intensity: 0.8, start_s: h.0, end_s: end });
         }
         for c in card_ranges(motion_spec) {
             out.push(Self { preset: "card_black".into(), intensity: 1.0, start_s: c.0, end_s: c.1.min(clip_dur_s) });
@@ -795,6 +803,14 @@ impl TimedEffect {
                 "hue=s=0".into(),
                 "curves=all='0/0 0.35/0.05 0.7/0.9 1/1'".into(),
                 "vignette=angle=1.0".into(),
+            ],
+            "hit_leak" => vec![
+                format!(
+                    "colorbalance=rs={:.3}:rm={:.3}:rh={:.3}:bs={:.3}:bm={:.3}:bh={:.3}",
+                    0.45 * i, 0.35 * i, 0.25 * i, -0.3 * i, -0.25 * i, -0.15 * i
+                ),
+                format!("eq=brightness={:.3}:saturation={:.3}", 0.22 * i, 1.0 + 0.3 * i),
+                format!("gblur=sigma={:.1}", 1.0 + 7.0 * i),
             ],
             "card_black" => vec!["drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill".into()],
             _ => Vec::new(),

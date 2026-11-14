@@ -394,14 +394,19 @@ fn layout(s: &Stanza, t: &TypographyRules, k: f64, res_x: f64, chosen: &[String]
     Block { pieces, w: block_w, h: (y - row_gap).max(1.0), colors_used: colored.len() }
 }
 
-/// Teks satu potongan dengan reveal per kata: alfa 0 -> penuh selama `FADE_MS` saat kata diucapkan.
+/// Teks satu potongan dengan reveal per kata: alfa 0 -> penuh selama `FADE_MS` saat kata diucapkan
+/// (teks utama juga blur -> tajam).
 fn reveal(words: &[(f64, String)], start_s: f64, shadow: bool) -> String {
     let full = if shadow { "&H70&" } else { "&H00&" };
     words
         .iter()
         .map(|(ws, text)| {
             let dt = ((ws - start_s) * 1000.0).max(0.0).round() as u32;
-            format!("{{\\alpha&HFF&\\t({dt},{},\\alpha{full})}}{text}", dt + FADE_MS)
+            if shadow {
+                format!("{{\\alpha&HFF&\\t({dt},{},\\alpha{full})}}{text}", dt + FADE_MS)
+            } else {
+                format!("{{\\alpha&HFF&\\blur6\\t({dt},{},\\alpha{full})\\t({dt},{},\\blur0)}}{text}", dt + FADE_MS, dt + FADE_MS * 2)
+            }
         })
         .collect::<Vec<_>>()
         .join(" ")

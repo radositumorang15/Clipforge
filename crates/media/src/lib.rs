@@ -6,6 +6,7 @@ use tokio::process::Command;
 
 use tracing::{info, warn};
 
+pub mod behind_text;
 pub mod caption;
 pub mod caption_build;
 pub mod caption_lockup;
@@ -1218,6 +1219,66 @@ impl FfmpegMedia {
             filter_path.display(),
             last_err
         )))
+    }
+
+    /// Tumpuk judul `behind_ass` di belakang subjek: video -> teks -> video yang sama ber-mask orang.
+    /// `matte` = (folder PNG 00000.png..., detik awal di video, fps); tanpa mask teks di atas video.
+    /// File `video` ditimpa.
+    pub async fn composite_behind(
+        video: &Path,
+        behind_ass: &Path,
+        matte: Option<(&Path, f64, f64)>,
+        try_nvenc: bool,
+    ) -> Result<(), CoreError> {
+        let (w, h) = Self::probe_dimensions(video).await?;
+        let suffix = ass_filter_suffix(behind_ass);
+        let mut inputs: Vec<std::ffi::OsString> = vec!["-i".into(), video.as_os_str().into()];
+        let graph = match matte {
+            Some((dir, start_s, fps)) => {
+                let frames = std::fs::read_dir(dir)
+                    .map(|d| d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "png")).count())
+                    .unwrap_or(0);
+                if frames == 0 {
+                    return Err(CoreError::ExternalService("Mask orang kosong".into()));
+                }
+                let end_s = start_s + frames as f64 / fps;
+                inputs.extend(["-framerate".into(), format!("{fps:.3}").into(), "-start_number".into(), "0".into(), "-i".into()]);
+                inputs.push(dir.join("%05d.png").into_os_string());
+                format!(
+                    "[0:v]split[bg][fg0];[bg]null{suffix}[bgt];\
+                     [fg0]trim=start={start_s:.4}:end={end_s:.4},setpts=PTS-STARTPTS,format=rgba[fgt];\
+                     [1:v]format=gray,scale={w}:{h}:flags=bicubic,gblur=sigma=1.5,setpts=PTS-STARTPTS[m];\
+                     [fgt][m]alphamerge,setpts=PTS+{start_s:.4}/TB[fgm];\
+                     [bgt][fgm]overlay=0:0:eof_action=pass,format=yuv420p[vout]"
+                )
+            }
+            None => format!("[0:v]null{suffix},format=yuv420p[vout]"),
+        };
+        let tmp = video.with_extension("behind.tmp.mp4");
+        let codecs: &[&str] = if try_nvenc { &["h264_nvenc", "libx264"] } else { &["libx264"] };
+        let mut last_err = String::new();
+        for vcodec in codecs {
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+                .args(&inputs)
+                .args(["-filter_complex", &graph, "-map", "[vout]", "-map", "0:a?", "-c:v", vcodec])
+                .args(video_quality_args(vcodec))
+                .args(["-c:a", "copy", "-movflags", "+faststart"])
+                .arg(tmp.as_os_str());
+            match run_ffmpeg(cmd, 0.0, None).await {
+                Ok((true, _)) => {
+                    tokio::fs::rename(&tmp, video).await?;
+                    return Ok(());
+                }
+                Ok((false, err)) => {
+                    warn!("Composite judul belakang subjek dengan {} gagal: {}", vcodec, err);
+                    last_err = err.trim().to_string();
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        let _ = tokio::fs::remove_file(&tmp).await;
+        Err(CoreError::ExternalService(format!("Composite judul belakang subjek gagal: {last_err}")))
     }
 
     /// Apakah file punya stream audio.

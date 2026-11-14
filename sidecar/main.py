@@ -40,6 +40,11 @@ except ImportError:
 app = FastAPI(title="ClipForge ML Sidecar", version="0.1.0")
 
 SIDECAR_TOKEN = os.getenv("CLIPFORGE_SIDECAR_TOKEN", "dev_token_clipforge")
+# Model rembg disimpan di folder proyek, bukan ~/.u2net (drive sistem sering penuh)
+os.environ.setdefault(
+    "U2NET_HOME",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "workspace", "models", "u2net"),
+)
 WORK_DIR = os.path.abspath(os.getenv("CLIPFORGE_WORK_DIR", "./workspace"))
 
 # In-memory job store for long-running operations
@@ -543,6 +548,79 @@ def remove_bg(req: RemoveBgRequest):
     os.makedirs(os.path.dirname(out), exist_ok=True)
     cut.save(out, "PNG")
     return {"output_path": out, "width": cut.width, "height": cut.height}
+
+class PersonMatteRequest(BaseModel):
+    video_path: str
+    start_s: float
+    end_s: float
+    output_dir: str
+    stride: Optional[int] = None
+
+# Model segmentasi khusus manusia (~170 MB, diunduh ke ~/.u2net saat pertama dipakai).
+MATTE_MODEL = os.getenv("CLIPFORGE_MATTE_MODEL", "u2net_human_seg")
+MATTE_WIDTH = 512
+MATTE_MAX_FRAMES = 300
+
+@app.post("/v1/person-matte", dependencies=[Depends(verify_token)])
+def person_matte(req: PersonMatteRequest):
+    """Mask orang per frame (PNG grayscale 00000.png...) untuk teks di belakang subjek.
+
+    Frame ke-k = frame sumber ke-(round(start_s*fps)+k). `top` = median batas atas tubuh/kepala (0..1)."""
+    src = validate_safe_path(req.video_path)
+    try:
+        import cv2
+        import numpy as np
+        from rembg import new_session, remove
+    except ImportError:
+        raise HTTPException(status_code=501, detail="rembg/opencv belum terpasang: pip install -r sidecar/requirements.txt")
+    session = loaded_models.get("rembg_human")
+    if session is None:
+        session = new_session(MATTE_MODEL)
+        loaded_models["rembg_human"] = session
+
+    out_dir = os.path.abspath(req.output_dir)
+    os.makedirs(out_dir, exist_ok=True)
+    for f in os.listdir(out_dir):
+        if f.endswith(".png"):
+            os.remove(os.path.join(out_dir, f))
+
+    cap = cv2.VideoCapture(src)
+    if not cap.isOpened():
+        raise HTTPException(status_code=400, detail="Video tidak bisa dibuka")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+    i0 = int(round(max(0.0, req.start_s) * fps))
+    n = min(int(round(max(0.0, req.end_s - req.start_s) * fps)), MATTE_MAX_FRAMES)
+    stride = max(1, min(req.stride or int(os.getenv("CLIPFORGE_MATTE_STRIDE", "2")), 4))
+    cap.set(cv2.CAP_PROP_POS_FRAMES, i0)
+    mask = None
+    tops = []
+    written = 0
+    try:
+        for k in range(n):
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if mask is None or k % stride == 0:
+                fh, fw = frame.shape[:2]
+                small = cv2.resize(frame, (MATTE_WIDTH, max(2, int(fh * MATTE_WIDTH / fw))))
+                m = remove(cv2.cvtColor(small, cv2.COLOR_BGR2RGB), session=session, only_mask=True, post_process_mask=True)
+                m = np.asarray(m)
+                if m.ndim == 3:
+                    m = m[..., 0]
+                mask = m.astype(np.uint8)
+                # Batas atas subjek di 60% tengah frame (kepala), abaikan bintik kecil
+                band = mask[:, int(mask.shape[1] * 0.2):int(mask.shape[1] * 0.8)] > 128
+                rows = np.where(band.sum(axis=1) > band.shape[1] * 0.03)[0]
+                if rows.size:
+                    tops.append(rows[0] / float(mask.shape[0]))
+            cv2.imwrite(os.path.join(out_dir, f"{k:05d}.png"), mask)
+            written += 1
+    finally:
+        cap.release()
+    if written == 0:
+        raise HTTPException(status_code=422, detail="Tidak ada frame di rentang tersebut")
+    top = float(np.median(tops)) if tops else None
+    return {"frames": written, "fps": fps, "start_frame": i0, "top": top}
 
 if __name__ == "__main__":
     import uvicorn
