@@ -139,6 +139,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (widget.initialClip != null) {
       _initEditSettingsFromClip(widget.initialClip!);
       _initCaptionsFromClip(widget.initialClip!);
+      _syncAnglesLive(widget.initialClip);
     }
   }
 
@@ -182,6 +183,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _showCaptions = spec['show_captions'] as bool? ?? true;
     _exportResolution = spec['resolution'] as String? ?? '1080p';
     _editorMode = spec['editor_mode'] as String?;
+    _syncAnglesLive(clip);
   }
 
   /// Membuat objek Clip dengan editSpec live dari state Editor saat ini
@@ -310,6 +312,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Timer? _angleSave;
   double _angleGestureZoom = 1.0;
 
+  /// Angle live di luar setState: seret/zoom hanya membangun ulang lapisan video & hint.
+  final ValueNotifier<List<ClipAngle>> _anglesLive =
+      ValueNotifier<List<ClipAngle>>(const []);
+
   /// Panel split yang sedang diedit (0 = atas, 1 = bawah).
   int _angleEditPanel = 0;
 
@@ -319,7 +325,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// klip asli yang di-frame sesuai angle sampai render latar selesai.
   bool _angleDirty = false;
 
-  List<ClipAngle> get _angles => ClipAngle.fromEditSpec(_currentClip?.editSpec);
+  /// Dipakai agar Preview Motion selalu memuat ulang setelah render angle (mtime Windows kadang sama).
+  int _motionPreviewGen = 0;
+
+  List<ClipAngle> get _angles => _anglesLive.value.isNotEmpty
+      ? _anglesLive.value
+      : ClipAngle.fromEditSpec(_currentClip?.editSpec);
+
+  void _syncAnglesLive([Clip? clip]) {
+    _anglesLive.value = ClipAngle.fromEditSpec((clip ?? _currentClip)?.editSpec);
+  }
 
   /// Format kanvas yang benar-benar dipakai render: framing gaya klip menang atas tab Format.
   String get _effectiveCropMode {
@@ -346,26 +361,42 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     return _selectedCropMode;
   }
 
-  /// Simpan angle manual ke edit_spec (debounce), lalu perbarui Preview Motion.
-  void _setAngles(List<ClipAngle> angles) {
+  /// [live] true: hanya perbarui Live Edit (tanpa setState penuh / tanpa render preview).
+  /// [live] false: commit ke edit_spec + debounce simpan ringan & Preview Motion.
+  void _setAngles(List<ClipAngle> angles, {bool live = false}) {
     final clip = _currentClip;
     if (clip == null) return;
     final spec = {...?clip.editSpec, 'reframe': ClipAngle.toEditSpec(angles)};
-    setState(() {
-      _currentClip = clip.copyWith(editSpec: spec);
-      _angleDirty = true;
-    });
+    _currentClip = clip.copyWith(editSpec: spec);
+    _anglesLive.value = List<ClipAngle>.from(angles);
+    if (!_angleDirty) {
+      setState(() => _angleDirty = true);
+    }
+    if (live) {
+      // Seret/zoom/slider: tunda commit agar 60 fps tidak memukul API & setState.
+      _angleSave?.cancel();
+      _angleSave = Timer(const Duration(milliseconds: 280), () {
+        if (mounted) _setAngles(_anglesLive.value, live: false);
+      });
+      return;
+    }
     _angleSave?.cancel();
-    _angleSave = Timer(const Duration(milliseconds: 600), () async {
-      final synced = _liveSyncedClip;
-      if (synced == null) return;
-      await updateClipData(ref, synced.id, {'edit_spec': synced.editSpec});
-      if (mounted) _scheduleMotionRefresh();
+    // Simpan edit_spec saja (tanpa invalidate caption/clips) lalu render preview di latar.
+    _angleSave = Timer(const Duration(milliseconds: 160), () async {
+      final c = _currentClip;
+      if (c == null) return;
+      await updateClipData(ref, c.id, {'edit_spec': c.editSpec});
+      if (mounted) {
+        _scheduleMotionRefresh(delayMs: 250, angleOnly: true);
+      }
     });
   }
 
   /// Ubah angle di playhead; bila playhead belum punya angle, buat segmen di rentang kosongnya.
-  void _editAngleAtPlayhead(ClipAngle Function(ClipAngle a) fn) {
+  void _editAngleAtPlayhead(
+    ClipAngle Function(ClipAngle a) fn, {
+    bool live = false,
+  }) {
     final clip = _currentClip;
     if (clip == null) return;
     final angles = _angles;
@@ -378,7 +409,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       list = [...angles, target];
     }
     final next = fn(target);
-    _setAngles([for (final a in list) a.id == target.id ? next : a]);
+    _setAngles(
+      [for (final a in list) a.id == target.id ? next : a],
+      live: live,
+    );
   }
 
   /// Lapisan gestur di Live Edit saat tab Angle: seret = geser angle, scroll/cubit = zoom.
@@ -389,11 +423,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         final h = box.maxHeight;
 
         // Saat split, gestur mengubah panel yang disentuh (atas/bawah).
-        void editView(ClipAngle Function(ClipAngle v, bool split) fn) {
+        void editView(
+          ClipAngle Function(ClipAngle v, bool split) fn, {
+          bool live = true,
+        }) {
           _editAngleAtPlayhead(
             (a) => a.split
                 ? a.withPanel(_angleEditPanel, (v) => fn(v, true))
                 : fn(a, false),
+            live: live,
           );
         }
 
@@ -428,7 +466,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             if (e is PointerScrollEvent) {
               pickPanel(e.localPosition);
               editView(
-                (v, _) => v.copyWith(zoom: v.zoom * (1 - e.scrollDelta.dy * 0.0015)),
+                (v, _) =>
+                    v.copyWith(zoom: v.zoom * (1 - e.scrollDelta.dy * 0.0015)),
               );
             }
           },
@@ -443,13 +482,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             },
             onScaleUpdate: (d) {
               if ((d.scale - 1).abs() > 0.01) {
-                editView((v, _) => v.copyWith(zoom: _angleGestureZoom * d.scale));
+                editView(
+                  (v, _) => v.copyWith(zoom: _angleGestureZoom * d.scale),
+                );
               }
               if (d.focalPointDelta != Offset.zero) pan(d.focalPointDelta);
             },
-            child: ValueListenableBuilder<int>(
-              valueListenable: _playbackMs,
-              builder: (_, ms, _) {
+            onScaleEnd: (_) => editView((v, _) => v, live: false),
+            child: ListenableBuilder(
+              listenable: Listenable.merge([_playbackMs, _anglesLive]),
+              builder: (_, _) {
+                final ms = _playbackMs.value;
                 final a = ClipAngle.activeAt(_angles, ms);
                 final split = a != null && a.split;
                 final hint = Container(
@@ -458,8 +501,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       color: a == null
                           ? Colors.white38
                           : split
-                              ? Colors.transparent
-                              : CfColors.brand,
+                          ? Colors.transparent
+                          : CfColors.brand,
                       width: 2,
                     ),
                   ),
@@ -478,8 +521,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       a == null
                           ? 'Angle otomatis · seret untuk atur'
                           : split
-                              ? 'Panel ${_angleEditPanel == 0 ? 'atas' : 'bawah'} · seret = geser · scroll = zoom ${a.panel(_angleEditPanel).zoom.toStringAsFixed(1)}×'
-                              : 'Seret = geser · scroll = zoom ${a.zoom.toStringAsFixed(1)}×',
+                          ? 'Panel ${_angleEditPanel == 0 ? 'atas' : 'bawah'} · seret = geser · scroll = zoom ${a.panel(_angleEditPanel).zoom.toStringAsFixed(1)}×'
+                          : 'Seret = geser · scroll = zoom ${a.zoom.toStringAsFixed(1)}×',
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 10,
@@ -674,6 +717,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _headlineController.dispose();
     _watermarkController.dispose();
     _playbackMs.dispose();
+    _anglesLive.dispose();
     _timelineCtl.dispose();
     _motionRefreshTimer?.cancel();
     _pausePreview.dispose();
@@ -701,17 +745,23 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _motionPreviewStale = false;
 
   /// Perubahan di Live Edit ikut ke Preview Motion: render ulang otomatis sesaat setelah edit terakhir.
-  void _scheduleMotionRefresh() {
+  /// [angleOnly] true: jangan jalankan `_handleApplySettings` penuh (invalidate caption/clips bikin UI lag).
+  void _scheduleMotionRefresh({int delayMs = 1200, bool angleOnly = false}) {
     final clip = _currentClip;
     if (clip == null || !_isMotionMode(clip)) return;
     if (_motionPreviewUrl != null && !_motionPreviewStale && mounted) {
       setState(() => _motionPreviewStale = true);
     }
     _motionRefreshTimer?.cancel();
-    _motionRefreshTimer = Timer(const Duration(milliseconds: 1500), () {
+    _motionRefreshTimer = Timer(Duration(milliseconds: delayMs), () {
       final c = _currentClip;
       if (mounted && c != null) {
-        _loadMotionPreview(c, render: true, background: true);
+        _loadMotionPreview(
+          c,
+          render: true,
+          background: true,
+          skipHeavyApply: angleOnly,
+        );
       }
     });
   }
@@ -732,6 +782,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     Clip clip, {
     bool render = false,
     bool background = false,
+    /// Angle/range/zoom: edit_spec sudah disimpan; lewati update caption + invalidate provider.
+    bool skipHeavyApply = false,
   }) async {
     background = background ||
         (render && _motionPreviewUrl != null && _motionPreviewClipId == clip.id);
@@ -749,8 +801,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       });
     }
     _motionPreviewClipId = clip.id;
-    if (render) {
+    if (render && !skipHeavyApply) {
       await _handleApplySettings(showToast: false, refreshMotion: false);
+    } else if (render && skipHeavyApply) {
+      // Pastikan server punya edit_spec terbaru tanpa memukul provider caption/clips.
+      await updateClipData(ref, clip.id, {'edit_spec': clip.editSpec});
     }
     final urls = await fetchMotionPreview(ref, clip.id, cachedOnly: !render);
     if (!mounted) return;
@@ -764,11 +819,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     setState(() {
       final base = urls.base;
       final baseUrl = base == null ? null : '$_mediaHost$base';
-      if (baseUrl != null || !failed) _motionBaseUrl = baseUrl;
+      if (baseUrl != null || !failed) {
+        // Paksa reload video dasar bila path sama tetapi file diganti (mtime Windows).
+        if (render && baseUrl != null) {
+          _motionPreviewGen++;
+          _motionBaseUrl =
+              '$baseUrl${baseUrl.contains('?') ? '&' : '?'}g=$_motionPreviewGen';
+        } else {
+          _motionBaseUrl = baseUrl;
+        }
+      }
       final path = urls.preview;
       if (path != null) {
         final url = '$_mediaHost$path';
-        if (url != _motionPreviewUrl) _motionPreviewUrl = url;
+        if (render) {
+          _motionPreviewGen++;
+          _motionPreviewUrl =
+              '$url${url.contains('?') ? '&' : '?'}g=$_motionPreviewGen';
+        } else if (url != _motionPreviewUrl?.replaceAll(RegExp(r'[&?]g=\d+'), '')) {
+          _motionPreviewUrl = url;
+        }
         _motionPreviewStale = urls.stale;
       } else if (failed && !background) {
         _motionPreviewError = 'Render preview motion gagal. Coba lagi.';
@@ -797,7 +867,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
     if (background && _motionRefreshQueued) {
       _motionRefreshQueued = false;
-      _scheduleMotionRefresh();
+      // Sudah ada edit lebih baru saat render berjalan: segera render lagi.
+      _scheduleMotionRefresh(delayMs: 150, angleOnly: skipHeavyApply);
     } else if (!render && urls.stale) {
       _scheduleMotionRefresh();
     }
@@ -1386,42 +1457,53 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   /// Video Live Edit dengan angle manual pada [ms] (sama seperti hasil render).
   Widget _buildVideoLayer(VideoPlayerController controller, int ms) {
-    final angle = ClipAngle.activeAt(_angles, ms);
-    if (angle == null) return _buildVideoLayerBase(controller);
-    final srcAspect = controller.value.aspectRatio;
-    if (angle.split) {
-      return Column(
-        children: [
-          for (var i = 0; i < 2; i++)
-            Expanded(
-              child: AngleCropVideo(
-                controller: controller,
-                mirror: i == 1,
-                window: angle.panel(i).cropWindow(
-                  srcAspect: srcAspect,
-                  targetAspect: AnglePanel.panelAspect,
+    return ValueListenableBuilder<List<ClipAngle>>(
+      valueListenable: _anglesLive,
+      builder: (_, angles, _) {
+        final angle = ClipAngle.activeAt(angles, ms);
+        if (angle == null) return _buildVideoLayerBase(controller);
+        final srcAspect = controller.value.aspectRatio;
+        if (angle.split) {
+          return Column(
+            children: [
+              for (var i = 0; i < 2; i++)
+                Expanded(
+                  child: AngleCropVideo(
+                    // Kunci stabil per panel agar MirrorVideo web tidak dibuat ulang tiap seret.
+                    key: ValueKey('angle-panel-$i'),
+                    controller: controller,
+                    mirror: i == 1,
+                    window: angle.panel(i).cropWindow(
+                      srcAspect: srcAspect,
+                      targetAspect: AnglePanel.panelAspect,
+                    ),
+                  ),
                 ),
-              ),
+            ],
+          );
+        }
+        if (_effectiveCropMode == 'auto_frame' ||
+            !const ['blur_bg', 'white_bg', 'black_bg', 'square', 'gaming']
+                .contains(_effectiveCropMode)) {
+          return AngleCropVideo(
+            controller: controller,
+            window: angle.cropWindow(
+              srcAspect: srcAspect,
+              targetAspect: 9 / 16,
             ),
-        ],
-      );
-    }
-    if (_effectiveCropMode == 'auto_frame' ||
-        !const ['blur_bg', 'white_bg', 'black_bg', 'square', 'gaming']
-            .contains(_effectiveCropMode)) {
-      return AngleCropVideo(
-        controller: controller,
-        window: angle.cropWindow(srcAspect: srcAspect, targetAspect: 9 / 16),
-      );
-    }
-    return CanvasZoomPan(
-      zoom: angle.zoom,
-      focus: angle.canvasFocus(
-        srcAspect: srcAspect,
-        targetAspect: 9 / 16,
-        square: _effectiveCropMode == 'square' || _effectiveCropMode == 'gaming',
-      ),
-      child: _buildVideoLayerBase(controller),
+          );
+        }
+        return CanvasZoomPan(
+          zoom: angle.zoom,
+          focus: angle.canvasFocus(
+            srcAspect: srcAspect,
+            targetAspect: 9 / 16,
+            square: _effectiveCropMode == 'square' ||
+                _effectiveCropMode == 'gaming',
+          ),
+          child: _buildVideoLayerBase(controller),
+        );
+      },
     );
   }
 
@@ -2349,20 +2431,24 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       case _angleTab:
         final clip = _currentClip;
         if (clip == null) return _buildFormatPanel(isDesktop);
-        return AnglePanel(
-          clip: clip,
-          angles: _angles,
-          playbackMs: _playbackMs,
-          controller: _videoController,
-          cropMode: _effectiveCropMode,
-          header: _panelHeader('Angle Kamera', isDesktop: isDesktop),
-          editPanel: _angleEditPanel,
-          onEditPanel: (i) => setState(() => _angleEditPanel = i),
-          onChanged: _setAngles,
-          onSeek: (ms) {
-            _videoController?.seekTo(Duration(milliseconds: ms));
-            _playbackMs.value = ms;
-          },
+        return ValueListenableBuilder<List<ClipAngle>>(
+          valueListenable: _anglesLive,
+          builder: (_, angles, _) => AnglePanel(
+            clip: clip,
+            angles: angles,
+            playbackMs: _playbackMs,
+            controller: _videoController,
+            cropMode: _effectiveCropMode,
+            header: _panelHeader('Angle Kamera', isDesktop: isDesktop),
+            editPanel: _angleEditPanel,
+            onEditPanel: (i) => setState(() => _angleEditPanel = i),
+            onChanged: _setAngles,
+            onLiveChanged: (a) => _setAngles(a, live: true),
+            onSeek: (ms) {
+              _videoController?.seekTo(Duration(milliseconds: ms));
+              _playbackMs.value = ms;
+            },
+          ),
         );
       default:
         return _buildFormatPanel(isDesktop);

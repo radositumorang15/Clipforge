@@ -259,9 +259,10 @@ use clipforge_queue::JobQueue;
 
 use clipforge_scoring::{
 
-    CandidateWindow, SignalWeights, apply_finishing_margins, compute_percentile_ranks,
-
-    compute_composite_score_advanced, select_final_clips, snap_to_sentence_boundaries,
+    CandidateWindow, adaptive_min_gap_s, apply_climax_boost, apply_finishing_margins,
+    compute_percentile_ranks, build_windows, compute_composite_score_advanced,
+    estimate_conversation_interest, select_diverse_shortlist, select_final_clips,
+    window_text, MediaFacts, NicheProfile,
 
 };
 
@@ -956,16 +957,6 @@ impl PipelineOrchestrator {
 
             .unwrap_or_default();
 
-        let max_rms = rms_profile
-
-            .iter()
-
-            .copied()
-
-            .fold(0.0001f32, |a, b| a.max(b));
-
-
-
         self.log_step(
 
             main_job_id,
@@ -988,199 +979,89 @@ impl PipelineOrchestrator {
 
 
 
-        // Bangun window kandidat di SEPANJANG seluruh durasi video (PRD OPT-01)
-
+        // Bangun window kandidat sesuai niche (kalimat / peristiwa / sliding)
         let (min_duration, max_duration) = brief.duration_preset.min_max_duration();
-
-        let target_len = ((min_duration + max_duration) / 2.0).clamp(15.0, duration_s);
-
-        let stride = (target_len * 0.40).clamp(5.0, 30.0);
-
-
-
-        let mut candidate_windows = Vec::new();
-
-        let mut weights = SignalWeights::for_niche(brief.niche);
-
+        let niche_profile = NicheProfile::for_niche(brief.niche);
+        let mut weights = niche_profile.weights.clone();
         if is_audiovisual_mode {
-
             // Turunkan bobot text_hook bila video minim ucapan
-
             weights.text_hook = 0.05;
-
         }
-
-
-
         let is_best_highlights = brief.video_goal == Goal::BestHighlights;
-
-
-
-        let mut t = 0.0f64;
-
-        while t + min_duration <= duration_s {
-
-            let mut w_start = t;
-
-            let mut w_end = (t + target_len).min(duration_s);
-
-
-
-            if !all_words.is_empty() && !is_audiovisual_mode {
-
-                let (snapped_start, snapped_end) = snap_to_sentence_boundaries(
-
-                    w_start,
-
-                    w_end,
-
-                    &all_words,
-
-                    min_duration,
-
-                    max_duration,
-
-                );
-
-                w_start = snapped_start;
-
-                w_end = snapped_end;
-
-            }
-
-
-
+        let facts = MediaFacts {
+            duration_s,
+            words: &all_words,
+            rms_profile: &rms_profile,
+            min_duration,
+            max_duration,
+            audiovisual: is_audiovisual_mode,
+        };
+        let ranges = build_windows(&niche_profile, &facts);
+        info!(
+            "Niche {:?} strategy={:?} → {} jendela kandidat",
+            brief.niche,
+            niche_profile.strategy,
+            ranges.len()
+        );
+        let max_rms = rms_profile.iter().copied().fold(0.0001f32, f32::max);
+        let mut candidate_windows = Vec::new();
+        for (w_start, w_end) in ranges {
             let dur = w_end - w_start;
-
-            if dur >= min_duration {
-
-                let words_in_window: Vec<&TranscriptWord> = all_words
-
-                    .iter()
-
-                    .filter(|w| w.end_s > w_start && w.start_s < w_end)
-
-                    .collect();
-
-
-
-                let speech_density = (words_in_window.len() as f32 / dur as f32 / 3.5).clamp(0.0, 1.0);
-
-
-
-                // Audio energy dari profil RMS
-
-                let audio_energy = if !rms_profile.is_empty() {
-
-                    let idx_start = (w_start as usize).min(rms_profile.len().saturating_sub(1));
-
-                    let idx_end = (w_end as usize).min(rms_profile.len());
-
-                    let slice = &rms_profile[idx_start..idx_end.max(idx_start + 1)];
-
-                    let avg_rms = slice.iter().sum::<f32>() / slice.len() as f32;
-
-                    (avg_rms / max_rms).clamp(0.0, 1.0)
-
-                } else {
-
-                    0.5
-
-                };
-
-
-
-                // Lonjakan energi (energy spike) terhadap baseline lokal
-
-                let energy_spike = if !rms_profile.is_empty() {
-
-                    let local_start = ((w_start - 30.0).max(0.0) as usize).min(rms_profile.len());
-
-                    let local_end = ((w_end + 30.0) as usize).min(rms_profile.len());
-
-                    let local_slice = &rms_profile[local_start..local_end.max(local_start + 1)];
-
-                    let local_avg = local_slice.iter().sum::<f32>() / local_slice.len() as f32;
-
-                    ((audio_energy - (local_avg / max_rms)).max(0.0) * 2.0).clamp(0.0, 1.0)
-
-                } else {
-
-                    0.0
-
-                };
-
-
-
-                // Abaikan window kosong kata bila dalam niche ucapan
-
-                if brief.niche.is_speech_centric() && !is_audiovisual_mode && words_in_window.len() < 5 && !all_words.is_empty() {
-
-                    t += stride;
-
-                    continue;
-
-                }
-
-
-
-                let window_text = if !words_in_window.is_empty() {
-
-                    words_in_window.iter().map(|w| w.word.as_str()).collect::<Vec<_>>().join(" ")
-
-                } else {
-
-                    String::new()
-
-                };
-
-
-
-                let signals = ClipSignals {
-
-                    audio_energy: Some(audio_energy),
-
-                    scene_motion: None,
-
-                    audio_event: None,
-
-                    visual_epic: None,
-
-                    text_hook: None,
-
-                    speech_density: Some(speech_density),
-
-                    energy_spike: Some(energy_spike),
-
-                };
-
-
-
-                candidate_windows.push(CandidateWindow {
-
-                    start_s: w_start,
-
-                    end_s: w_end,
-
-                    signals,
-
-                    score: 0.0,
-
-                    reason: String::new(),
-
-                    text: window_text,
-
-                });
-
+            if dur < min_duration {
+                continue;
             }
-
-
-
-            t += stride;
-
+            let words_in_window: Vec<&TranscriptWord> = all_words
+                .iter()
+                .filter(|w| w.end_s > w_start && w.start_s < w_end)
+                .collect();
+            let speech_density = (words_in_window.len() as f32 / dur as f32 / 3.5).clamp(0.0, 1.0);
+            // Abaikan window kosong kata bila dalam niche ucapan
+            if brief.niche.is_speech_centric()
+                && !is_audiovisual_mode
+                && words_in_window.len() < 5
+                && !all_words.is_empty()
+            {
+                continue;
+            }
+            let audio_energy = if !rms_profile.is_empty() {
+                let idx_start = (w_start as usize).min(rms_profile.len().saturating_sub(1));
+                let idx_end = (w_end as usize).min(rms_profile.len());
+                let slice = &rms_profile[idx_start..idx_end.max(idx_start + 1)];
+                let avg_rms = slice.iter().sum::<f32>() / slice.len() as f32;
+                (avg_rms / max_rms).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            let energy_spike = if !rms_profile.is_empty() {
+                let local_start = ((w_start - 30.0).max(0.0) as usize).min(rms_profile.len());
+                let local_end = ((w_end + 30.0) as usize).min(rms_profile.len());
+                let local_slice = &rms_profile[local_start..local_end.max(local_start + 1)];
+                let local_avg = local_slice.iter().sum::<f32>() / local_slice.len() as f32;
+                ((audio_energy - (local_avg / max_rms)).max(0.0) * 2.0).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let text = window_text(&all_words, w_start, w_end);
+            // Proxy text_hook sebelum LLM: jaga obrolan penting masuk shortlist
+            let talk_interest = estimate_conversation_interest(&text);
+            let signals = ClipSignals {
+                audio_energy: Some(audio_energy),
+                scene_motion: None,
+                audio_event: None,
+                visual_epic: None,
+                text_hook: Some(talk_interest),
+                speech_density: Some(speech_density),
+                energy_spike: Some(energy_spike),
+            };
+            candidate_windows.push(CandidateWindow {
+                start_s: w_start,
+                end_s: w_end,
+                signals,
+                score: 0.0,
+                reason: format!("niche:{}", brief.niche.as_str()),
+                text,
+            });
         }
-
-
 
         // PRD Bagian 6 Langkah 3: Konversi semua sinyal mentah ke peringkat persentil (0 s.d. 1) per video
 
@@ -1192,6 +1073,8 @@ impl PipelineOrchestrator {
 
             let raw_spike: Vec<f32> = candidate_windows.iter().map(|c| c.signals.energy_spike.unwrap_or(0.0)).collect();
 
+            let raw_talk: Vec<f32> = candidate_windows.iter().map(|c| c.signals.text_hook.unwrap_or(0.0)).collect();
+
 
 
             let pr_speech = compute_percentile_ranks(&raw_speech);
@@ -1199,6 +1082,8 @@ impl PipelineOrchestrator {
             let pr_audio = compute_percentile_ranks(&raw_audio);
 
             let pr_spike = compute_percentile_ranks(&raw_spike);
+
+            let pr_talk = compute_percentile_ranks(&raw_talk);
 
 
 
@@ -1209,6 +1094,8 @@ impl PipelineOrchestrator {
                 cand.signals.audio_energy = Some(pr_audio[i]);
 
                 cand.signals.energy_spike = Some(pr_spike[i]);
+
+                cand.signals.text_hook = Some(pr_talk[i]);
 
                 cand.score = compute_composite_score_advanced(
 
@@ -1221,6 +1108,8 @@ impl PipelineOrchestrator {
                 );
 
             }
+            // Naikkan kandidat berlonjakan energi agar masuk shortlist LLM
+            apply_climax_boost(&mut candidate_windows);
 
         }
 
@@ -1230,39 +1119,9 @@ impl PipelineOrchestrator {
 
 
 
-        // Ambil shortlist NMS untuk evaluasi LLM (k1 = clamp(3 x jumlah klip, 15, 60))
-
-        let k1 = (brief.clip_count as usize * 3).clamp(15, 60);
-
-        let mut sorted_for_shortlist = candidate_windows;
-
-        sorted_for_shortlist.sort_by(|a, b| b.score.total_cmp(&a.score));
-
-
-
-        let mut shortlist = Vec::new();
-
-        for cand in sorted_for_shortlist {
-
-            let overlaps = shortlist.iter().any(|s: &CandidateWindow| {
-
-                clipforge_scoring::calculate_overlap(s.start_s, s.end_s, cand.start_s, cand.end_s) > 0.45
-
-            });
-
-            if !overlaps {
-
-                shortlist.push(cand);
-
-                if shortlist.len() >= k1 {
-
-                    break;
-
-                }
-
-            }
-
-        }
+        // Shortlist lebar + beragam: skor energi + slot khusus obrolan penting
+        let k1 = (brief.clip_count as usize * 4).clamp(20, 80);
+        let shortlist = select_diverse_shortlist(candidate_windows, k1, 0.45);
 
 
 
@@ -1378,18 +1237,22 @@ impl PipelineOrchestrator {
 
 
 
-        // PRD Bagian 6 (Langkah 8 & OPT-08): Seleksi klip akhir greedy dengan jarak minimum 60s & dedup Jaccard
+        // Klimaks audio dinaikkan sebelum seleksi akhir
+        apply_climax_boost(&mut evaluated_windows);
+
+        let (min_dur, max_dur) = brief.duration_preset.min_max_duration();
+        let avg_clip = ((min_dur + max_dur) / 2.0).clamp(15.0, 90.0);
+        let min_gap = adaptive_min_gap_s(duration_s, brief.clip_count as usize, avg_clip);
+        info!(
+            "Seleksi akhir: target={} gap_adaptif={:.1}s (durasi video {:.0}s, rata klip {:.0}s)",
+            brief.clip_count, min_gap, duration_s, avg_clip
+        );
 
         let selected_clips = select_final_clips(
-
             evaluated_windows,
-
             brief.clip_count as usize,
-
-            60.0, // min_gap_s: 60 detik sesuai PRD
-
-            0.40, // score_threshold
-
+            min_gap,
+            0.32, // ambang lebih longgar; fill-pass akan mengisi sisa
         );
 
 

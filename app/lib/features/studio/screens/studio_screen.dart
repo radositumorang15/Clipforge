@@ -43,7 +43,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   // --- State Pre-Export Settings (Dipindahkan dari Editor ke Studio) ---
   int _clipCount = 5;
   String _targetClipDuration = 'Auto (AI)';
-  String _selectedNiche = 'Action & Highlight';
+  String _selectedNiche = 'Podcast & Talk';
   String _selectedVideoGoal = 'Viral / FYP';
   final TextEditingController _audienceController = TextEditingController();
   final TextEditingController _customPromptController = TextEditingController();
@@ -56,12 +56,23 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     {'id': '60-90s', 'sub': 'In-depth'},
     {'id': '90-180s', 'sub': 'Long'},
   ];
-  static const List<String> _nicheOptions = [
-    'Humor & Comedy',
-    'Epic & Clutch Plays',
-    'Action & Highlight',
-    'Podcast & Talk',
-    'Tutorial & Tech',
+  /// Kategori konten → menentukan cara membentuk jendela kandidat + bobot sinyal.
+  static const List<({String label, String hint})> _nicheOptions = [
+    (label: 'Podcast & Talk', hint: 'Batas kalimat transkrip + hook teks'),
+    (label: 'Podcast Keuangan', hint: 'Seperti podcast; jaga angka/istilah'),
+    (label: 'Stand-up & Komedi', hint: 'Dialog + tawa penonton'),
+    (label: 'Humor & Comedy', hint: 'Punchline & tawa'),
+    (label: 'Wawancara & Debat', hint: 'Kutipan kuat & adu argumen'),
+    (label: 'Kuliah & Webinar', hint: 'Batas bab / langkah'),
+    (label: 'Tutorial & Tech', hint: 'Penjelasan langkah demi langkah'),
+    (label: 'Gaming & Stream', hint: 'Lonjakan audio & momen clutch'),
+    (label: 'Epic & Clutch Plays', hint: 'Puncak energi & highlight'),
+    (label: 'Action & Highlight', hint: 'Aksi cepat & gerakan kamera'),
+    (label: 'Sepak Bola & Olahraga', hint: 'Peristiwa: gol/sorakan (±8s/6s)'),
+    (label: 'Kartun & Anime', hint: 'Gerakan & potongan shot'),
+    (label: 'Konser & Musik', hint: 'Reff lagu & sorakan'),
+    (label: 'Vlog & Travel', hint: 'Estetika visual & kamera'),
+    (label: 'Umum / Campuran', hint: 'Campuran sinyal ucapan + visual'),
   ];
   static const List<String> _goalOptions = [
     'Viral / FYP',
@@ -114,6 +125,39 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     _customPromptController.dispose();
     _logScrollController.dispose();
     super.dispose();
+  }
+
+  /// Samakan label Studio dengan id snake_case dari backend (`podcast_talk`, dll).
+  static String _resolveNicheLabel(String raw) {
+    final exact = _nicheOptions.where((n) => n.label == raw).map((n) => n.label);
+    if (exact.isNotEmpty) return exact.first;
+    final key = raw.trim().toLowerCase().replaceAll(RegExp(r'[\s&]+'), '_');
+    const map = {
+      'podcast_talk': 'Podcast & Talk',
+      'podcast_finance': 'Podcast Keuangan',
+      'standup': 'Stand-up & Komedi',
+      'stand_up': 'Stand-up & Komedi',
+      'humor': 'Humor & Comedy',
+      'humor_comedy': 'Humor & Comedy',
+      'interview_debate': 'Wawancara & Debat',
+      'lecture': 'Kuliah & Webinar',
+      'tutorial_tech': 'Tutorial & Tech',
+      'gaming': 'Gaming & Stream',
+      'epic_clutch': 'Epic & Clutch Plays',
+      'epic_clutch_plays': 'Epic & Clutch Plays',
+      'action_highlight': 'Action & Highlight',
+      'sports': 'Sepak Bola & Olahraga',
+      'cartoon': 'Kartun & Anime',
+      'concert': 'Konser & Musik',
+      'vlog': 'Vlog & Travel',
+      'general': 'Umum / Campuran',
+    };
+    return map[key] ??
+        _nicheOptions
+            .where((n) => key.contains(n.label.split(RegExp(r'[\s&/]+')).first.toLowerCase()))
+            .map((n) => n.label)
+            .firstOrNull ??
+        raw;
   }
 
   void _scrollToBottomLogs() {
@@ -261,7 +305,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           final dur = options['target_duration'] as String?;
           if (dur != null) _targetClipDuration = dur;
           final niche = options['niche'] as String?;
-          if (niche != null) _selectedNiche = niche;
+          if (niche != null) _selectedNiche = _resolveNicheLabel(niche);
           final goal = options['video_goal'] as String?;
           if (goal != null) _selectedVideoGoal = goal;
           final aud = options['target_audience'] as String?;
@@ -831,12 +875,12 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         ),
         const SizedBox(height: 16),
 
-        // 3. NICHE / TOPIC
+        // 3. NICHE / TOPIC — menentukan cara membentuk jendela kandidat + bobot sinyal
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             const Text(
-              'NICHE / TOPIC',
+              'KATEGORI KONTEN',
               style: TextStyle(
                 color: CfColors.textTertiary,
                 fontSize: 11,
@@ -847,7 +891,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             TextButton(
               onPressed: enabled
                   ? () {
-                      _selectedNiche = 'Action & Highlight';
+                      _selectedNiche = 'Podcast & Talk';
                       onStateChanged();
                     }
                   : null,
@@ -861,24 +905,40 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             ),
           ],
         ),
+        const SizedBox(height: 4),
+        Text(
+          _nicheOptions
+                  .where((n) => n.label == _selectedNiche)
+                  .map((n) => n.hint)
+                  .firstOrNull ??
+              'Pilih kategori agar algoritma memakai sinyal yang tepat',
+          style: TextStyle(
+            color: enabled ? CfColors.textSecondary : CfColors.textTertiary,
+            fontSize: 11,
+            height: 1.35,
+          ),
+        ),
+        const SizedBox(height: 8),
         Wrap(
           spacing: 8,
           runSpacing: 8,
           children: _nicheOptions.map((n) {
-            final active = _selectedNiche == n;
+            final active = _selectedNiche == n.label;
             return ChoiceChip(
-              label: Text(n),
+              label: Text(n.label),
               selected: active,
               selectedColor: const Color(0xFF2563EB),
               backgroundColor: CfColors.surfaceRaised,
               labelStyle: TextStyle(
-                color: active ? Colors.white : (enabled ? CfColors.textPrimary : CfColors.textTertiary),
+                color: active
+                    ? Colors.white
+                    : (enabled ? CfColors.textPrimary : CfColors.textTertiary),
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
               onSelected: enabled
                   ? (_) {
-                      _selectedNiche = n;
+                      _selectedNiche = n.label;
                       onStateChanged();
                     }
                   : null,

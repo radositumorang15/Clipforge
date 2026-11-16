@@ -394,7 +394,34 @@ pub enum Niche {
 
     PodcastTalk,
 
+    /// Podcast keuangan / bisnis: seperti podcast, plus istilah & disclaimer lebih ketat.
+    PodcastFinance,
+
     TutorialTech,
+
+    /// Stand-up / komedi panggung: transkrip + tawa penonton.
+    StandUp,
+
+    /// Gaming / stream: lonjakan audio, clutch, facecam.
+    Gaming,
+
+    /// Sepak bola / olahraga: peristiwa (gol, sorakan), bukan kalimat.
+    Sports,
+
+    /// Kartun / anime: gerakan & potongan shot lebih penting dari ucapan.
+    Cartoon,
+
+    /// Wawancara / debat / berita.
+    InterviewDebate,
+
+    /// Kuliah / webinar / tutorial panjang.
+    Lecture,
+
+    /// Konser / musik.
+    Concert,
+
+    /// Vlog / travel.
+    Vlog,
 
 }
 
@@ -416,7 +443,25 @@ impl Niche {
 
             Self::PodcastTalk => "podcast_talk",
 
+            Self::PodcastFinance => "podcast_finance",
+
             Self::TutorialTech => "tutorial_tech",
+
+            Self::StandUp => "standup",
+
+            Self::Gaming => "gaming",
+
+            Self::Sports => "sports",
+
+            Self::Cartoon => "cartoon",
+
+            Self::InterviewDebate => "interview_debate",
+
+            Self::Lecture => "lecture",
+
+            Self::Concert => "concert",
+
+            Self::Vlog => "vlog",
 
         }
 
@@ -424,9 +469,124 @@ impl Niche {
 
 
 
+    /// Label UI (bahasa campuran ID/EN, sama dengan pilihan Studio).
+    pub fn label(&self) -> &'static str {
+
+        match self {
+
+            Self::General => "Umum / Campuran",
+
+            Self::Humor => "Humor & Comedy",
+
+            Self::EpicClutch => "Epic & Clutch Plays",
+
+            Self::ActionHighlight => "Action & Highlight",
+
+            Self::PodcastTalk => "Podcast & Talk",
+
+            Self::PodcastFinance => "Podcast Keuangan",
+
+            Self::TutorialTech => "Tutorial & Tech",
+
+            Self::StandUp => "Stand-up & Komedi",
+
+            Self::Gaming => "Gaming & Stream",
+
+            Self::Sports => "Sepak Bola & Olahraga",
+
+            Self::Cartoon => "Kartun & Anime",
+
+            Self::InterviewDebate => "Wawancara & Debat",
+
+            Self::Lecture => "Kuliah & Webinar",
+
+            Self::Concert => "Konser & Musik",
+
+            Self::Vlog => "Vlog & Travel",
+
+        }
+
+    }
+
+
+
+    pub fn description(&self) -> &'static str {
+
+        match self {
+
+            Self::General => "Campuran sinyal ucapan, audio, dan visual",
+
+            Self::Humor => "Punchline & tawa; jendela dari kalimat",
+
+            Self::EpicClutch => "Momen puncak & lonjakan energi",
+
+            Self::ActionHighlight => "Aksi cepat, gerakan kamera, sorakan",
+
+            Self::PodcastTalk => "Batas kalimat transkrip + hook teks",
+
+            Self::PodcastFinance => "Seperti podcast; jaga angka/istilah & jangan klaim menyesatkan",
+
+            Self::TutorialTech => "Langkah & penjelasan; prioritas kejelasan teks",
+
+            Self::StandUp => "Dialog + deteksi tawa penonton",
+
+            Self::Gaming => "Kill/clutch: lonjakan audio & reaksi streamer",
+
+            Self::Sports => "Peristiwa (gol/sorakan), ±8s sebelum & 6s sesudah puncak",
+
+            Self::Cartoon => "Gerakan & potongan shot; transkrip sekunder",
+
+            Self::InterviewDebate => "Pergantian pembicara & kutipan kuat",
+
+            Self::Lecture => "Batas bab/langkah ('pertama', 'kesimpulan')",
+
+            Self::Concert => "Reff lagu & sorakan penonton",
+
+            Self::Vlog => "Estetika visual & gerakan kamera",
+
+        }
+
+    }
+
+
+
+    /// Niche yang mengandalkan ucapan: jendela disnap ke batas kalimat.
     pub fn is_speech_centric(&self) -> bool {
 
-        matches!(self, Self::PodcastTalk | Self::TutorialTech | Self::Humor)
+        matches!(
+
+            self,
+
+            Self::PodcastTalk
+
+                | Self::PodcastFinance
+
+                | Self::TutorialTech
+
+                | Self::Humor
+
+                | Self::StandUp
+
+                | Self::InterviewDebate
+
+                | Self::Lecture
+
+        )
+
+    }
+
+
+
+    /// Niche berbasis peristiwa audio (puncak RMS / sorakan).
+    pub fn is_event_centric(&self) -> bool {
+
+        matches!(
+
+            self,
+
+            Self::Sports | Self::Gaming | Self::EpicClutch | Self::ActionHighlight | Self::Concert
+
+        )
 
     }
 
@@ -436,7 +596,61 @@ impl Niche {
 
         let clean = s.trim().to_lowercase();
 
-        if clean.contains("humor") || clean.contains("comedy") {
+        if clean.contains("keuangan") || clean.contains("finance") || clean.contains("saham") {
+
+            Self::PodcastFinance
+
+        } else if clean.contains("stand") || clean.contains("standup") {
+
+            Self::StandUp
+
+        } else if clean.contains("gaming") || clean.contains("stream") || clean.contains("game") {
+
+            Self::Gaming
+
+        } else if clean.contains("sepak")
+
+            || clean.contains("olahraga")
+
+            || clean.contains("sport")
+
+            || clean.contains("football")
+
+            || clean.contains("soccer")
+
+        {
+
+            Self::Sports
+
+        } else if clean.contains("kartun") || clean.contains("anime") || clean.contains("cartoon") {
+
+            Self::Cartoon
+
+        } else if clean.contains("wawancara")
+
+            || clean.contains("debat")
+
+            || clean.contains("interview")
+
+            || clean.contains("berita")
+
+        {
+
+            Self::InterviewDebate
+
+        } else if clean.contains("kuliah") || clean.contains("webinar") || clean.contains("lecture") {
+
+            Self::Lecture
+
+        } else if clean.contains("konser") || clean.contains("concert") || clean.contains("musik") {
+
+            Self::Concert
+
+        } else if clean.contains("vlog") || clean.contains("travel") {
+
+            Self::Vlog
+
+        } else if clean.contains("humor") || clean.contains("comedy") || clean.contains("komedi") {
 
             Self::Humor
 
@@ -455,6 +669,10 @@ impl Niche {
         } else if clean.contains("tutorial") || clean.contains("tech") || clean.contains("edukasi") {
 
             Self::TutorialTech
+
+        } else if clean.contains("umum") || clean.contains("general") || clean.contains("campuran") {
+
+            Self::General
 
         } else {
 

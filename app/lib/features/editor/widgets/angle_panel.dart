@@ -28,6 +28,7 @@ class AnglePanel extends StatelessWidget {
     required this.editPanel,
     required this.onEditPanel,
     required this.onChanged,
+    this.onLiveChanged,
     required this.onSeek,
   });
 
@@ -41,7 +42,12 @@ class AnglePanel extends StatelessWidget {
   /// Panel split yang sedang diedit (0 = atas, 1 = bawah).
   final int editPanel;
   final ValueChanged<int> onEditPanel;
+
+  /// Perubahan final (tombol, lepas slider/seret): disimpan + Preview Motion diperbarui.
   final ValueChanged<List<ClipAngle>> onChanged;
+
+  /// Perubahan sementara saat seret/slider (opsional): hanya Live Edit, tanpa setState penuh.
+  final ValueChanged<List<ClipAngle>>? onLiveChanged;
   final ValueChanged<int> onSeek;
 
   static const double targetAspect = 9 / 16;
@@ -73,15 +79,24 @@ class AnglePanel extends StatelessWidget {
     return ([...angles, created], created);
   }
 
-  void _update(ClipAngle Function(ClipAngle a) fn) {
+  void _emit(List<ClipAngle> next, {required bool live}) {
+    if (live && onLiveChanged != null) {
+      onLiveChanged!(next);
+    } else {
+      onChanged(next);
+    }
+  }
+
+  void _update(ClipAngle Function(ClipAngle a) fn, {bool live = false}) {
     final target = _target();
     if (target == null) return;
     final (list, t) = target;
     final next = fn(t);
-    onChanged([for (final a in list) a.id == t.id ? next : a]);
+    _emit([for (final a in list) a.id == t.id ? next : a], live: live);
   }
 
   void _setRange(ClipAngle a, int startMs, int endMs) {
+    // Editor langsung update Live Edit via _anglesLive; Preview Motion di-debounce ringan.
     onChanged(
       ClipAngle.withRange(
         angles,
@@ -95,8 +110,8 @@ class AnglePanel extends StatelessWidget {
   }
 
   /// Ubah pandangan panel yang sedang diedit (atau angle tunggal).
-  void _updateView(ClipAngle Function(ClipAngle v) fn) =>
-      _update((a) => a.withPanel(a.split ? editPanel : 0, fn));
+  void _updateView(ClipAngle Function(ClipAngle v) fn, {bool live = false}) =>
+      _update((a) => a.withPanel(a.split ? editPanel : 0, fn), live: live);
 
   /// Buat angle split di momen split AI (dibatasi rentang kosong di playhead) untuk direvisi.
   void _reviseSplitMoment((int, int) m, {required bool split}) {
@@ -243,7 +258,8 @@ class AnglePanel extends StatelessWidget {
                     view?.zoom ?? 1,
                     1,
                     ClipAngle.maxZoom,
-                    (v) => _updateView((a) => a.copyWith(zoom: v)),
+                    (v) => _updateView((a) => a.copyWith(zoom: v), live: true),
+                    onEnd: (v) => _updateView((a) => a.copyWith(zoom: v)),
                   ),
                   _slider(
                     'Geser kiri ↔ kanan',
@@ -251,7 +267,8 @@ class AnglePanel extends StatelessWidget {
                     view?.x ?? .5,
                     0,
                     1,
-                    (v) => _updateView((a) => a.copyWith(x: v)),
+                    (v) => _updateView((a) => a.copyWith(x: v), live: true),
+                    onEnd: (v) => _updateView((a) => a.copyWith(x: v)),
                   ),
                   _slider(
                     'Geser atas ↕ bawah',
@@ -259,7 +276,8 @@ class AnglePanel extends StatelessWidget {
                     view?.y ?? .5,
                     0,
                     1,
-                    (v) => _updateView((a) => a.copyWith(y: v)),
+                    (v) => _updateView((a) => a.copyWith(y: v), live: true),
+                    onEnd: (v) => _updateView((a) => a.copyWith(y: v)),
                   ),
                   const SizedBox(height: CfSpace.s3),
                   Row(
@@ -586,8 +604,9 @@ class AnglePanel extends StatelessWidget {
     double v,
     double min,
     double max,
-    ValueChanged<double> onChanged,
-  ) {
+    ValueChanged<double> onChanged, {
+    ValueChanged<double>? onEnd,
+  }) {
     return Row(
       children: [
         SizedBox(
@@ -604,6 +623,7 @@ class AnglePanel extends StatelessWidget {
             max: max,
             activeColor: CfColors.brand,
             onChanged: onChanged,
+            onChangeEnd: onEnd,
           ),
         ),
         SizedBox(
@@ -647,7 +667,9 @@ class AnglePanel extends StatelessWidget {
           return GestureDetector(
             onPanUpdate: (d) => _updateView(
               (v) => v.copyWith(x: v.x + d.delta.dx / w, y: v.y + d.delta.dy / h),
+              live: true,
             ),
+            onPanEnd: (_) => _updateView((v) => v),
             onTapDown: (d) => _updateView(
               (v) => v.copyWith(
                 x: d.localPosition.dx / w,

@@ -1,6 +1,9 @@
 use clipforge_core::{ClipSignals, Niche, TranscriptWord};
 use std::collections::{HashMap, HashSet};
 
+pub mod niche;
+pub use niche::{build_windows, window_text, MediaFacts, NicheProfile, WindowStrategy};
+
 #[derive(Debug, Clone)]
 pub struct CandidateWindow {
     pub start_s: f64,
@@ -32,7 +35,7 @@ impl SignalWeights {
     /// PRD Bagian 5: Profil bobot awal per niche
     pub fn for_niche(niche: Niche) -> Self {
         match niche {
-            Niche::Humor => Self {
+            Niche::Humor | Niche::StandUp => Self {
                 speech_density: 0.10,
                 audio_energy: 0.10,
                 energy_spike: 0.10,
@@ -41,7 +44,7 @@ impl SignalWeights {
                 visual_epic: 0.00,
                 text_hook: 0.40,
             },
-            Niche::EpicClutch => Self {
+            Niche::EpicClutch | Niche::Gaming => Self {
                 speech_density: 0.05,
                 audio_energy: 0.20,
                 energy_spike: 0.25,
@@ -59,23 +62,59 @@ impl SignalWeights {
                 visual_epic: 0.20,
                 text_hook: 0.10,
             },
-            Niche::PodcastTalk => Self {
-                speech_density: 0.20,
-                audio_energy: 0.05,
-                energy_spike: 0.10,
+            Niche::Sports => Self {
+                speech_density: 0.05,
+                audio_energy: 0.25,
+                energy_spike: 0.30,
+                audio_event: 0.25,
+                scene_motion: 0.10,
+                visual_epic: 0.05,
+                text_hook: 0.00,
+            },
+            Niche::PodcastTalk | Niche::PodcastFinance | Niche::InterviewDebate => Self {
+                speech_density: 0.18,
+                audio_energy: 0.08,
+                energy_spike: 0.18, // klimaks/emosi suara, jangan tenggelam di text_hook
                 audio_event: 0.10,
                 scene_motion: 0.00,
                 visual_epic: 0.00,
-                text_hook: 0.55,
+                text_hook: 0.46,
             },
-            Niche::TutorialTech => Self {
-                speech_density: 0.20,
-                audio_energy: 0.00,
-                energy_spike: 0.00,
+            Niche::TutorialTech | Niche::Lecture => Self {
+                speech_density: 0.18,
+                audio_energy: 0.05,
+                energy_spike: 0.10,
                 audio_event: 0.00,
                 scene_motion: 0.10,
                 visual_epic: 0.00,
-                text_hook: 0.70,
+                text_hook: 0.57,
+            },
+            Niche::Cartoon => Self {
+                speech_density: 0.05,
+                audio_energy: 0.15,
+                energy_spike: 0.15,
+                audio_event: 0.10,
+                scene_motion: 0.30,
+                visual_epic: 0.15,
+                text_hook: 0.10,
+            },
+            Niche::Concert => Self {
+                speech_density: 0.00,
+                audio_energy: 0.30,
+                energy_spike: 0.25,
+                audio_event: 0.30,
+                scene_motion: 0.10,
+                visual_epic: 0.05,
+                text_hook: 0.00,
+            },
+            Niche::Vlog => Self {
+                speech_density: 0.10,
+                audio_energy: 0.10,
+                energy_spike: 0.10,
+                audio_event: 0.05,
+                scene_motion: 0.20,
+                visual_epic: 0.25,
+                text_hook: 0.20,
             },
             Niche::General => Self {
                 speech_density: 0.15,
@@ -89,7 +128,8 @@ impl SignalWeights {
         }
     }
 
-    /// Bobot untuk penyaringan awal sebelum LLM (sinyal murah saja)
+    /// Bobot untuk penyaringan awal sebelum LLM (sinyal murah saja).
+    /// Pertahankan sebagian text_hook agar heuristik obrolan penting masuk shortlist.
     pub fn pre_llm_weights(&self) -> Self {
         Self {
             speech_density: self.speech_density,
@@ -98,9 +138,164 @@ impl SignalWeights {
             audio_event: self.audio_event,
             scene_motion: self.scene_motion,
             visual_epic: self.visual_epic,
-            text_hook: 0.0,
+            // Sebelum LLM: max 0.28 dari bobot niche agar energi tidak menenggelamkan dialog
+            text_hook: (self.text_hook * 0.55).clamp(0.0, 0.28),
         }
     }
+}
+
+/// Heuristik murah: seberapa "penting" teks obrolan sebelum evaluasi LLM.
+/// Menangkap pertanyaan, kontras, klaim kuat, angka/fakta, dan kata emosional.
+pub fn estimate_conversation_interest(text: &str) -> f32 {
+    let t = text.trim();
+    if t.is_empty() {
+        return 0.0;
+    }
+    let lower = t.to_lowercase();
+    let words: Vec<&str> = lower
+        .split(|c: char| !c.is_alphanumeric() && c != '\'')
+        .filter(|w| !w.is_empty())
+        .collect();
+    if words.len() < 4 {
+        return 0.05;
+    }
+
+    let mut score = 0.18f32;
+
+    // Pertanyaan / ajakan berpikir
+    if t.contains('?') || lower.contains("mengapa") || lower.contains("kenapa")
+        || lower.contains("bagaimana") || lower.contains("apakah")
+        || lower.contains("why ") || lower.contains("how ") || lower.contains("what if")
+    {
+        score += 0.18;
+    }
+
+    // Kontras / twist / penegasan
+    const CONTRAST: &[&str] = &[
+        "tapi", "tetapi", "namun", "justru", "padahal", "malah", "kenyataannya",
+        "sebenarnya", "faktanya", "intinya", "kesimpulannya", "yang penting",
+        "but ", "however", "actually", "the truth", "in reality", "turns out",
+    ];
+    if CONTRAST.iter().any(|k| lower.contains(k)) {
+        score += 0.16;
+    }
+
+    // Klaim kuat / opini tegas
+    const CLAIM: &[&str] = &[
+        "harus", "wajib", "jangan", "salah", "benar", "penting", "bahaya",
+        "rahasia", "kunci", "tips", "strategi", "never", "always", "must",
+        "secret", "mistake", "wrong", "critical",
+    ];
+    let claim_hits = CLAIM.iter().filter(|k| lower.contains(*k)).count();
+    score += (claim_hits as f32 * 0.06).min(0.18);
+
+    // Angka / uang / persen → fakta konkret
+    let has_digit = t.chars().any(|c| c.is_ascii_digit());
+    if has_digit
+        || lower.contains('%')
+        || lower.contains("persen")
+        || lower.contains("juta")
+        || lower.contains("miliar")
+        || lower.contains("rupiah")
+        || lower.contains("dollar")
+    {
+        score += 0.12;
+    }
+
+    // Emosi / klimaks verbal
+    const EMOTION: &[&str] = &[
+        "gila", "wah", "astaga", "kaget", "sedih", "bahagia", "marah", "takut",
+        "love", "hate", "crazy", "insane", "shocked", "amazing", "terrible",
+    ];
+    if EMOTION.iter().any(|k| lower.contains(k)) {
+        score += 0.10;
+    }
+
+    // Kepadatan makna: terlalu pendek / terlalu rambling
+    let len = words.len();
+    if (12..=90).contains(&len) {
+        score += 0.08;
+    } else if len > 120 {
+        score -= 0.06;
+    }
+
+    score.clamp(0.0, 1.0)
+}
+
+/// Shortlist beragam: isi mayoritas by skor, sisakan slot untuk obrolan penting
+/// yang overlap-nya longgar agar dialog tenang tidak kalah lonjakan audio.
+pub fn select_diverse_shortlist(
+    mut candidates: Vec<CandidateWindow>,
+    capacity: usize,
+    overlap_threshold: f64,
+) -> Vec<CandidateWindow> {
+    if capacity == 0 || candidates.is_empty() {
+        return Vec::new();
+    }
+    candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
+
+    // Sisakan minimal ~30% (min 1 bila capacity>=2) untuk pass obrolan penting
+    let talk_reserve = if capacity >= 2 {
+        ((capacity as f32) * 0.30).ceil() as usize
+    } else {
+        0
+    };
+    let score_slots = capacity.saturating_sub(talk_reserve).max(1);
+    let mut picked: Vec<CandidateWindow> = Vec::new();
+
+    let overlaps = |pool: &[CandidateWindow], c: &CandidateWindow, thresh: f64| -> bool {
+        pool.iter().any(|s| calculate_overlap(s.start_s, s.end_s, c.start_s, c.end_s) > thresh)
+    };
+
+    for c in &candidates {
+        if picked.len() >= score_slots {
+            break;
+        }
+        if !overlaps(&picked, c, overlap_threshold) {
+            picked.push(c.clone());
+        }
+    }
+
+    // Pass minat obrolan: prioritaskan text_hook heuristik tinggi
+    let mut by_talk = candidates.clone();
+    by_talk.sort_by(|a, b| {
+        let ta = a.signals.text_hook.unwrap_or(0.0);
+        let tb = b.signals.text_hook.unwrap_or(0.0);
+        tb.total_cmp(&ta).then_with(|| b.score.total_cmp(&a.score))
+    });
+    let talk_overlap = (overlap_threshold + 0.12).min(0.70);
+    for c in &by_talk {
+        if picked.len() >= capacity {
+            break;
+        }
+        if overlaps(&picked, c, talk_overlap) {
+            continue;
+        }
+        // Sudah masuk di pass skor
+        if picked.iter().any(|p| (p.start_s - c.start_s).abs() < 0.75) {
+            continue;
+        }
+        picked.push(c.clone());
+    }
+
+    // Sisa kapasitas: isi lagi dari ranking skor dengan overlap sedikit lebih longgar
+    if picked.len() < capacity {
+        let loose = (overlap_threshold + 0.08).min(0.65);
+        for c in &candidates {
+            if picked.len() >= capacity {
+                break;
+            }
+            if picked.iter().any(|p| (p.start_s - c.start_s).abs() < 0.75) {
+                continue;
+            }
+            if !overlaps(&picked, c, loose) {
+                picked.push(c.clone());
+            }
+        }
+    }
+
+    picked.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
+    picked
 }
 
 /// PRD Bagian 6 & 15.2: Menghitung skor gabungan ternormalisasi
@@ -289,7 +484,41 @@ pub fn word_jaccard_similarity(text_a: &str, text_b: &str) -> f64 {
     }
 }
 
-/// PRD Bagian 6 (Langkah 8 & OPT-08): Seleksi klip akhir greedy dengan jarak minimum 60s, ambang skor, & dedup Jaccard
+/// Jarak minimum antar klip menyesuaikan durasi video & target jumlah.
+/// Gap tetap 60s membuat video 16 menit maksimal ~16 klip walau user minta 25.
+pub fn adaptive_min_gap_s(duration_s: f64, clip_count: usize, avg_clip_s: f64) -> f64 {
+    let n = clip_count.max(1) as f64;
+    let remaining = (duration_s - n * avg_clip_s * 0.9).max(0.0);
+    let gaps = (n - 1.0).max(1.0);
+    (remaining / gaps).clamp(5.0, 60.0)
+}
+
+/// Naikkan skor jendela yang punya lonjakan energi (klimaks) agar tidak kalah oleh teks biasa.
+pub fn apply_climax_boost(candidates: &mut [CandidateWindow]) {
+    if candidates.is_empty() {
+        return;
+    }
+    let spikes: Vec<f32> = candidates
+        .iter()
+        .map(|c| c.signals.energy_spike.unwrap_or(0.0))
+        .collect();
+    let ranks = compute_percentile_ranks(&spikes);
+    for (c, &pr) in candidates.iter_mut().zip(ranks.iter()) {
+        let spike = c.signals.energy_spike.unwrap_or(0.0);
+        // Bonus hingga +0.12 untuk puncak energi teratas
+        let bonus = 0.12 * pr * spike.clamp(0.0, 1.0);
+        c.score = (c.score + bonus).clamp(0.0, 1.0);
+        if pr >= 0.8 && spike >= 0.35 && !c.reason.contains("klimaks") {
+            c.reason = if c.reason.is_empty() {
+                "Momen klimaks (lonjakan energi)".into()
+            } else {
+                format!("{} · klimaks audio", c.reason)
+            };
+        }
+    }
+}
+
+/// PRD Bagian 6 (Langkah 8 & OPT-08): Seleksi klip akhir greedy + pengisian ulang bila kurang target.
 pub fn select_final_clips(
     candidates: Vec<CandidateWindow>,
     target_count: usize,
@@ -308,26 +537,59 @@ pub fn select_final_clips_with_dedup(
 ) -> Vec<CandidateWindow> {
     candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
 
+    let pick = |pool: &[CandidateWindow],
+                picked: &mut Vec<CandidateWindow>,
+                gap: f64,
+                thresh: f32,
+                jaccard: f64| {
+        for c in pool {
+            if picked.len() >= target_count {
+                break;
+            }
+            if c.score < thresh {
+                continue;
+            }
+            // Sudah terpilih di pass sebelumnya
+            if picked.iter().any(|p| (p.start_s - c.start_s).abs() < 0.75) {
+                continue;
+            }
+            let is_far_enough = picked.iter().all(|p| {
+                c.start_s >= p.end_s + gap || c.end_s + gap <= p.start_s
+            });
+            let is_duplicate = !c.text.is_empty()
+                && picked.iter().any(|p| {
+                    !p.text.is_empty() && word_jaccard_similarity(&c.text, &p.text) > jaccard
+                });
+            if is_far_enough && !is_duplicate {
+                picked.push(c.clone());
+            }
+        }
+    };
+
     let mut picked: Vec<CandidateWindow> = Vec::new();
+    // Pass 1: ketat (skor & gap penuh)
+    pick(&candidates, &mut picked, min_gap_s, score_threshold, max_jaccard);
 
-    for c in candidates {
-        if picked.len() >= target_count || c.score < score_threshold {
-            break;
-        }
+    // Pass 2: longgarkan ambang skor bila kurang target
+    if picked.len() < target_count {
+        pick(
+            &candidates,
+            &mut picked,
+            min_gap_s,
+            (score_threshold * 0.55).max(0.18),
+            max_jaccard,
+        );
+    }
 
-        // Syarat jarak minimum antar klip (PRD Bagian 6 butir 8)
-        let is_far_enough = picked.iter().all(|p| {
-            c.start_s >= p.end_s + min_gap_s || c.end_s + min_gap_s <= p.start_s
-        });
-
-        // Syarat bukan duplikat teks (Jaccard similarity pada kata)
-        let is_duplicate = !c.text.is_empty() && picked.iter().any(|p| {
-            !p.text.is_empty() && word_jaccard_similarity(&c.text, &p.text) > max_jaccard
-        });
-
-        if is_far_enough && !is_duplicate {
-            picked.push(c);
-        }
+    // Pass 3: longgarkan jarak (60% gap) agar video pendek bisa mendekati target
+    if picked.len() < target_count {
+        pick(
+            &candidates,
+            &mut picked,
+            (min_gap_s * 0.55).max(5.0),
+            (score_threshold * 0.45).max(0.12),
+            (max_jaccard + 0.1).min(0.55),
+        );
     }
 
     picked.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
@@ -476,6 +738,80 @@ mod tests {
         assert_eq!(selected.len(), 2);
         assert_eq!(selected[0].reason, "first");
         assert_eq!(selected[1].reason, "unique_and_far");
+    }
+
+    #[test]
+    fn adaptive_gap_allows_25_clips_on_short_video() {
+        // Video 16 menit minta 25 klip: gap tetap 60s hanya muat ~16
+        let gap = adaptive_min_gap_s(16.0 * 60.0, 25, 35.0);
+        assert!(gap < 60.0, "gap={gap}");
+        assert!(gap >= 5.0);
+        // Perkiraan slot kasar harus mendekati durasi
+        let slots = 25.0 * 35.0 + 24.0 * gap;
+        assert!(slots <= 16.0 * 60.0 * 1.15, "slots={slots}");
+    }
+
+    #[test]
+    fn conversation_interest_boosts_important_talk() {
+        let quiet_important = estimate_conversation_interest(
+            "Tapi kenapa orang selalu salah paham? Faktanya kunci sukses itu disiplin, bukan bakat.",
+        );
+        let filler = estimate_conversation_interest(
+            "iya iya oke baik nanti kita lanjut aja dulu ya seperti biasa",
+        );
+        assert!(quiet_important > filler + 0.15, "{quiet_important} vs {filler}");
+        assert!(quiet_important >= 0.45, "{quiet_important}");
+    }
+
+    #[test]
+    fn diverse_shortlist_keeps_high_talk_interest() {
+        let mk = |start: f64, score: f32, talk: f32, text: &str| CandidateWindow {
+            start_s: start,
+            end_s: start + 25.0,
+            signals: ClipSignals {
+                text_hook: Some(talk),
+                ..Default::default()
+            },
+            score,
+            reason: text.into(),
+            text: text.into(),
+        };
+        // 3 slot: 2 keras audio + 1 dialog tenang tapi penting (jauh di timeline)
+        let cands = vec![
+            mk(0.0, 0.95, 0.20, "keras satu"),
+            mk(40.0, 0.92, 0.22, "keras dua"),
+            mk(80.0, 0.90, 0.18, "keras tiga"),
+            mk(200.0, 0.55, 0.88, "obrolan penting kenapa harus begini"),
+        ];
+        let short = select_diverse_shortlist(cands, 3, 0.45);
+        assert_eq!(short.len(), 3);
+        assert!(
+            short.iter().any(|c| c.text.contains("obrolan penting")),
+            "talk window missing: {:?}",
+            short.iter().map(|c| &c.text).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn fill_pass_reaches_target_when_threshold_blocks() {
+        let mk = |start: f64, score: f32, text: &str| CandidateWindow {
+            start_s: start,
+            end_s: start + 20.0,
+            signals: ClipSignals::default(),
+            score,
+            reason: text.into(),
+            text: text.into(),
+        };
+        // 5 kandidat tersebar; hanya 2 di atas 0.40
+        let cands = vec![
+            mk(0.0, 0.9, "a satu dua tiga"),
+            mk(80.0, 0.85, "b empat lima enam"),
+            mk(160.0, 0.35, "c tujuh delapan sembilan"),
+            mk(240.0, 0.30, "d sepuluh sebelas dua belas"),
+            mk(320.0, 0.25, "e tiga belas empat belas"),
+        ];
+        let selected = select_final_clips(cands, 5, 10.0, 0.40);
+        assert!(selected.len() >= 4, "got {}", selected.len());
     }
 
     #[test]
