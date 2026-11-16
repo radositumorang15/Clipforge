@@ -335,6 +335,22 @@ pub struct ResolvedSfx {
     pub file_path: Option<String>,
 }
 
+/// Volume siluet (podcast depth): whoosh/tick pelan, impact jarang & lembut.
+pub fn sfx_vol_for(id: &str) -> f32 {
+    let s = id.to_uppercase();
+    if s.contains("BASS") || s.contains("DROP") || s.contains("IMPACT") || s.contains("SLAM") || s.contains("BOOM") {
+        0.18
+    } else if s.contains("DING") || s.contains("CHIME") || s.contains("CASH") {
+        0.22
+    } else if s.contains("WHOOSH") || s.contains("RISER") || s.contains("TRANSITION") || s.contains("SLIDE") {
+        if s.contains("SOFT") { 0.20 } else { 0.24 }
+    } else if s.contains("TICK") || s.contains("CLICK") || s.contains("KEYBOARD") || s.contains("POP") {
+        0.16
+    } else {
+        0.22
+    }
+}
+
 /// Background yang sudah di-resolve warnanya
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ResolvedBackground {
@@ -816,7 +832,8 @@ pub fn resolve_motion_plan(
             resolved_sfx.push(ResolvedSfx {
                 id: cue.id.clone(),
                 at_ms,
-                vol: 0.85,
+                // Siluet lembut ala Timothy/Raymond — dialog tetap raja.
+                vol: sfx_vol_for(&cue.id),
                 file_path,
             });
         } else if let Some(legacy_sfx) = &beat.audio_sfx {
@@ -825,9 +842,9 @@ pub fn resolve_motion_plan(
             let file_path = manifest_sfx.map(|s| s.file.clone());
 
             resolved_sfx.push(ResolvedSfx {
-                id: legacy_name,
+                id: legacy_name.clone(),
                 at_ms: 50,
-                vol: 0.85,
+                vol: sfx_vol_for(&legacy_name),
                 file_path,
             });
         }

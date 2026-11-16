@@ -317,6 +317,33 @@ class Clip {
     return name ?? motionSpec?['style_pack_id'] as String?;
   }
 
+  /// ID gaya motion, mis. `ae_finance_monitor`.
+  String? get motionStyleId {
+    final style = motionSpec?['clip_style'];
+    return style is Map ? style['id'] as String? : null;
+  }
+
+  /// Template AE: slot media dikosongkan; user isi aset sendiri.
+  bool get usesAssetSlots {
+    final style = motionSpec?['clip_style'];
+    if (style is! Map) return false;
+    final g = style['graphics'];
+    return g is Map && g['asset_slots'] == true;
+  }
+
+  /// Slot media kosong (belum ada file) dari edit_spec.
+  List<Map<String, dynamic>> get emptyAssetSlots {
+    final tl = editSpec?['timeline_segments'];
+    if (tl is! Map) return const [];
+    final media = tl['media'];
+    if (media is! List) return const [];
+    return media
+        .whereType<Map>()
+        .map((m) => Map<String, dynamic>.from(m))
+        .where((m) => (m['file'] as String? ?? '').isEmpty)
+        .toList();
+  }
+
   /// Jumlah momen split-screen di motion plan.
   int get splitCount => (motionSpec?['split_moments'] as List?)?.length ?? 0;
 

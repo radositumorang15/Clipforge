@@ -17,8 +17,10 @@ Color _hex(String? s, [Color fallback = Colors.white]) {
 bool _italic(String font) => font.contains('Serif') || font.contains('Playfair');
 
 /// Teks motion (caption lockup, judul hook, teks scene) di atas video Live Edit yang bisa
-/// dipilih, digeser, dan diubah ukurannya seperti di CapCut. Hasil akhir tetap dirender libass;
-/// lapisan ini meniru tampilannya agar posisi bisa diatur tanpa menunggu render.
+/// dipilih, digeser, dan diubah ukurannya seperti di CapCut. Hasil akhir tetap dirender libass.
+///
+/// Bila [chromeOnly] true (Live Edit memakai preview bakaran yang sama dengan Preview Motion),
+/// teks tidak digambar ulang dengan font Flutter — hanya kotak/handle supaya tampilan = preview.
 class MotionTextLayer extends StatefulWidget {
   const MotionTextLayer({
     super.key,
@@ -28,6 +30,7 @@ class MotionTextLayer extends StatefulWidget {
     required this.overrides,
     required this.onChanged,
     required this.onReset,
+    this.chromeOnly = false,
   });
 
   final MotionTextLayout layout;
@@ -38,6 +41,9 @@ class MotionTextLayer extends StatefulWidget {
   final Map<String, TextXform> overrides;
   final void Function(String key, TextXform xform) onChanged;
   final void Function(String key) onReset;
+
+  /// true: sembunyikan font Flutter; teks sudah ada di video bakaran.
+  final bool chromeOnly;
 
   @override
   State<MotionTextLayer> createState() => _MotionTextLayerState();
@@ -128,7 +134,9 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
             const SizedBox(width: 6),
             Expanded(
               child: Text(
-                '${e.kind == 'caption' ? 'Semua caption' : e.label} · geser / tarik sudut',
+                widget.chromeOnly
+                    ? '${e.kind == 'caption' ? 'Semua caption' : e.label} · geser kotak (preview ikut setelah lepas)'
+                    : '${e.kind == 'caption' ? 'Semua caption' : e.label} · geser / tarik sudut',
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: const TextStyle(color: Colors.white, fontSize: 10),
@@ -164,11 +172,26 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
     final k = size.width / widget.layout.width * x.scale;
     final center = Offset(x.x * size.width, x.y * size.height);
     final selected = _selected == e.key;
-    final content = switch (e.kind) {
+    final raw = switch (e.kind) {
       'caption' => page == null ? const SizedBox.shrink() : _caption(e, page, k, rel),
       'hook' => _hook(e, k),
       _ => _scene(e, k),
     };
+    // chromeOnly: video sudah memuat teks bakaran. Tetap bisa digeser —
+    // hit-target + bingkai terlihat; bayangan teks hanya saat drag.
+    final dragging = _dragKey == e.key;
+    final content = widget.chromeOnly
+        ? Opacity(
+            // 0.0 kadang tidak menerima hit-test; 0.02 cukup tak terlihat.
+            opacity: dragging ? 0.78 : 0.02,
+            child: raw,
+          )
+        : raw;
+    final borderColor = selected || dragging
+        ? CfColors.brand
+        : widget.chromeOnly
+            ? const Color(0xFF2DD4BF).withValues(alpha: 0.85)
+            : Colors.white.withValues(alpha: 0.0);
 
     return Positioned(
       left: center.dx,
@@ -206,18 +229,39 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
               clipBehavior: Clip.none,
               children: [
                 Container(
-                  padding: const EdgeInsets.all(3),
+                  padding: EdgeInsets.all(widget.chromeOnly ? 6 : 3),
                   decoration: BoxDecoration(
+                    color: widget.chromeOnly && (selected || dragging)
+                        ? Colors.black.withValues(alpha: 0.18)
+                        : null,
                     border: Border.all(
-                      color: selected
-                          ? CfColors.brand
-                          : Colors.white.withValues(alpha: 0.0),
-                      width: 1.2,
+                      color: borderColor,
+                      width: selected || dragging || widget.chromeOnly ? 1.6 : 1.2,
                     ),
+                    borderRadius: BorderRadius.circular(4),
                   ),
                   child: content,
                 ),
-                if (selected)
+                if (widget.chromeOnly)
+                  Positioned(
+                    left: -2,
+                    top: -2,
+                    child: Container(
+                      padding: const EdgeInsets.all(3),
+                      decoration: BoxDecoration(
+                        color: selected || dragging
+                            ? CfColors.brand
+                            : const Color(0xFF0F766E),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                      child: const Icon(
+                        LucideIcons.move,
+                        size: 10,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                if (selected || widget.chromeOnly)
                   Positioned(
                     right: -7,
                     bottom: -7,

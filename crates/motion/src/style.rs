@@ -59,6 +59,9 @@ pub struct GraphicsRules {
     pub micro_items: bool,
     #[serde(default = "yes")]
     pub sfx: bool,
+    /// true = sisakan slot media kosong; AI hanya menyarankan aset yang user generate/isi sendiri.
+    #[serde(default)]
+    pub asset_slots: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -219,7 +222,14 @@ fn intensity() -> f32 { 0.6 }
 
 impl Default for GraphicsRules {
     fn default() -> Self {
-        Self { enabled: true, families: Vec::new(), annotations: true, micro_items: true, sfx: true }
+        Self {
+            enabled: true,
+            families: Vec::new(),
+            annotations: true,
+            micro_items: true,
+            sfx: true,
+            asset_slots: false,
+        }
     }
 }
 impl Default for CameraRules {

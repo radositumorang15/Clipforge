@@ -1,0 +1,61 @@
+{
+  "id": "ae_finance_monitor",
+  "name": "AE Finance Monitor",
+  "description": "Motion teks editorial finance (serif + build), push-cut, zoom-text hit, SFX whoosh/ding padat. Slot kosong untuk chart/monitor 3D yang Anda generate.",
+  "source": "reference",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": true,
+    "asset_slots": true
+  },
+  "camera": {
+    "mode": "push_cut",
+    "punch_zoom": 1.38,
+    "cut_min_ms": 1200,
+    "cut_max_ms": 3200,
+    "framing": "crop",
+    "split_screen": false,
+    "split_every": 3
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Playfair Display",
+    "support_font": "Montserrat ExtraBold",
+    "emphasis_size": 132.0,
+    "support_size": 44.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": false,
+    "emphasis_uppercase": false,
+    "position_y": 0.58,
+    "shadow": 0.65,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "build",
+    "accent_color": "#7CFFB2",
+    "accent_style": "serif",
+    "accent_font": "Playfair Display",
+    "accent_every": 2,
+    "glow": 0.55,
+    "glow_color": "#2AFF9A",
+    "hook_title": true,
+    "hook_behind": true,
+    "palette": ["#FFFFFF", "#7CFFB2", "#A78BFA"],
+    "align": "left"
+  },
+  "grade": {
+    "preset": "dark_moody",
+    "intensity": 0.9,
+    "vignette": 0.4,
+    "grain": 0.14
+  },
+  "effects": {
+    "hit_frames": 5,
+    "hit_style": "zoom_text",
+    "text_card_every_s": 10
+  },
+  "director_notes": "REFERENSI Timothy/Raymond depth: pembicara di depan, aset 3D mode behind. Caption serif build + hook_behind. Collage behind boleh overlap. Slot Media kosong — user generate. SFX SILUET: whoosh_soft di cut, ding/tick jarang, volume rendah — dialog tetap jelas (bukan bass/pop padat)."
+}

@@ -455,7 +455,8 @@ impl<'a> Builder<'a> {
             id: id.to_string(),
             at_ms,
             file,
-            vol: 0.8,
+            // Siluet lembut — jangan menenggelamkan suara pembicara.
+            vol: clipforge_motion::resolve::sfx_vol_for(id),
         });
     }
 

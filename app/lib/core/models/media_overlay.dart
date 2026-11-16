@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 
 /// File media di library klip (`workspace/media/{clip_id}/`).
@@ -71,10 +73,34 @@ class TimelineMedia {
   String get look => data['look'] as String? ?? 'none';
   String get transition =>
       data['transition'] as String? ?? (mode == 'full' ? 'flash' : 'zoom');
-  double get x => (data['x'] as num?)?.toDouble() ?? 0.5;
-  double get y => (data['y'] as num?)?.toDouble() ?? (mode == 'pip' ? 0.3 : 0.5);
+  double get x =>
+      (data['x'] as num?)?.toDouble() ?? (mode == 'behind' ? 0.5 : 0.5);
+  double get y => (data['y'] as num?)?.toDouble() ??
+      (mode == 'behind' ? 0.32 : (mode == 'pip' ? 0.3 : 0.5));
   double get scale =>
       (data['scale'] as num?)?.toDouble() ?? kMediaModes[mode]?.defaultScale ?? 1.0;
+  /// Tinggi elemen (fraksi tinggi kanvas). Belakang default 65% (full-width backdrop).
+  double get scaleY {
+    final raw = (data['scale_y'] as num?)?.toDouble();
+    if (raw != null) return raw.clamp(0.10, 1.0);
+    if (mode == 'behind') return 0.65;
+    return 0.8;
+  }
+  /// Crop tengah sumber 0..0.4 → zoom isi (rumus sama dengan FFmpeg).
+  double get crop => ((data['crop'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 0.40);
+  /// Ambang Belakang 0–0.60 (default 0.22 ≈ 55/255): titik hitam untuk `screen`, cutoff alpha untuk `luma`.
+  double get lumaCutoff =>
+      ((data['luma_cutoff'] as num?)?.toDouble() ?? 0.22).clamp(0.0, 0.60);
+  bool get lockAspect => data['lock_aspect'] == true;
+
+  /// Kepekatan aset Belakang 0.10–1.0 (default 0.92), sama dengan `MediaOverlay.opacity` di Rust.
+  double get opacity => ((data['opacity'] as num?)?.toDouble() ?? 0.92).clamp(0.10, 1.0);
+
+  /// Mode blend Belakang: `backdrop` | `screen` | `luma` | `alpha` | `normal` (tanpa nilai: `screen`).
+  String get blend {
+    final b = data['blend'] as String?;
+    return kBehindBlends.containsKey(b) ? b! : 'screen';
+  }
   String? get thumbUrl => data['thumb_url'] as String?;
   String? get url => data['url'] as String?;
   String get visual => data['visual'] as String? ?? '';
@@ -82,6 +108,12 @@ class TimelineMedia {
   String get queryLocal => data['query_local'] as String? ?? '';
   String get reason => data['reason'] as String? ?? '';
   String get spoken => data['spoken'] as String? ?? '';
+  /// chart | clock | ui | badge | number | broll — saran jenis aset untuk slot kosong.
+  String get assetKind =>
+      data['asset_kind'] as String? ?? data['slot_kind'] as String? ?? '';
+  String get generateHint => data['generate_hint'] as String? ?? '';
+  /// Offset ms di dalam file video sumber (untuk sync B-roll).
+  int get srcInMs => (data['src_in_ms'] as num?)?.toInt() ?? 0;
   int get durMs => endMs - startMs;
 
   static List<TimelineMedia> fromEditSpec(Map<String, dynamic>? spec) {
@@ -127,7 +159,111 @@ const kMediaModes = <String, MediaModeInfo>{
   'card': MediaModeInfo('Kartu', Icons.crop_portrait, 'Dimuat di tengah di atas latar polos', 0.86),
   'pip': MediaModeInfo('PiP', Icons.picture_in_picture_alt, 'Jendela kecil, pembicara tetap terlihat', 0.46),
   'sticker': MediaModeInfo('Stiker', Icons.emoji_emotions_outlined, 'PNG tanpa latar di atas pembicara', 0.55),
+  'behind': MediaModeInfo(
+    'Belakang',
+    Icons.layers_outlined,
+    'Latar editorial di belakang kepala. Pilih Blend sesuai aset; Preview/Export pakai person-matte solid.',
+    1.0,
+  ),
 };
+
+/// Mode blend Belakang — nama sama dengan `MediaOverlay.blend` di Rust.
+const kBehindBlends = <String, String>{
+  'backdrop': 'Latar',
+  'screen': 'Screen',
+  'luma': 'Luma',
+  'alpha': 'Alpha',
+  'normal': 'Normal',
+};
+
+/// Penjelasan singkat per mode blend Belakang.
+const kBehindBlendHints = <String, String>{
+  'backdrop':
+      'Gelap tembus seperti luma, warna asli aset tetap; orang di-tracing di depan. '
+      'Ambang Luma naik = lebih banyak yang tembus. Potongan orang terlihat di Preview.',
+  'screen': 'Hitam tembus tanpa threshold, terang menyala. Cocok untuk aset latar hitam.',
+  'luma': 'Alpha dari kecerahan; kertas abu dihancurkan, sisakan teks/angka terang.',
+  'alpha': 'Pakai transparansi asli PNG/WebM (aset sudah di-cutout).',
+  'normal': 'Ditampilkan apa adanya, hanya fade bawah/samping.',
+};
+
+/// Layout Belakang — rumus sama dengan `BehindTransform::resolve` di Rust/FFmpeg.
+class BehindLayout {
+  const BehindLayout({
+    required this.boxW,
+    required this.boxH,
+    required this.cropZoom,
+    required this.left,
+    required this.top,
+  });
+
+  final double boxW;
+  final double boxH;
+  /// 1.0 = tanpa crop; >1 = zoom tengah (isi memenuhi bingkai lebih rapat).
+  final double cropZoom;
+  final double left;
+  final double top;
+
+  /// [boxWFrac]/[boxHFrac] = slider Lebar/Tinggi; [cx]/[cy] = pusat aset 0..1.
+  factory BehindLayout.resolve({
+    required double canvasW,
+    required double canvasH,
+    required double boxWFrac,
+    required double boxHFrac,
+    required double cropFrac,
+    required double cx,
+    required double cy,
+  }) {
+    final bw = (canvasW * boxWFrac.clamp(0.15, 1.0)).clamp(16.0, canvasW);
+    final bh = (canvasH * boxHFrac.clamp(0.10, 1.0)).clamp(16.0, canvasH);
+    final zoom = 1.0 / (1.0 - cropFrac.clamp(0.0, 0.40));
+    final halfW = bw / 2;
+    final halfH = bh / 2;
+    final safeCx = (canvasW * cx).clamp(halfW, math.max(canvasW - halfW, halfW));
+    final safeCy = (canvasH * cy).clamp(halfH, math.max(canvasH - halfH, halfH));
+    return BehindLayout(
+      boxW: bw,
+      boxH: bh,
+      cropZoom: zoom,
+      left: safeCx - halfW,
+      top: safeCy - halfH,
+    );
+  }
+
+  /// Tinggi fraksi saat kunci rasio: ikuti aspek sumber, atau rasio bingkai saat ini.
+  static double lockedHeightFrac({
+    required double boxWFrac,
+    required double canvasW,
+    required double canvasH,
+    int srcW = 0,
+    int srcH = 0,
+    double fallbackHFrac = 0.65,
+  }) {
+    if (canvasH <= 0) return fallbackHFrac;
+    if (srcW > 0 && srcH > 0) {
+      final boxWPx = canvasW * boxWFrac;
+      return ((boxWPx * srcH / srcW) / canvasH).clamp(0.10, 1.0);
+    }
+    return fallbackHFrac.clamp(0.10, 1.0);
+  }
+
+  /// Lebar fraksi saat kunci rasio dari tinggi.
+  static double lockedWidthFrac({
+    required double boxHFrac,
+    required double canvasW,
+    required double canvasH,
+    int srcW = 0,
+    int srcH = 0,
+    double fallbackWFrac = 1.0,
+  }) {
+    if (canvasW <= 0) return fallbackWFrac;
+    if (srcW > 0 && srcH > 0) {
+      final boxHPx = canvasH * boxHFrac;
+      return ((boxHPx * srcW / srcH) / canvasW).clamp(0.15, 1.0);
+    }
+    return fallbackWFrac.clamp(0.15, 1.0);
+  }
+}
 
 const kMediaBgs = {'black': 'Hitam', 'white': 'Putih', 'blur': 'Blur', 'none': 'Tanpa'};
 const kMediaLooks = {'none': 'Asli', 'bw': 'Hitam-putih', 'vintage': 'Vintage'};

@@ -1258,6 +1258,33 @@ async fn generate_motion_plan_inner(
         }
     }
 
+    // Foley dari kata kunci; bila asset_slots=true hanya SFX (visual = slot kosong user)
+    let asset_slots = style.as_ref().map(|s| s.graphics.asset_slots).unwrap_or(false);
+    if style.as_ref().map(|s| s.graphics.sfx).unwrap_or(true) {
+        let n = clipforge_motion::keyword_fx::attach_keyword_fx_opts(
+            &mut plan,
+            &clip_words,
+            14,
+            asset_slots,
+        );
+        if n > 0 {
+            tracing::info!(
+                "Keyword FX clip {}: {} SFX{} ditempel dari transkrip",
+                clip_id,
+                n,
+                if asset_slots { " (slot visual dikosongkan)" } else { "/aset" }
+            );
+        }
+    }
+
+    // Template AE: poles whoosh/punch/pop biar sepadan snipp/Timothy (teks + SFX + transisi)
+    if asset_slots {
+        let n = clipforge_motion::keyword_fx::polish_ae_punch(&mut plan, &clip_words);
+        if n > 0 {
+            tracing::info!("AE punch polish clip {}: {} transisi/SFX", clip_id, n);
+        }
+    }
+
     if let Some(style) = &style {
         clipforge_motion::style::enforce_graphics_limits(&mut plan, style);
     }
@@ -1299,6 +1326,21 @@ async fn generate_motion_plan_inner(
     .map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({
         "error": format!("Gagal menyimpan motion plan: {}", e)
     }))))?;
+
+    // Template AE: auto-siapkan slot media kosong + saran aset dari transkrip
+    if asset_slots {
+        let style_id = payload.style_id.as_deref().or(style.as_ref().map(|s| s.id.as_str()));
+        if let Err(e) = merge_asset_slots_into_edit_spec(
+            &state,
+            &clip_id,
+            &clip_words,
+            style_id,
+        )
+        .await
+        {
+            tracing::warn!("Gagal menulis slot aset kosong ke edit_spec klip {}: {}", clip_id, e);
+        }
+    }
 
     let clip_uuid = clip_id.parse().map_err(|e| {
         (
@@ -1450,6 +1492,118 @@ pub async fn get_ai_usage_handler(
         })
         .collect::<Vec<_>>();
     Ok(Json(json!({ "usage": logs })))
+}
+
+/// Tulis slot media kosong ke `edit_spec` agar user tinggal generate/isi aset.
+async fn merge_asset_slots_into_edit_spec(
+    state: &AppState,
+    clip_id: &str,
+    words: &[clipforge_motion::resolve::WordTimestamp],
+    style_id: Option<&str>,
+) -> Result<(), String> {
+    if words.len() < 4 {
+        return Ok(());
+    }
+    let clip_ms = words.iter().map(|w| w.end_ms).max().unwrap_or(0).max(3000);
+    let (slots, engine) = state
+        .ai
+        .director
+        .suggest_broll_for_style(words, clip_ms, 0, style_id)
+        .await;
+    if slots.is_empty() {
+        return Ok(());
+    }
+
+    let row = sqlx::query("SELECT start_s::float8 AS start_s, edit_spec FROM clips WHERE id = $1::uuid")
+        .bind(clip_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    let clip_start_s: f64 = row.try_get("start_s").unwrap_or(0.0);
+    let base_ms = (clip_start_s * 1000.0).round() as u64;
+    let mut edit_spec: serde_json::Value = row
+        .try_get::<Option<serde_json::Value>, _>("edit_spec")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}));
+
+    if !edit_spec.is_object() {
+        edit_spec = json!({});
+    }
+    let edit_obj = edit_spec
+        .as_object_mut()
+        .ok_or_else(|| "edit_spec bukan objek".to_string())?;
+    let segs = edit_obj
+        .entry("timeline_segments")
+        .or_insert_with(|| json!({}));
+    if !segs.is_object() {
+        *segs = json!({});
+    }
+    let segs_obj = segs
+        .as_object_mut()
+        .ok_or_else(|| "timeline_segments tidak valid".to_string())?;
+    let media = segs_obj.entry("media").or_insert_with(|| json!([]));
+
+    let mut list: Vec<serde_json::Value> = media
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|m| {
+            // Pertahankan media yang sudah punya file; buang slot kosong lama
+            let file = m.get("file").and_then(|f| f.as_str()).unwrap_or("");
+            !file.is_empty()
+        })
+        .collect();
+
+    for (i, s) in slots.iter().enumerate() {
+        let start = base_ms + s.start_ms as u64;
+        let end = base_ms + s.end_ms as u64;
+        let clash = list.iter().any(|m| {
+            let a = m.get("start_ms").and_then(|x| x.as_u64()).unwrap_or(0);
+            let b = m.get("end_ms").and_then(|x| x.as_u64()).unwrap_or(0);
+            start < b && end > a
+        });
+        if clash {
+            continue;
+        }
+        list.push(json!({
+            "id": format!("slot_ai_{i}_{}", s.start_ms),
+            "label": format!("AI · {} · {}", s.kind.to_uppercase(), s.visual),
+            "file": "",
+            "asset_kind": s.kind,
+            "mode": s.mode,
+            "look": s.look,
+            "visual": s.visual,
+            "generate_hint": s.generate_hint,
+            "query_en": s.query_en,
+            "query_local": s.query_local,
+            "reason": s.reason,
+            "spoken": s.spoken,
+            "start_ms": start,
+            "end_ms": end,
+        }));
+    }
+    list.sort_by_key(|m| m.get("start_ms").and_then(|x| x.as_u64()).unwrap_or(0));
+    *media = json!(list);
+
+    sqlx::query("UPDATE clips SET edit_spec = $1 WHERE id = $2::uuid")
+        .bind(&edit_spec)
+        .bind(clip_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    tracing::info!(
+        "Slot aset kosong klip {}: {} saran ({engine}, style={:?})",
+        clip_id,
+        slots.len(),
+        style_id
+    );
+    Ok(())
 }
 
 /// Kata pengisi bahasa Indonesia/Inggris yang tidak layak jadi label on-screen.

@@ -563,6 +563,29 @@
       ],
       "file": "assets/sfx/keyboard_type.wav",
       "duration_ms": 340
+    },
+    {
+      "id": "clock_tick_fast",
+      "aliases": [
+        "tick",
+        "clock",
+        "jam_tik",
+        "timer",
+        "countdown"
+      ],
+      "file": "assets/sfx/mouse_click.wav",
+      "duration_ms": 80
+    },
+    {
+      "id": "cash_register",
+      "aliases": [
+        "cash",
+        "register",
+        "ka-ching",
+        "uang_sfx"
+      ],
+      "file": "assets/sfx/ding_success.wav",
+      "duration_ms": 550
     }
   ]
 }

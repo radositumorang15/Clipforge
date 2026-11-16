@@ -81,13 +81,12 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
     if (c != null && c.value.isPlaying) c.pause();
   }
 
-  /// Saat play, selisih kecil dikejar dengan kecepatan putar (tanpa seek yang membuat gambar
-  /// tersendat); hanya selisih besar yang diseek. Posisi pemimpin diperbarui ~100 ms sekali,
-  /// jadi selisih di bawah [_driftDeadbandMs] dianggap sinkron.
-  static const int _driftDeadbandMs = 60;
-  static const int _driftSeekMs = 350;
-  static const int _driftWhilePausedMs = 80;
-  static const Duration _seekSettle = Duration(milliseconds: 600);
+  /// Saat play, selisih kecil dikejar dengan kecepatan putar; selisih besar diseek.
+  /// Mode follow (Preview = Live) memakai ambang lebih ketat agar scrub tidak tertinggal.
+  static const int _driftDeadbandMs = 50;
+  static const int _driftSeekMs = 180;
+  static const int _driftWhilePausedMs = 40;
+  static const Duration _seekSettle = Duration(milliseconds: 280);
 
   double _speed = 1.0;
   DateTime _lastSeek = DateTime.fromMillisecondsSinceEpoch(0);
@@ -103,26 +102,28 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
     final source = widget.followPositionMs;
     if (c == null || source == null || !c.value.isInitialized) return;
     final duration = c.value.duration.inMilliseconds;
-    final target = (source.value - widget.followOffsetMs).clamp(
-      0,
-      duration > 0 ? duration : 0,
-    );
+    if (duration <= 0) return;
+    final target = (source.value - widget.followOffsetMs).clamp(0, duration);
     final drift = c.value.position.inMilliseconds - target;
+    final settling = DateTime.now().difference(_lastSeek) < _seekSettle;
+    // Follow: selisih besar selalu seek (scrub Live → Preview ikut), bahkan saat play.
+    if (drift.abs() > _driftSeekMs) {
+      if (settling) return;
+      _lastSeek = DateTime.now();
+      _setSpeed(c, 1.0);
+      c.seekTo(Duration(milliseconds: target));
+      return;
+    }
     if (!c.value.isPlaying) {
       _setSpeed(c, 1.0);
-      if (drift.abs() > _driftWhilePausedMs) {
+      if (!settling && drift.abs() > _driftWhilePausedMs) {
         _lastSeek = DateTime.now();
         c.seekTo(Duration(milliseconds: target));
       }
       return;
     }
-    // Seek butuh waktu; selama itu posisi belum berubah dan jangan diseek lagi
-    if (DateTime.now().difference(_lastSeek) < _seekSettle) return;
-    if (drift.abs() > _driftSeekMs) {
-      _lastSeek = DateTime.now();
-      _setSpeed(c, 1.0);
-      c.seekTo(Duration(milliseconds: target));
-    } else if (drift.abs() > _driftDeadbandMs) {
+    if (settling) return;
+    if (drift.abs() > _driftDeadbandMs) {
       _setSpeed(c, drift > 0 ? 0.92 : 1.08);
     } else {
       _setSpeed(c, 1.0);
@@ -194,7 +195,10 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
         if (!mounted || _c != c) return;
         widget.onPositionChanged?.call(c.value.position);
         final playing = c.value.isPlaying;
-        if (playing && !_wasPlaying) widget.onPlayStarted?.call();
+        // Jangan pause leader saat follower ikut play (mode sync).
+        if (playing && !_wasPlaying && !widget._following) {
+          widget.onPlayStarted?.call();
+        }
         _wasPlaying = playing;
       });
       if (widget.autoPlay && !widget._following) await c.play();
@@ -332,30 +336,32 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
               ),
               ValueListenableBuilder<VideoPlayerValue>(
                 valueListenable: c,
-                builder: (context, v, _) => v.isPlaying
-                    ? const SizedBox.shrink()
-                    : Center(
-                        child: GestureDetector(
-                          onTap: _togglePlay,
-                          child: Container(
-                            width: 56,
-                            height: 56,
-                            decoration: BoxDecoration(
-                              color: Colors.black.withValues(alpha: 0.65),
-                              shape: BoxShape.circle,
-                              border: Border.all(
-                                color: Colors.white24,
-                                width: 2,
-                              ),
-                            ),
-                            child: const Icon(
-                              LucideIcons.play,
-                              color: Colors.white,
-                              size: 26,
-                            ),
+                builder: (context, v, _) {
+                  final playing = widget.followPlaying ?? v.isPlaying;
+                  if (playing) return const SizedBox.shrink();
+                  return Center(
+                    child: GestureDetector(
+                      onTap: _togglePlay,
+                      child: Container(
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.65),
+                          shape: BoxShape.circle,
+                          border: Border.all(
+                            color: Colors.white24,
+                            width: 2,
                           ),
                         ),
+                        child: const Icon(
+                          LucideIcons.play,
+                          color: Colors.white,
+                          size: 26,
+                        ),
                       ),
+                    ),
+                  );
+                },
               ),
               Positioned(left: 0, right: 0, bottom: 0, child: _controls(c)),
             ],
@@ -415,7 +421,9 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
                           ),
                           color: Colors.white,
                           icon: Icon(
-                            v.isPlaying ? LucideIcons.pause : LucideIcons.play,
+                            (widget.followPlaying ?? v.isPlaying)
+                                ? LucideIcons.pause
+                                : LucideIcons.play,
                           ),
                           onPressed: _togglePlay,
                         ),

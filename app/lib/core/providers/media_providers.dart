@@ -55,15 +55,16 @@ Future<List<MediaItem>> importClipMedia(
   }
 }
 
-/// Upload byte mentah, mis. gambar dari clipboard.
+/// Upload byte mentah, mis. gambar dari clipboard / file picker web.
 Future<MediaItem> uploadClipMedia(
     WidgetRef ref, String clipId, Uint8List bytes, String name) async {
   final api = ref.read(apiClientProvider);
   try {
+    // Web: kirim Uint8List langsung (BrowserXHR buffer). Desktop: Stream + length.
     final res = await api.dio.post<Map<String, dynamic>>(
       '/clips/$clipId/media/upload',
       queryParameters: {'name': name},
-      data: Stream<List<int>>.value(bytes),
+      data: kIsWeb ? bytes : Stream<List<int>>.value(bytes),
       options: Options(
         contentType: 'application/octet-stream',
         headers: {if (!kIsWeb) Headers.contentLengthHeader: bytes.length},
@@ -156,14 +157,21 @@ Future<void> saveStockKeys(WidgetRef ref, {String? pexels, String? pixabay}) asy
   }
 }
 
-/// Slot B-roll rekomendasi AI (ms absolut). Mengembalikan `(slots, engine)`.
+/// Slot aset kosong rekomendasi AI (ms absolut). Mengembalikan `(slots, engine)`.
 Future<(List<Map<String, dynamic>>, String)> suggestBroll(
-    WidgetRef ref, String clipId, {int variant = 0}) async {
+  WidgetRef ref,
+  String clipId, {
+  int variant = 0,
+  String? styleId,
+}) async {
   final api = ref.read(apiClientProvider);
   try {
     final res = await api.post<Map<String, dynamic>>(
       '/clips/$clipId/broll-suggest',
-      data: {'variant': variant},
+      data: {
+        'variant': variant,
+        if (styleId != null && styleId.isNotEmpty) 'style_id': styleId,
+      },
     );
     final slots = (res.data?['slots'] as List? ?? const [])
         .whereType<Map>()

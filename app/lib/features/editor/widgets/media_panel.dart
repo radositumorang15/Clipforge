@@ -5,9 +5,11 @@ import 'package:cross_file/cross_file.dart';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:pasteboard/pasteboard.dart';
+import 'package:video_player/video_player.dart';
 
 import '../../../core/models/clip.dart';
 import '../../../core/models/media_overlay.dart';
@@ -58,6 +60,8 @@ class MediaActions {
             ? selectedSlot
             : null;
     final mode = slot?.data['mode'] as String? ?? (item.alpha ? 'sticker' : 'full');
+    final visual = '${slot?.visual ?? ''} ${slot?.label ?? ''}'.toLowerCase();
+    final behindRight = mode == 'behind' && visual.contains('right');
     final data = <String, dynamic>{
       'file': item.name,
       'kind': item.kind,
@@ -66,6 +70,18 @@ class MediaActions {
       'thumb_url': '$mediaHost${item.thumbUrl}',
       'url': '$mediaHost${item.url}',
       if (item.isVideo) 'src_in_ms': 0,
+      if (mode == 'behind') ...{
+        // Full-width editorial: tengah horizontal, zona belakang kepala.
+        'x': behindRight ? 0.62 : 0.5,
+        'y': 0.32,
+        'scale': 1.0,
+        'scale_y': 0.65,
+        'crop': 0.0,
+        'luma_cutoff': 0.22,
+        'blend': item.alpha ? 'alpha' : 'backdrop',
+        'lock_aspect': false,
+        'transition': 'fade',
+      },
     };
     final dur = item.isVideo ? item.durationMs.clamp(1000, 4000) : 3000;
     return timeline.addMedia(data, label: item.name, durMs: dur, intoSlotId: slot?.id);
@@ -101,24 +117,41 @@ class MediaActions {
       type: FileType.custom,
       allowedExtensions: [..._videoExt, ..._imageExt],
     );
+    if (files.isEmpty) return const [];
+    // Web: path lokal kosong — upload isi file via XFile/blob.
     if (kIsWeb) return uploadFiles([for (final f in files) f.xFile]);
-    final paths = files.map((f) => f.path).whereType<String>().toList();
+    final paths = files
+        .map((f) => f.path)
+        .whereType<String>()
+        .where((p) => p.isNotEmpty)
+        .toList();
     if (paths.isEmpty) return const [];
     return importPaths(paths);
   }
 
   /// File yang disalin di Explorer, atau gambar (screenshot / salin gambar dari browser).
+  /// Di web hanya gambar clipboard (Clipboard API); path file lokal tidak tersedia.
   Future<List<MediaItem>> pasteFromClipboard() async {
-    final files = await Pasteboard.files();
-    final usable = files.where((p) {
-      final ext = p.split('.').last.toLowerCase();
-      return _videoExt.contains(ext) || _imageExt.contains(ext);
-    }).toList();
-    if (usable.isNotEmpty) return importPaths(usable);
-    final bytes = await Pasteboard.image;
-    if (bytes == null || bytes.isEmpty) return const [];
-    final name = 'tempel_${DateTime.now().millisecondsSinceEpoch}.png';
-    return [await uploadClipMedia(ref, clip.id, bytes, name)];
+    if (!kIsWeb) {
+      try {
+        final files = await Pasteboard.files();
+        final usable = files.where((p) {
+          final ext = p.split('.').last.toLowerCase();
+          return _videoExt.contains(ext) || _imageExt.contains(ext);
+        }).toList();
+        if (usable.isNotEmpty) return importPaths(usable);
+      } catch (_) {
+        // lanjut ke gambar clipboard
+      }
+    }
+    try {
+      final bytes = await Pasteboard.image;
+      if (bytes == null || bytes.isEmpty) return const [];
+      final name = 'tempel_${DateTime.now().millisecondsSinceEpoch}.png';
+      return [await uploadClipMedia(ref, clip.id, bytes, name)];
+    } catch (_) {
+      return const [];
+    }
   }
 }
 
@@ -139,59 +172,350 @@ const _sepiaMatrix = <double>[
   0, 0, 0, 1, 0,
 ];
 
-/// Perkiraan tampilan media aktif di atas video Live Edit (video ditampilkan sebagai thumbnail).
-class MediaLiveLayer extends StatelessWidget {
-  const MediaLiveLayer({super.key, required this.media});
-
-  final TimelineMedia media;
+/// Overlay media di Live Edit: foto statis, video B-roll diputar sinkron playhead.
+/// Screen-blend child ke layer di bawahnya (Live Edit Belakang tanpa person-matte).
+class _ScreenBlend extends SingleChildRenderObjectWidget {
+  const _ScreenBlend({required Widget child}) : super(child: child);
 
   @override
-  Widget build(BuildContext context) {
-    final src = media.isVideo ? media.thumbUrl : (media.url ?? media.thumbUrl);
-    if (src == null || src.isEmpty) return const SizedBox.shrink();
-    Widget img(BoxFit fit) {
-      Widget w = Image.network(
+  RenderObject createRenderObject(BuildContext context) => _RenderScreenBlend();
+}
+
+class _RenderScreenBlend extends RenderProxyBox {
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    context.canvas.saveLayer(offset & size, Paint()..blendMode = BlendMode.screen);
+    super.paint(context, offset);
+    context.canvas.restore();
+  }
+}
+
+/// Matriks warna Belakang, setara rantai FFmpeg per mode (`cutoff` dalam 0–255).
+List<double>? _behindMatrix(String blend, double cutoff) {
+  switch (blend) {
+    case 'screen':
+      // lutrgb titik hitam: (v - bp) * 255 / (255 - bp).
+      final bp = cutoff.clamp(0.0, 200.0);
+      final s = 255.0 / (255.0 - bp);
+      final o = -bp * s;
+      return <double>[
+        s, 0, 0, 0, o,
+        0, s, 0, 0, o,
+        0, 0, s, 0, o,
+        0, 0, 0, 1, 0,
+      ];
+    case 'luma':
+      // eq contrast 1.85 brightness -0.20 → lum' = 1.85*lum - 159.8; alpha = (lum' - c) * 255 / range.
+      final range = math.max(235.0 - cutoff, 50.0);
+      final k = 255.0 / range;
+      final a = 1.85 * k;
+      return <double>[
+        0, 0, 0, 0, 240,
+        0, 0, 0, 0, 240,
+        0, 0, 0, 0, 235,
+        a * 0.299, a * 0.587, a * 0.114, 0, (-159.8 - cutoff) * k,
+      ];
+    case 'backdrop':
+      // eq brightness -0.04 saturation 0.85; alpha = (lum - c) / 90 (smoothstep didekati linear).
+      const s = 0.85;
+      const r = 0.2126 * (1 - s), g = 0.7152 * (1 - s), b = 0.0722 * (1 - s);
+      const o = -0.04 * 255;
+      const k = 255.0 / 90.0;
+      return <double>[
+        r + s, g, b, 0, o,
+        r, g + s, b, 0, o,
+        r, g, b + s, 0, o,
+        k * 0.299, k * 0.587, k * 0.114, 0, -cutoff * k,
+      ];
+    default:
+      return null;
+  }
+}
+
+class MediaLiveLayer extends StatefulWidget {
+  const MediaLiveLayer({
+    super.key,
+    required this.media,
+    this.followPositionMs,
+    this.followPlaying = false,
+    this.mediaHost,
+    this.assetBaked = false,
+  });
+
+  final TimelineMedia media;
+  final ValueListenable<int>? followPositionMs;
+  final bool followPlaying;
+
+  /// Video latar sudah berisi aset ini (Preview ber-person-matte): Belakang cukup gambar bingkai.
+  final bool assetBaked;
+
+  /// Host API tanpa `/api/v1` — dipakai menormalkan URL relatif di web.
+  final String? mediaHost;
+
+  @override
+  State<MediaLiveLayer> createState() => _MediaLiveLayerState();
+}
+
+class _MediaLiveLayerState extends State<MediaLiveLayer> {
+  VideoPlayerController? _vc;
+  bool _loading = false;
+  String? _error;
+  int _gen = 0;
+  DateTime _lastSeek = DateTime.fromMillisecondsSinceEpoch(0);
+
+  TimelineMedia get media => widget.media;
+
+  String? _abs(String? url) {
+    if (url == null || url.isEmpty) return url;
+    if (url.startsWith('http://') ||
+        url.startsWith('https://') ||
+        url.startsWith('blob:') ||
+        url.startsWith('data:')) {
+      return url;
+    }
+    final host = widget.mediaHost;
+    if (host == null || host.isEmpty) return url;
+    if (url.startsWith('/')) return '$host$url';
+    return '$host/$url';
+  }
+
+  @override
+  void initState() {
+    super.initState();
+    widget.followPositionMs?.addListener(_sync);
+    if (media.isVideo) _loadVideo();
+  }
+
+  @override
+  void didUpdateWidget(covariant MediaLiveLayer old) {
+    super.didUpdateWidget(old);
+    if (old.followPositionMs != widget.followPositionMs) {
+      old.followPositionMs?.removeListener(_sync);
+      widget.followPositionMs?.addListener(_sync);
+    }
+    final urlChanged = old.media.url != media.url ||
+        old.media.file != media.file ||
+        old.media.isVideo != media.isVideo ||
+        old.mediaHost != widget.mediaHost;
+    if (urlChanged) {
+      _disposeVideo();
+      if (media.isVideo) _loadVideo();
+    } else if (old.followPlaying != widget.followPlaying) {
+      _syncPlaying();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.followPositionMs?.removeListener(_sync);
+    _disposeVideo();
+    super.dispose();
+  }
+
+  void _disposeVideo() {
+    _gen++;
+    final c = _vc;
+    _vc = null;
+    c?.dispose();
+  }
+
+  Future<void> _loadVideo() async {
+    final url = _abs(media.url);
+    if (url == null || url.isEmpty) {
+      setState(() => _error = 'URL video kosong');
+      return;
+    }
+    final gen = ++_gen;
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+    // Web HTML <video> butuh URL absolut + autoplay muted.
+    final c = VideoPlayerController.networkUrl(Uri.parse(url));
+    try {
+      await c.initialize();
+      if (!mounted || gen != _gen) {
+        await c.dispose();
+        return;
+      }
+      await c.setVolume(0);
+      await c.setLooping(true);
+      setState(() {
+        _vc = c;
+        _loading = false;
+      });
+      _sync();
+      _syncPlaying();
+    } catch (e) {
+      await c.dispose();
+      if (mounted && gen == _gen) {
+        setState(() {
+          _loading = false;
+          _error = e.toString();
+        });
+      }
+    }
+  }
+
+  void _sync() {
+    final c = _vc;
+    if (c == null || !c.value.isInitialized) return;
+    final leader = widget.followPositionMs?.value ?? media.startMs;
+    final local = (leader - media.startMs + media.srcInMs).clamp(0, 1 << 30);
+    final dur = c.value.duration.inMilliseconds;
+    final target = dur > 0 ? local.clamp(0, dur) : local;
+    final drift = c.value.position.inMilliseconds - target;
+    final playing = widget.followPlaying;
+    if (!playing) {
+      if (drift.abs() > 80) {
+        _lastSeek = DateTime.now();
+        c.seekTo(Duration(milliseconds: target));
+      }
+      if (c.value.isPlaying) c.pause();
+      return;
+    }
+    if (DateTime.now().difference(_lastSeek) < const Duration(milliseconds: 400)) {
+      return;
+    }
+    if (drift.abs() > 280) {
+      _lastSeek = DateTime.now();
+      c.seekTo(Duration(milliseconds: target));
+    }
+    if (!c.value.isPlaying) c.play();
+  }
+
+  void _syncPlaying() {
+    final c = _vc;
+    if (c == null || !c.value.isInitialized) return;
+    if (widget.followPlaying) {
+      _sync();
+      c.play();
+    } else {
+      c.pause();
+      _sync();
+    }
+  }
+
+  Widget _look(Widget child) {
+    if (media.look == 'bw') {
+      return ColorFiltered(colorFilter: const ColorFilter.matrix(_greyMatrix), child: child);
+    }
+    if (media.look == 'vintage') {
+      return ColorFiltered(colorFilter: const ColorFilter.matrix(_sepiaMatrix), child: child);
+    }
+    return child;
+  }
+
+  Widget _content(BoxFit fit) {
+    if (media.isVideo) {
+      final c = _vc;
+      if (_loading) {
+        return const ColoredBox(
+          color: Colors.black87,
+          child: Center(
+            child: SizedBox(
+              width: 22,
+              height: 22,
+              child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white54),
+            ),
+          ),
+        );
+      }
+      if (c != null && c.value.isInitialized) {
+        return _look(
+          FittedBox(
+            fit: fit,
+            clipBehavior: ui.Clip.hardEdge,
+            child: SizedBox(
+              width: c.value.size.width,
+              height: c.value.size.height,
+              child: VideoPlayer(c),
+            ),
+          ),
+        );
+      }
+      // Fallback thumb bila video gagal load / belum siap (umum di web saat CORS/range).
+      final thumb = _abs(media.thumbUrl);
+      if (thumb != null && thumb.isNotEmpty && _error == null) {
+        return _look(Image.network(thumb, fit: fit, gaplessPlayback: true));
+      }
+      return ColoredBox(
+        color: const Color(0xFF1A1A1A),
+        child: Center(
+          child: Text(
+            _error ?? 'Video B-roll',
+            textAlign: TextAlign.center,
+            style: const TextStyle(color: Colors.white54, fontSize: 10),
+          ),
+        ),
+      );
+    }
+
+    final src = _abs(media.url) ?? _abs(media.thumbUrl);
+    if (src == null || src.isEmpty) {
+      return ColoredBox(
+        color: Colors.black87,
+        child: Center(
+          child: Text(
+            media.label.isNotEmpty ? media.label : 'Media',
+            style: const TextStyle(color: Colors.white70, fontSize: 12),
+          ),
+        ),
+      );
+    }
+    return _look(
+      Image.network(
         src,
         fit: fit,
         gaplessPlayback: true,
-        errorBuilder: (_, _, _) => const SizedBox.shrink(),
-      );
-      if (media.look == 'bw') {
-        w = ColorFiltered(colorFilter: const ColorFilter.matrix(_greyMatrix), child: w);
-      } else if (media.look == 'vintage') {
-        w = ColorFiltered(colorFilter: const ColorFilter.matrix(_sepiaMatrix), child: w);
-      }
-      return w;
-    }
-
-    final badge = media.isVideo
-        ? Positioned(
-            right: 6,
-            bottom: 6,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              decoration: BoxDecoration(
-                color: Colors.black54,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: const Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.videocam, size: 10, color: Colors.white),
-                  SizedBox(width: 3),
-                  Text('B-roll', style: TextStyle(color: Colors.white, fontSize: 9)),
-                ],
-              ),
+        errorBuilder: (_, _, _) => ColoredBox(
+          color: const Color(0xFF1A1A1A),
+          child: Center(
+            child: Text(
+              media.file.isNotEmpty ? media.file : 'Media',
+              style: const TextStyle(color: Colors.white54, fontSize: 10),
             ),
-          )
-        : null;
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final badge = Positioned(
+      right: 6,
+      bottom: 6,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+        decoration: BoxDecoration(
+          color: Colors.black54,
+          borderRadius: BorderRadius.circular(4),
+        ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              media.isVideo ? Icons.videocam : Icons.image,
+              size: 10,
+              color: Colors.white,
+            ),
+            const SizedBox(width: 3),
+            Text(
+              media.mode.toUpperCase(),
+              style: const TextStyle(color: Colors.white, fontSize: 9),
+            ),
+          ],
+        ),
+      ),
+    );
 
     return LayoutBuilder(builder: (context, c) {
       final w = c.maxWidth;
       final h = c.maxHeight;
       switch (media.mode) {
         case 'full':
-          return Stack(fit: StackFit.expand, children: [img(BoxFit.cover), ?badge]);
+          return Stack(fit: StackFit.expand, children: [_content(BoxFit.cover), badge]);
         case 'card':
           final bg = switch (media.bg) {
             'white' => const ColoredBox(color: Colors.white),
@@ -199,7 +523,7 @@ class MediaLiveLayer extends StatelessWidget {
                 imageFilter: ui.ImageFilter.blur(sigmaX: 14, sigmaY: 14),
                 child: ColorFiltered(
                   colorFilter: const ColorFilter.mode(Colors.black38, BlendMode.darken),
-                  child: img(BoxFit.cover),
+                  child: _content(BoxFit.cover),
                 ),
               ),
             'none' => const SizedBox.shrink(),
@@ -214,10 +538,117 @@ class MediaLiveLayer extends StatelessWidget {
               top: (h * media.y - bh / 2).clamp(0.0, h - bh),
               width: bw,
               height: bh,
-              child: img(BoxFit.contain),
+              child: _content(BoxFit.contain),
             ),
-            ?badge,
+            badge,
           ]);
+        case 'behind':
+          // Live fleksibel: tanpa oval statis. Screen + ambang luma + fade bawah.
+          // Potongan rambut/jidat akurat hanya di Preview/Export (person-matte solid).
+          final layout = BehindLayout.resolve(
+            canvasW: w,
+            canvasH: h,
+            boxWFrac: media.scale,
+            boxHFrac: media.scaleY,
+            cropFrac: media.crop,
+            cx: media.x,
+            cy: media.y,
+          );
+          final bw = layout.boxW;
+          final bh = layout.boxH;
+          final frame = Positioned(
+            left: layout.left,
+            top: layout.top,
+            width: bw,
+            height: bh,
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  border: Border.all(
+                    color: const Color(0xFF7CFFB2).withValues(alpha: widget.assetBaked ? 0.55 : 0.22),
+                    width: 1,
+                  ),
+                ),
+              ),
+            ),
+          );
+          if (widget.assetBaked) {
+            return Stack(fit: StackFit.expand, children: [frame, badge]);
+          }
+          final fullW = media.scale >= 0.95;
+          final blend = media.blend;
+          final cutoff = media.lumaCutoff * 255.0;
+          Widget blended = layout.cropZoom > 1.01
+              ? Transform.scale(
+                  scale: layout.cropZoom,
+                  alignment: Alignment.center,
+                  child: _content(BoxFit.cover),
+                )
+              : _content(BoxFit.cover);
+          final matrix = _behindMatrix(blend, cutoff);
+          if (matrix != null) {
+            blended = ColorFiltered(colorFilter: ColorFilter.matrix(matrix), child: blended);
+          }
+          final backdrop = blend == 'backdrop';
+          if (backdrop) {
+            final sigma = (w / 1080.0 * 1.6).clamp(0.5, 4.0);
+            blended = ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+              child: blended,
+            );
+          }
+          if (!fullW) {
+            blended = ShaderMask(
+              blendMode: BlendMode.dstIn,
+              shaderCallback: (rect) => LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                colors: const [
+                  Colors.transparent,
+                  Colors.white,
+                  Colors.white,
+                  Colors.transparent,
+                ],
+                stops: const [0.0, 0.08, 0.92, 1.0],
+              ).createShader(rect),
+              child: blended,
+            );
+          }
+          // Fade bawah ≈ pow(1-Y/H, 1.6) di FFmpeg.
+          blended = ShaderMask(
+            blendMode: BlendMode.dstIn,
+            shaderCallback: (rect) => LinearGradient(
+              begin: Alignment.topCenter,
+              end: Alignment.bottomCenter,
+              colors: const [
+                Colors.white,
+                Color(0x80FFFFFF),
+                Color(0x26FFFFFF),
+                Colors.transparent,
+              ],
+              stops: const [0.0, 0.35, 0.70, 1.0],
+            ).createShader(rect),
+            child: blended,
+          );
+          // Latar di Live tanpa person-matte: sedikit lebih tembus agar muka tetap terlihat.
+          final opacity = media.opacity * (backdrop ? 0.75 : 1.0);
+          if (opacity < 0.999) blended = Opacity(opacity: opacity, child: blended);
+          // Screen harus paling luar agar blend ke video di bawah, bukan ke layer transparan.
+          if (blend == 'screen') blended = _ScreenBlend(child: blended);
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              Positioned(
+                left: layout.left,
+                top: layout.top,
+                width: bw,
+                height: bh,
+                child: blended,
+              ),
+              frame,
+              badge,
+            ],
+          );
         default:
           final bw = w * media.scale;
           final bh = media.mode == 'sticker' ? h * 0.62 : h * 0.8;
@@ -232,11 +663,11 @@ class MediaLiveLayer extends StatelessWidget {
                   decoration: media.mode == 'pip'
                       ? BoxDecoration(border: Border.all(color: Colors.white, width: 2.5))
                       : null,
-                  child: img(BoxFit.contain),
+                  child: _content(BoxFit.contain),
                 ),
               ),
             ),
-            ?badge,
+            badge,
           ]);
       }
     });
@@ -369,15 +800,28 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
   Future<void> _suggest() async {
     setState(() => _suggesting = true);
     try {
-      final (slots, engine) = await suggestBroll(ref, widget.clip.id, variant: _variant);
+      final style = widget.clip.motionSpec?['clip_style'];
+      final styleId = style is Map ? style['id'] as String? : null;
+      final (slots, engine) = await suggestBroll(
+        ref,
+        widget.clip.id,
+        variant: _variant,
+        styleId: styleId,
+      );
       _variant++;
       final added = widget.timeline.setMediaSlots([
-        for (final s in slots) {...s, 'label': 'AI · ${s['visual'] ?? s['query_en'] ?? 'B-roll'}'},
+        for (final s in slots)
+          {
+            ...s,
+            'asset_kind': s['asset_kind'] ?? s['kind'],
+            'label':
+                'AI · ${(s['asset_kind'] ?? s['kind'] ?? 'SLOT').toString().toUpperCase()} · ${s['visual'] ?? s['query_en'] ?? 'Aset'}',
+          },
       ]);
       setState(() => _engine = engine);
       _toast(added == 0
           ? 'Tidak ada slot baru (semua momen sudah terisi media).'
-          : '$added slot B-roll ditaruh di track Media. Isi dengan stok atau file Anda.');
+          : '$added slot kosong ditaruh di track Media. Generate aset sesuai saran, lalu isi slot.');
     } catch (e) {
       _toast(e.toString().replaceFirst(RegExp(r'^ApiException( \(\d+\))?: '), ''), error: true);
     } finally {
@@ -586,10 +1030,15 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         _sectionTitle(
-          'Rekomendasi B-roll AI',
+          'Slot aset kosong (AI)',
           trailing: _engine == null
               ? null
               : Text(_engine!, style: const TextStyle(color: CfColors.textTertiary, fontSize: 10)),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'AI baca transkrip → slot kosong + prompt generate. Salin prompt, buat aset, lalu isi slot di sini atau di timeline (track B-roll).',
+          style: TextStyle(color: CfColors.textTertiary, fontSize: 11),
         ),
         const SizedBox(height: 6),
         SizedBox(
@@ -608,8 +1057,8 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
               _suggesting
                   ? 'AI membaca transkrip...'
                   : slots.isEmpty
-                      ? 'Rekomendasikan momen B-roll'
-                      : 'Rekomendasikan ulang',
+                      ? 'Sarankan aset dari transkrip'
+                      : 'Sarankan ulang',
               style: const TextStyle(fontSize: 12, fontWeight: FontWeight.w600),
             ),
           ),
@@ -644,6 +1093,20 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
               Row(children: [
                 Icon(mode?.icon ?? Icons.movie, size: 14, color: accent),
                 const SizedBox(width: 6),
+                if (s.assetKind.isNotEmpty) ...[
+                  Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+                    decoration: BoxDecoration(
+                      color: accent.withValues(alpha: 0.2),
+                      borderRadius: BorderRadius.circular(4),
+                    ),
+                    child: Text(
+                      s.assetKind.toUpperCase(),
+                      style: TextStyle(color: accent, fontSize: 9, fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                  const SizedBox(width: 6),
+                ],
                 Expanded(
                   child: Text(
                     s.visual.isNotEmpty ? s.visual : s.queryEn,
@@ -665,6 +1128,16 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                     maxLines: 2,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(color: CfColors.textSecondary, fontSize: 11, fontStyle: FontStyle.italic),
+                  ),
+                ),
+              if (s.generateHint.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    'Generate: ${s.generateHint}',
+                    maxLines: selected ? 4 : 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(color: CfColors.textSecondary, fontSize: 10.5),
                   ),
                 ),
               if (s.reason.isNotEmpty && selected)
@@ -761,10 +1234,28 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
         ],
       );
 
+  /// Belakang: sekali saja perbaikan default buruk (X tengah / transisi zoom).
+  final Set<String> _behindNudged = {};
+
   Widget _selectedEditor(TimelineMedia m, List<MediaItem> items) {
     final accent = CfTrackColors.standard.overlay;
     final item = items.where((i) => i.name == m.file).firstOrNull;
     void set(Map<String, dynamic> patch) => widget.timeline.updateMedia(m.id, patch);
+    if (m.mode == 'behind' && m.file.isNotEmpty) {
+      // Segmen lama di dahi (Y terlalu atas) / transisi zoom → sekali naik ke zona kepala.
+      final badY = m.y < 0.20;
+      final badT = m.transition == 'zoom';
+      final key = '${m.id}_behind_y';
+      if ((badY || badT) && _behindNudged.add(key)) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted) return;
+          set({
+            if (badY) 'y': 0.32,
+            if (badT) 'transition': 'fade',
+          });
+        });
+      }
+    }
     return Container(
       padding: const EdgeInsets.all(10),
       decoration: BoxDecoration(
@@ -783,8 +1274,14 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                 height: 56,
                 child: m.thumbUrl == null
                     ? const ColoredBox(color: Colors.black26)
-                    : Image.network(m.thumbUrl!, fit: BoxFit.cover,
-                        errorBuilder: (_, _, _) => const ColoredBox(color: Colors.black26)),
+                    : Image.network(
+                        m.thumbUrl!.startsWith('http')
+                            ? m.thumbUrl!
+                            : '${widget.mediaHost}${m.thumbUrl}',
+                        fit: BoxFit.cover,
+                        errorBuilder: (_, _, _) =>
+                            const ColoredBox(color: Colors.black26),
+                      ),
               ),
             ),
             const SizedBox(width: 10),
@@ -816,21 +1313,179 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
             'Tampilan',
             {for (final e in kMediaModes.entries) e.key: e.value.label},
             m.mode,
-            (v) => set({'mode': v, 'scale': kMediaModes[v]!.defaultScale}),
+            (v) {
+              final patch = <String, dynamic>{
+                'mode': v,
+                'scale': kMediaModes[v]!.defaultScale,
+              };
+              // Belakang kepala: besar, samping, Y zona kepala (bukan dahi/tengah).
+              if (v == 'behind') {
+                // Default editorial: full-width, zona belakang kepala, pivot pusat.
+                patch['x'] = 0.5;
+                patch['y'] = 0.32;
+                patch['scale'] = 1.0;
+                patch['scale_y'] = 0.65;
+                patch['crop'] = 0.0;
+                patch['luma_cutoff'] = 0.22;
+                patch['blend'] = 'backdrop';
+                patch['lock_aspect'] = false;
+                patch['transition'] = 'fade';
+              }
+              set(patch);
+            },
           ),
           Padding(
             padding: const EdgeInsets.only(top: 2),
             child: Text(kMediaModes[m.mode]?.hint ?? '',
                 style: const TextStyle(color: CfColors.textTertiary, fontSize: 10.5)),
           ),
+          if (m.mode == 'behind') ...[
+            _chips<String>('Blend', kBehindBlends, m.blend, (v) => set({'blend': v})),
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(kBehindBlendHints[m.blend] ?? '',
+                  style: const TextStyle(color: CfColors.textTertiary, fontSize: 10.5)),
+            ),
+          ],
           if (m.mode == 'card') _chips<String>('Latar', kMediaBgs, m.bg, (v) => set({'bg': v})),
           _chips<String>('Warna', kMediaLooks, m.look, (v) => set({'look': v})),
-          _chips<String>('Transisi masuk', kMediaTransitions, m.transition, (v) => set({'transition': v})),
+          _chips<String>(
+            'Transisi masuk',
+            kMediaTransitions,
+            m.mode == 'behind' ? 'fade' : m.transition,
+            (v) => set({'transition': m.mode == 'behind' ? 'fade' : v}),
+          ),
           if (m.mode != 'full') ...[
             const SizedBox(height: 6),
-            _slider('Ukuran', m.scale, 0.15, 1.0, (v) => set({'scale': v})),
+            if (m.mode == 'behind') ...[
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      'Bingkai (pivot pusat)',
+                      style: TextStyle(color: CfColors.textSecondary, fontSize: 11),
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: m.lockAspect ? 'Rasio terkunci' : 'Kunci rasio',
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.zero,
+                    constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+                    onPressed: () {
+                      final lock = !m.lockAspect;
+                      final patch = <String, dynamic>{'lock_aspect': lock};
+                      if (lock) {
+                        const canvasW = 1080.0;
+                        const canvasH = 1920.0;
+                        final ratio = m.scale > 0.01 ? m.scaleY / m.scale : 0.65;
+                        patch['scale_y'] = BehindLayout.lockedHeightFrac(
+                          boxWFrac: m.scale.clamp(0.15, 1.0),
+                          canvasW: canvasW,
+                          canvasH: canvasH,
+                          srcW: item?.width ?? 0,
+                          srcH: item?.height ?? 0,
+                          fallbackHFrac: (m.scale * ratio).clamp(0.10, 1.0),
+                        );
+                      }
+                      set(patch);
+                    },
+                    icon: Icon(
+                      m.lockAspect ? Icons.lock : Icons.lock_open,
+                      size: 16,
+                      color: m.lockAspect
+                          ? CfTrackColors.standard.overlay
+                          : CfColors.textTertiary,
+                    ),
+                  ),
+                ],
+              ),
+              _slider(
+                'Lebar',
+                m.scale.clamp(0.15, 1.0),
+                0.15,
+                1.0,
+                (v) {
+                  final patch = <String, dynamic>{'scale': v};
+                  if (m.lockAspect) {
+                    const canvasW = 1080.0;
+                    const canvasH = 1920.0;
+                    final ratio = m.scale > 0.01 ? m.scaleY / m.scale : 0.65;
+                    patch['scale_y'] = BehindLayout.lockedHeightFrac(
+                      boxWFrac: v,
+                      canvasW: canvasW,
+                      canvasH: canvasH,
+                      srcW: item?.width ?? 0,
+                      srcH: item?.height ?? 0,
+                      fallbackHFrac: (v * ratio).clamp(0.10, 1.0),
+                    );
+                  }
+                  set(patch);
+                },
+              ),
+              _slider(
+                'Tinggi',
+                m.scaleY.clamp(0.10, 1.0),
+                0.10,
+                1.0,
+                (v) {
+                  final patch = <String, dynamic>{'scale_y': v};
+                  if (m.lockAspect) {
+                    const canvasW = 1080.0;
+                    const canvasH = 1920.0;
+                    final ratio = m.scaleY > 0.01 ? m.scale / m.scaleY : 1.0;
+                    patch['scale'] = BehindLayout.lockedWidthFrac(
+                      boxHFrac: v,
+                      canvasW: canvasW,
+                      canvasH: canvasH,
+                      srcW: item?.width ?? 0,
+                      srcH: item?.height ?? 0,
+                      fallbackWFrac: (v * ratio).clamp(0.15, 1.0),
+                    );
+                  }
+                  set(patch);
+                },
+              ),
+              _slider(
+                'Crop',
+                m.crop,
+                0,
+                0.40,
+                (v) => set({'crop': v}),
+              ),
+              _slider(
+                'Opacity',
+                m.opacity,
+                0.10,
+                1.0,
+                (v) => set({'opacity': v}),
+              ),
+              if (m.blend == 'screen' || m.blend == 'luma' || m.blend == 'backdrop')
+                _slider(
+                  m.blend == 'screen' ? 'Titik Hitam' : 'Ambang Luma',
+                  m.lumaCutoff,
+                  0,
+                  0.60,
+                  (v) => set({'luma_cutoff': v}),
+                ),
+            ] else
+              _slider(
+                'Ukuran',
+                m.scale.clamp(0.15, 1.0),
+                0.15,
+                1.0,
+                (v) => set({'scale': v}),
+              ),
             if (m.mode != 'card') _slider('Posisi X', m.x, 0, 1, (v) => set({'x': v})),
             _slider('Posisi Y', m.y, 0, 1, (v) => set({'y': v})),
+            if (m.mode == 'behind')
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text(
+                  'Kertas terang berteks gelap → pakai Luma atau cutout (Alpha); Screen terbaik untuk aset latar hitam. '
+                  'Rambut gelap ditutup morph closing di Preview/Export.',
+                  style: TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
+                ),
+              ),
           ],
           if (item != null && !item.alpha)
             Align(

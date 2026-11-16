@@ -571,6 +571,8 @@ pub struct MotionGraph {
     /// Input audio SFX berurutan setelah input media.
     pub audio_inputs: Vec<PathBuf>,
     pub has_audio_mix: bool,
+    /// Graph menulis `[vclean]`: render yang sama tanpa media `behind` (sumber orang bersih).
+    pub has_clean: bool,
 }
 
 /// Cara sumber ditempatkan ke kanvas target sebelum kamera virtual.
@@ -824,7 +826,7 @@ impl TimedEffect {
 pub struct MediaOverlay {
     pub path: PathBuf,
     pub is_video: bool,
-    /// "full" (menutupi frame) | "card" (dimuat di tengah) | "pip" (jendela kecil) | "sticker" (PNG transparan).
+    /// "full" | "card" | "pip" | "sticker" | "behind" (melayang di belakang kepala; butuh person-matte).
     pub mode: String,
     /// Latar mode card: "black" | "white" | "blur" | "none".
     pub bg: String,
@@ -835,15 +837,157 @@ pub struct MediaOverlay {
     /// Titik tengah elemen (fraksi kanvas).
     pub x: f64,
     pub y: f64,
-    /// Lebar elemen sebagai fraksi lebar kanvas (card/pip/sticker).
+    /// Lebar elemen sebagai fraksi lebar kanvas (card/pip/sticker/behind).
     pub scale: f64,
+    /// Tinggi elemen sebagai fraksi tinggi kanvas. `None` = turunan dari `scale` (kompat lama).
+    pub scale_y: Option<f64>,
+    /// Crop tengah sumber 0..0.4 (memperbesar isi / memotong tepi).
+    pub crop: f64,
+    /// Ambang 0..0.60 (fraksi 0–255): titik hitam untuk `screen`, cutoff alpha untuk `luma`.
+    pub luma_cutoff: f64,
+    /// Mode Belakang: "screen" | "luma" | "alpha" | "normal" | "backdrop" (ganti latar solid).
+    pub blend: String,
+    /// Kepekatan aset Belakang 0.10..1.0 (default 0.92).
+    pub opacity: f64,
     pub start_s: f64,
     pub end_s: f64,
     /// Posisi mulai di dalam file video sumber media.
     pub src_in_s: f64,
 }
 
-pub const MEDIA_MODES: &[&str] = &["full", "card", "pip", "sticker"];
+pub const MEDIA_MODES: &[&str] = &["full", "card", "pip", "sticker", "behind"];
+
+/// Transform mode Belakang: Lebar/Tinggi = bingkai viewport, bukan stretch mentah.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BehindTransform {
+    /// Slider Lebar (fraksi lebar kanvas).
+    pub box_w_frac: f64,
+    /// Slider Tinggi (fraksi tinggi kanvas).
+    pub box_h_frac: f64,
+    /// Slider Crop 0..0.40 → zoom tengah.
+    pub crop_frac: f64,
+    /// Titik tengah aset (bukan pojok kiri-atas).
+    pub center_x: f64,
+    pub center_y: f64,
+}
+
+/// Hasil resolve: kotak genap + offset center-anchored di kanvas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ResolvedBehindRect {
+    pub box_w: u32,
+    pub box_h: u32,
+    /// Target scale cover (+ crop zoom) sebelum crop ke box — untuk FFmpeg tanpa probe sumber.
+    pub cover_w: u32,
+    pub cover_h: u32,
+    pub offset_x: i32,
+    pub offset_y: i32,
+}
+
+impl BehindTransform {
+    pub fn from_overlay(m: &MediaOverlay) -> Self {
+        // Lebar boleh 100% (mentok kanan-kiri); tinggi independen saat kunci rasio mati.
+        let box_w = m.scale.clamp(0.15, 1.0);
+        let box_h = m
+            .scale_y
+            .unwrap_or(0.65)
+            .clamp(0.10, 1.0);
+        Self {
+            box_w_frac: box_w,
+            box_h_frac: box_h,
+            crop_frac: m.crop.clamp(0.0, 0.40),
+            center_x: m.x.clamp(0.0, 1.0),
+            center_y: m.y.clamp(0.0, 1.0),
+        }
+    }
+
+    /// Cover + crop-zoom, pivot di pusat. Box 100% mengunci offset di dalam kanvas.
+    pub fn resolve(&self, canvas_w: u32, canvas_h: u32) -> ResolvedBehindRect {
+        let w_frac = self.box_w_frac.clamp(0.15, 1.0);
+        let h_frac = self.box_h_frac.clamp(0.10, 1.0);
+        let box_w = even(canvas_w as f64 * w_frac).max(16).min(canvas_w);
+        let box_h = even(canvas_h as f64 * h_frac).max(16).min(canvas_h);
+        let crop_zoom = 1.0 / (1.0 - self.crop_frac.clamp(0.0, 0.40));
+        let cover_w = even(box_w as f64 * crop_zoom).max(box_w);
+        let cover_h = even(box_h as f64 * crop_zoom).max(box_h);
+        let half_w = box_w as f64 / 2.0;
+        let half_h = box_h as f64 / 2.0;
+        let max_cx = (canvas_w as f64 - half_w).max(half_w);
+        let max_cy = (canvas_h as f64 - half_h).max(half_h);
+        let cx = (canvas_w as f64 * self.center_x).clamp(half_w, max_cx);
+        let cy = (canvas_h as f64 * self.center_y).clamp(half_h, max_cy);
+        ResolvedBehindRect {
+            box_w,
+            box_h,
+            cover_w,
+            cover_h,
+            offset_x: (cx - half_w).round() as i32,
+            offset_y: (cy - half_h).round() as i32,
+        }
+    }
+}
+
+/// True bila edit_spec punya media mode `behind` yang sudah diisi file.
+pub fn edit_has_behind_media(spec: &serde_json::Value) -> bool {
+    behind_media_span(spec, 0.0, f64::MAX).is_some()
+}
+
+/// Union rentang media `behind` (detik relatif ke `video_start_abs_s` di file hasil render).
+/// `start_ms`/`end_ms` di edit_spec = ms absolut sumber.
+pub fn behind_media_span(
+    spec: &serde_json::Value,
+    video_start_abs_s: f64,
+    duration_s: f64,
+) -> Option<(f64, f64)> {
+    let spans = behind_media_spans(spec, video_start_abs_s, duration_s);
+    Some((spans.first()?.0, spans.last()?.1))
+}
+
+/// Rentang media `behind` terurut; yang bersentuhan/berjarak < `0.5` s digabung.
+pub fn behind_media_spans(
+    spec: &serde_json::Value,
+    video_start_abs_s: f64,
+    duration_s: f64,
+) -> Vec<(f64, f64)> {
+    let Some(list) = spec.pointer("/timeline_segments/media").and_then(|l| l.as_array()) else {
+        return Vec::new();
+    };
+    let mut spans: Vec<(f64, f64)> = Vec::new();
+    for seg in list {
+        if seg.get("mode").and_then(|m| m.as_str()) != Some("behind") {
+            continue;
+        }
+        let file = seg.get("file").and_then(|f| f.as_str()).unwrap_or("").trim();
+        if file.is_empty() {
+            continue;
+        }
+        let (Some(s), Some(e)) = (
+            seg.get("start_ms").and_then(|v| v.as_f64()),
+            seg.get("end_ms").and_then(|v| v.as_f64()),
+        ) else {
+            continue;
+        };
+        let s = (s / 1000.0 - video_start_abs_s).clamp(0.0, duration_s);
+        let e = (e / 1000.0 - video_start_abs_s).clamp(0.0, duration_s);
+        if e - s < 0.05 {
+            continue;
+        }
+        spans.push((s, e));
+    }
+    merge_spans(spans, 0.5)
+}
+
+/// Urutkan lalu gabungkan rentang yang jaraknya <= `gap` detik.
+pub fn merge_spans(mut spans: Vec<(f64, f64)>, gap: f64) -> Vec<(f64, f64)> {
+    spans.sort_by(|x, y| x.0.total_cmp(&y.0));
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (s, e) in spans {
+        match out.last_mut() {
+            Some(last) if s <= last.1 + gap => last.1 = last.1.max(e),
+            _ => out.push((s, e)),
+        }
+    }
+    out
+}
 
 impl MediaOverlay {
     /// Baca `edit_spec.timeline_segments.media` (ms absolut sumber). Segmen tanpa `file` (slot rekomendasi AI) diabaikan.
@@ -880,21 +1024,56 @@ impl MediaOverlay {
                     "card" => 0.86,
                     "pip" => 0.46,
                     "sticker" => 0.55,
+                    // Belakang: full-width editorial backdrop di belakang kepala.
+                    "behind" => 1.0,
                     _ => 1.0,
                 };
                 let num = |k: &str, def: f64, lo: f64, hi: f64| {
                     seg.get(k).and_then(|v| v.as_f64()).unwrap_or(def).clamp(lo, hi)
                 };
                 let src_in = num("src_in_ms", 0.0, 0.0, 1e9) / 1000.0;
+                let default_x = if mode == "behind" { 0.5 } else { 0.5 };
+                let default_y = match mode.as_str() {
+                    "pip" => 0.3,
+                    "behind" => 0.32,
+                    _ => 0.5,
+                };
+                let (x, y, scale) = {
+                    let x = num("x", default_x, 0.0, 1.0);
+                    let y = num("y", default_y, 0.0, 1.0);
+                    let scale = if mode == "behind" {
+                        num("scale", default_scale, 0.15, 1.0)
+                    } else {
+                        num("scale", default_scale, 0.1, 1.0)
+                    };
+                    (x, y, scale)
+                };
                 Some(Self {
                     path: media_dir.join(file),
                     is_video,
                     bg: text(seg, "bg", &["black", "white", "blur", "none"], "black"),
                     look: text(seg, "look", &["none", "bw", "vintage"], "none"),
-                    transition: text(seg, "transition", &["none", "fade", "zoom", "flash"], if mode == "full" { "flash" } else { "zoom" }),
-                    x: num("x", 0.5, 0.0, 1.0),
-                    y: num("y", if mode == "pip" { 0.3 } else { 0.5 }, 0.0, 1.0),
-                    scale: num("scale", default_scale, 0.1, 1.0),
+                    transition: text(
+                        seg,
+                        "transition",
+                        &["none", "fade", "zoom", "flash"],
+                        if mode == "full" { "flash" } else if mode == "behind" { "fade" } else { "zoom" },
+                    ),
+                    x,
+                    y,
+                    scale,
+                    scale_y: {
+                        let raw = seg.get("scale_y").and_then(|v| v.as_f64());
+                        if mode == "behind" {
+                            Some(raw.unwrap_or(0.65).clamp(0.10, 1.0))
+                        } else {
+                            raw.map(|v| v.clamp(0.15, 1.0))
+                        }
+                    },
+                    crop: num("crop", 0.0, 0.0, 0.40),
+                    luma_cutoff: num("luma_cutoff", 0.22, 0.0, 0.60),
+                    blend: text(seg, "blend", &["screen", "luma", "alpha", "normal", "backdrop"], "screen"),
+                    opacity: num("opacity", 0.92, 0.10, 1.0),
                     mode,
                     // Segmen yang terpotong awal klip melanjutkan dari posisi yang sesuai di videonya
                     src_in_s: src_in + (a0 - a),
@@ -943,12 +1122,26 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
     };
     let even_fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
     let bw = even(w as f64 * m.scale);
-    let bh = even(h as f64 * if m.mode == "sticker" { 0.62 } else { 0.8 });
+    let bh = even(h as f64 * match m.mode.as_str() {
+        "sticker" => 0.62,
+        "behind" => m
+            .scale_y
+            .unwrap_or_else(|| (0.48 + m.scale * 0.40).clamp(0.50, 0.88)),
+        _ => m.scale_y.unwrap_or(0.8),
+    });
     let y_expr = format!("clip({h}*{:.3}-ih/2\\,0\\,oh-ih)", m.y);
-    let fade = if m.transition == "fade" {
-    format!(
-            ",fade=t=in:st={a:.3}:d=0.25:alpha=1,fade=t=out:st={:.3}:d=0.2:alpha=1",
-            (b - 0.2).max(a)
+    // Behind: fade masuk/keluar lembut (tidak terlalu panjang agar tidak “mengambang aneh”).
+    let fade = if m.mode == "behind" {
+        let din = ((b - a) * 0.16).clamp(0.35, 0.60);
+        let dout = ((b - a) * 0.14).clamp(0.30, 0.50);
+        format!(
+            ",fade=t=in:st={a:.3}:d={din:.3}:alpha=1,fade=t=out:st={:.3}:d={dout:.3}:alpha=1",
+            (b - dout).max(a)
+        )
+    } else if m.transition == "fade" {
+        format!(
+            ",fade=t=in:st={a:.3}:d=0.28:alpha=1,fade=t=out:st={:.3}:d=0.25:alpha=1",
+            (b - 0.25).max(a)
         )
     } else {
         String::new()
@@ -979,6 +1172,88 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
                 m.y,
                 full_zoom.unwrap_or_default()
             ));
+        }
+        ("behind", _) => {
+            // Blend per aset: screen (default, hitam hilang tanpa threshold), luma (alpha dari
+            // kecerahan), alpha (PNG/video ber-alpha), normal. Person-matte menaruh orang di depan.
+            let bt = BehindTransform::from_overlay(m);
+            let rect = bt.resolve(w, h);
+            let full_w = bt.box_w_frac >= 0.95;
+            let drift_x = if full_w { 0 } else { (w as f64 * 0.008).round() as i32 };
+            let drift_y = (h as f64 * 0.006).round() as i32;
+            let cutoff = (m.luma_cutoff.clamp(0.0, 0.60) * 255.0).round() as i32;
+            let range = (235 - cutoff).max(50);
+            let side = if full_w {
+                "1".to_string()
+            } else {
+                "clip(X/(W*0.10)\\,0\\,1)*clip((W-1-X)/(W*0.10)\\,0\\,1)".to_string()
+            };
+            let edge = format!("{side}*pow(clip(1-Y/H\\,0\\,1)\\,1.6)");
+            let keep_rgb = "r='r(X\\,Y)':g='g(X\\,Y)':b='b(X\\,Y)'";
+            let op = format!("{:.3}", m.opacity.clamp(0.10, 1.0));
+            let prep = match m.blend.as_str() {
+                "luma" => format!(
+                    ",hue=s=0,eq=contrast=1.85:brightness=-0.20,gblur=sigma=2.2,format=rgba,\
+                     geq=r='240':g='240':b='235':\
+                     a='st(0\\,max(max(r(X\\,Y)\\,g(X\\,Y))\\,b(X\\,Y)));\
+                     st(1\\,pow(clip((ld(0)-{cutoff})/{range}\\,0\\,1)\\,1.3));\
+                     255*{op}*ld(1)*{edge}'"
+                ),
+                "alpha" => format!(",format=rgba,geq={keep_rgb}:a='alpha(X\\,Y)*{op}*{edge}'"),
+                // Latar editorial: gelap tembus (key luma lembut), warna asli tetap, blur DOF tipis.
+                // Orang di depan dari person-matte, jadi aset boleh pekat di belakang kepala.
+                "backdrop" => {
+                    let blur = (w as f64 / 1080.0 * 1.6).max(0.6);
+                    let hi = cutoff + 90;
+                    format!(
+                        ",eq=brightness=-0.04:saturation=0.85,gblur=sigma={blur:.2},format=rgba,\
+                         geq={keep_rgb}:\
+                         a='st(0\\,clip((max(max(r(X\\,Y)\\,g(X\\,Y))\\,b(X\\,Y))-{cutoff})/{span}\\,0\\,1));\
+                         255*{op}*ld(0)*ld(0)*(3-2*ld(0))*{edge}'",
+                        span = hi - cutoff
+                    )
+                }
+                "normal" => format!(",format=rgba,geq={keep_rgb}:a='255*{op}*{edge}'"),
+                // Screen: titik hitam (Ambang) menenggelamkan abu gelap ke hitam murni.
+                _ => {
+                    let bp = cutoff.min(200);
+                    let lut = format!("clip((val-{bp})*255/{}\\,0\\,255)", 255 - bp);
+                    format!(
+                        ",gblur=sigma=1.2,lutrgb=r='{lut}':g='{lut}':b='{lut}',format=rgba,\
+                         geq={keep_rgb}:a='255*{op}*{edge}'"
+                    )
+                }
+            };
+            chains.push(format!(
+                "{head},format=rgba,\
+                 scale={cw}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,\
+                 crop={bw}:{bh}:(iw-{bw})/2:(ih-{bh})/2,\
+                 scale=trunc(iw/2)*2:trunc(ih/2)*2{prep},setsar=1{fade}[{out}]",
+                cw = rect.cover_w,
+                ch = rect.cover_h,
+                bw = rect.box_w,
+                bh = rect.box_h,
+            ));
+            let ox = format!("{}+{drift_x}*sin((t-{a:.3})*0.85)", rect.offset_x);
+            let oy = format!("{}+{drift_y}*sin((t-{a:.3})*0.70+1.1)", rect.offset_y);
+            if !matches!(m.blend.as_str(), "luma" | "alpha" | "normal" | "backdrop") {
+                // Screen asli butuh kanvas penuh: aset di atas hitam (alpha → premultiplied),
+                // lalu blend RGB dengan base. Hitam = tidak mengubah base.
+                chains.push(format!("[{base}]split[{out}b1][{out}b2]"));
+                chains.push(format!(
+                    "[{out}b2]drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill[{out}k]"
+                ));
+                chains.push(format!(
+                    "[{out}k][{out}]overlay=x='{ox}':y='{oy}':eval=frame:eof_action=pass:\
+                     enable='between(t\\,{a:.3}\\,{b:.3})',format=gbrp[{out}s]"
+                ));
+                chains.push(format!("[{out}b1]format=gbrp[{out}g]"));
+                chains.push(format!(
+                    "[{out}g][{out}s]blend=all_mode=screen,format=yuv420p[{out}o]"
+                ));
+                return;
+            }
+            overlay_xy = (ox, oy);
         }
         (mode, _) => {
             let border = if mode == "pip" { ",pad=iw+16:ih+16:8:8:color=white" } else { "" };
@@ -1101,6 +1376,9 @@ pub struct GraphParams<'a> {
     /// Tambah keluaran `[vbase]`: video yang sama tanpa ASS, setengah resolusi
     /// (latar Live Edit motion; teks digambar ulang oleh editor).
     pub base_out: bool,
+    /// Tambah keluaran `[vclean]` (resolusi penuh) bila ada media `behind` di jendela render:
+    /// lapisan orang untuk `composite_behind` diambil dari sini, bukan dari video yang sudah berisi aset.
+    pub clean_out: bool,
 }
 
 fn even(v: f64) -> u32 {
@@ -1403,9 +1681,21 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         }
     }
 
-    // 5. Media timeline (B-roll/stiker): satu input per segmen, dipotong ke jendela render
+    // 5. Media timeline: behind dulu (di bawah), lalu full/card/pip/sticker di atas.
+    let mut media_ordered: Vec<&MediaOverlay> = p.media.iter().collect();
+    media_ordered.sort_by_key(|m| if m.mode == "behind" { 0 } else { 1 });
     let mut media_inputs: Vec<MediaInput> = Vec::new();
-    for m in p.media {
+    let has_clean = p.clean_out
+        && p.media.iter().any(|m| {
+            m.mode == "behind" && m.end_s.min(off + p.duration_s) - m.start_s.max(off) >= 0.05
+        });
+    let mut clean_last = String::new();
+    if has_clean {
+        chains.push(format!("[{last}]split=2[vmain][vcl]"));
+        last = "vmain".to_string();
+        clean_last = "vcl".to_string();
+    }
+    for m in media_ordered {
         let a = m.start_s.max(off);
         let b = m.end_s.min(off + p.duration_s);
         if b - a < 0.05 {
@@ -1423,29 +1713,50 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         let out = format!("mv{}", media_inputs.len() - 1);
         media_chains(m, input_idx, &last, &out, a, b, p.target_w, p.target_h, frame_h, &mut chains);
         last = format!("{out}o");
+        if has_clean && m.mode != "behind" {
+            let cout = format!("cv{}", media_inputs.len() - 1);
+            media_chains(m, input_idx, &clean_last, &cout, a, b, p.target_w, p.target_h, frame_h, &mut chains);
+            clean_last = format!("{cout}o");
+        }
     }
     if let Some(bar) = frame_h.map(|fh| (h - fh) / 2).filter(|b| *b > 0) {
-        chains.push(format!(
-            "[{last}]drawbox=x=0:y=0:w=iw:h={bar}:color=black:t=fill,drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill[vframe]"
-        ));
+        let bars = format!(
+            "drawbox=x=0:y=0:w=iw:h={bar}:color=black:t=fill,drawbox=x=0:y=ih-{bar}:w=iw:h={bar}:color=black:t=fill"
+        );
+        chains.push(format!("[{last}]{bars}[vframe]"));
         last = "vframe".to_string();
+        if has_clean {
+            chains.push(format!("[{clean_last}]{bars}[vclframe]"));
+            clean_last = "vclframe".to_string();
+        }
     }
 
     // 6. ASS (teks, kartu, caption) paling atas
     let ass = p.ass_suffix.trim_start_matches(',');
     let unshift = if shift.is_empty() { "" } else { ",setpts=PTS-STARTPTS" };
     if p.base_out {
-        chains.push(format!("[{last}]split=2[vpre][vbsrc]"));
+        // Ada media behind: latar Live diambil dari cabang bersih (Live menggambar aset sendiri;
+        // tanpa person-matte aset yang dibakar di sini akan menutupi muka).
+        if has_clean {
+            chains.push(format!("[{clean_last}]split=2[vclpre][vbsrc]"));
+            clean_last = "vclpre".to_string();
+        } else {
+            chains.push(format!("[{last}]split=2[vpre][vbsrc]"));
+            last = "vpre".to_string();
+        }
         // Sisi terpendek 540 px berapa pun resolusi render (preview 720p maupun 1080p).
         let f = (540.0 / w.min(h) as f64).min(1.0);
         let (bw, bh) = (even(w as f64 * f), even(h as f64 * f));
         chains.push(format!("[vbsrc]scale={bw}:{bh}{unshift}[vbase]"));
-        last = "vpre".to_string();
     }
     if ass.is_empty() {
         chains.push(format!("[{last}]null{unshift}[vout]"));
     } else {
         chains.push(format!("[{last}]{ass}{unshift}[vout]"));
+    }
+    if has_clean {
+        let ass_or_null = if ass.is_empty() { "null" } else { ass };
+        chains.push(format!("[{clean_last}]{ass_or_null}{unshift}[vclean]"));
     }
 
     // 6. Audio: SFX dari plan + scene
@@ -1470,6 +1781,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         media_inputs,
         audio_inputs,
         has_audio_mix,
+        has_clean,
     }
 }
 
@@ -1559,15 +1871,25 @@ fn build_sfx_chains(
         c.at_ms -= window_start_ms;
     }
     cues.sort_by_key(|c| c.at_ms);
-    // Hindari tumpukan SFX identik dalam 120 ms
+    // Hindari tumpukan SFX (identik atau beda) dalam jendela singkat — mix siluet.
+    // Whoosh berjarak minimal 3 s: rentetan whoosh terasa lebay, aksen pendek tetap boleh rapat.
+    let is_whoosh = |id: &str| {
+        let s = id.to_uppercase();
+        s.contains("WHOOSH") || s.contains("SWOOSH") || s.contains("RISER") || s.contains("TRANSITION")
+    };
     let mut deduped: Vec<Cue> = Vec::new();
     for c in cues {
-        if deduped.iter().any(|d| d.id == c.id && c.at_ms.abs_diff(d.at_ms) < 120) {
+        if deduped.iter().any(|d| {
+            c.at_ms.abs_diff(d.at_ms) < 180 && (d.id == c.id || c.at_ms.abs_diff(d.at_ms) < 90)
+        }) {
+            continue;
+        }
+        if is_whoosh(&c.id) && deduped.iter().any(|d| is_whoosh(&d.id) && c.at_ms.abs_diff(d.at_ms) < 3000) {
             continue;
         }
         deduped.push(c);
     }
-    deduped.truncate(40);
+    deduped.truncate(22);
     if deduped.is_empty() {
         return None;
     }
@@ -1577,6 +1899,12 @@ fn build_sfx_chains(
     for (i, c) in deduped.iter().enumerate() {
         let label = format!("sfx{}", i);
         let delay = format!("adelay={}|{}", c.at_ms, c.at_ms);
+        // Cap volume siluet — dialog tetap jelas; whoosh lebih tipis lagi (smooth, bukan menyapu).
+        let vol = if is_whoosh(&c.id) {
+            (c.vol * 0.65).clamp(0.04, 0.20)
+        } else {
+            (c.vol * 0.85).clamp(0.05, 0.32)
+        };
         match &c.file {
             Some(file) => {
                 let idx = match audio_inputs.iter().position(|q| q == file) {
@@ -1588,12 +1916,17 @@ fn build_sfx_chains(
                 };
                 // Satu input bisa dipakai beberapa kali: asplit dibuat terpisah di bawah
                 labels.push((label.clone(), Some(first_input + idx)));
-                chains.push(format!("{{IN{}}}aformat=sample_rates=44100:channel_layouts=stereo,volume={:.2},{delay}[{label}]", first_input + idx, c.vol));
+                chains.push(format!(
+                    "{{IN{}}}aformat=sample_rates=44100:channel_layouts=stereo,volume={vol:.2},{delay}[{label}]",
+                    first_input + idx
+                ));
             }
             None => {
                 let synth = synth_sfx(&c.id);
                 labels.push((label.clone(), None));
-                chains.push(format!("{synth},aformat=sample_rates=44100:channel_layouts=stereo,{delay}[{label}]"));
+                chains.push(format!(
+                    "{synth},aformat=sample_rates=44100:channel_layouts=stereo,volume={vol:.2},{delay}[{label}]"
+                ));
             }
         }
     }
@@ -1638,21 +1971,25 @@ fn build_sfx_chains(
 }
 
 fn synth_sfx(id: &str) -> &'static str {
+    // Synth pendek & lembut (volume akhir di-cap lagi di build_sfx_chains).
     let s = id.to_uppercase();
-    if s.contains("WHOOSH") || s.contains("RISER") || s.contains("TRANSITION") || s.contains("SLIDE") {
-        "anoisesrc=d=0.3:c=pink:r=44100,afade=t=in:ss=0:d=0.08,afade=t=out:st=0.15:d=0.15,bandpass=f=800:w=600,volume=0.3"
+    if s.contains("SOFT") && (s.contains("WHOOSH") || s.contains("TRANSITION")) {
+        "anoisesrc=d=0.16:c=pink:r=44100,afade=t=in:ss=0:d=0.04,afade=t=out:st=0.06:d=0.10,bandpass=f=900:w=500,volume=0.55"
+    } else if s.contains("WHOOSH") || s.contains("RISER") || s.contains("TRANSITION") || s.contains("SLIDE") {
+        "anoisesrc=d=0.18:c=pink:r=44100,afade=t=in:ss=0:d=0.04,afade=t=out:st=0.07:d=0.11,bandpass=f=850:w=550,volume=0.60"
     } else if s.contains("POP") || s.contains("BUBBLE") {
-        "sine=f=580:d=0.12:r=44100,afade=t=out:st=0.03:d=0.09,volume=0.3"
+        "sine=f=720:d=0.06:r=44100,afade=t=out:st=0.01:d=0.05,volume=0.50"
     } else if s.contains("CLICK") || s.contains("TICK") || s.contains("KEYBOARD") {
-        "sine=f=1200:d=0.05:r=44100,afade=t=out:st=0.01:d=0.04,volume=0.35"
+        "sine=f=1400:d=0.03:r=44100,afade=t=out:st=0.005:d=0.025,volume=0.45"
     } else if s.contains("IMPACT") || s.contains("DROP") || s.contains("SLAM") || s.contains("BOOM") || s.contains("BASS") {
-        "sine=f=85:d=0.4:r=44100,afade=t=out:st=0.05:d=0.35,volume=0.45"
+        // Soft thump — bukan bass yang menggelegar.
+        "sine=f=110:d=0.14:r=44100,afade=t=out:st=0.02:d=0.12,volume=0.40"
     } else if s.contains("CASH") || s.contains("CHIME") || s.contains("DING") {
-        "sine=f=1850:d=0.3:r=44100,afade=t=out:st=0.05:d=0.25,volume=0.35"
+        "sine=f=1760:d=0.12:r=44100,afade=t=out:st=0.02:d=0.10,volume=0.45"
     } else if s.contains("SCRATCH") || s.contains("BUZZER") || s.contains("WRONG") {
-        "anoisesrc=d=0.25:c=brown:r=44100,bandpass=f=1300:w=800,volume=0.35"
+        "anoisesrc=d=0.12:c=brown:r=44100,bandpass=f=1200:w=600,volume=0.40"
     } else {
-        "anoisesrc=d=0.2:c=pink:r=44100,afade=t=out:st=0.05:d=0.15,volume=0.2"
+        "anoisesrc=d=0.12:c=pink:r=44100,afade=t=out:st=0.03:d=0.09,volume=0.40"
     }
 }
 
@@ -1680,6 +2017,7 @@ pub fn build_ffmpeg_motion_filter(
         time_offset_s: 0.0,
         split: &[],
         base_out: false,
+        clean_out: false,
     });
     g.filter_complex
         .split(";\n")
@@ -1703,6 +2041,64 @@ mod tests {
     use super::*;
     use clipforge_motion::resolve::{ResolvedBackground, ResolvedSfx};
     use clipforge_motion::spec::{CameraKeyframe, CompositionFamily, FrameShape, Shake, TransitionSpec, VideoTransform};
+
+    #[test]
+    fn behind_resolve_keeps_center_when_box_grows() {
+        // Pusat di tengah: membesarkan box tidak menggeser pivot.
+        let small = BehindTransform {
+            box_w_frac: 0.40,
+            box_h_frac: 0.30,
+            crop_frac: 0.0,
+            center_x: 0.50,
+            center_y: 0.32,
+        }
+        .resolve(1080, 1920);
+        let big = BehindTransform {
+            box_w_frac: 1.0,
+            box_h_frac: 0.50, // masih muat di Y=0.32 tanpa clamp keluar
+            crop_frac: 0.0,
+            center_x: 0.50,
+            center_y: 0.32,
+        }
+        .resolve(1080, 1920);
+        let cx_s = small.offset_x as f64 + small.box_w as f64 / 2.0;
+        let cx_b = big.offset_x as f64 + big.box_w as f64 / 2.0;
+        let cy_s = small.offset_y as f64 + small.box_h as f64 / 2.0;
+        let cy_b = big.offset_y as f64 + big.box_h as f64 / 2.0;
+        assert!((cx_s - cx_b).abs() < 1.5, "cx {cx_s} vs {cx_b}");
+        assert!((cy_s - cy_b).abs() < 1.5, "cy {cy_s} vs {cy_b}");
+        assert!((cx_s - 540.0).abs() < 1.5);
+        assert_eq!(big.box_w, 1080, "Lebar 100% mentok kanvas");
+        assert_eq!(big.offset_x, 0);
+        assert!(big.cover_w >= big.box_w && big.cover_h >= big.box_h);
+
+        // Box sangat tinggi → pusat diklem agar tidak keluar kanvas.
+        let tall = BehindTransform {
+            box_w_frac: 1.0,
+            box_h_frac: 0.80,
+            crop_frac: 0.0,
+            center_x: 0.50,
+            center_y: 0.20,
+        }
+        .resolve(1080, 1920);
+        assert_eq!(tall.offset_x, 0);
+        assert!(tall.offset_y >= 0);
+        assert!(tall.offset_y as u32 + tall.box_h <= 1920);
+    }
+
+    #[test]
+    fn behind_crop_zooms_cover_target() {
+        let r = BehindTransform {
+            box_w_frac: 0.50,
+            box_h_frac: 0.40,
+            crop_frac: 0.20,
+            center_x: 0.5,
+            center_y: 0.5,
+        }
+        .resolve(1080, 1920);
+        let zoom = 1.0 / 0.80;
+        assert!((r.cover_w as f64 - r.box_w as f64 * zoom).abs() <= 2.0);
+    }
 
     fn max_paren_depth(e: &str) -> usize {
         let (mut d, mut m) = (0usize, 0usize);
@@ -1870,6 +2266,7 @@ mod tests {
             time_offset_s: 0.0,
             split: &split,
             base_out: false,
+            clean_out: false,
         });
         assert!(g.filter_complex.contains("[0:v]split[src0][srcS]"));
         assert!(g.filter_complex.contains("vstack"));
@@ -1919,6 +2316,7 @@ mod tests {
             time_offset_s: 0.0,
             split: &split,
             base_out: false,
+            clean_out: false,
         });
         assert!(g.filter_complex.contains("enable='between(t\\,5.500\\,9.000)'"));
         assert!(!g.filter_complex.contains("between(t\\,0.500\\,4.000)"));
@@ -1951,6 +2349,7 @@ mod tests {
             time_offset_s: 0.0,
             split: &split,
             base_out: false,
+            clean_out: false,
         });
         let f = &g.filter_complex;
         // x=0.9 di sumber 16:9 -> jendela crop di kanan (base_x dibatasi 1.0)
@@ -1988,6 +2387,7 @@ mod tests {
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
+            clean_out: false,
         });
         let f = &g.filter_complex;
         // Sumber 16:9 di-crop ke 0.77 (832x1080), diperkecil ke 1080x1402 lalu diberi pita hitam
@@ -2021,6 +2421,7 @@ mod tests {
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
+            clean_out: false,
         });
         let f = &g.filter_complex;
         // Panel 1080x960 (rasio 1.125) dari sumber 1080p, zoom 2: 608x540; kiri di x=0.25*1920-304=176
@@ -2081,6 +2482,7 @@ mod tests {
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
+            clean_out: false,
         });
         assert!(g.filter_complex.contains("eval=frame"));
         assert!(g.filter_complex.contains("rotate=a="));
@@ -2122,6 +2524,7 @@ mod tests {
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
+            clean_out: false,
         });
         assert!(g.filter_complex.contains("eq=saturation=1.300:contrast=1.040:enable='between(t\\,1.000\\,3.000)'"));
         assert!(g.filter_complex.contains("hue=s=0.200:enable='between(t\\,0.000\\,0.500)'"));
@@ -2162,6 +2565,7 @@ mod tests {
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
+            clean_out: false,
         });
         assert_eq!(g.media_inputs.len(), 3);
         assert_eq!(g.media_inputs[0].args[..2], ["-stream_loop".to_string(), "-1".to_string()]);
@@ -2172,6 +2576,135 @@ mod tests {
         assert!(fc.contains("color=white@0.85"), "transisi flash");
         assert!(fc.contains("pad=1080:1920:(ow-iw)/2:'clip(1920*0.500-ih/2\\,0\\,oh-ih)':color=white"));
         assert!(fc.contains("[mv2o]ass='x.ass'[vout]"), "ASS tetap paling atas: {fc}");
+
+        // Mode behind: drift + di bawah media depan; edit_has_behind_media mendeteksi file terisi.
+        let behind_spec = serde_json::json!({
+            "timeline_segments": { "media": [
+                { "file": "chart.mp4", "kind": "video", "mode": "behind", "start_ms": 11000, "end_ms": 14000 },
+                { "file": "stiker.png", "kind": "image", "mode": "sticker", "start_ms": 12000, "end_ms": 13000, "x": 0.8 }
+            ]}
+        });
+        assert!(edit_has_behind_media(&behind_spec));
+        assert_eq!(
+            behind_media_span(&behind_spec, 10.0, 20.0),
+            Some((1.0, 4.0)),
+            "behind span relatif awal video render"
+        );
+        let behind = MediaOverlay::from_edit_spec(&behind_spec, dir, 10.0, 20.0);
+        assert_eq!(behind[0].mode, "behind");
+        assert!((behind[0].x - 0.5).abs() < 1e-9 && (behind[0].y - 0.32).abs() < 1e-9);
+        assert!((behind[0].scale - 1.0).abs() < 1e-9);
+        assert!((behind[0].scale_y.unwrap_or(0.0) - 0.65).abs() < 1e-9);
+        let gb = build_motion_graph(&GraphParams {
+            angles: &[],
+            media: &behind,
+            plan: &p,
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 20.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: false,
+            clean_out: false,
+        });
+        let fb = &gb.filter_complex;
+        assert_eq!(behind[0].blend, "screen", "default blend Belakang = screen");
+        assert!(fb.contains("sin((t-1.000)*0.85)"), "behind drift: {fb}");
+        assert!(fb.contains("pow(clip(1-Y/H"), "behind bottom fade: {fb}");
+        assert!(fb.contains("lutrgb=r='clip((val-56)"), "screen black point: {fb}");
+        assert!(fb.contains("blend=all_mode=screen"), "screen blend asli: {fb}");
+        assert!(fb.contains("[mv0o]"), "screen menghasilkan label keluaran: {fb}");
+        assert!(fb.contains("fade=t=in"), "behind soft fade-in: {fb}");
+        assert!(fb.contains("crop=1080:"), "behind full-width box: {fb}");
+        assert!(gb.media_inputs[0].path.ends_with("chart.mp4"), "behind di-overlay lebih dulu");
+
+        let mut luma = behind.clone();
+        luma[0].blend = "luma".into();
+        let gl = build_motion_graph(&GraphParams {
+            angles: &[],
+            media: &luma,
+            plan: &p,
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 20.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: false,
+            clean_out: false,
+        });
+        let gc = build_motion_graph(&GraphParams {
+            angles: &[],
+            media: &behind,
+            plan: &p,
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 20.0,
+            ass_suffix: ",ass='x.ass'",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: true,
+            clean_out: true,
+        });
+        let fc = &gc.filter_complex;
+        assert!(gc.has_clean);
+        assert!(fc.contains("split=2[vclpre][vbsrc]"), "latar Live dari cabang bersih: {fc}");
+        assert!(fc.contains("[vclpre]ass='x.ass'[vclean]"), "{fc}");
+        assert!(fc.contains("split=2[vmain][vcl]"), "clean split sebelum media: {fc}");
+        assert!(fc.contains("[vcl][cv1]overlay="), "stiker ikut di clean plate: {fc}");
+        assert!(!fc.contains("[vcl][mv0"), "aset behind tidak masuk clean plate: {fc}");
+        assert!(!gb.has_clean, "tanpa clean_out tidak ada [vclean]");
+
+        let fl = &gl.filter_complex;
+        assert!(fl.contains("(ld(0)-56)/"), "luma cutoff: {fl}");
+        assert!(fl.contains("eq=contrast=1.85"), "luma crush kertas abu: {fl}");
+        assert!(!fl.contains("all_mode=screen"), "luma tanpa screen blend: {fl}");
+
+        let mut backdrop = behind.clone();
+        backdrop[0].blend = "backdrop".into();
+        let gd = build_motion_graph(&GraphParams {
+            angles: &[],
+            media: &backdrop,
+            plan: &p,
+            effects: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 20.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: false,
+            clean_out: false,
+        });
+        let fd = &gd.filter_complex;
+        assert!(fd.contains("gblur=sigma=1.60"), "latar blur DOF: {fd}");
+        assert!(fd.contains("255*0.920*ld(0)"), "opacity default 0.92: {fd}");
+        assert!(fd.contains("-56)/90"), "latar key luma lembut dari ambang: {fd}");
+        assert!(fd.contains("r='r(X\\,Y)'"), "latar pertahankan warna asli: {fd}");
+        assert!(!fd.contains("all_mode=screen"), "latar tanpa screen: {fd}");
+
+        let spans = merge_spans(vec![(18.0, 22.0), (1.0, 2.5), (22.3, 23.0)], 0.5);
+        assert_eq!(spans, vec![(1.0, 2.5), (18.0, 23.0)], "rentang jauh tidak digabung");
 
         // Preview sebagian: media di luar jendela tidak dimuat, posisi video sumber ikut bergeser
         let g = build_motion_graph(&GraphParams {
@@ -2190,6 +2723,7 @@ mod tests {
             time_offset_s: 3.0,
             split: &[],
             base_out: false,
+            clean_out: false,
         });
         assert_eq!(g.media_inputs.len(), 1);
         assert_eq!(g.media_inputs[0].args[3], "1.000");
@@ -2214,6 +2748,7 @@ mod tests {
             time_offset_s: 0.0,
             split: &[],
             base_out: true,
+            clean_out: false,
         });
         let fc = &g.filter_complex;
         assert!(fc.contains("split=2[vpre][vbsrc]"), "{fc}");

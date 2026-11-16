@@ -108,6 +108,7 @@ async fn main() {
             effects: &effects,
             media: &[],
             base_output: None,
+            clean_output: None,
             angles: &[],
             draft: false,
         },

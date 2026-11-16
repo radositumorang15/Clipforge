@@ -20,8 +20,8 @@ use clipforge_media::motion_scene::{build_motion_scene, resolve_motion_spec, wor
 use clipforge_media::text_layout::{TextLayout, describe as describe_text_layout};
 use clipforge_media::transform::BaseFill;
 use clipforge_media::{
-    FaceSample, FaceTrack, FfmpegMedia, ManualAngle, MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan,
-    TimedEffect,
+    behind_media_spans, edit_has_behind_media, merge_spans, FaceSample, FaceTrack, FfmpegMedia, ManualAngle,
+    MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan, TimedEffect,
 };
 
 /// Data motion siap render untuk satu klip.
@@ -46,6 +46,7 @@ impl PreparedMotion {
             effects: &self.effects,
             media: &self.media,
             base_output: None,
+            clean_output: None,
             angles: &self.angles,
             draft: false,
         }
@@ -1689,40 +1690,120 @@ impl PipelineOrchestrator {
 
 
 
-    /// Judul hook di belakang subjek (gaya `hook_behind`): mask orang dari frame hasil render (sidecar
-    /// `/v1/person-matte`), lalu teks ditumpuk di antara video dan orang. `offset_s` = awal video relatif
-    /// awal klip. Bila sidecar gagal, judul tetap tampil di atas video.
-    async fn apply_behind_title(
+    /// Occlusion orang di atas layer belakang: judul `hook_behind` dan/atau media mode `behind`
+    /// (chart/aset melayang di belakang kepala). Mask dari sidecar `/v1/person-matte`.
+    /// `video_start_abs_s` = detik absolut sumber di t=0 file `video`.
+    /// `clip_start_s` = awal klip di sumber (konversi hook clip-relatif → file).
+    async fn apply_behind_layers(
         &self,
         video: &Path,
+        clean: Option<&Path>,
         motion_spec: &serde_json::Value,
-        offset_s: f64,
+        edit_spec: &serde_json::Value,
+        video_start_abs_s: f64,
+        clip_start_s: f64,
         duration_s: f64,
         size: (u32, u32),
+        draft: bool,
     ) -> Result<(), CoreError> {
-        let Some(mut title) = clipforge_media::behind_text::behind_title(motion_spec) else {
-            return Ok(());
-        };
-        title.start_s = (title.start_s - offset_s).max(0.0);
-        title.end_s = (title.end_s - offset_s).min(duration_s);
-        if title.end_s - title.start_s < 0.3 {
+        let hook_offset = (video_start_abs_s - clip_start_s).max(0.0);
+        let title = clipforge_media::behind_text::behind_title(motion_spec).and_then(|mut t| {
+            t.start_s = (t.start_s - hook_offset).max(0.0);
+            t.end_s = (t.end_s - hook_offset).min(duration_s);
+            (t.end_s - t.start_s >= 0.3).then_some(t)
+        });
+        // Matte per rentang (judul & tiap media behind sendiri-sendiri): satu rentang gabungan
+        // yang dipotong batas frame bisa melewatkan media yang jauh dari judul.
+        let media_spans = behind_media_spans(edit_spec, video_start_abs_s, duration_s);
+        let title_span = title.as_ref().map(|t| (t.start_s, t.end_s));
+        let mut spans = media_spans.clone();
+        spans.extend(title_span);
+        let spans = merge_spans(spans, 0.5);
+        if spans.is_empty() {
             return Ok(());
         }
-        let matte_dir = video.with_extension("matte");
+
+        // Segmentasi dari video bersih: tekstur aset di muka tidak membingungkan model.
+        let clean = clean.filter(|c| c.exists());
+        let seg_video = clean.unwrap_or(video);
+        let pad = if draft { 0.04 } else { 0.08 };
+        let mut result = Ok(());
+        for (i, &(a, b)) in spans.iter().enumerate() {
+            let matte_start = (a - pad).max(0.0);
+            let mut matte_end = (b + pad).min(duration_s.max(matte_start + 0.5));
+            // Preview: batasi per rentang supaya rembg tetap ringan.
+            if draft && matte_end - matte_start > 8.0 {
+                matte_end = matte_start + 8.0;
+            }
+            let with_title = title_span.is_some_and(|(ts, te)| ts < b && te > a);
+            let matte_dir = video.with_extension(format!("matte{i}"));
+            let matte = self.request_person_matte(seg_video, matte_start, matte_end, &matte_dir, draft).await;
+
+            let ass_path = video.with_extension("behind.ass");
+            let ass_file = match (&title, with_title) {
+                (Some(t), true) => {
+                    let ass = clipforge_media::behind_text::behind_ass(t, size.0, size.1, matte.and_then(|m| m.2));
+                    tokio::fs::write(&ass_path, ass).await?;
+                    Some(ass_path.as_path())
+                }
+                _ => None,
+            };
+
+            // Tanpa mask: judul tetap bisa dibakar; media behind tetap di atas orang (fallback).
+            let res = if matte.is_none() && ass_file.is_none() {
+                Ok(())
+            } else {
+                FfmpegMedia::composite_behind(
+                    video,
+                    clean,
+                    ass_file,
+                    matte.map(|(start, fps, _)| (matte_dir.as_path(), start, fps)),
+                    true,
+                )
+                .await
+            };
+            let _ = tokio::fs::remove_dir_all(&matte_dir).await;
+            let _ = tokio::fs::remove_file(&ass_path).await;
+            info!(
+                "Layer belakang subjek {:.2}-{:.2}s (title={} media_behind={} mask={}): {:?}",
+                matte_start,
+                matte_end,
+                if with_title { title.as_ref().map(|t| t.word.as_str()).unwrap_or("-") } else { "-" },
+                media_spans.iter().any(|&(ma, mb)| ma < b && mb > a),
+                matte.is_some(),
+                res.as_ref().err()
+            );
+            if res.is_err() {
+                result = res;
+            }
+        }
+        result
+    }
+
+    /// Mask orang per frame dari sidecar ke `out_dir`. `Some((detik awal, fps, top kepala))`.
+    async fn request_person_matte(
+        &self,
+        video: &Path,
+        start_s: f64,
+        end_s: f64,
+        out_dir: &Path,
+        draft: bool,
+    ) -> Option<(f64, f64, Option<f64>)> {
         let url = format!("{}/v1/person-matte", self.config.sidecar_url.trim_end_matches('/'));
         let res = reqwest::Client::new()
             .post(&url)
             .header("X-Sidecar-Token", &self.config.sidecar_token)
-            .timeout(std::time::Duration::from_secs(600))
+            .timeout(std::time::Duration::from_secs(if draft { 120 } else { 900 }))
             .json(&serde_json::json!({
                 "video_path": video.to_string_lossy(),
-                "start_s": title.start_s,
-                "end_s": title.end_s,
-                "output_dir": matte_dir.to_string_lossy(),
+                "start_s": start_s,
+                "end_s": end_s,
+                "output_dir": out_dir.to_string_lossy(),
+                "draft": draft,
             }))
             .send()
             .await;
-        let matte: Option<(f64, f64, Option<f64>)> = match res {
+        match res {
             Ok(r) if r.status().is_success() => r.json::<serde_json::Value>().await.ok().and_then(|b| {
                 let fps = b.get("fps")?.as_f64().filter(|f| *f > 1.0)?;
                 let start = b.get("start_frame")?.as_f64()? / fps;
@@ -1737,21 +1818,7 @@ impl PipelineOrchestrator {
                 warn!("Sidecar mask orang tidak terjangkau: {}", e);
                 None
             }
-        };
-        let ass_path = video.with_extension("behind.ass");
-        let ass = clipforge_media::behind_text::behind_ass(&title, size.0, size.1, matte.and_then(|m| m.2));
-        tokio::fs::write(&ass_path, ass).await?;
-        let result = FfmpegMedia::composite_behind(
-            video,
-            &ass_path,
-            matte.map(|(start, fps, _)| (matte_dir.as_path(), start, fps)),
-            true,
-        )
-        .await;
-        let _ = tokio::fs::remove_dir_all(&matte_dir).await;
-        let _ = tokio::fs::remove_file(&ass_path).await;
-        info!("Judul belakang subjek '{}' ({}): {:?}", title.word, if matte.is_some() { "mask" } else { "tanpa mask" }, result.as_ref().err());
-        result
+        }
     }
 
     /// Track wajah klip dari sidecar (`/v1/faces`), di-cache per klip & rentang. `None` bila gagal.
@@ -2273,6 +2340,10 @@ impl PipelineOrchestrator {
         if base_key.is_some() {
             opts.base_output = Some(&base_tmp);
         }
+        let clean_tmp = output_tmp.with_extension("clean.mp4");
+        if edit_has_behind_media(&raw_edit_spec) {
+            opts.clean_output = Some(&clean_tmp);
+        }
         FfmpegMedia::render_clip_with_motion(
             &source_path,
             &output_tmp,
@@ -2287,11 +2358,22 @@ impl PipelineOrchestrator {
             opts,
         )
         .await?;
-        if let Err(e) = self
-            .apply_behind_title(&output_tmp, &motion_spec, preview_start - start_s, preview_end - preview_start, (target_w, target_h))
-            .await
-        {
-            warn!("Judul belakang subjek dilewati di preview: {}", e);
+        let behind_res = self
+            .apply_behind_layers(
+                &output_tmp,
+                Some(&clean_tmp),
+                &motion_spec,
+                &raw_edit_spec,
+                preview_start,
+                start_s,
+                preview_end - preview_start,
+                (target_w, target_h),
+                true, // draft matte — cepat untuk Preview
+            )
+            .await;
+        let _ = tokio::fs::remove_file(&clean_tmp).await;
+        if let Err(e) = behind_res {
+            warn!("Layer belakang subjek dilewati di preview: {}", e);
         }
 
         // Render ke file sementara lalu ganti, agar pemutar yang sedang memutar versi lama tidak rusak
@@ -2517,6 +2599,10 @@ impl PipelineOrchestrator {
         if progress.is_some() {
             opts.progress = Some(&render_cb);
         }
+        let clean_path = output_clip_path.with_extension("clean.mp4");
+        if edit_has_behind_media(&raw_edit_spec) {
+            opts.clean_output = Some(&clean_path);
+        }
         FfmpegMedia::render_clip_with_motion(
             &source_path,
             &output_clip_path,
@@ -2531,11 +2617,22 @@ impl PipelineOrchestrator {
             opts,
         )
         .await?;
-        if let Err(e) = self
-            .apply_behind_title(&output_clip_path, &motion_spec, 0.0, end_s - start_s, (target_w, target_h))
-            .await
-        {
-            warn!("Judul belakang subjek dilewati di export: {}", e);
+        let behind_res = self
+            .apply_behind_layers(
+                &output_clip_path,
+                Some(&clean_path),
+                &motion_spec,
+                &raw_edit_spec,
+                start_s,
+                start_s,
+                end_s - start_s,
+                (target_w, target_h),
+                false, // export: matte kualitas penuh
+            )
+            .await;
+        let _ = tokio::fs::remove_file(&clean_path).await;
+        if let Err(e) = behind_res {
+            warn!("Layer belakang subjek dilewati di export: {}", e);
         }
 
         // Bagian tengah yang dihapus di track video editor ikut dibuang dari hasil export

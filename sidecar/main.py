@@ -555,17 +555,120 @@ class PersonMatteRequest(BaseModel):
     end_s: float
     output_dir: str
     stride: Optional[int] = None
+    # Preview: lebih cepat (lebar kecil + stride besar). Export: kualitas penuh.
+    draft: bool = False
 
 # Model segmentasi khusus manusia (~170 MB, diunduh ke ~/.u2net saat pertama dipakai).
 MATTE_MODEL = os.getenv("CLIPFORGE_MATTE_MODEL", "u2net_human_seg")
-MATTE_WIDTH = 512
-MATTE_MAX_FRAMES = 300
+MATTE_WIDTH = int(os.getenv("CLIPFORGE_MATTE_WIDTH", "512"))
+# Preview sangat ringan: ~256px lebar + stride besar.
+MATTE_WIDTH_DRAFT = int(os.getenv("CLIPFORGE_MATTE_WIDTH_DRAFT", "256"))
+MATTE_MAX_FRAMES = 900
+# ~8 s @30fps: cukup untuk satu aset Belakang; pipeline meminta per rentang.
+MATTE_MAX_FRAMES_DRAFT = 250
+
+
+def _refine_person_mask(mask_small: "np.ndarray", draft: bool = False) -> "np.ndarray":
+    """Poles mask di resolusi kerja (kecil). FFmpeg yang naikkan ke resolusi video — jauh lebih cepat.
+
+    Draft: mask lebih solid (hindari muka ghost di Preview); export: tepi rambut lebih lembut.
+    """
+    import cv2
+    import numpy as np
+
+    m = mask_small.astype(np.uint8)
+    h, w = m.shape[:2]
+    k = max(3, int(round(min(w, h) * 0.012)) | 1)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
+    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, kernel, iterations=1)
+    # Dilate 1× saja: lebih besar membawa latar gelap asli sebagai halo "kubah" di atas rambut.
+    m = cv2.dilate(m, kernel, iterations=1)
+    feather = max(3, int(round(min(w, h) * (0.012 if draft else 0.018))) | 1)
+    m = cv2.GaussianBlur(m, (feather * 2 + 1, feather * 2 + 1), sigmaX=feather * (0.40 if draft else 0.55))
+    m = m.astype(np.float32)
+    # Threshold rendah (35) agar rambut hitam di studio gelap tetap masuk mask.
+    # Closing (dilate×2 + erode) menutup lubang jambul sebelum FFmpeg.
+    lo, hi = (28.0, 210.0) if draft else (16.0, 232.0)
+    out = np.clip((m - lo) * (255.0 / (hi - lo)), 0, 255)
+    out = np.clip((out - 35.0) * 5.0, 0, 255).astype(np.uint8)
+    k2 = max(3, int(round(min(w, h) * 0.02)) | 1)
+    kernel2 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k2, k2))
+    # Closing seimbang (dilate×2 → erode×2): tutup lubang jambul tanpa memperbesar siluet.
+    out = cv2.dilate(out, kernel2, iterations=2)
+    out = cv2.erode(out, kernel2, iterations=2)
+    solid = _solid_head_mask(mask_small)
+    if solid is not None:
+        sf = max(3, int(round(min(w, h) * 0.010)) | 1)
+        solid = cv2.GaussianBlur(solid, (sf * 2 + 1, sf * 2 + 1), sigmaX=sf * 0.5)
+        out = np.maximum(out, solid)
+    return out
+
+
+def _solid_head_mask(mask_small: "np.ndarray") -> "Optional[np.ndarray]":
+    """Siluet tanpa lubang: mata/kacamata/pantulan jidat ditambal, kepala dibuat cembung,
+    dan tepi atas rambut diperpanjang sedikit (rambut hitam di latar gelap sering terlewat model)."""
+    import cv2
+    import numpy as np
+
+    h, w = mask_small.shape[:2]
+    binm = (mask_small > 96).astype(np.uint8) * 255
+    if binm.sum() == 0:
+        return None
+
+    # Lubang = area 0 yang tidak tersambung ke tepi frame. Hanya tambal lubang kecil
+    # (< 4% frame) agar celah lengan–badan tidak ikut terisi.
+    padded = cv2.copyMakeBorder(binm, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
+    ff = np.zeros((h + 4, w + 4), np.uint8)
+    cv2.floodFill(padded, ff, (0, 0), 255)
+    holes = cv2.bitwise_not(padded)[1:-1, 1:-1]
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(holes, connectivity=8)
+    max_hole = 0.04 * h * w
+    for i in range(1, n):
+        if stats[i, cv2.CC_STAT_AREA] <= max_hole:
+            binm[labels == i] = 255
+
+    rows = np.where(binm.max(axis=1) > 0)[0]
+    if rows.size == 0:
+        return binm
+    top = int(rows[0])
+    band_end = min(h, top + int(round(h * 0.20)))
+    band = binm[top:band_end].copy()
+    contours, _ = cv2.findContours(band, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    if contours:
+        head = max(contours, key=cv2.contourArea)
+        hull = cv2.convexHull(head)
+        cv2.fillPoly(band, [hull], 255)
+        # Kernel vertikal ber-anchor di atas: tiap piksel ambil maks dari bawahnya → tumbuh ke atas.
+        up = max(1, int(round(h * 0.008)))
+        kernel = np.ones((up, 1), np.uint8)
+        grown = np.zeros((band.shape[0] + up, w), np.uint8)
+        grown[up:] = band
+        grown = cv2.dilate(grown, kernel, anchor=(0, 0))
+        y0 = top - up
+        src_y0 = 0
+        if y0 < 0:
+            src_y0 = -y0
+            y0 = 0
+        binm[y0:band_end] = np.maximum(binm[y0:band_end], grown[src_y0:])
+    return binm
+
+
+def _write_gray_pgm(path: str, mask: "np.ndarray") -> None:
+    """Tulis PGM P5 binary — tanpa zlib PNG (~10–20× lebih cepat I/O)."""
+    import numpy as np
+
+    m = np.ascontiguousarray(mask, dtype=np.uint8)
+    h, w = m.shape[:2]
+    with open(path, "wb") as f:
+        f.write(f"P5\n{w} {h}\n255\n".encode("ascii"))
+        f.write(m.tobytes())
+
 
 @app.post("/v1/person-matte", dependencies=[Depends(verify_token)])
 def person_matte(req: PersonMatteRequest):
-    """Mask orang per frame (PNG grayscale 00000.png...) untuk teks di belakang subjek.
+    """Mask orang per frame (PGM gray 00000.pgm) untuk teks/aset di belakang subjek.
 
-    Frame ke-k = frame sumber ke-(round(start_s*fps)+k). `top` = median batas atas tubuh/kepala (0..1)."""
+    Resolusi kerja kecil; FFmpeg scale+gblur. `draft=true` → Preview cepat (stride lebih besar)."""
     src = validate_safe_path(req.video_path)
     try:
         import cv2
@@ -581,46 +684,97 @@ def person_matte(req: PersonMatteRequest):
     out_dir = os.path.abspath(req.output_dir)
     os.makedirs(out_dir, exist_ok=True)
     for f in os.listdir(out_dir):
-        if f.endswith(".png"):
+        if f.endswith((".png", ".pgm", ".raw")):
             os.remove(os.path.join(out_dir, f))
+
+    work_w = MATTE_WIDTH_DRAFT if req.draft else MATTE_WIDTH
+    max_frames = MATTE_MAX_FRAMES_DRAFT if req.draft else MATTE_MAX_FRAMES
 
     cap = cv2.VideoCapture(src)
     if not cap.isOpened():
         raise HTTPException(status_code=400, detail="Video tidak bisa dibuka")
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
     i0 = int(round(max(0.0, req.start_s) * fps))
-    n = min(int(round(max(0.0, req.end_s - req.start_s) * fps)), MATTE_MAX_FRAMES)
-    stride = max(1, min(req.stride or int(os.getenv("CLIPFORGE_MATTE_STRIDE", "2")), 4))
+    n = min(int(round(max(0.0, req.end_s - req.start_s) * fps)), max_frames)
+    span = max(0.0, req.end_s - req.start_s)
+    # Keyframe rapat: tepi rambut bergelombang bila jarak interpolasi terlalu jauh.
+    if req.draft:
+        default_stride = 3 if span > 4.0 else 2
+    else:
+        default_stride = 1 if span <= 6.0 else 2
+    stride = max(1, min(req.stride or int(os.getenv("CLIPFORGE_MATTE_STRIDE", str(default_stride))), 6))
     cap.set(cv2.CAP_PROP_POS_FRAMES, i0)
-    mask = None
     tops = []
     written = 0
+    key_masks: dict[int, "np.ndarray"] = {}
+    frames_ok = 0
+    mask_h = 0
     try:
         for k in range(n):
             ok, frame = cap.read()
             if not ok:
                 break
-            if mask is None or k % stride == 0:
-                fh, fw = frame.shape[:2]
-                small = cv2.resize(frame, (MATTE_WIDTH, max(2, int(fh * MATTE_WIDTH / fw))))
-                m = remove(cv2.cvtColor(small, cv2.COLOR_BGR2RGB), session=session, only_mask=True, post_process_mask=True)
+            frames_ok = k + 1
+            fh, fw = frame.shape[:2]
+            if k % stride == 0 or k == n - 1:
+                small = cv2.resize(frame, (work_w, max(2, int(fh * work_w / fw))))
+                m = remove(
+                    cv2.cvtColor(small, cv2.COLOR_BGR2RGB),
+                    session=session,
+                    only_mask=True,
+                    post_process_mask=True,
+                )
                 m = np.asarray(m)
                 if m.ndim == 3:
                     m = m[..., 0]
-                mask = m.astype(np.uint8)
-                # Batas atas subjek di 60% tengah frame (kepala), abaikan bintik kecil
-                band = mask[:, int(mask.shape[1] * 0.2):int(mask.shape[1] * 0.8)] > 128
+                band = m[:, int(m.shape[1] * 0.2):int(m.shape[1] * 0.8)] > 128
                 rows = np.where(band.sum(axis=1) > band.shape[1] * 0.03)[0]
                 if rows.size:
-                    tops.append(rows[0] / float(mask.shape[0]))
-            cv2.imwrite(os.path.join(out_dir, f"{k:05d}.png"), mask)
-            written += 1
+                    tops.append(float(rows[0]) / float(m.shape[0]))
+                refined = _refine_person_mask(m.astype(np.uint8), draft=req.draft)
+                mask_h = refined.shape[0]
+                if key_masks:
+                    prev_k = max(key_masks.keys())
+                    prev = key_masks[prev_k]
+                    if prev.shape == refined.shape:
+                        refined = cv2.addWeighted(refined, 0.75, prev, 0.25, 0)
+                key_masks[k] = refined
     finally:
         cap.release()
-    if written == 0:
+
+    if frames_ok == 0 or not key_masks:
         raise HTTPException(status_code=422, detail="Tidak ada frame di rentang tersebut")
+
+    key_idx = sorted(key_masks.keys())
+    for k in range(frames_ok):
+        if k in key_masks:
+            mask = key_masks[k]
+        else:
+            before = max((i for i in key_idx if i <= k), default=key_idx[0])
+            after = min((i for i in key_idx if i >= k), default=key_idx[-1])
+            if before == after:
+                mask = key_masks[before]
+            else:
+                t = (k - before) / float(after - before)
+                mask = cv2.addWeighted(key_masks[before], 1.0 - t, key_masks[after], t, 0)
+        # Crossfade dua mask = tepi dobel semi-transparan. Pertajam di sekitar 50% (semua frame,
+        # agar konsisten) supaya tepi bergeser mulus seperti morph, bukan berbayang.
+        mask = np.clip((mask.astype(np.float32) - 128.0) * 2.2 + 128.0, 0, 255).astype(np.uint8)
+        _write_gray_pgm(os.path.join(out_dir, f"{k:05d}.pgm"), mask)
+        written += 1
+
     top = float(np.median(tops)) if tops else None
-    return {"frames": written, "fps": fps, "start_frame": i0, "top": top}
+    return {
+        "frames": written,
+        "fps": fps,
+        "start_frame": i0,
+        "top": top,
+        "width": work_w,
+        "height": mask_h,
+        "stride": stride,
+        "draft": req.draft,
+        "format": "pgm",
+    }
 
 if __name__ == "__main__":
     import uvicorn

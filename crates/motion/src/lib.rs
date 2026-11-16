@@ -5,6 +5,7 @@
 
 pub mod broll;
 pub mod director;
+pub mod keyword_fx;
 pub mod pacing;
 pub mod resolve;
 pub mod spec;
@@ -18,7 +19,7 @@ pub use director::{
     RuleBasedDirector, SemanticMotionPlan,
 };
 pub use resolve::{
-    compute_seed, expand_slots, resolve_color, resolve_font, resolve_motion_plan,
+    compute_seed, expand_slots, resolve_color, resolve_font, resolve_motion_plan, sfx_vol_for,
     AssetManifest, ManifestIcon, ManifestSfx, ManifestSticker,
     ResolvedBackground, ResolvedBeat, ResolvedLayer, ResolvedMotionPlan, ResolvedSfx, StylePack,
     StylePackBackground, StylePackFonts, StylePackPalette, WordTimestamp,

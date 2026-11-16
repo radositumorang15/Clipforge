@@ -33,10 +33,12 @@ import '../../../core/models/media_overlay.dart';
 import '../../../core/models/motion_text_layout.dart';
 import '../../../core/providers/motion_text_providers.dart';
 import '../widgets/media_panel.dart';
+import '../widgets/ae_asset_slots_bar.dart';
 import '../widgets/motion_text_layer.dart';
 import '../../../core/models/clip_angle.dart';
 import '../../../core/widgets/angle_framed_video.dart';
 import '../widgets/angle_panel.dart';
+import '../../../core/providers/media_providers.dart';
 
 class EditorScreen extends ConsumerStatefulWidget {
   const EditorScreen({super.key, this.initialClip, this.clipId});
@@ -309,8 +311,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Timer? _textLayoutSave;
 
   static const int _angleTab = 7;
+  static const int _mediaTab = 6;
   Timer? _angleSave;
   double _angleGestureZoom = 1.0;
+  bool _aeSlotsSuggesting = false;
+  int _aeSlotsVariant = 0;
+  String? _aeSlotsAutoForClip;
+  String? _aeSelectedSlotId;
 
   /// Angle live di luar setState: seret/zoom hanya membangun ulang lapisan video & hint.
   final ValueNotifier<List<ClipAngle>> _anglesLive =
@@ -695,7 +702,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   /// Lapisan teks motion yang bisa digeser & diubah ukurannya di Live Edit.
-  Widget _buildMotionTextLayer(Clip clip, MotionTextLayout? layout) {
+  /// [chromeOnly] true: video sudah memuat teks bakaran — hanya kotak/handle edit.
+  Widget _buildMotionTextLayer(
+    Clip clip,
+    MotionTextLayout? layout, {
+    bool chromeOnly = false,
+  }) {
     if (layout == null || layout.isEmpty) return const SizedBox.shrink();
     return MotionTextLayer(
       layout: layout,
@@ -704,6 +716,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       overrides: TextXform.parse(clip.editSpec),
       onChanged: _setTextXform,
       onReset: (key) => _setTextXform(key, null),
+      chromeOnly: chromeOnly,
     );
   }
 
@@ -720,7 +733,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _anglesLive.dispose();
     _timelineCtl.dispose();
     _motionRefreshTimer?.cancel();
-    _pausePreview.dispose();
     super.dispose();
   }
 
@@ -731,9 +743,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   /// Klip yang preview motion-nya sudah dicek/dimuat (cek cache hanya sekali per klip).
   String? _motionPreviewClipId;
-
-  /// Menjeda Preview Motion saat Live Edit mulai play.
-  final ValueNotifier<int> _pausePreview = ValueNotifier<int>(0);
 
   Timer? _motionRefreshTimer;
 
@@ -764,14 +773,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         );
       }
     });
-  }
-
-  void _pauseLiveEdit() {
-    final c = _videoController;
-    if (c != null && c.value.isPlaying) {
-      c.pause();
-      setState(() => _isPlaying = false);
-    }
   }
 
   /// [render] false: hanya pakai preview yang sudah ada (instan); bila sudah basi tetap
@@ -991,7 +992,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
     final isPlaying = controller.value.isPlaying;
     if (isPlaying != _isPlaying) {
-      if (isPlaying) _pausePreview.value++;
       setState(() => _isPlaying = isPlaying);
     }
 
@@ -1021,7 +1021,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       controller.pause();
       setState(() => _isPlaying = false);
     } else {
-      _pausePreview.value++;
       controller.play();
       setState(() => _isPlaying = true);
     }
@@ -1031,7 +1030,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final controller = _videoController;
     final clip = _currentClip;
     if (controller == null || clip == null) return;
-    _pausePreview.value++;
     controller.seekTo(Duration(milliseconds: clip.startMs));
     controller.play();
     setState(() => _isPlaying = true);
@@ -1671,19 +1669,22 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         SizedBox(
           height: 22,
           child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Icon(icon, size: 13, color: CfColors.textSecondary),
-              const SizedBox(width: 6),
-              Text(
-                label,
-                style: const TextStyle(
-                  color: CfColors.textSecondary,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
+              const SizedBox(width: 4),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: CfColors.textSecondary,
+                    fontSize: 11,
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
               ),
-              if (trailing != null) ...[const SizedBox(width: 4), trailing],
+              if (trailing != null) ...[const SizedBox(width: 2), trailing],
             ],
           ),
         ),
@@ -1700,13 +1701,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Widget _buildMotionPreviewBody(Clip clip) {
     final url = _motionPreviewUrl;
     if (url != null && !_isMotionPreviewRendering) {
+      // Ikut playhead Live Edit agar frame Belakang/person-matte terlihat di detik yang sama.
       return MotionPreviewPlayer(
         key: ValueKey(url),
         url: url,
         autoPlay: false,
         maxHeight: double.infinity,
-        onPlayStarted: _pauseLiveEdit,
-        pauseSignal: _pausePreview,
+        followPositionMs: _playbackMs,
+        followOffsetMs: clip.startMs,
+        followPlaying: _isPlaying,
+        onFollowTogglePlay: _togglePlayPause,
         onFullscreen: () => showMotionPreviewDialog(context, url),
       );
     }
@@ -1779,11 +1783,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         textLayout?.elements.any((e) => e.kind == 'caption') ?? false;
     final hasMotionHook =
         textLayout?.elements.any((e) => e.kind == 'hook') ?? false;
-    // Video motion asli (tanpa teks) jadi dasar Live Edit; hanya saat angle baru belum dirender,
-    // klip asli yang di-frame sesuai angle dipakai agar perubahan langsung terlihat.
-    final baseUrl = clip != null && _isMotionMode(clip) && !_angleDirty
-        ? _motionBaseUrl
+    // Live Edit = video Preview Motion yang sama (font/teks bakaran libass),
+    // supaya yang diedit terlihat identik dengan preview sebenarnya.
+    // Klip asli hanya saat tab Angle + angle kotor (butuh framing live).
+    final preferLiveAngleSource = _angleDirty && _isAngleTab;
+    final motionBase = _motionBaseUrl;
+    final motionPreview = _motionPreviewUrl;
+    final liveMotionUrl = clip != null &&
+            _isMotionMode(clip) &&
+            !preferLiveAngleSource
+        ? (motionPreview ?? motionBase)
         : null;
+    // Preview penuh: teks/caption sudah dibakar → overlay live hanya chrome edit.
+    final liveUsesBakedText = liveMotionUrl != null &&
+        motionPreview != null &&
+        identical(liveMotionUrl, motionPreview);
 
     return Center(
       child: AspectRatio(
@@ -1799,12 +1813,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // Mode Motion: video motion tanpa teks (kamera, efek, B-roll sudah ikut);
-                // audio tetap dari pemutar utama.
-                if (baseUrl != null)
+                // Mode Motion: video motion (sama sumber dengan Preview kanan).
+                if (liveMotionUrl != null)
                   MotionPreviewPlayer(
-                    key: ValueKey(baseUrl),
-                    url: baseUrl,
+                    key: ValueKey(liveMotionUrl),
+                    url: liveMotionUrl,
                     bare: true,
                     autoPlay: false,
                     followPositionMs: _playbackMs,
@@ -1832,9 +1845,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     ),
                   ),
 
-                // B-roll / foto / stiker dari track Media
-                if (baseUrl == null &&
-                    (_currentClip?.editSpec?['media_enabled'] as bool? ?? true))
+                // Media live: selalu tampilkan mode behind (feedback posisi).
+                // Mode lain disembunyikan di atas preview bakaran agar tidak double.
+                if (_currentClip?.editSpec?['media_enabled'] as bool? ?? true)
                   Positioned.fill(
                     child: IgnorePointer(
                       child: ValueListenableBuilder<int>(
@@ -1844,9 +1857,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                             TimelineMedia.fromEditSpec(_currentClip?.editSpec),
                             ms,
                           );
-                          return m == null
-                              ? const SizedBox.shrink()
-                              : MediaLiveLayer(key: ValueKey(m.id), media: m);
+                          if (m == null) return const SizedBox.shrink();
+                          if (liveUsesBakedText && m.mode != 'behind') {
+                            return const SizedBox.shrink();
+                          }
+                          return MediaLiveLayer(
+                            key: ValueKey('${m.id}_${m.file}_${m.mode}'),
+                            media: m,
+                            mediaHost: _mediaHost,
+                            followPositionMs: _playbackMs,
+                            followPlaying: _isPlaying,
+                            // Preview sudah berisi aset ber-matte; gambar ulang tanpa matte = dobel di muka.
+                            assetBaked: liveUsesBakedText && m.mode == 'behind',
+                          );
                         },
                       ),
                     ),
@@ -1885,7 +1908,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   ),
 
                 // Hook Headline Visual Banner
-                if (_showHeadline &&
+                if (!liveUsesBakedText &&
+                    _showHeadline &&
                     !hasMotionHook &&
                     _headlineController.text.trim().isNotEmpty)
                   Positioned(
@@ -1899,7 +1923,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   ),
 
                 // Dynamic Karaoke Subtitle Animasi CapCut (Sinkron dengan CaptionOverride dari ReviewScreen!)
-                if (_showCaptions && clip != null && !hasLockupCaption)
+                if (!liveUsesBakedText &&
+                    _showCaptions &&
+                    clip != null &&
+                    !hasLockupCaption)
                   () {
                     final transcriptAsync = ref.watch(
                       clipTranscriptProvider(clip.id),
@@ -2044,12 +2071,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     ),
                   ),
 
-                // Teks motion: geser & ubah ukuran ala CapCut
+                // Teks motion: geser & ubah ukuran. Bila video = preview bakaran,
+                // hanya chrome (kotak/handle) agar font tetap sama dengan Preview.
                 if (clip != null && textLayout != null)
                   Positioned.fill(
                     child: IgnorePointer(
                       ignoring: _isAngleTab,
-                      child: _buildMotionTextLayer(clip, textLayout),
+                      child: _buildMotionTextLayer(
+                        clip,
+                        textLayout,
+                        chromeOnly: liveUsesBakedText,
+                      ),
                     ),
                   ),
 
@@ -2100,8 +2132,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
                 if (clip != null &&
                     _isMotionMode(clip) &&
-                    !_angleDirty &&
-                    baseUrl == null &&
+                    liveMotionUrl == null &&
                     !_isMotionPreviewLoading)
                   Positioned(
                     top: 8,
@@ -2425,7 +2456,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           clip: clip,
           timeline: _timelineCtl,
           mediaHost: _mediaHost,
-          header: _panelHeader('Media & B-roll', isDesktop: isDesktop),
+          header: _panelHeader(
+            clip.usesAssetSlots
+                ? 'Slot aset AE (isi video Anda)'
+                : 'Media & B-roll',
+            isDesktop: isDesktop,
+          ),
           onSeek: (ms) => _videoController?.seekTo(Duration(milliseconds: ms)),
         );
       case _angleTab:
@@ -3778,6 +3814,70 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
+  void _openMediaTab() {
+    setState(() {
+      _activeTabIndex = _mediaTab;
+      _showToolPanel = true;
+    });
+  }
+
+  Future<void> _suggestAeAssetSlots(Clip clip) async {
+    if (_aeSlotsSuggesting) return;
+    setState(() => _aeSlotsSuggesting = true);
+    try {
+      final (slots, _) = await suggestBroll(
+        ref,
+        clip.id,
+        variant: _aeSlotsVariant,
+        styleId: clip.motionStyleId,
+      );
+      _aeSlotsVariant++;
+      final added = _timelineCtl.setMediaSlots([
+        for (final s in slots)
+          {
+            ...s,
+            'asset_kind': s['asset_kind'] ?? s['kind'],
+            'label':
+                'AI · ${(s['asset_kind'] ?? s['kind'] ?? 'SLOT').toString().toUpperCase()} · ${s['visual'] ?? s['query_en'] ?? 'Aset'}',
+          },
+      ]);
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              added == 0
+                  ? 'Tidak ada slot baru (momen sudah terisi). Buka tab Media untuk mengisi.'
+                  : '$added slot kosong siap diisi. Buka tab Media atau klik slot di atas.',
+            ),
+          ),
+        );
+      }
+      _openMediaTab();
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(e.toString()),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _aeSlotsSuggesting = false);
+    }
+  }
+
+  void _ensureAeAssetSlots(Clip clip) {
+    if (!_isMotionMode(clip)) return;
+    if (_aeSlotsAutoForClip == clip.id) return;
+    _aeSlotsAutoForClip = clip.id;
+    // Auto-saran sekali bila belum ada slot (AE atau motion biasa).
+    if (clip.emptyAssetSlots.isNotEmpty) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _suggestAeAssetSlots(clip);
+    });
+  }
+
   Widget _buildMultiTrackTimeline(Clip? clip, List<Clip> allClips) {
     if (clip == null) return const SizedBox.shrink();
     return Column(
@@ -3793,6 +3893,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   _videoController?.seekTo(Duration(milliseconds: ms)),
             ),
           ),
+        if (_isMotionMode(clip)) ...[
+          Builder(builder: (_) {
+            _ensureAeAssetSlots(_currentClip ?? clip);
+            return const SizedBox.shrink();
+          }),
+          ValueListenableBuilder<int>(
+            valueListenable: _playbackMs,
+            builder: (context, ms, _) => AeAssetSlotsBar(
+              clip: _currentClip ?? clip,
+              currentPlaybackMs: ms,
+              suggesting: _aeSlotsSuggesting,
+              selectedSlotId: _aeSelectedSlotId,
+              onSeek: (ms) =>
+                  _videoController?.seekTo(Duration(milliseconds: ms)),
+              onOpenMediaTab: _openMediaTab,
+              onSuggest: () => _suggestAeAssetSlots(_currentClip ?? clip),
+              onSelectSlot: (s) => setState(() => _aeSelectedSlotId = s.id),
+            ),
+          ),
+        ],
         Expanded(
           child: ClipTimeline(
             fitHeight: true,
@@ -3815,6 +3935,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               _playbackMs.value = a.startMs;
             },
             onEditSpecChanged: (patch) {
+              final mediaChanged = patch.containsKey('timeline_segments') ||
+                  patch.containsKey('media_enabled');
               setState(() {
                 if (patch.containsKey('show_headline')) {
                   _showHeadline = patch['show_headline'] as bool;
@@ -3832,6 +3954,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 final mergedSpec = {...?_currentClip?.editSpec, ...patch};
                 _currentClip = _currentClip?.copyWith(editSpec: mergedSpec);
               });
+              // Media/B-roll berubah → simpan + render ulang Preview Motion
+              // (behind butuh person-matte — refresh lebih cepat supaya terlihat).
+              if (mediaChanged) {
+                final c = _currentClip;
+                if (c != null) {
+                  updateClipData(ref, c.id, {'edit_spec': c.editSpec});
+                  final hasBehind = TimelineMedia.fromEditSpec(c.editSpec)
+                      .any((m) => m.mode == 'behind' && m.file.isNotEmpty);
+                  // Behind + matte berat: debounce lebih lama, edit posisi di Live dulu.
+                  _scheduleMotionRefresh(delayMs: hasBehind ? 1400 : 900);
+                }
+              }
             },
             onSeek: (value) =>
                 _videoController?.seekTo(Duration(milliseconds: value)),

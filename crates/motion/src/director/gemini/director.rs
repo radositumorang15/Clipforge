@@ -114,27 +114,43 @@ impl GeminiDirector {
         crate::style::style_from_learned_json(val, name_hint, reference).map_err(CoreError::Validation)
     }
 
-    /// Rekomendasi slot B-roll dari transkrip. Gemini -> Ollama; bila keduanya gagal, rule-based.
-    /// Mengembalikan slot + nama engine yang dipakai.
+    /// Rekomendasi slot aset kosong dari transkrip. Gemini -> Ollama; bila gagal, rule-based.
+    /// `style_id` menyesuaikan jenis saran (chart/clock/ui untuk template AE).
     pub async fn suggest_broll(
         &self,
         words: &[crate::resolve::WordTimestamp],
         clip_ms: u32,
         variant: u32,
     ) -> (Vec<crate::broll::BrollSlot>, String) {
+        self.suggest_broll_for_style(words, clip_ms, variant, None).await
+    }
+
+    pub async fn suggest_broll_for_style(
+        &self,
+        words: &[crate::resolve::WordTimestamp],
+        clip_ms: u32,
+        variant: u32,
+        style_id: Option<&str>,
+    ) -> (Vec<crate::broll::BrollSlot>, String) {
         use crate::broll;
         let transcript: String = words.iter().map(|w| w.word.trim()).collect::<Vec<_>>().join(" ");
         let req = DirectorExecutionRequest {
             task: "broll_suggest".to_string(),
-            system_instruction: Some("Kamu editor video dan menjawab hanya dengan JSON valid.".into()),
-            user_prompt: broll::suggest_prompt(words, clip_ms),
+            system_instruction: Some(
+                "Kamu editor video. Jawab hanya JSON valid. Siapkan SLOT KOSONG + saran aset; user yang generate filenya.".into(),
+            ),
+            user_prompt: broll::suggest_prompt_for_style(words, clip_ms, style_id),
             response_schema: Some(broll::suggest_schema()),
             transcript_words_normalized: transcript,
-            // `variant` berbeda = lewati cache untuk "rekomendasikan ulang"
-            brief_json: serde_json::json!({ "clip_ms": clip_ms, "variant": variant }).to_string(),
+            brief_json: serde_json::json!({
+                "clip_ms": clip_ms,
+                "variant": variant,
+                "style_id": style_id.unwrap_or(""),
+            })
+            .to_string(),
             manifest_hash: String::new(),
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
-            prompt_version: "broll_v1".to_string(),
+            prompt_version: "broll_v3_cinematic".to_string(),
         };
         match self
             .router
@@ -144,16 +160,22 @@ impl GeminiDirector {
             Ok(res) => {
                 let clean = RepairManager::clean_markdown_json(&res.content);
                 let slots = serde_json::from_str::<Value>(&clean)
-                    .map(|v| broll::parse_slots(&v, words, clip_ms))
+                    .map(|v| broll::parse_slots_for_style(&v, words, clip_ms, style_id))
                     .unwrap_or_default();
                 if !slots.is_empty() {
                     return (slots, res.director_engine);
                 }
-                warn!("Rekomendasi B-roll dari {} kosong/tidak valid, pakai rule-based", res.director_engine);
+                warn!(
+                    "Rekomendasi slot aset dari {} kosong/tidak valid, pakai rule-based",
+                    res.director_engine
+                );
             }
-            Err(e) => warn!("Rekomendasi B-roll AI gagal ({e}), pakai rule-based"),
+            Err(e) => warn!("Rekomendasi slot aset AI gagal ({e}), pakai rule-based"),
         }
-        (broll::rule_based_slots(words, clip_ms), "rule_based".into())
+        (
+            broll::rule_based_slots_for_style(words, clip_ms, style_id),
+            "rule_based".into(),
+        )
     }
 
     /// Usulan perbaikan typo transkrip. `local_only`: langsung Qwen lokal (tanpa cloud).

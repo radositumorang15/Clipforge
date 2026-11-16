@@ -684,9 +684,12 @@ pub struct SuggestRequest {
     /// Angka berbeda = minta rekomendasi baru (lewati cache).
     #[serde(default)]
     pub variant: u32,
+    /// Template gaya (ae_finance_monitor, dll.) — menyesuaikan jenis slot kosong.
+    #[serde(default)]
+    pub style_id: Option<String>,
 }
 
-/// Slot B-roll untuk klip; waktu dikembalikan absolut (ms video sumber) seperti segmen timeline.
+/// Slot aset kosong untuk klip; waktu absolut (ms sumber). User mengisi file sendiri.
 pub async fn broll_suggest_handler(
     State(state): State<Arc<AppState>>,
     Path(clip): Path<Uuid>,
@@ -723,8 +726,13 @@ pub async fn broll_suggest_handler(
         return Err(err(StatusCode::BAD_REQUEST, "Transkrip klip belum ada atau terlalu pendek"));
     }
     let clip_ms = ((end_s - start_s) * 1000.0).round() as u32;
-    let variant = body.map(|b| b.variant).unwrap_or(0);
-    let (slots, engine) = state.ai.director.suggest_broll(&words, clip_ms, variant).await;
+    let body = body.map(|b| b.0).unwrap_or_default();
+    let style_id = body.style_id.as_deref();
+    let (slots, engine) = state
+        .ai
+        .director
+        .suggest_broll_for_style(&words, clip_ms, body.variant, style_id)
+        .await;
     let base = (start_s * 1000.0).round() as u64;
     let slots: Vec<Value> = slots
         .into_iter()
@@ -732,10 +740,22 @@ pub async fn broll_suggest_handler(
             let mut v = serde_json::to_value(&s).unwrap_or_default();
             v["start_ms"] = json!(base + s.start_ms as u64);
             v["end_ms"] = json!(base + s.end_ms as u64);
+            v["file"] = json!("");
+            v["asset_kind"] = json!(s.kind);
+            v["label"] = json!(format!(
+                "AI · {} · {}",
+                s.kind.to_uppercase(),
+                if s.visual.is_empty() { s.query_en.clone() } else { s.visual.clone() }
+            ));
             v
         })
         .collect();
-    Ok(Json(json!({ "slots": slots, "engine": engine })))
+    Ok(Json(json!({
+        "slots": slots,
+        "engine": engine,
+        "style_id": style_id.unwrap_or(""),
+        "note": "Slot kosong — generate/isi aset sesuai visual & generate_hint"
+    })))
 }
 
 #[cfg(test)]

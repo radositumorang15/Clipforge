@@ -1434,7 +1434,15 @@ class _ClipTimelineState extends State<ClipTimeline>
     if (slot != null) {
       setState(() {
         final keep = {
-          for (final k in const ['visual', 'query_en', 'query_local', 'reason', 'spoken'])
+          for (final k in const [
+            'visual',
+            'query_en',
+            'query_local',
+            'reason',
+            'spoken',
+            'asset_kind',
+            'generate_hint',
+          ])
             if (slot.data[k] != null) k: slot.data[k],
         };
         slot.data
@@ -1985,14 +1993,19 @@ class _ClipTimelineState extends State<ClipTimeline>
   static const double _toolbarH = 36.0;
 
   Widget _buildFitted(BuildContext context, BoxConstraints box) {
-    final avail = box.maxHeight - _toolbarH;
-    if (box.hasBoundedHeight) {
-      final unit = _visibleTracks.fold<double>(
-        0,
-        (s, t) => s + _baseHeightOf(t) + 6.0,
+    final maxH = box.maxHeight;
+    if (!box.hasBoundedHeight || !maxH.isFinite || maxH <= _toolbarH) {
+      return SizedBox(
+        height: maxH.isFinite ? maxH.clamp(0, _toolbarH) : _toolbarH,
+        child: _buildToolbar(),
       );
-      _trackScale = ((avail - _rulerH - 14) / unit).clamp(0.6, 2.6);
     }
+    final avail = maxH - _toolbarH;
+    final unit = _visibleTracks.fold<double>(
+      0,
+      (s, t) => s + _baseHeightOf(t) + 6.0,
+    );
+    _trackScale = ((avail - _rulerH - 14) / unit).clamp(0.6, 2.6);
     final h = _contentH;
     final canvas = SizedBox(height: h, child: _buildCanvas());
     return Column(
@@ -2628,7 +2641,8 @@ class _ClipTimelineState extends State<ClipTimeline>
   Widget _emptySlot(_Track t) {
     final prompt = switch (t) {
       _Track.video => '+ Tambah klip video di playhead',
-      _Track.media => '+ Tambah B-roll / foto / stiker (tab Media)',
+      _Track.media =>
+          '+ Track klip/aset · klik buka tab Media, atau “Sarankan + prompt” di bar atas',
       _Track.audio => '+ Tambah audio / BGM di playhead',
       _Track.text => '+ Tambah teks / hook di playhead',
       _Track.effect => '+ Tambah efek filter di playhead',

@@ -19,7 +19,10 @@ pub mod transform;
 
 pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
 pub use motion_scene::MotionScene;
-pub use transform::{FaceSample, FaceTrack, ManualAngle, MediaOverlay, TimedEffect};
+pub use transform::{
+    behind_media_span, behind_media_spans, edit_has_behind_media, merge_spans, FaceSample, FaceTrack, ManualAngle, MediaOverlay,
+    TimedEffect,
+};
 
 /// Data motion yang sudah disiapkan pipeline untuk satu render.
 #[derive(Default, Clone, Copy)]
@@ -37,6 +40,9 @@ pub struct MotionRenderOptions<'a> {
     pub media: &'a [transform::MediaOverlay],
     /// Bila diisi, ikut tulis video tanpa teks ASS (setengah resolusi, tanpa audio) ke path ini.
     pub base_output: Option<&'a Path>,
+    /// Bila diisi dan ada media `behind`, tulis render yang sama tanpa media `behind` ke path ini
+    /// (sumber lapisan orang di `composite_behind`). File tidak dibuat bila tidak ada media `behind`.
+    pub clean_output: Option<&'a Path>,
     /// Angle kamera manual dari tab Angle editor.
     pub angles: &'a [transform::ManualAngle],
     /// Preview: encode cepat berkualitas cukup, bukan pengaturan export final.
@@ -1125,6 +1131,7 @@ impl FfmpegMedia {
             ass_suffix: &ass_suffix,
             time_offset_s: opts.time_offset_s,
             base_out: opts.base_output.is_some(),
+            clean_out: opts.clean_output.is_some(),
         });
 
         // Filter ditulis ke file: ekspresi kamera bisa melebihi batas panjang command line Windows
@@ -1196,6 +1203,19 @@ impl FfmpegMedia {
                     .args(["-pix_fmt", "yuv420p", "-r", "30", "-movflags", "+faststart", "-t", &duration_str])
                     .arg(base.as_os_str());
             }
+            if let (Some(clean), true) = (opts.clean_output, graph.has_clean) {
+                cmd.args(["-map", "[vclean]", "-an", "-c:v", vcodec]);
+                if opts.draft {
+                    cmd.args(match vcodec {
+                        "h264_nvenc" => &["-preset", "p2", "-rc", "vbr", "-cq", "23", "-b:v", "0"][..],
+                        _ => &["-preset", "veryfast", "-crf", "22"][..],
+                    });
+                } else {
+                    cmd.args(video_quality_args(vcodec));
+                }
+                cmd.args(["-pix_fmt", "yuv420p", "-r", "30", "-movflags", "+faststart", "-t", &duration_str])
+                    .arg(clean.as_os_str());
+            }
 
             match run_ffmpeg(cmd, duration, opts.progress).await {
                 Ok((true, _)) => {
@@ -1221,38 +1241,77 @@ impl FfmpegMedia {
         )))
     }
 
-    /// Tumpuk judul `behind_ass` di belakang subjek: video -> teks -> video yang sama ber-mask orang.
-    /// `matte` = (folder PNG 00000.png..., detik awal di video, fps); tanpa mask teks di atas video.
-    /// File `video` ditimpa.
+    /// Tumpuk layer di belakang subjek: video (+ opsional ASS judul) -> orang ber-mask di atas.
+    /// Dipakai untuk judul `hook_behind` dan/atau media mode `behind` (chart melayang di belakang kepala).
+    /// `matte` = (folder PNG 00000.png..., detik awal di video, fps).
+    /// `clean` = render yang sama tanpa media `behind`; bila ada, piksel orang diambil dari sini
+    /// supaya tekstur aset tidak ikut menempel di muka/rambut. File `video` ditimpa.
     pub async fn composite_behind(
         video: &Path,
-        behind_ass: &Path,
+        clean: Option<&Path>,
+        behind_ass: Option<&Path>,
         matte: Option<(&Path, f64, f64)>,
         try_nvenc: bool,
     ) -> Result<(), CoreError> {
-        let (w, h) = Self::probe_dimensions(video).await?;
-        let suffix = ass_filter_suffix(behind_ass);
+        // Pastikan video terbaca; ukuran matte diselaraskan via scale2ref (bukan hardcode).
+        let _ = Self::probe_dimensions(video).await?;
+        let suffix = behind_ass.map(ass_filter_suffix).unwrap_or_default();
+        let bg_filter = if suffix.is_empty() {
+            "null".to_string()
+        } else {
+            format!("null{suffix}")
+        };
         let mut inputs: Vec<std::ffi::OsString> = vec!["-i".into(), video.as_os_str().into()];
         let graph = match matte {
             Some((dir, start_s, fps)) => {
-                let frames = std::fs::read_dir(dir)
-                    .map(|d| d.filter_map(Result::ok).filter(|e| e.path().extension().is_some_and(|x| x == "png")).count())
-                    .unwrap_or(0);
+                // Prefer PGM (tulisan cepat dari sidecar); fallback PNG lama.
+                let (ext, frames) = {
+                    let count = |e: &str| {
+                        std::fs::read_dir(dir)
+                            .map(|d| {
+                                d.filter_map(Result::ok)
+                                    .filter(|f| f.path().extension().is_some_and(|x| x == e))
+                                    .count()
+                            })
+                            .unwrap_or(0)
+                    };
+                    let pgm = count("pgm");
+                    if pgm > 0 {
+                        ("pgm", pgm)
+                    } else {
+                        ("png", count("png"))
+                    }
+                };
                 if frames == 0 {
                     return Err(CoreError::ExternalService("Mask orang kosong".into()));
                 }
                 let end_s = start_s + frames as f64 / fps;
+                let clean = clean.filter(|c| c.exists());
+                let (head, matte_idx) = match clean {
+                    Some(c) => {
+                        inputs.extend(["-i".into(), c.as_os_str().into()]);
+                        (format!("[0:v]{bg_filter}[bgt];[1:v]"), 2)
+                    }
+                    None => (format!("[0:v]split[bg][fg0];[bg]{bg_filter}[bgt];[fg0]"), 1),
+                };
                 inputs.extend(["-framerate".into(), format!("{fps:.3}").into(), "-start_number".into(), "0".into(), "-i".into()]);
-                inputs.push(dir.join("%05d.png").into_os_string());
+                inputs.push(dir.join(format!("%05d.{ext}")).into_os_string());
+                // Mask dari sidecar sudah ditutup lubangnya; di sini hanya kurva lembut + closing
+                // seimbang (tanpa memperbesar siluet → tidak ada halo/kubah di atas rambut).
                 format!(
-                    "[0:v]split[bg][fg0];[bg]null{suffix}[bgt];\
-                     [fg0]trim=start={start_s:.4}:end={end_s:.4},setpts=PTS-STARTPTS,format=rgba[fgt];\
-                     [1:v]format=gray,scale={w}:{h}:flags=bicubic,gblur=sigma=1.5,setpts=PTS-STARTPTS[m];\
-                     [fgt][m]alphamerge,setpts=PTS+{start_s:.4}/TB[fgm];\
-                     [bgt][fgm]overlay=0:0:eof_action=pass,format=yuv420p[vout]"
+                    "{head}trim=start={start_s:.4}:end={end_s:.4},setpts=PTS-STARTPTS,format=rgba[fgt];\
+                     [{matte_idx}:v][fgt]scale2ref=flags=lanczos[m0][fgt2];\
+                     [m0]format=gray,lut=y='clip((val-48)*1.6\\,0\\,255)',\
+                     dilation=coordinates=255,erosion=coordinates=255,\
+                     gblur=sigma=1.2,format=gray,setpts=PTS-STARTPTS[m];\
+                     [fgt2][m]alphamerge,setpts=PTS+{start_s:.4}/TB[fgm];\
+                     [bgt][fgm]overlay=0:0:eof_action=pass:format=auto,format=yuv420p[vout]"
                 )
             }
-            None => format!("[0:v]null{suffix},format=yuv420p[vout]"),
+            None if !suffix.is_empty() => format!("[0:v]{bg_filter},format=yuv420p[vout]"),
+            None => {
+                return Ok(());
+            }
         };
         let tmp = video.with_extension("behind.tmp.mp4");
         let codecs: &[&str] = if try_nvenc { &["h264_nvenc", "libx264"] } else { &["libx264"] };

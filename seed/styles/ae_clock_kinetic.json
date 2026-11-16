@@ -1,0 +1,60 @@
+{
+  "id": "ae_clock_kinetic",
+  "name": "AE Clock Kinetic",
+  "description": "Caption kapital kinetik + push-cut agresif + tick/whoosh. Slot kosong untuk aset jam yang Anda generate.",
+  "source": "reference",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": true,
+    "asset_slots": true
+  },
+  "camera": {
+    "mode": "push_cut",
+    "punch_zoom": 1.45,
+    "cut_min_ms": 1100,
+    "cut_max_ms": 2800,
+    "framing": "crop",
+    "split_screen": false,
+    "split_every": 3
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Montserrat Black",
+    "support_font": "Montserrat ExtraBold",
+    "emphasis_size": 140.0,
+    "support_size": 48.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FF4D4D",
+    "uppercase": true,
+    "emphasis_uppercase": true,
+    "position_y": 0.62,
+    "shadow": 0.7,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "build",
+    "accent_color": "#FFE600",
+    "accent_style": "color",
+    "accent_every": 2,
+    "glow": 0.4,
+    "glow_color": "#FF4D4D",
+    "hook_title": false,
+    "hook_behind": true,
+    "palette": ["#FF4D4D", "#FFFFFF", "#FFE600"],
+    "align": "center"
+  },
+  "grade": {
+    "preset": "vibrant",
+    "intensity": 0.65,
+    "vignette": 0.25,
+    "grain": 0.08
+  },
+  "effects": {
+    "hit_frames": 5,
+    "hit_style": "zoom_text",
+    "text_card_every_s": 0
+  },
+  "director_notes": "REFERENSI transisi jam: tempo cepat 1.1–2.8s, caption kapital build. Tiap cut = ZOOM_IN_BOUNCE + whoosh_soft (siluet). Kata waktu/jam = clock_tick_fast pelan. Slot Media kind=clock mode behind. Jangan render clock bawaan. SFX jangan menenggelamkan suara."
+}
