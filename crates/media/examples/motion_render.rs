@@ -107,6 +107,7 @@ async fn main() {
             progress: Some(&|f| println!("progress {:.0}%", f * 100.0)),
             effects: &effects,
             media: &[],
+            timeline_sfx: &[],
             base_output: None,
             clean_output: None,
             angles: &[],

@@ -232,6 +232,50 @@ List<double>? _behindMatrix(String blend, double cutoff) {
   }
 }
 
+/// Crop video pembicara ke sel Grid (lawan B-roll). Dipakai di Live Edit.
+class GridSpeakerFrame extends StatelessWidget {
+  const GridSpeakerFrame({super.key, required this.media, required this.child});
+
+  final TimelineMedia media;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    if (media.mode != 'grid') return child;
+    return LayoutBuilder(builder: (context, c) {
+      final g = GridLayout.resolve(
+        canvasW: c.maxWidth,
+        canvasH: c.maxHeight,
+        layout: media.bg,
+        brollFrac: media.scale.clamp(0.35, 0.65),
+      );
+      return Stack(
+        fit: StackFit.expand,
+        children: [
+          const ColoredBox(color: Colors.black),
+          Positioned(
+            left: g.speakerLeft,
+            top: g.speakerTop,
+            width: g.speakerW,
+            height: g.speakerH,
+            child: ClipRect(
+              child: FittedBox(
+                fit: BoxFit.cover,
+                clipBehavior: ui.Clip.hardEdge,
+                child: SizedBox(
+                  width: c.maxWidth,
+                  height: c.maxHeight,
+                  child: child,
+                ),
+              ),
+            ),
+          ),
+        ],
+      );
+    });
+  }
+}
+
 class MediaLiveLayer extends StatefulWidget {
   const MediaLiveLayer({
     super.key,
@@ -542,6 +586,55 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
             ),
             badge,
           ]);
+        case 'grid':
+          // Split: B-roll di satu sel; clip pembicara di sel lain (di-crop di editor_screen).
+          final g = GridLayout.resolve(
+            canvasW: w,
+            canvasH: h,
+            layout: media.bg,
+            brollFrac: media.scale.clamp(0.35, 0.65),
+          );
+          if (widget.assetBaked) {
+            return Stack(fit: StackFit.expand, children: [badge]);
+          }
+          return Stack(
+            fit: StackFit.expand,
+            children: [
+              // Tutup area B-roll agar video penuh di bawah tidak tembus.
+              Positioned(
+                left: g.brollLeft,
+                top: g.brollTop,
+                width: g.brollW,
+                height: g.brollH,
+                child: const ColoredBox(color: Colors.black),
+              ),
+              Positioned(
+                left: g.brollLeft,
+                top: g.brollTop,
+                width: g.brollW,
+                height: g.brollH,
+                child: _content(BoxFit.cover),
+              ),
+              // Garis pemisah tipis.
+              if (g.horizontal)
+                Positioned(
+                  left: g.layout == 'left' ? g.brollW : g.speakerW,
+                  top: 0,
+                  width: (w - g.speakerW - g.brollW).clamp(1.0, 3.0),
+                  height: h,
+                  child: const ColoredBox(color: Color(0x33FFFFFF)),
+                )
+              else
+                Positioned(
+                  left: 0,
+                  top: g.layout == 'top' ? g.brollH : g.speakerH,
+                  width: w,
+                  height: (h - g.speakerH - g.brollH).clamp(1.0, 3.0),
+                  child: const ColoredBox(color: Color(0x33FFFFFF)),
+                ),
+              badge,
+            ],
+          );
         case 'behind':
           // Live fleksibel: tanpa oval statis. Screen + ambang luma + fade bawah.
           // Potongan rambut/jidat akurat hanya di Preview/Export (person-matte solid).
@@ -551,6 +644,7 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
             boxWFrac: media.scale,
             boxHFrac: media.scaleY,
             cropFrac: media.crop,
+            cropYFrac: media.cropY,
             cx: media.x,
             cy: media.y,
           );
@@ -578,11 +672,17 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
           final fullW = media.scale >= 0.95;
           final blend = media.blend;
           final cutoff = media.lumaCutoff * 255.0;
-          Widget blended = layout.cropZoom > 1.01
-              ? Transform.scale(
-                  scale: layout.cropZoom,
-                  alignment: Alignment.center,
-                  child: _content(BoxFit.cover),
+          Widget blended = (layout.cropZoomX > 1.01 || layout.cropZoomY > 1.01)
+              ? ClipRect(
+                  child: Transform(
+                    alignment: Alignment.center,
+                    transform: Matrix4.diagonal3Values(
+                      layout.cropZoomX,
+                      layout.cropZoomY,
+                      1,
+                    ),
+                    child: _content(BoxFit.cover),
+                  ),
                 )
               : _content(BoxFit.cover);
           final matrix = _behindMatrix(blend, cutoff);
@@ -1204,7 +1304,10 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                   selected: e.key == value,
                   selectedColor: CfTrackColors.standard.overlay.withValues(alpha: 0.3),
                   backgroundColor: CfColors.surface,
-                  onSelected: (_) => onPick(e.key),
+                  // Hanya saat dipilih (true): hindari onSelected(false) mengembalikan nilai lama.
+                  onSelected: (sel) {
+                    if (sel) onPick(e.key);
+                  },
                 ),
             ]),
           ],
@@ -1234,7 +1337,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
         ],
       );
 
-  /// Belakang: sekali saja perbaikan default buruk (X tengah / transisi zoom).
+  /// Belakang: sekali saja perbaikan default buruk (Y terlalu atas / di dahi).
   final Set<String> _behindNudged = {};
 
   Widget _selectedEditor(TimelineMedia m, List<MediaItem> items) {
@@ -1242,17 +1345,13 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
     final item = items.where((i) => i.name == m.file).firstOrNull;
     void set(Map<String, dynamic> patch) => widget.timeline.updateMedia(m.id, patch);
     if (m.mode == 'behind' && m.file.isNotEmpty) {
-      // Segmen lama di dahi (Y terlalu atas) / transisi zoom → sekali naik ke zona kepala.
+      // Segmen lama di dahi (Y terlalu atas) → sekali naik ke zona kepala.
       final badY = m.y < 0.20;
-      final badT = m.transition == 'zoom';
       final key = '${m.id}_behind_y';
-      if ((badY || badT) && _behindNudged.add(key)) {
+      if (badY && _behindNudged.add(key)) {
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (!mounted) return;
-          set({
-            if (badY) 'y': 0.32,
-            if (badT) 'transition': 'fade',
-          });
+          set({'y': 0.32});
         });
       }
     }
@@ -1326,10 +1425,17 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                 patch['scale'] = 1.0;
                 patch['scale_y'] = 0.65;
                 patch['crop'] = 0.0;
+                patch['crop_y'] = 0.0;
                 patch['luma_cutoff'] = 0.22;
                 patch['blend'] = 'backdrop';
                 patch['lock_aspect'] = false;
                 patch['transition'] = 'fade';
+              } else if (v == 'grid') {
+                patch['bg'] = 'right';
+                patch['scale'] = 0.5;
+                patch['transition'] = 'fade';
+                patch['x'] = 0.5;
+                patch['y'] = 0.5;
               }
               set(patch);
             },
@@ -1347,17 +1453,27 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                   style: const TextStyle(color: CfColors.textTertiary, fontSize: 10.5)),
             ),
           ],
+          if (m.mode == 'grid')
+            _chips<String>('Posisi B-roll', kGridLayouts, m.bg, (v) => set({'bg': v})),
           if (m.mode == 'card') _chips<String>('Latar', kMediaBgs, m.bg, (v) => set({'bg': v})),
           _chips<String>('Warna', kMediaLooks, m.look, (v) => set({'look': v})),
           _chips<String>(
             'Transisi masuk',
             kMediaTransitions,
-            m.mode == 'behind' ? 'fade' : m.transition,
-            (v) => set({'transition': m.mode == 'behind' ? 'fade' : v}),
+            m.transition,
+            (v) => set({'transition': v}),
           ),
           if (m.mode != 'full') ...[
             const SizedBox(height: 6),
-            if (m.mode == 'behind') ...[
+            if (m.mode == 'grid') ...[
+              _slider(
+                'Lebar sel B-roll',
+                m.scale.clamp(0.35, 0.65),
+                0.35,
+                0.65,
+                (v) => set({'scale': v}),
+              ),
+            ] else if (m.mode == 'behind') ...[
               Row(
                 children: [
                   Expanded(
@@ -1446,11 +1562,18 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                 },
               ),
               _slider(
-                'Crop',
+                'Crop lebar',
                 m.crop,
                 0,
                 0.40,
                 (v) => set({'crop': v}),
+              ),
+              _slider(
+                'Crop tinggi',
+                m.cropY,
+                0,
+                0.40,
+                (v) => set({'crop_y': v}),
               ),
               _slider(
                 'Opacity',
@@ -1475,14 +1598,24 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                 1.0,
                 (v) => set({'scale': v}),
               ),
-            if (m.mode != 'card') _slider('Posisi X', m.x, 0, 1, (v) => set({'x': v})),
-            _slider('Posisi Y', m.y, 0, 1, (v) => set({'y': v})),
+            if (m.mode != 'card' && m.mode != 'grid') ...[
+              _slider('Posisi X', m.x, 0, 1, (v) => set({'x': v})),
+              _slider('Posisi Y', m.y, 0, 1, (v) => set({'y': v})),
+            ],
             if (m.mode == 'behind')
               const Padding(
                 padding: EdgeInsets.only(top: 4),
                 child: Text(
                   'Kertas terang berteks gelap → pakai Luma atau cutout (Alpha); Screen terbaik untuk aset latar hitam. '
                   'Rambut gelap ditutup morph closing di Preview/Export.',
+                  style: TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
+                ),
+              ),
+            if (m.mode == 'grid')
+              const Padding(
+                padding: EdgeInsets.only(top: 4),
+                child: Text(
+                  'Clip asli mengisi sel lawan B-roll. Preview/Export memakai bakaran split yang sama.',
                   style: TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
                 ),
               ),

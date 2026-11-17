@@ -1,9 +1,13 @@
 // ignore_for_file: unused_element_parameter, unused_field, prefer_final_fields
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:ui';
 
+import 'package:audioplayers/audioplayers.dart';
 import 'package:desktop_drop/desktop_drop.dart';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -90,6 +94,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _noiseReduction = true;
   bool _loudnessNormalization = true;
   double _volumeLevel = 1.0;
+  List<_SfxItem>? _sfxCatalog;
+  String _sfxQuery = '';
+  String? _sfxAddingId;
 
   // --- State Tab 4: Overlay & Brand Kit ---
   int _overlaySubTab = 0;
@@ -124,6 +131,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   int? _loadedEndMs;
 
   Clip? _currentClip;
+
+  /// Tick reset terakhir yang sudah diterapkan ke state lokal Editor.
+  int _appliedResetTick = 0;
+
+  /// Mix SFX timeline ke Live Edit (Preview Motion sudah di-bake FFmpeg).
+  final _LiveSfxMixer _liveSfx = _LiveSfxMixer();
 
   @override
   void initState() {
@@ -186,6 +199,117 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _exportResolution = spec['resolution'] as String? ?? '1080p';
     _editorMode = spec['editor_mode'] as String?;
     _syncAnglesLive(clip);
+  }
+
+  /// Terapkan klip yang sudah di-reset: hapus motion preview, media/efek lokal, panel ke default.
+  void _applyLocalClipReset(Clip base) {
+    final cleared = base.clearedToOriginal();
+    _motionRefreshTimer?.cancel();
+    _motionRefreshing = false;
+    _motionRefreshQueued = false;
+    setState(() {
+      _currentClip = cleared;
+      _motionPreviewUrl = null;
+      _motionBaseUrl = null;
+      _motionPreviewClipId = null;
+      _motionPreviewError = null;
+      _motionPreviewStale = false;
+      _isMotionPreviewLoading = false;
+      _isMotionPreviewRendering = false;
+      _angleDirty = false;
+      _editorMode = null;
+      _mediaBakeFingerprint = null;
+      _aeSelectedSlotId = null;
+      _aeSlotsAutoForClip = null;
+      _aeSlotsVariant = 0;
+      _aeSlotsSuggesting = false;
+      _captionInitialized = false;
+    });
+    ref.invalidate(clipMediaProvider(cleared.id));
+    ref.invalidate(motionTextLayoutProvider(cleared.id));
+    _initEditSettingsFromClip(cleared);
+    _initCaptionsFromClip(cleared, force: true);
+    _syncAnglesLive(cleared);
+    _setupVideoForClip(cleared, forceReload: true);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _timelineCtl.reloadFromClip();
+    });
+  }
+
+  Future<void> _confirmAndResetClip() async {
+    final clip = _currentClip;
+    if (clip == null) return;
+    _videoController?.pause();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CfColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: CfRadius.bLg,
+          side: const BorderSide(color: CfColors.border),
+        ),
+        title: const Row(
+          children: [
+            Icon(LucideIcons.rotateCcw, color: CfColors.warning, size: 20),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Reset klip ke asli?',
+                style: TextStyle(
+                  color: CfColors.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Semua edit pada klip ini akan dihapus: motion plan, caption override, '
+          'media overlay, efek, audio/SFX, dan transform. Rentang start/end klip tetap.',
+          style: TextStyle(color: CfColors.textSecondary, fontSize: 13, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal', style: TextStyle(color: CfColors.textSecondary)),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: CfColors.warning,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    final success = await resetClipToOriginal(ref, clip.id);
+    if (!mounted) return;
+    if (!success) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        backgroundColor: CfColors.surfaceRaised,
+        content: Text(
+          'Reset klip gagal. Cek backend lalu coba lagi.',
+          style: TextStyle(color: CfColors.textPrimary),
+        ),
+      ));
+      return;
+    }
+
+    _appliedResetTick = ref.read(clipResetTicksProvider.notifier).of(clip.id);
+    _applyLocalClipReset(clip);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      backgroundColor: CfColors.surfaceRaised,
+      content: Text(
+        'Klip direset ke kondisi asli.',
+        style: TextStyle(color: CfColors.textPrimary),
+      ),
+    ));
   }
 
   /// Membuat objek Clip dengan editSpec live dari state Editor saat ini
@@ -733,6 +857,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _anglesLive.dispose();
     _timelineCtl.dispose();
     _motionRefreshTimer?.cancel();
+    _liveSfx.dispose();
     super.dispose();
   }
 
@@ -745,6 +870,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   String? _motionPreviewClipId;
 
   Timer? _motionRefreshTimer;
+  /// Sidik jari media yang memaksa bake ulang (file/mode/blend), bukan hanya X/Y.
+  String? _mediaBakeFingerprint;
 
   /// Render ulang Preview Motion di latar (preview lama tetap tampil).
   bool _motionRefreshing = false;
@@ -873,6 +1000,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     } else if (!render && urls.stale) {
       _scheduleMotionRefresh();
     }
+    if (mounted) _syncLiveProxyVolume();
   }
 
   Future<void> _generateTextFromSpokenWords(Clip? clip) async {
@@ -914,12 +1042,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
-  void _setupVideoForClip(Clip clip) {
+  void _setupVideoForClip(Clip clip, {bool forceReload = false}) {
     final baseUrl = ref.read(dioProvider).options.baseUrl;
     final mediaHost = baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
     final previewUrl =
         '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4';
-    if (_loadedVideoUrl == previewUrl &&
+    if (!forceReload &&
+        _loadedVideoUrl == previewUrl &&
         _loadedClipId == clip.id &&
         _videoController != null) {
       final pos = _videoController!.value.position.inMilliseconds;
@@ -959,9 +1088,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       }
     }
 
+    final mixOpts = VideoPlayerOptions(mixWithOthers: true);
     final controller = foundLocalFile != null
-        ? VideoPlayerController.file(foundLocalFile)
-        : VideoPlayerController.networkUrl(Uri.parse(previewUrl));
+        ? VideoPlayerController.file(foundLocalFile, videoPlayerOptions: mixOpts)
+        : VideoPlayerController.networkUrl(
+            Uri.parse(previewUrl),
+            videoPlayerOptions: mixOpts,
+          );
     _videoController = controller;
 
     controller
@@ -985,6 +1118,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         });
   }
 
+  /// Audio hanya dari Preview Motion (bake). Live selalu mute saat preview ada.
+  bool get _previewCarriesAudio =>
+      _motionPreviewUrl != null && !_isMotionPreviewRendering;
+
+  void _syncLiveProxyVolume() {
+    final c = _videoController;
+    if (c == null || !c.value.isInitialized) return;
+    // Preview Motion = satu-satunya sumber suara → Live 0.
+    final vol = _previewCarriesAudio ? 0.0 : _volumeLevel.clamp(0.0, 1.0);
+    if ((c.value.volume - vol).abs() > 0.001) {
+      c.setVolume(vol);
+    }
+  }
+
   void _onVideoTick() {
     final controller = _videoController;
     final clip = _currentClip;
@@ -993,6 +1140,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final isPlaying = controller.value.isPlaying;
     if (isPlaying != _isPlaying) {
       setState(() => _isPlaying = isPlaying);
+      if (!isPlaying) _liveSfx.resetPass();
+      _syncLiveProxyVolume();
     }
 
     final posMs = controller.value.position.inMilliseconds;
@@ -1000,8 +1149,22 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _playbackMs.value = posMs;
     }
 
+    // Jangan ever mix SFX eksternal saat Preview membawa audio (hindari chase).
+    if (_previewCarriesAudio) {
+      _syncLiveProxyVolume();
+      if (_liveSfx.hasActive) _liveSfx.resetPass();
+    } else {
+      final muted = _volumeLevel <= 0.001;
+      _liveSfx.tick(
+        posMs,
+        _LiveSfxMixer.cuesFromEditSpec(clip.editSpec),
+        playing: isPlaying && !muted,
+      );
+    }
+
     if (controller.value.isPlaying && posMs >= clip.endMs) {
       controller.seekTo(Duration(milliseconds: clip.startMs));
+      _liveSfx.resetPass();
     }
   }
 
@@ -1014,11 +1177,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       final posMs = controller.value.position.inMilliseconds;
       if (posMs < clip.startMs || posMs >= clip.endMs) {
         controller.seekTo(Duration(milliseconds: clip.startMs));
+        _liveSfx.resetPass();
       }
     }
 
     if (controller.value.isPlaying) {
       controller.pause();
+      _liveSfx.resetPass();
       setState(() => _isPlaying = false);
     } else {
       controller.play();
@@ -1030,6 +1195,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final controller = _videoController;
     final clip = _currentClip;
     if (controller == null || clip == null) return;
+    _liveSfx.resetPass();
     controller.seekTo(Duration(milliseconds: clip.startMs));
     controller.play();
     setState(() => _isPlaying = true);
@@ -1173,6 +1339,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final activeId = ref.watch(activeSourceIdProvider);
     final clipsAsync = ref.watch(clipsProvider(activeId));
     final clips = clipsAsync.value ?? [];
+    final resetTicks = ref.watch(clipResetTicksProvider);
 
     Clip? activeClip = _currentClip;
     if (activeClip == null) {
@@ -1187,6 +1354,24 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             activeClip.hookHeadline ?? activeClip.title ?? 'Klip Keren';
         _initEditSettingsFromClip(activeClip);
         _initCaptionsFromClip(activeClip);
+      }
+    }
+
+    // Reset dari Review (atau layar lain): clear state lokal Editor agar media/motion hilang.
+    final resetId = activeClip?.id ?? _currentClip?.id ?? widget.clipId;
+    if (resetId != null) {
+      final tick = resetTicks[resetId] ?? 0;
+      if (tick > _appliedResetTick) {
+        _appliedResetTick = tick;
+        final fresh = clips.where((c) => c.id == resetId).firstOrNull ??
+            (_currentClip ?? activeClip)?.clearedToOriginal();
+        if (fresh != null) {
+          final cleared = fresh.clearedToOriginal();
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            if (mounted) _applyLocalClipReset(cleared);
+          });
+          activeClip = cleared;
+        }
       }
     }
 
@@ -1259,6 +1444,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ),
         ),
         actions: [
+          IconButton(
+            tooltip: 'Reset klip ke asli',
+            onPressed: _currentClip == null ? null : _confirmAndResetClip,
+            icon: const Icon(
+              LucideIcons.rotateCcw,
+              color: CfColors.warning,
+              size: 18,
+            ),
+          ),
           Container(
             margin: const EdgeInsets.symmetric(vertical: 10),
             padding: const EdgeInsets.symmetric(horizontal: 12),
@@ -1710,6 +1904,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         followPositionMs: _playbackMs,
         followOffsetMs: clip.startMs,
         followPlaying: _isPlaying,
+        // Audio hanya di Preview Motion. Live mute. Speed tetap 1.0x (no chase).
+        followKeepAudio: true,
         onFollowTogglePlay: _togglePlayPause,
         onFullscreen: () => showMotionPreviewDialog(context, url),
       );
@@ -1789,15 +1985,41 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final preferLiveAngleSource = _angleDirty && _isAngleTab;
     final motionBase = _motionBaseUrl;
     final motionPreview = _motionPreviewUrl;
-    final liveMotionUrl = clip != null &&
-            _isMotionMode(clip) &&
-            !preferLiveAngleSource
-        ? (motionPreview ?? motionBase)
-        : null;
+    // Belakang/Grid: Live pakai video dasar bersih + overlay Flutter (seperti CapCut),
+    // supaya layout instan. Preview kanan tetap hasil bake.
+    final mediaEnabled =
+        _currentClip?.editSpec?['media_enabled'] as bool? ?? true;
+    final timelineMedia = TimelineMedia.fromEditSpec(_currentClip?.editSpec);
+    final hasBehindLive = mediaEnabled &&
+        timelineMedia.any((m) => m.mode == 'behind' && m.file.isNotEmpty);
+    final hasGridLive = mediaEnabled &&
+        timelineMedia.any((m) => m.mode == 'grid' && m.file.isNotEmpty);
+    String? liveMotionUrl;
+    if (clip != null && _isMotionMode(clip) && !preferLiveAngleSource) {
+      // Belakang/Grid: video bersih agar overlay live bisa digeser instan.
+      // Lainnya: preview bakaran supaya teks/caption sama dengan panel kanan.
+      liveMotionUrl = (hasBehindLive || hasGridLive)
+          ? motionBase
+          : (motionPreview ?? motionBase);
+    }
     // Preview penuh: teks/caption sudah dibakar → overlay live hanya chrome edit.
     final liveUsesBakedText = liveMotionUrl != null &&
         motionPreview != null &&
         identical(liveMotionUrl, motionPreview);
+
+    Widget wrapSpeaker(Widget video) {
+      return ValueListenableBuilder<int>(
+        valueListenable: _playbackMs,
+        builder: (_, ms, child) {
+          final m = TimelineMedia.activeAt(timelineMedia, ms);
+          if (m == null || m.mode != 'grid' || liveUsesBakedText) {
+            return child!;
+          }
+          return GridSpeakerFrame(media: m, child: child!);
+        },
+        child: video,
+      );
+    }
 
     return Center(
       child: AspectRatio(
@@ -1815,21 +2037,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               children: [
                 // Mode Motion: video motion (sama sumber dengan Preview kanan).
                 if (liveMotionUrl != null)
-                  MotionPreviewPlayer(
-                    key: ValueKey(liveMotionUrl),
-                    url: liveMotionUrl,
-                    bare: true,
-                    autoPlay: false,
-                    followPositionMs: _playbackMs,
-                    followOffsetMs: clip!.startMs,
-                    followPlaying: _isPlaying,
+                  wrapSpeaker(
+                    MotionPreviewPlayer(
+                      key: ValueKey(liveMotionUrl),
+                      url: liveMotionUrl,
+                      bare: true,
+                      autoPlay: false,
+                      followPositionMs: _playbackMs,
+                      followOffsetMs: clip!.startMs,
+                      followPlaying: _isPlaying,
+                    ),
                   )
                 else if (controller != null && controller.value.isInitialized)
-                  ValueListenableBuilder<int>(
-                    valueListenable: _playbackMs,
-                    builder: (_, ms, _) => TimelineEffectLayer(
-                      active: TimelineEffect.activeAt(_currentClip?.editSpec, ms),
-                      child: _buildVideoLayer(controller, ms),
+                  wrapSpeaker(
+                    ValueListenableBuilder<int>(
+                      valueListenable: _playbackMs,
+                      builder: (_, ms, _) => TimelineEffectLayer(
+                        active: TimelineEffect.activeAt(
+                            _currentClip?.editSpec, ms),
+                        child: _buildVideoLayer(controller, ms),
+                      ),
                     ),
                   )
                 else if (_isPlayerLoading)
@@ -1845,20 +2072,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     ),
                   ),
 
-                // Media live: selalu tampilkan mode behind (feedback posisi).
+                // Media live: behind/grid selalu overlay (feedback posisi).
                 // Mode lain disembunyikan di atas preview bakaran agar tidak double.
-                if (_currentClip?.editSpec?['media_enabled'] as bool? ?? true)
+                if (mediaEnabled)
                   Positioned.fill(
                     child: IgnorePointer(
                       child: ValueListenableBuilder<int>(
                         valueListenable: _playbackMs,
                         builder: (_, ms, _) {
-                          final m = TimelineMedia.activeAt(
-                            TimelineMedia.fromEditSpec(_currentClip?.editSpec),
-                            ms,
-                          );
+                          final m = TimelineMedia.activeAt(timelineMedia, ms);
                           if (m == null) return const SizedBox.shrink();
-                          if (liveUsesBakedText && m.mode != 'behind') {
+                          if (liveUsesBakedText &&
+                              m.mode != 'behind' &&
+                              m.mode != 'grid') {
                             return const SizedBox.shrink();
                           }
                           return MediaLiveLayer(
@@ -1867,8 +2093,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                             mediaHost: _mediaHost,
                             followPositionMs: _playbackMs,
                             followPlaying: _isPlaying,
-                            // Preview sudah berisi aset ber-matte; gambar ulang tanpa matte = dobel di muka.
-                            assetBaked: liveUsesBakedText && m.mode == 'behind',
+                            // Belakang/Grid: overlay live di atas video bersih.
+                            assetBaked: liveUsesBakedText &&
+                                ((m.mode == 'behind' && !hasBehindLive) ||
+                                    (m.mode == 'grid' && !hasGridLive)),
                           );
                         },
                       ),
@@ -3027,14 +3255,313 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
+  Future<void> _ensureSfxCatalog() async {
+    if (_sfxCatalog != null) return;
+    try {
+      final raw = await rootBundle.loadString('assets/asset_manifest.json');
+      final json = await compute(_parseSfxCatalog, raw);
+      if (mounted) setState(() => _sfxCatalog = json);
+    } catch (_) {
+      if (mounted) {
+        setState(() => _sfxCatalog = const [
+              _SfxItem('whoosh_fast', 'Whoosh cepat', 'assets/sfx/whoosh_fast.wav', 320),
+              _SfxItem('whoosh_soft', 'Whoosh lembut', 'assets/sfx/whoosh_soft.wav', 420),
+              _SfxItem('pop_bubble', 'Pop', 'assets/sfx/pop_bubble.wav', 140),
+              _SfxItem('ding_success', 'Ding', 'assets/sfx/ding_success.wav', 550),
+              _SfxItem('mouse_click', 'Klik', 'assets/sfx/mouse_click.wav', 80),
+              _SfxItem('bass_drop_punch', 'Bass drop', 'assets/sfx/bass_drop_punch.wav', 500),
+            ]);
+      }
+    }
+  }
+
+  void _addSfxToTimeline(_SfxItem sfx) {
+    setState(() => _sfxAddingId = sfx.id);
+    final id = _timelineCtl.addSfx(
+      sfxId: sfx.id,
+      label: sfx.label,
+      file: sfx.file,
+      durMs: math.max(sfx.durationMs, 600),
+    );
+    if (!mounted) return;
+    setState(() => _sfxAddingId = null);
+    // Setelah SFX masuk timeline, pastikan Preview Motion ikut di-render ulang.
+    if (id != null) {
+      _scheduleMotionRefresh(delayMs: 700);
+      // Uji bunyi segera agar jelas audioplayers + aset OK.
+      unawaited(_liveSfx.playFile(sfx.file, vol: 0.9));
+    }
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          id == null
+              ? 'Gagal menambah SFX — pastikan timeline terbuka'
+              : 'SFX “${sfx.label}” ditambah — tunggu Preview Motion selesai render, lalu putar.',
+        ),
+        duration: const Duration(seconds: 2),
+        backgroundColor: id == null ? CfColors.error : CfColors.brand,
+      ),
+    );
+  }
+
+  /// Salin audio lokal ke folder media klip agar path stabil untuk Live + FFmpeg.
+  Future<String?> _copyAudioIntoClipMedia(String clipId, String srcPath) async {
+    final src = File(srcPath);
+    if (!src.existsSync()) return null;
+    final ext = srcPath.split('.').last.toLowerCase();
+    final stem = src.uri.pathSegments.isNotEmpty
+        ? src.uri.pathSegments.last.replaceAll(RegExp(r'\.[^.]+$'), '')
+        : 'audio';
+    final safe = stem
+        .toLowerCase()
+        .replaceAll(RegExp(r'[^a-z0-9\-]+'), '_')
+        .replaceAll(RegExp(r'^_+|_+$'), '');
+    final name =
+        '${safe.isEmpty ? 'audio' : safe}_${DateTime.now().millisecondsSinceEpoch}.$ext';
+    // Utamakan workspace daemon (repo root), bukan app/workspace.
+    for (final root in [
+      Directory('D:/flutter_project/Clipforge/workspace/media/$clipId'),
+      Directory('../workspace/media/$clipId'),
+      Directory('../../workspace/media/$clipId'),
+      Directory('workspace/media/$clipId'),
+    ]) {
+      try {
+        await root.create(recursive: true);
+        final dest = File('${root.path}${Platform.pathSeparator}$name');
+        await src.copy(dest.path);
+        final abs = dest.absolute.path;
+        debugPrint('Audio copied to $abs');
+        return abs;
+      } catch (e) {
+        debugPrint('copy audio fail ${root.path}: $e');
+      }
+    }
+    return src.absolute.path;
+  }
+
+  Future<int> _probeAudioDurationMs(String path) async {
+    try {
+      final r = await Process.run('ffprobe', [
+        '-v',
+        'error',
+        '-show_entries',
+        'format=duration',
+        '-of',
+        'default=noprint_wrappers=1:nokey=1',
+        path,
+      ]);
+      if (r.exitCode == 0) {
+        final s = double.tryParse('${r.stdout}'.trim());
+        if (s != null && s > 0) return (s * 1000).round();
+      }
+    } catch (_) {}
+    try {
+      final p = AudioPlayer();
+      await p.setSourceDeviceFile(path);
+      final d = await p.getDuration();
+      await p.dispose();
+      if (d != null && d.inMilliseconds > 0) return d.inMilliseconds;
+    } catch (_) {}
+    return 2000;
+  }
+
+  Future<void> _pickAudioFromFile() async {
+    final clip = _currentClip;
+    if (clip == null) return;
+    if (kIsWeb) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        content: Text('Impor audio dari file belum didukung di web.'),
+        backgroundColor: CfColors.surfaceRaised,
+      ));
+      return;
+    }
+
+    setState(() => _sfxAddingId = '__file__');
+    try {
+      final files = await FilePicker.pickFiles(
+        dialogTitle: 'Pilih file audio (wav / mp3 / m4a…)',
+        type: FileType.custom,
+        allowedExtensions: const ['wav', 'mp3', 'm4a', 'aac', 'ogg', 'flac'],
+      );
+      if (files.isEmpty) return;
+
+      var added = 0;
+      for (final f in files) {
+        final path = f.path;
+        if (path == null || path.isEmpty) continue;
+        final copied = await _copyAudioIntoClipMedia(clip.id, path);
+        if (copied == null) continue;
+        final dur = await _probeAudioDurationMs(copied);
+        final label = f.name.isNotEmpty ? f.name : 'Audio file';
+        final id = _timelineCtl.addSfx(
+          sfxId: 'file_${DateTime.now().microsecondsSinceEpoch}',
+          label: label,
+          file: copied,
+          durMs: dur.clamp(600, 120000),
+          vol: 1.0,
+        );
+        if (id != null) {
+          added++;
+          unawaited(_liveSfx.playFile(copied, vol: 0.9));
+        }
+      }
+      if (!mounted) return;
+      if (added > 0) {
+        _scheduleMotionRefresh(delayMs: 700);
+      }
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(
+          added == 0
+              ? 'Tidak ada audio yang ditambahkan'
+              : '$added file audio ditambah di playhead (track Audio).',
+        ),
+        backgroundColor: added == 0 ? CfColors.error : CfColors.brand,
+        duration: const Duration(seconds: 2),
+      ));
+    } finally {
+      if (mounted) setState(() => _sfxAddingId = null);
+    }
+  }
+
   Widget _buildAudioPanel(bool isDesktop) {
+    _ensureSfxCatalog();
+    final q = _sfxQuery.trim().toLowerCase();
+    final catalog = _sfxCatalog;
+    final filtered = catalog == null
+        ? const <_SfxItem>[]
+        : (q.isEmpty
+            ? catalog
+            : catalog
+                .where((s) =>
+                    s.id.contains(q) ||
+                    s.label.toLowerCase().contains(q) ||
+                    s.aliases.any((a) => a.contains(q)))
+                .toList());
+    final pickingFile = _sfxAddingId == '__file__';
+
     return Column(
       children: [
-        _panelHeader('Audio Enhancement', isDesktop: isDesktop),
+        _panelHeader('Audio & SFX', isDesktop: isDesktop),
         Expanded(
           child: ListView(
             padding: const EdgeInsets.all(CfSpace.s4),
             children: [
+              const Text(
+                'Tambah SFX',
+                style: TextStyle(
+                  color: CfColors.textPrimary,
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Text(
+                'Pilih suara bawaan atau ambil dari file lokal, lalu ditempel di playhead '
+                '(track SFX / BGM). Live Edit + Preview/Export ikut membakar audio ini.',
+                style: TextStyle(color: CfColors.textTertiary, fontSize: 11),
+              ),
+              const SizedBox(height: 10),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  onPressed: pickingFile ? null : _pickAudioFromFile,
+                  icon: pickingFile
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(LucideIcons.folderOpen, size: 16),
+                  label: Text(pickingFile ? 'Memilih…' : 'Ambil dari file'),
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: CfColors.textPrimary,
+                    side: const BorderSide(color: CfColors.border),
+                    padding: const EdgeInsets.symmetric(vertical: 12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                style: const TextStyle(color: CfColors.textPrimary, fontSize: 13),
+                decoration: InputDecoration(
+                  hintText: 'Cari whoosh, click, ding…',
+                  hintStyle: const TextStyle(color: CfColors.textTertiary, fontSize: 12),
+                  isDense: true,
+                  prefixIcon: const Icon(LucideIcons.search, size: 16, color: CfColors.textTertiary),
+                  filled: true,
+                  fillColor: CfColors.surfaceRaised,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: CfColors.border),
+                  ),
+                  enabledBorder: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(10),
+                    borderSide: const BorderSide(color: CfColors.border),
+                  ),
+                ),
+                onChanged: (v) => setState(() => _sfxQuery = v),
+              ),
+              const SizedBox(height: 10),
+              if (catalog == null)
+                const Padding(
+                  padding: EdgeInsets.symmetric(vertical: 16),
+                  child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
+                )
+              else if (filtered.isEmpty)
+                const Text(
+                  'Tidak ada SFX yang cocok.',
+                  style: TextStyle(color: CfColors.textTertiary, fontSize: 12),
+                )
+              else
+                ...filtered.map((sfx) {
+                  final busy = _sfxAddingId == sfx.id;
+                  return Padding(
+                    padding: const EdgeInsets.only(bottom: 6),
+                    child: Material(
+                      color: CfColors.surfaceRaised,
+                      borderRadius: BorderRadius.circular(10),
+                      child: ListTile(
+                        dense: true,
+                        contentPadding: const EdgeInsets.symmetric(horizontal: 10, vertical: 2),
+                        leading: CircleAvatar(
+                          radius: 16,
+                          backgroundColor: CfColors.brand.withValues(alpha: 0.18),
+                          child: const Icon(LucideIcons.volume2, size: 14, color: CfColors.brand),
+                        ),
+                        title: Text(
+                          sfx.label,
+                          style: const TextStyle(color: CfColors.textPrimary, fontSize: 12.5),
+                        ),
+                        subtitle: Text(
+                          '${sfx.id} · ${sfx.durationMs} ms',
+                          style: const TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
+                        ),
+                        trailing: TextButton(
+                          onPressed: busy ? null : () => _addSfxToTimeline(sfx),
+                          child: Text(busy ? '…' : 'Tambah'),
+                        ),
+                        onTap: busy ? null : () => _addSfxToTimeline(sfx),
+                      ),
+                    ),
+                  );
+                }),
+              const SizedBox(height: 8),
+              Container(
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: CfColors.surfaceRaised,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: CfColors.border),
+                ),
+                child: const Text(
+                  'Ambil dari file mendukung wav/mp3/m4a/aac/ogg/flac. File disalin '
+                  'ke folder media klip agar Live Edit & Preview/Export bisa memutarnya. '
+                  'Library di bawah adalah SFX bawaan ClipForge.',
+                  style: TextStyle(color: CfColors.textTertiary, fontSize: 10.5, height: 1.35),
+                ),
+              ),
+              const SizedBox(height: 16),
+              const Divider(color: CfColors.border),
               SwitchListTile(
                 contentPadding: EdgeInsets.zero,
                 activeTrackColor: CfColors.brand,
@@ -3070,7 +3597,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 max: 1.5,
                 divisions: 15,
                 activeColor: CfColors.brand,
-                onChanged: (v) => setState(() => _volumeLevel = v),
+                onChanged: (v) {
+                  setState(() => _volumeLevel = v);
+                  _syncLiveProxyVolume();
+                },
               ),
             ],
           ),
@@ -3949,21 +4479,55 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 }
                 if (patch.containsKey('volume')) {
                   _volumeLevel = (patch['volume'] as num).toDouble();
-                  _videoController?.setVolume(_volumeLevel);
+                  _syncLiveProxyVolume();
                 }
                 final mergedSpec = {...?_currentClip?.editSpec, ...patch};
                 _currentClip = _currentClip?.copyWith(editSpec: mergedSpec);
               });
-              // Media/B-roll berubah → simpan + render ulang Preview Motion
-              // (behind butuh person-matte — refresh lebih cepat supaya terlihat).
+              // Media/B-roll berubah → simpan. Live Edit sudah ikut X/Y instan.
+              // Preview Motion (bake+matte) hanya di-render bila file/mode/blend berubah,
+              // atau setelah lama idle untuk transform (posisi/opacity) — seperti CapCut.
               if (mediaChanged) {
                 final c = _currentClip;
                 if (c != null) {
                   updateClipData(ref, c.id, {'edit_spec': c.editSpec});
-                  final hasBehind = TimelineMedia.fromEditSpec(c.editSpec)
-                      .any((m) => m.mode == 'behind' && m.file.isNotEmpty);
-                  // Behind + matte berat: debounce lebih lama, edit posisi di Live dulu.
-                  _scheduleMotionRefresh(delayMs: hasBehind ? 1400 : 900);
+                  final media = TimelineMedia.fromEditSpec(c.editSpec);
+                  final hasBehind =
+                      media.any((m) => m.mode == 'behind' && m.file.isNotEmpty);
+                  final audio = c.editSpec?['timeline_segments'];
+                  final audioList = audio is Map ? audio['audio'] : null;
+                  final audioFp = audioList is List
+                      ? audioList
+                          .whereType<Map>()
+                          .map((m) =>
+                              '${m['id']}|${m['file']}|${m['sfx_id']}|${m['start_ms']}|${m['end_ms']}|${m['vol']}')
+                          .join(';')
+                      : '';
+                  final mediaFp = media
+                      .map((m) =>
+                          '${m.id}|${m.file}|${m.mode}|${m.blend}|${m.startMs}|${m.endMs}')
+                      .join(';');
+                  final bakeFp = '$mediaFp#a:$audioFp';
+                  final prevFp = _mediaBakeFingerprint;
+                  final bakeChanged = bakeFp != prevFp;
+                  final prevAudio = prevFp?.contains('#a:') == true
+                      ? prevFp!.split('#a:').last
+                      : '';
+                  final audioChanged = audioFp != prevAudio;
+                  _mediaBakeFingerprint = bakeFp;
+                  if (bakeChanged) {
+                    // SFX/audio berubah → render cepat agar Preview punya bunyi.
+                    _scheduleMotionRefresh(
+                      delayMs: audioChanged
+                          ? 700
+                          : (hasBehind ? 1600 : 900),
+                    );
+                  } else if (hasBehind) {
+                    // Hanya geser X/Y/opacity: Live sudah akurat; Preview bake belakangan.
+                    _scheduleMotionRefresh(delayMs: 5000);
+                  } else {
+                    _scheduleMotionRefresh(delayMs: 900);
+                  }
                 }
               }
             },
@@ -4099,4 +4663,238 @@ class _TabItem extends StatelessWidget {
       ),
     );
   }
+}
+
+class _SfxItem {
+  const _SfxItem(this.id, this.label, this.file, this.durationMs, [this.aliases = const []]);
+  final String id;
+  final String label;
+  final String file;
+  final int durationMs;
+  final List<String> aliases;
+}
+
+class _LiveSfxCue {
+  const _LiveSfxCue({
+    required this.id,
+    required this.startMs,
+    required this.endMs,
+    required this.file,
+    required this.vol,
+  });
+  final String id;
+  final int startMs;
+  final int endMs;
+  final String file;
+  final double vol;
+}
+
+/// Putar one-shot SFX saat playhead Live Edit masuk rentang segmen audio.
+class _LiveSfxMixer {
+  final Set<String> _fired = {};
+  final List<AudioPlayer> _active = [];
+  final List<Process> _ffplays = [];
+  int _lastMs = -1;
+
+  bool get hasActive => _active.isNotEmpty || _ffplays.isNotEmpty;
+
+  static List<_LiveSfxCue> cuesFromEditSpec(Map<String, dynamic>? editSpec) {
+    final tl = editSpec?['timeline_segments'];
+    if (tl is! Map) return const [];
+    final audio = tl['audio'];
+    if (audio is! List) return const [];
+    final out = <_LiveSfxCue>[];
+    for (final raw in audio) {
+      if (raw is! Map) continue;
+      final m = Map<String, dynamic>.from(raw);
+      final file = (m['file'] as String?)?.trim() ?? '';
+      final sfxId = (m['sfx_id'] as String?)?.trim() ?? '';
+      if (file.isEmpty && sfxId.isEmpty) continue;
+      final start = (m['start_ms'] as num?)?.toInt();
+      if (start == null) continue;
+      final endRaw = (m['end_ms'] as num?)?.toInt() ?? (start + 500);
+      // Jendela trigger min 600ms: blok visual SFX pendek lebih lebar dari durasi file.
+      final end = endRaw > start + 600 ? endRaw : start + 600;
+      final id = (m['id'] as String?)?.trim().isNotEmpty == true
+          ? m['id'] as String
+          : '$sfxId@$start';
+      final resolved = file.isNotEmpty
+          ? file
+          : 'assets/sfx/$sfxId.wav';
+      out.add(_LiveSfxCue(
+        id: id,
+        startMs: start,
+        endMs: end,
+        file: resolved,
+        vol: ((m['vol'] as num?)?.toDouble() ?? 0.7).clamp(0.2, 1.0),
+      ));
+    }
+    return out;
+  }
+
+  void resetPass() {
+    _fired.clear();
+    _lastMs = -1;
+    for (final p in _ffplays) {
+      try {
+        p.kill();
+      } catch (_) {}
+    }
+    _ffplays.clear();
+  }
+
+  void tick(int ms, List<_LiveSfxCue> cues, {required bool playing}) {
+    if (!playing) {
+      resetPass();
+      return;
+    }
+    if (_lastMs >= 0 && ms + 120 < _lastMs) {
+      _fired.clear(); // seek mundur → boleh trigger ulang
+    }
+    _lastMs = ms;
+    for (final c in cues) {
+      if (_fired.contains(c.id)) continue;
+      // Fire begitu playhead berada di dalam rentang segmen (termasuk start di tengah blok).
+      if (ms >= c.startMs && ms < c.endMs) {
+        _fired.add(c.id);
+        unawaited(playFile(c.file, vol: c.vol));
+      }
+    }
+  }
+
+  Future<void> playFile(String file, {double vol = 0.85}) async {
+    final player = AudioPlayer();
+    _active.add(player);
+    void retainUntilDone() {
+      player.onPlayerComplete.listen((_) async {
+        await player.dispose();
+        _active.remove(player);
+      });
+    }
+
+    try {
+      await player.setReleaseMode(ReleaseMode.release);
+      await player.setVolume(vol.clamp(0.05, 1.0));
+
+      final assetKey = file.startsWith('assets/') ? file : 'assets/$file';
+      final assetRel = assetKey.substring('assets/'.length);
+
+      // Windows: file lokal → ffplay dulu (campur bersih dengan video_player).
+      if (!kIsWeb) {
+        final direct = File(file);
+        if (direct.existsSync()) {
+          final absPath = direct.absolute.path;
+          final volPct = (vol.clamp(0.0, 1.0) * 100).round().clamp(1, 100);
+          debugPrint('LiveSfx ffplay $absPath vol=$volPct');
+          try {
+            final proc = await Process.start(
+              'ffplay',
+              [
+                '-nodisp',
+                '-autoexit',
+                '-loglevel',
+                'quiet',
+                '-volume',
+                '$volPct',
+                absPath,
+              ],
+            );
+            _ffplays.add(proc);
+            proc.exitCode.then((_) => _ffplays.remove(proc));
+            await player.dispose();
+            _active.remove(player);
+            return;
+          } catch (e) {
+            debugPrint('LiveSfx ffplay fail: $e');
+          }
+          try {
+            await player.play(DeviceFileSource(absPath));
+            retainUntilDone();
+            return;
+          } catch (e) {
+            debugPrint('LiveSfx DeviceFileSource fail: $e');
+          }
+        }
+        final roots = <String>[
+          file,
+          'D:/flutter_project/Clipforge/app/$assetKey',
+          'D:/flutter_project/Clipforge/assets/$assetRel',
+          'D:/flutter_project/Clipforge/$assetKey',
+          assetKey,
+          '../$assetKey',
+          '../../$assetKey',
+        ];
+        try {
+          final dir = File(Platform.resolvedExecutable).parent.path;
+          roots.addAll([
+            '$dir/data/flutter_assets/$assetKey',
+            '$dir/$assetKey',
+            '$dir/../$assetKey',
+            '$dir/../../$assetKey',
+            '$dir/../../../app/$assetKey',
+            '$dir/../../../assets/$assetRel',
+          ]);
+        } catch (_) {}
+        for (final p in roots) {
+          final f = File(p.replaceAll('/', Platform.pathSeparator));
+          if (!f.existsSync()) continue;
+          debugPrint('LiveSfx play file ${f.path}');
+          await player.play(DeviceFileSource(f.path));
+          retainUntilDone();
+          return;
+        }
+      }
+
+      try {
+        await player.play(AssetSource(assetRel));
+        debugPrint('LiveSfx play asset $assetRel');
+        retainUntilDone();
+        return;
+      } catch (e) {
+        debugPrint('LiveSfx AssetSource miss $assetRel: $e');
+      }
+
+      debugPrint('LiveSfx: gagal putar $file');
+      await player.dispose();
+      _active.remove(player);
+    } catch (e) {
+      debugPrint('LiveSfx play error: $e');
+      await player.dispose();
+      _active.remove(player);
+    }
+  }
+
+  void dispose() {
+    resetPass();
+    for (final p in List<AudioPlayer>.from(_active)) {
+      p.dispose();
+    }
+    _active.clear();
+  }
+}
+
+List<_SfxItem> _parseSfxCatalog(String raw) {
+  final map = (const JsonDecoder().convert(raw) as Map).cast<String, dynamic>();
+  final list = map['sfx'];
+  if (list is! List) return const [];
+  final out = <_SfxItem>[];
+  final seen = <String>{};
+  for (final e in list.whereType<Map>()) {
+    final id = (e['id'] as String?)?.trim() ?? '';
+    final file = (e['file'] as String?)?.trim() ?? '';
+    if (id.isEmpty || file.isEmpty || !seen.add(id)) continue;
+    final aliases = (e['aliases'] as List?)?.whereType<String>().toList() ?? const [];
+    final label = id
+        .split('_')
+        .map((w) => w.isEmpty ? w : '${w[0].toUpperCase()}${w.substring(1)}')
+        .join(' ');
+    out.add(_SfxItem(
+      id,
+      label,
+      file,
+      (e['duration_ms'] as num?)?.toInt() ?? 400,
+      aliases.map((a) => a.toLowerCase()).toList(),
+    ));
+  }
+  return out;
 }

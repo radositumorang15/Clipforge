@@ -253,6 +253,9 @@ class Clip {
   }
 
   /// Membuat salinan dengan field yang diperbarui.
+  /// Sentinel agar [copyWith] bisa mengosongkan field nullable (`null` ≠ "tidak diubah").
+  static const Object _unset = Object();
+
   Clip copyWith({
     String? id,
     String? sourceId,
@@ -273,9 +276,9 @@ class Clip {
     List<String>? hashtags,
     ClipStatus? status,
     String? cropMode,
-    Map<String, dynamic>? editSpec,
-    Map<String, dynamic>? motionSpec,
-    String? motionSchemaVersion,
+    Object? editSpec = _unset,
+    Object? motionSpec = _unset,
+    Object? motionSchemaVersion = _unset,
     DateTime? createdAt,
   }) {
     return Clip(
@@ -298,12 +301,25 @@ class Clip {
       hashtags: hashtags ?? this.hashtags,
       status: status ?? this.status,
       cropMode: cropMode ?? this.cropMode,
-      editSpec: editSpec ?? this.editSpec,
-      motionSpec: motionSpec ?? this.motionSpec,
-      motionSchemaVersion: motionSchemaVersion ?? this.motionSchemaVersion,
+      editSpec: identical(editSpec, _unset)
+          ? this.editSpec
+          : editSpec as Map<String, dynamic>?,
+      motionSpec: identical(motionSpec, _unset)
+          ? this.motionSpec
+          : motionSpec as Map<String, dynamic>?,
+      motionSchemaVersion: identical(motionSchemaVersion, _unset)
+          ? this.motionSchemaVersion
+          : motionSchemaVersion as String?,
       createdAt: createdAt ?? this.createdAt,
     );
   }
+
+  /// Klip tanpa motion plan / edit_spec (media, efek, angle, caption override).
+  Clip clearedToOriginal() => copyWith(
+        editSpec: const <String, dynamic>{},
+        motionSpec: const <String, dynamic>{},
+        motionSchemaVersion: 'motion_plan/1',
+      );
 
   /// Klip punya motion plan sungguhan (bukan `motion_spec` kosong `{}`).
   bool get hasMotionPlan => motionBeatCount > 0;

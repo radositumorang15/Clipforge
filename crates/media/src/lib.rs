@@ -21,7 +21,7 @@ pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
 pub use motion_scene::MotionScene;
 pub use transform::{
     behind_media_span, behind_media_spans, edit_has_behind_media, merge_spans, FaceSample, FaceTrack, ManualAngle, MediaOverlay,
-    TimedEffect,
+    TimedEffect, TimelineSfx,
 };
 
 /// Data motion yang sudah disiapkan pipeline untuk satu render.
@@ -38,6 +38,8 @@ pub struct MotionRenderOptions<'a> {
     pub effects: &'a [transform::TimedEffect],
     /// Video/foto dari track Media timeline (B-roll, stiker).
     pub media: &'a [transform::MediaOverlay],
+    /// SFX manual dari track Audio timeline editor.
+    pub timeline_sfx: &'a [transform::TimelineSfx],
     /// Bila diisi, ikut tulis video tanpa teks ASS (setengah resolusi, tanpa audio) ke path ini.
     pub base_output: Option<&'a Path>,
     /// Bila diisi dan ada media `behind`, tulis render yang sama tanpa media `behind` ke path ini
@@ -1121,6 +1123,7 @@ impl FfmpegMedia {
             plan,
             media: opts.media,
             effects: opts.effects,
+            timeline_sfx: opts.timeline_sfx,
             fill: transform::BaseFill::from_crop_mode(crop_mode),
             scene: opts.scene,
             face: opts.face_track,
@@ -1296,14 +1299,12 @@ impl FfmpegMedia {
                 };
                 inputs.extend(["-framerate".into(), format!("{fps:.3}").into(), "-start_number".into(), "0".into(), "-i".into()]);
                 inputs.push(dir.join(format!("%05d.{ext}")).into_os_string());
-                // Mask dari sidecar sudah ditutup lubangnya; di sini hanya kurva lembut + closing
-                // seimbang (tanpa memperbesar siluet → tidak ada halo/kubah di atas rambut).
+                // Mask sidecar sudah di resolusi video & tepinya dipandu frame (guided filter).
+                // Hanya anti-alias tipis — blur besar membuat halo gelap di sekitar kepala.
                 format!(
                     "{head}trim=start={start_s:.4}:end={end_s:.4},setpts=PTS-STARTPTS,format=rgba[fgt];\
-                     [{matte_idx}:v][fgt]scale2ref=flags=lanczos[m0][fgt2];\
-                     [m0]format=gray,lut=y='clip((val-48)*1.6\\,0\\,255)',\
-                     dilation=coordinates=255,erosion=coordinates=255,\
-                     gblur=sigma=1.2,format=gray,setpts=PTS-STARTPTS[m];\
+                     [{matte_idx}:v][fgt]scale2ref=flags=bicubic[m0][fgt2];\
+                     [m0]format=gray,gblur=sigma=1.4,format=gray,setpts=PTS-STARTPTS[m];\
                      [fgt2][m]alphamerge,setpts=PTS+{start_s:.4}/TB[fgm];\
                      [bgt][fgm]overlay=0:0:eof_action=pass:format=auto,format=yuv420p[vout]"
                 )

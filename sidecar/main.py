@@ -558,99 +558,170 @@ class PersonMatteRequest(BaseModel):
     # Preview: lebih cepat (lebar kecil + stride besar). Export: kualitas penuh.
     draft: bool = False
 
-# Model segmentasi khusus manusia (~170 MB, diunduh ke ~/.u2net saat pertama dipakai).
+# Mesin utama: Robust Video Matting (rekuren → tepi stabil antar-frame, rambut rapi, ~0.1–0.16 s
+# per frame 1080p di CPU). Fallback rembg bila model RVM tidak bisa dimuat.
+MATTE_ENGINE = os.getenv("CLIPFORGE_MATTE_ENGINE", "rvm")
+RVM_MODEL_PATH = os.getenv(
+    "CLIPFORGE_RVM_MODEL",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "workspace", "models", "rvm", "rvm_mobilenetv3_fp32.onnx"),
+)
+RVM_MODEL_URL = "https://github.com/PeterL1n/RobustVideoMatting/releases/download/v1.0.0/rvm_mobilenetv3_fp32.onnx"
+# Lebar internal jaringan RVM (downsample_ratio = ini / lebar input).
+RVM_BASE_WIDTH = 400
 MATTE_MODEL = os.getenv("CLIPFORGE_MATTE_MODEL", "u2net_human_seg")
-MATTE_WIDTH = int(os.getenv("CLIPFORGE_MATTE_WIDTH", "512"))
-# Preview sangat ringan: ~256px lebar + stride besar.
-MATTE_WIDTH_DRAFT = int(os.getenv("CLIPFORGE_MATTE_WIDTH_DRAFT", "256"))
+MATTE_WIDTH = int(os.getenv("CLIPFORGE_MATTE_WIDTH", "768"))
+MATTE_WIDTH_DRAFT = int(os.getenv("CLIPFORGE_MATTE_WIDTH_DRAFT", "384"))
+# Lebar mask keluaran (guided filter di resolusi ini); export ≈ lebar video penuh.
+MATTE_OUT_WIDTH = int(os.getenv("CLIPFORGE_MATTE_OUT_WIDTH", "1080"))
+# Preview: resolusi rendah = cepat; kualitas penuh hanya di Export.
+MATTE_OUT_WIDTH_DRAFT = int(os.getenv("CLIPFORGE_MATTE_OUT_WIDTH_DRAFT", "360"))
 MATTE_MAX_FRAMES = 900
-# ~8 s @30fps: cukup untuk satu aset Belakang; pipeline meminta per rentang.
-MATTE_MAX_FRAMES_DRAFT = 250
+# ~4 s @30fps draft: cukup lihat posisi aset; Export memakai rentang penuh.
+MATTE_MAX_FRAMES_DRAFT = 120
+RVM_BASE_WIDTH_DRAFT = int(os.getenv("CLIPFORGE_RVM_BASE_WIDTH_DRAFT", "256"))
 
 
-def _refine_person_mask(mask_small: "np.ndarray", draft: bool = False) -> "np.ndarray":
-    """Poles mask di resolusi kerja (kecil). FFmpeg yang naikkan ke resolusi video — jauh lebih cepat.
-
-    Draft: mask lebih solid (hindari muka ghost di Preview); export: tepi rambut lebih lembut.
-    """
+def _fill_small_holes(binm: "np.ndarray", max_frac: float = 0.03) -> "np.ndarray":
+    """Tambal lubang kecil di dalam siluet (mata, kacamata, pantulan jidat)."""
     import cv2
     import numpy as np
 
-    m = mask_small.astype(np.uint8)
-    h, w = m.shape[:2]
-    k = max(3, int(round(min(w, h) * 0.012)) | 1)
-    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k))
-    m = cv2.morphologyEx(m, cv2.MORPH_CLOSE, kernel, iterations=1)
-    # Dilate 1× saja: lebih besar membawa latar gelap asli sebagai halo "kubah" di atas rambut.
-    m = cv2.dilate(m, kernel, iterations=1)
-    feather = max(3, int(round(min(w, h) * (0.012 if draft else 0.018))) | 1)
-    m = cv2.GaussianBlur(m, (feather * 2 + 1, feather * 2 + 1), sigmaX=feather * (0.40 if draft else 0.55))
-    m = m.astype(np.float32)
-    # Threshold rendah (35) agar rambut hitam di studio gelap tetap masuk mask.
-    # Closing (dilate×2 + erode) menutup lubang jambul sebelum FFmpeg.
-    lo, hi = (28.0, 210.0) if draft else (16.0, 232.0)
-    out = np.clip((m - lo) * (255.0 / (hi - lo)), 0, 255)
-    out = np.clip((out - 35.0) * 5.0, 0, 255).astype(np.uint8)
-    k2 = max(3, int(round(min(w, h) * 0.02)) | 1)
-    kernel2 = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k2, k2))
-    # Closing seimbang (dilate×2 → erode×2): tutup lubang jambul tanpa memperbesar siluet.
-    out = cv2.dilate(out, kernel2, iterations=2)
-    out = cv2.erode(out, kernel2, iterations=2)
-    solid = _solid_head_mask(mask_small)
-    if solid is not None:
-        sf = max(3, int(round(min(w, h) * 0.010)) | 1)
-        solid = cv2.GaussianBlur(solid, (sf * 2 + 1, sf * 2 + 1), sigmaX=sf * 0.5)
-        out = np.maximum(out, solid)
-    return out
-
-
-def _solid_head_mask(mask_small: "np.ndarray") -> "Optional[np.ndarray]":
-    """Siluet tanpa lubang: mata/kacamata/pantulan jidat ditambal, kepala dibuat cembung,
-    dan tepi atas rambut diperpanjang sedikit (rambut hitam di latar gelap sering terlewat model)."""
-    import cv2
-    import numpy as np
-
-    h, w = mask_small.shape[:2]
-    binm = (mask_small > 96).astype(np.uint8) * 255
-    if binm.sum() == 0:
-        return None
-
-    # Lubang = area 0 yang tidak tersambung ke tepi frame. Hanya tambal lubang kecil
-    # (< 4% frame) agar celah lengan–badan tidak ikut terisi.
+    h, w = binm.shape[:2]
     padded = cv2.copyMakeBorder(binm, 1, 1, 1, 1, cv2.BORDER_CONSTANT, value=0)
     ff = np.zeros((h + 4, w + 4), np.uint8)
     cv2.floodFill(padded, ff, (0, 0), 255)
     holes = cv2.bitwise_not(padded)[1:-1, 1:-1]
     n, labels, stats, _ = cv2.connectedComponentsWithStats(holes, connectivity=8)
-    max_hole = 0.04 * h * w
+    max_hole = max_frac * h * w
+    out = binm.copy()
     for i in range(1, n):
         if stats[i, cv2.CC_STAT_AREA] <= max_hole:
-            binm[labels == i] = 255
+            out[labels == i] = 255
+    return out
 
-    rows = np.where(binm.max(axis=1) > 0)[0]
-    if rows.size == 0:
-        return binm
-    top = int(rows[0])
-    band_end = min(h, top + int(round(h * 0.20)))
-    band = binm[top:band_end].copy()
-    contours, _ = cv2.findContours(band, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if contours:
-        head = max(contours, key=cv2.contourArea)
-        hull = cv2.convexHull(head)
-        cv2.fillPoly(band, [hull], 255)
-        # Kernel vertikal ber-anchor di atas: tiap piksel ambil maks dari bawahnya → tumbuh ke atas.
-        up = max(1, int(round(h * 0.008)))
-        kernel = np.ones((up, 1), np.uint8)
-        grown = np.zeros((band.shape[0] + up, w), np.uint8)
-        grown[up:] = band
-        grown = cv2.dilate(grown, kernel, anchor=(0, 0))
-        y0 = top - up
-        src_y0 = 0
-        if y0 < 0:
-            src_y0 = -y0
-            y0 = 0
-        binm[y0:band_end] = np.maximum(binm[y0:band_end], grown[src_y0:])
-    return binm
+
+def _guided_filter(guide: "np.ndarray", src: "np.ndarray", r: int, eps: float) -> "np.ndarray":
+    import cv2
+
+    k = (2 * r + 1, 2 * r + 1)
+    mean_i = cv2.boxFilter(guide, -1, k)
+    mean_p = cv2.boxFilter(src, -1, k)
+    cov = cv2.boxFilter(guide * src, -1, k) - mean_i * mean_p
+    var = cv2.boxFilter(guide * guide, -1, k) - mean_i * mean_i
+    a = cov / (var + eps)
+    b = mean_p - a * mean_i
+    return cv2.boxFilter(a, -1, k) * guide + cv2.boxFilter(b, -1, k)
+
+
+def _refine_person_mask(mask_small: "np.ndarray", frame: "np.ndarray", out_w: int) -> "np.ndarray":
+    """Mask model (resolusi kerja) → mask tajam di `out_w`, tepi menempel ke tepi asli frame.
+
+    Lubang dalam (mata/kacamata) ditambal hanya di bagian dalam siluet (erode), jadi tepi luar
+    tidak menggembung. Guided filter memakai frame sebagai pemandu → tepi rambut mengikuti
+    piksel asli, bukan gradien kabur model.
+    """
+    import cv2
+    import numpy as np
+
+    soft = mask_small.astype(np.float32) / 255.0
+    h, w = soft.shape[:2]
+    core = _fill_small_holes(((soft > 0.5) * 255).astype(np.uint8), 0.03)
+    k = max(3, int(round(min(w, h) * 0.012)) | 1)
+    core = cv2.erode(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (k, k)))
+    soft = np.maximum(soft, core.astype(np.float32) / 255.0)
+
+    fh, fw = frame.shape[:2]
+    out_h = max(2, int(round(fh * out_w / fw)))
+    guide_bgr = frame if fw == out_w else cv2.resize(frame, (out_w, out_h), interpolation=cv2.INTER_AREA)
+    guide = cv2.cvtColor(guide_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+    up = cv2.resize(soft, (out_w, out_h), interpolation=cv2.INTER_LINEAR)
+    r = max(3, int(out_w * 0.008))
+    g = _guided_filter(guide, up, r, 1e-3)
+    g = np.clip((g - 0.12) / 0.76, 0.0, 1.0)
+    g = g * g * (3.0 - 2.0 * g)
+    return (g * 255.0).astype(np.uint8)
+
+
+def _rvm_session():
+    """Sesi ONNX RVM (diunduh sekali ~15 MB). None bila gagal → pakai rembg."""
+    if "rvm" in loaded_models:
+        return loaded_models["rvm"]
+    sess = None
+    try:
+        import onnxruntime as ort
+
+        if not os.path.exists(RVM_MODEL_PATH):
+            import urllib.request
+
+            os.makedirs(os.path.dirname(RVM_MODEL_PATH), exist_ok=True)
+            tmp = RVM_MODEL_PATH + ".part"
+            urllib.request.urlretrieve(RVM_MODEL_URL, tmp)
+            os.replace(tmp, RVM_MODEL_PATH)
+        providers = [p for p in ("CUDAExecutionProvider", "CPUExecutionProvider") if p in ort.get_available_providers()]
+        sess = ort.InferenceSession(RVM_MODEL_PATH, providers=providers)
+    except Exception as e:
+        sys.stderr.write(f"RVM tidak tersedia, fallback rembg: {e}\n")
+    loaded_models["rvm"] = sess
+    return sess
+
+
+def _rvm_alpha_to_mask(
+    pha: "np.ndarray",
+    out_w: int,
+    soft: bool = True,
+    guide_bgr: "np.ndarray | None" = None,
+) -> "np.ndarray":
+    """Alpha RVM → mask uint8 ala Premiere: siluet + choke + soft feather + guided snap.
+
+    Sisi kanan kepala sering lebih bermasalah (bayangan + aset terang di belakang):
+    choke lebih kuat memotong fringe gelap, lalu guided filter menempelkan tepi ke
+    siluet rambut asli di kiri dan kanan secara mandiri.
+    """
+    import cv2
+    import numpy as np
+
+    a = pha.astype(np.float32)
+    h, w = a.shape[:2]
+    if w != out_w:
+        a = cv2.resize(a, (out_w, max(2, int(round(h * out_w / w)))), interpolation=cv2.INTER_LINEAR)
+        h, w = a.shape[:2]
+    # Siluet kepala: blur menghilangkan gumpalan helai (sumber gelombang).
+    sigma = max(2.0, w * (0.007 if soft else 0.004))
+    a = cv2.GaussianBlur(a, (0, 0), sigmaX=sigma)
+    # Ambang lebih tinggi = buang kabut alpha rendah di sisi bayangan (kanan).
+    core = (a > 0.52).astype(np.uint8)
+    core = _fill_small_holes(core * 255, 0.004)
+    # Morph close: kontur kanan/kiri lebih rata sebelum choke.
+    ck = max(3, int(round(w * 0.004)) | 1)
+    core = cv2.morphologyEx(core, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
+    # Choke ~3–4 px: hilangkan fringe gelap yang menempel di rambut (paling kelihatan di kanan).
+    choke = max(3, int(round(w * (0.0038 if soft else 0.0025))) | 1)
+    core = cv2.erode(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (choke, choke)))
+    # Feather lebih ketat ke luar: soft di dalam, luar cepat jatuh ke 0 (kurang halo).
+    feather = max(2.5, w * (0.0042 if soft else 0.003))
+    dist_in = cv2.distanceTransform(core, cv2.DIST_L2, 5)
+    dist_out = cv2.distanceTransform(cv2.bitwise_not(core), cv2.DIST_L2, 5)
+    signed = dist_in.astype(np.float32) - dist_out.astype(np.float32)
+    # Bias ke dalam: pusat softstep digeser sedikit ke dalam siluet.
+    a = np.clip(0.55 + signed / (2.0 * feather), 0.0, 1.0)
+    a = a * a * (3.0 - 2.0 * a)
+    if guide_bgr is not None:
+        gh, gw = guide_bgr.shape[:2]
+        if gw != w or gh != h:
+            guide_bgr = cv2.resize(guide_bgr, (w, h), interpolation=cv2.INTER_AREA)
+        # Guide: abu-abu + sedikit edge map — tepi kanan/kiri mengikuti rambut asli.
+        gray = cv2.cvtColor(guide_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
+        edges = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
+        edges = np.abs(edges)
+        edges = edges / (float(edges.max()) + 1e-6)
+        guide = np.clip(gray * 0.65 + edges * 0.35, 0.0, 1.0)
+        r = max(3, int(w * 0.006))
+        a = _guided_filter(guide, a, r, 5e-4)
+        a = np.clip(a, 0.0, 1.0)
+        # Crush tipis di luar: fringe sisa di sisi terang (kanan) hilang.
+        a = np.clip((a - 0.10) / 0.85, 0.0, 1.0)
+        a = a * a * (3.0 - 2.0 * a)
+    return (a * 255.0).astype(np.uint8)
 
 
 def _write_gray_pgm(path: str, mask: "np.ndarray") -> None:
@@ -668,18 +739,25 @@ def _write_gray_pgm(path: str, mask: "np.ndarray") -> None:
 def person_matte(req: PersonMatteRequest):
     """Mask orang per frame (PGM gray 00000.pgm) untuk teks/aset di belakang subjek.
 
-    Resolusi kerja kecil; FFmpeg scale+gblur. `draft=true` → Preview cepat (stride lebih besar)."""
+    RVM per frame di resolusi keluaran (fallback rembg + guided filter). `draft=true` → Preview
+    cepat (resolusi mask setengah)."""
     src = validate_safe_path(req.video_path)
     try:
         import cv2
         import numpy as np
-        from rembg import new_session, remove
     except ImportError:
-        raise HTTPException(status_code=501, detail="rembg/opencv belum terpasang: pip install -r sidecar/requirements.txt")
-    session = loaded_models.get("rembg_human")
-    if session is None:
-        session = new_session(MATTE_MODEL)
-        loaded_models["rembg_human"] = session
+        raise HTTPException(status_code=501, detail="opencv belum terpasang: pip install -r sidecar/requirements.txt")
+    rvm = _rvm_session() if MATTE_ENGINE == "rvm" else None
+    session = None
+    if rvm is None:
+        try:
+            from rembg import new_session, remove
+        except ImportError:
+            raise HTTPException(status_code=501, detail="rembg belum terpasang: pip install -r sidecar/requirements.txt")
+        session = loaded_models.get("rembg_human")
+        if session is None:
+            session = new_session(MATTE_MODEL)
+            loaded_models["rembg_human"] = session
 
     out_dir = os.path.abspath(req.output_dir)
     os.makedirs(out_dir, exist_ok=True)
@@ -688,6 +766,7 @@ def person_matte(req: PersonMatteRequest):
             os.remove(os.path.join(out_dir, f))
 
     work_w = MATTE_WIDTH_DRAFT if req.draft else MATTE_WIDTH
+    out_w = MATTE_OUT_WIDTH_DRAFT if req.draft else MATTE_OUT_WIDTH
     max_frames = MATTE_MAX_FRAMES_DRAFT if req.draft else MATTE_MAX_FRAMES
 
     cap = cv2.VideoCapture(src)
@@ -697,56 +776,131 @@ def person_matte(req: PersonMatteRequest):
     i0 = int(round(max(0.0, req.start_s) * fps))
     n = min(int(round(max(0.0, req.end_s - req.start_s) * fps)), max_frames)
     span = max(0.0, req.end_s - req.start_s)
-    # Keyframe rapat: tepi rambut bergelombang bila jarak interpolasi terlalu jauh.
+    # Keyframe rapat: interpolasi jauh = tepi rambut bergelombang.
     if req.draft:
-        default_stride = 3 if span > 4.0 else 2
+        default_stride = 2 if span > 4.0 else 1
     else:
-        default_stride = 1 if span <= 6.0 else 2
-    stride = max(1, min(req.stride or int(os.getenv("CLIPFORGE_MATTE_STRIDE", str(default_stride))), 6))
-    cap.set(cv2.CAP_PROP_POS_FRAMES, i0)
+        default_stride = 1 if span <= 10.0 else 2
+    stride = max(1, min(req.stride or int(os.getenv("CLIPFORGE_MATTE_STRIDE", str(default_stride))), 4))
+    if rvm is not None:
+        # Rekuren: tiap frame harus lewat jaringan agar state temporal valid.
+        stride = 1
+    rec = [np.zeros([1, 1, 1, 1], np.float32)] * 4
+    # Pre-roll: state RVM dihangatkan dari frame sebelumnya (bukan ulang frame pertama).
+    preroll = 0 if rvm is None else min(i0, 18 if not req.draft else 4)
+    rvm_base = float(RVM_BASE_WIDTH_DRAFT if req.draft else RVM_BASE_WIDTH)
+    cap.set(cv2.CAP_PROP_POS_FRAMES, i0 - preroll)
     tops = []
     written = 0
     key_masks: dict[int, "np.ndarray"] = {}
     frames_ok = 0
     mask_h = 0
+    min_cover = 0.01  # di bawah ini = gagal deteksi → pakai mask sebelumnya
+    rvm_buf: list = []
+    frame_buf: list = []
+    prev_mask: "np.ndarray | None" = None
+    # Export: median 5 frame + EMA → tepi tidak bergoyang saat kepala bergerak.
+    win = 3 if req.draft else 5
+    ema = 0.55 if req.draft else 0.38  # bobot frame sekarang; sisanya mask sebelumnya
+
+    def emit_rvm(j: int, alpha: "np.ndarray", guide: "np.ndarray | None") -> None:
+        nonlocal written, mask_h, key_masks, prev_mask
+        # Preview: tanpa guided filter (mahal); Export: guided agar kiri/kanan rapi.
+        m = _rvm_alpha_to_mask(
+            alpha, out_w, soft=not req.draft, guide_bgr=None if req.draft else guide
+        )
+        if prev_mask is not None and prev_mask.shape == m.shape:
+            m = cv2.addWeighted(m, ema, prev_mask, 1.0 - ema, 0)
+        cover = float((m > 128).mean())
+        if cover < min_cover and key_masks:
+            m = key_masks[max(key_masks.keys())].copy()
+        else:
+            band = m[:, int(m.shape[1] * 0.2):int(m.shape[1] * 0.8)] > 128
+            rows = np.where(band.sum(axis=1) > band.shape[1] * 0.03)[0]
+            if rows.size:
+                tops.append(float(rows[0]) / float(m.shape[0]))
+        mask_h = m.shape[0]
+        _write_gray_pgm(os.path.join(out_dir, f"{j:05d}.pgm"), m)
+        written += 1
+        key_masks = {j: m}
+        prev_mask = m
+
     try:
+        for p in range(preroll):
+            ok, frame = cap.read()
+            if not ok:
+                break
+            fh, fw = frame.shape[:2]
+            out_w = min(out_w, fw)
+            inp = frame if fw == out_w else cv2.resize(frame, (out_w, max(2, int(round(fh * out_w / fw)))), interpolation=cv2.INTER_AREA)
+            src_t = cv2.cvtColor(inp, cv2.COLOR_BGR2RGB).astype(np.float32).transpose(2, 0, 1)[None] / 255.0
+            ds = np.array([min(1.0, rvm_base / float(out_w))], np.float32)
+            _fgr, _pha, *rec = rvm.run(
+                None,
+                {"src": src_t, "r1i": rec[0], "r2i": rec[1], "r3i": rec[2], "r4i": rec[3], "downsample_ratio": ds},
+            )
         for k in range(n):
             ok, frame = cap.read()
             if not ok:
                 break
             frames_ok = k + 1
             fh, fw = frame.shape[:2]
-            if k % stride == 0 or k == n - 1:
-                small = cv2.resize(frame, (work_w, max(2, int(fh * work_w / fw))))
+            out_w = min(out_w, fw)
+            if rvm is not None:
+                inp = frame if fw == out_w else cv2.resize(frame, (out_w, max(2, int(round(fh * out_w / fw)))), interpolation=cv2.INTER_AREA)
+                src_t = cv2.cvtColor(inp, cv2.COLOR_BGR2RGB).astype(np.float32).transpose(2, 0, 1)[None] / 255.0
+                ds = np.array([min(1.0, rvm_base / float(out_w))], np.float32)
+                _fgr, pha, *rec = rvm.run(
+                    None,
+                    {"src": src_t, "r1i": rec[0], "r2i": rec[1], "r3i": rec[2], "r4i": rec[3], "downsample_ratio": ds},
+                )
+                rvm_buf.append(pha[0, 0].copy())
+                frame_buf.append(inp)
+                half = win // 2
+                if len(rvm_buf) == half + 1:
+                    # Awal span: tulis frame 0..half-1 dari alpha mentah agar tidak menunggu penuh.
+                    for j in range(half):
+                        emit_rvm(j, rvm_buf[j], frame_buf[j])
+                if len(rvm_buf) == win:
+                    emit_rvm(k - half, np.median(np.stack(rvm_buf), axis=0), frame_buf[half])
+                    rvm_buf.pop(0)
+                    frame_buf.pop(0)
+            elif k % stride == 0 or k == n - 1:
+                small = cv2.resize(frame, (work_w, max(2, int(fh * work_w / fw))), interpolation=cv2.INTER_AREA)
                 m = remove(
                     cv2.cvtColor(small, cv2.COLOR_BGR2RGB),
                     session=session,
                     only_mask=True,
-                    post_process_mask=True,
+                    post_process_mask=False,
                 )
                 m = np.asarray(m)
                 if m.ndim == 3:
                     m = m[..., 0]
-                band = m[:, int(m.shape[1] * 0.2):int(m.shape[1] * 0.8)] > 128
-                rows = np.where(band.sum(axis=1) > band.shape[1] * 0.03)[0]
-                if rows.size:
-                    tops.append(float(rows[0]) / float(m.shape[0]))
-                refined = _refine_person_mask(m.astype(np.uint8), draft=req.draft)
+                cover = float((m > 96).mean()) if m.size else 0.0
+                if cover < min_cover and key_masks:
+                    # Deteksi gagal (studio gelap): jangan tulis mask kosong → orang hilang di export.
+                    refined = key_masks[max(key_masks.keys())].copy()
+                else:
+                    band = m[:, int(m.shape[1] * 0.2):int(m.shape[1] * 0.8)] > 96
+                    rows = np.where(band.sum(axis=1) > band.shape[1] * 0.03)[0]
+                    if rows.size:
+                        tops.append(float(rows[0]) / float(m.shape[0]))
+                    refined = _refine_person_mask(m.astype(np.uint8), frame, out_w)
                 mask_h = refined.shape[0]
-                if key_masks:
-                    prev_k = max(key_masks.keys())
-                    prev = key_masks[prev_k]
-                    if prev.shape == refined.shape:
-                        refined = cv2.addWeighted(refined, 0.75, prev, 0.25, 0)
                 key_masks[k] = refined
     finally:
         cap.release()
+    if rvm is not None and rvm_buf and frames_ok > 0:
+        # Sisa frame yang belum tertulis di akhir jendela median.
+        base = frames_ok - len(rvm_buf)
+        for j in range(written, frames_ok):
+            emit_rvm(j, rvm_buf[j - base], frame_buf[j - base])
 
     if frames_ok == 0 or not key_masks:
         raise HTTPException(status_code=422, detail="Tidak ada frame di rentang tersebut")
 
     key_idx = sorted(key_masks.keys())
-    for k in range(frames_ok):
+    for k in range(frames_ok if rvm is None else 0):
         if k in key_masks:
             mask = key_masks[k]
         else:
@@ -756,10 +910,8 @@ def person_matte(req: PersonMatteRequest):
                 mask = key_masks[before]
             else:
                 t = (k - before) / float(after - before)
+                # Blend lembut tanpa crush: crush membuat tepi tangga saat di-upscale.
                 mask = cv2.addWeighted(key_masks[before], 1.0 - t, key_masks[after], t, 0)
-        # Crossfade dua mask = tepi dobel semi-transparan. Pertajam di sekitar 50% (semua frame,
-        # agar konsisten) supaya tepi bergeser mulus seperti morph, bukan berbayang.
-        mask = np.clip((mask.astype(np.float32) - 128.0) * 2.2 + 128.0, 0, 255).astype(np.uint8)
         _write_gray_pgm(os.path.join(out_dir, f"{k:05d}.pgm"), mask)
         written += 1
 
@@ -769,11 +921,12 @@ def person_matte(req: PersonMatteRequest):
         "fps": fps,
         "start_frame": i0,
         "top": top,
-        "width": work_w,
+        "width": out_w,
         "height": mask_h,
         "stride": stride,
         "draft": req.draft,
         "format": "pgm",
+        "engine": "rvm" if rvm is not None else MATTE_MODEL,
     }
 
 if __name__ == "__main__":

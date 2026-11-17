@@ -99,6 +99,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/sources/{id}", axum::routing::delete(delete_source))
         .route("/api/v1/clips", get(list_all_clips))
         .route("/api/v1/clips/{id}", put(update_clip))
+        .route("/api/v1/clips/{id}/reset", post(reset_clip_handler))
         .route("/api/v1/clips/{id}/transcript", get(get_clip_transcript))
         .route("/api/v1/clips/{id}/captions", get(get_clip_captions_handler))
         .route("/api/v1/clips/{id}/captions.ass", get(get_clip_ass_handler))
@@ -842,6 +843,61 @@ async fn update_clip(
     Ok(Json(serde_json::json!({
         "clip_id": clip_id,
         "status": "updated"
+    })))
+}
+
+/// Reset satu klip ke kondisi asli: hapus motion plan + edit_spec (media/caption/timeline/angle).
+/// Rentang start/end klip tetap. Preview motion cache ikut dibersihkan.
+async fn reset_clip_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let exists: Option<(Uuid,)> = sqlx::query_as("SELECT id FROM clips WHERE id = $1")
+        .bind(clip_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Gagal cek klip: {e}")))?;
+    if exists.is_none() {
+        return Err(CoreError::NotFound(format!("Clip {clip_id} not found")).into());
+    }
+
+    // motion_spec & motion_schema_version NOT NULL — reset ke default kosong, bukan NULL.
+    sqlx::query(
+        r#"UPDATE clips SET
+            edit_spec = '{}'::jsonb,
+            motion_spec = '{}'::jsonb,
+            motion_schema_version = 'motion_plan/1'
+         WHERE id = $1"#,
+    )
+    .bind(clip_id)
+    .execute(&state.pool)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("Gagal reset klip: {e}")))?;
+
+    let previews = state.config.work_dir.join("previews");
+    for name in [
+        format!("{clip_id}_preview.mp4"),
+        format!("{clip_id}_preview.key"),
+        format!("{clip_id}_preview.tmp.mp4"),
+        format!("{clip_id}_preview.ass"),
+        format!("{clip_id}_preview_base.mp4"),
+        format!("{clip_id}_preview_base.key"),
+        format!("{clip_id}_preview_base.tmp.mp4"),
+        format!("{clip_id}_preview.filter.txt"),
+    ] {
+        let _ = tokio::fs::remove_file(previews.join(name)).await;
+    }
+    // Media B-roll/stiker yang diunggah untuk klip ini — hapus folder library.
+    let media_dir = state.config.work_dir.join("media").join(clip_id.to_string());
+    if let Err(e) = tokio::fs::remove_dir_all(&media_dir).await {
+        tracing::warn!("Reset klip {clip_id}: gagal hapus media dir {}: {e}", media_dir.display());
+    }
+
+    Ok(Json(serde_json::json!({
+        "clip_id": clip_id,
+        "status": "reset",
+        "edit_spec": {},
+        "motion_spec": {},
     })))
 }
 

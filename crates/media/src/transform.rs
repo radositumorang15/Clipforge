@@ -681,6 +681,69 @@ pub fn timeline_keep_ranges(spec: &serde_json::Value, clip_start_s: f64, clip_en
     (merged.len() > 1).then(|| merged.into_iter().map(|(a, b)| (a - clip_start_s, b - clip_start_s)).collect())
 }
 
+/// SFX manual dari track Audio timeline editor (`sfx_id` / `file`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineSfx {
+    pub id: String,
+    /// Waktu relatif awal klip (ms).
+    pub at_ms: u32,
+    pub vol: f32,
+    pub file: Option<PathBuf>,
+}
+
+impl TimelineSfx {
+    /// Baca `edit_spec.timeline_segments.audio` yang punya `sfx_id` atau `file` SFX.
+    pub fn from_edit_spec(spec: &serde_json::Value, clip_start_s: f64, clip_dur_s: f64) -> Vec<Self> {
+        let Some(list) = spec
+            .get("timeline_segments")
+            .and_then(|t| t.get("audio"))
+            .and_then(|e| e.as_array())
+        else {
+            return Vec::new();
+        };
+        list.iter()
+            .filter_map(|seg| {
+                let sfx_id = seg
+                    .get("sfx_id")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                let file_raw = seg
+                    .get("file")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
+                if sfx_id.is_none() && file_raw.is_none() {
+                    return None;
+                }
+                let id = sfx_id
+                    .clone()
+                    .or_else(|| file_raw.clone())
+                    .unwrap_or_else(|| "sfx".into());
+                let start_ms = seg.get("start_ms")?.as_f64()?;
+                let at = ((start_ms - clip_start_s * 1000.0).round() as i64).max(0) as u32;
+                if at as f64 >= clip_dur_s * 1000.0 {
+                    return None;
+                }
+                let vol = seg
+                    .get("vol")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.25)
+                    .clamp(0.05, 1.0) as f32;
+                let file = file_raw
+                    .as_deref()
+                    .and_then(crate::motion_scene::resolve_asset_file)
+                    .or_else(|| {
+                        sfx_id.as_ref().and_then(|sid| {
+                            crate::motion_scene::resolve_asset_file(&format!("assets/sfx/{sid}.wav"))
+                        })
+                    });
+                Some(Self { id, at_ms: at, vol, file })
+            })
+            .collect()
+    }
+}
+
 impl TimedEffect {
     /// Baca `edit_spec.timeline_segments.effect` (ms absolut sumber) menjadi efek relatif klip.
     /// Segmen tanpa field `filter` (segmen otomatis versi lama) diabaikan.
@@ -826,9 +889,9 @@ impl TimedEffect {
 pub struct MediaOverlay {
     pub path: PathBuf,
     pub is_video: bool,
-    /// "full" | "card" | "pip" | "sticker" | "behind" (melayang di belakang kepala; butuh person-matte).
+    /// "full" | "card" | "pip" | "sticker" | "grid" | "behind" (melayang di belakang kepala; butuh person-matte).
     pub mode: String,
-    /// Latar mode card: "black" | "white" | "blur" | "none".
+    /// Card: "black" | "white" | "blur" | "none". Grid: posisi B-roll "left" | "right" | "top" | "bottom".
     pub bg: String,
     /// "none" | "bw" | "vintage".
     pub look: String,
@@ -841,8 +904,10 @@ pub struct MediaOverlay {
     pub scale: f64,
     /// Tinggi elemen sebagai fraksi tinggi kanvas. `None` = turunan dari `scale` (kompat lama).
     pub scale_y: Option<f64>,
-    /// Crop tengah sumber 0..0.4 (memperbesar isi / memotong tepi).
+    /// Crop lebar (horizontal) tengah sumber 0..0.4 (memperbesar isi / memotong tepi).
     pub crop: f64,
+    /// Crop tinggi (vertikal) 0..0.4; `None` = ikut `crop` (kompat lama).
+    pub crop_y: Option<f64>,
     /// Ambang 0..0.60 (fraksi 0–255): titik hitam untuk `screen`, cutoff alpha untuk `luma`.
     pub luma_cutoff: f64,
     /// Mode Belakang: "screen" | "luma" | "alpha" | "normal" | "backdrop" (ganti latar solid).
@@ -855,7 +920,7 @@ pub struct MediaOverlay {
     pub src_in_s: f64,
 }
 
-pub const MEDIA_MODES: &[&str] = &["full", "card", "pip", "sticker", "behind"];
+pub const MEDIA_MODES: &[&str] = &["full", "card", "pip", "sticker", "grid", "behind"];
 
 /// Transform mode Belakang: Lebar/Tinggi = bingkai viewport, bukan stretch mentah.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -864,8 +929,10 @@ pub struct BehindTransform {
     pub box_w_frac: f64,
     /// Slider Tinggi (fraksi tinggi kanvas).
     pub box_h_frac: f64,
-    /// Slider Crop 0..0.40 → zoom tengah.
+    /// Slider Crop lebar 0..0.40 → zoom horizontal.
     pub crop_frac: f64,
+    /// Slider Crop tinggi 0..0.40 → zoom vertikal.
+    pub crop_y_frac: f64,
     /// Titik tengah aset (bukan pojok kiri-atas).
     pub center_x: f64,
     pub center_y: f64,
@@ -891,24 +958,27 @@ impl BehindTransform {
             .scale_y
             .unwrap_or(0.65)
             .clamp(0.10, 1.0);
+        let crop = m.crop.clamp(0.0, 0.40);
         Self {
             box_w_frac: box_w,
             box_h_frac: box_h,
-            crop_frac: m.crop.clamp(0.0, 0.40),
+            crop_frac: crop,
+            crop_y_frac: m.crop_y.unwrap_or(crop).clamp(0.0, 0.40),
             center_x: m.x.clamp(0.0, 1.0),
             center_y: m.y.clamp(0.0, 1.0),
         }
     }
 
-    /// Cover + crop-zoom, pivot di pusat. Box 100% mengunci offset di dalam kanvas.
+    /// Cover + crop-zoom (lebar/tinggi independen), pivot di pusat.
     pub fn resolve(&self, canvas_w: u32, canvas_h: u32) -> ResolvedBehindRect {
         let w_frac = self.box_w_frac.clamp(0.15, 1.0);
         let h_frac = self.box_h_frac.clamp(0.10, 1.0);
         let box_w = even(canvas_w as f64 * w_frac).max(16).min(canvas_w);
         let box_h = even(canvas_h as f64 * h_frac).max(16).min(canvas_h);
-        let crop_zoom = 1.0 / (1.0 - self.crop_frac.clamp(0.0, 0.40));
-        let cover_w = even(box_w as f64 * crop_zoom).max(box_w);
-        let cover_h = even(box_h as f64 * crop_zoom).max(box_h);
+        let zoom_x = 1.0 / (1.0 - self.crop_frac.clamp(0.0, 0.40));
+        let zoom_y = 1.0 / (1.0 - self.crop_y_frac.clamp(0.0, 0.40));
+        let cover_w = even(box_w as f64 * zoom_x).max(box_w);
+        let cover_h = even(box_h as f64 * zoom_y).max(box_h);
         let half_w = box_w as f64 / 2.0;
         let half_h = box_h as f64 / 2.0;
         let max_cx = (canvas_w as f64 - half_w).max(half_w);
@@ -1024,6 +1094,8 @@ impl MediaOverlay {
                     "card" => 0.86,
                     "pip" => 0.46,
                     "sticker" => 0.55,
+                    // Grid: fraksi kanvas untuk sel B-roll.
+                    "grid" => 0.5,
                     // Belakang: full-width editorial backdrop di belakang kepala.
                     "behind" => 1.0,
                     _ => 1.0,
@@ -1041,23 +1113,34 @@ impl MediaOverlay {
                 let (x, y, scale) = {
                     let x = num("x", default_x, 0.0, 1.0);
                     let y = num("y", default_y, 0.0, 1.0);
-                    let scale = if mode == "behind" {
-                        num("scale", default_scale, 0.15, 1.0)
-                    } else {
-                        num("scale", default_scale, 0.1, 1.0)
+                    let scale = match mode.as_str() {
+                        "behind" => num("scale", default_scale, 0.15, 1.0),
+                        "grid" => num("scale", default_scale, 0.35, 0.65),
+                        _ => num("scale", default_scale, 0.1, 1.0),
                     };
                     (x, y, scale)
+                };
+                let bg = if mode == "grid" {
+                    text(seg, "bg", &["left", "right", "top", "bottom"], "right")
+                } else {
+                    text(seg, "bg", &["black", "white", "blur", "none"], "black")
                 };
                 Some(Self {
                     path: media_dir.join(file),
                     is_video,
-                    bg: text(seg, "bg", &["black", "white", "blur", "none"], "black"),
+                    bg,
                     look: text(seg, "look", &["none", "bw", "vintage"], "none"),
                     transition: text(
                         seg,
                         "transition",
                         &["none", "fade", "zoom", "flash"],
-                        if mode == "full" { "flash" } else if mode == "behind" { "fade" } else { "zoom" },
+                        if mode == "full" {
+                            "flash"
+                        } else if mode == "behind" || mode == "grid" {
+                            "fade"
+                        } else {
+                            "zoom"
+                        },
                     ),
                     x,
                     y,
@@ -1071,6 +1154,7 @@ impl MediaOverlay {
                         }
                     },
                     crop: num("crop", 0.0, 0.0, 0.40),
+                    crop_y: seg.get("crop_y").and_then(|v| v.as_f64()).map(|v| v.clamp(0.0, 0.40)),
                     luma_cutoff: num("luma_cutoff", 0.22, 0.0, 0.60),
                     blend: text(seg, "blend", &["screen", "luma", "alpha", "normal", "backdrop"], "screen"),
                     opacity: num("opacity", 0.92, 0.10, 1.0),
@@ -1109,8 +1193,10 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
     // Gerak pelan foto (Ken Burns) + sentakan zoom di awal untuk elemen sepenuh frame
     let full_zoom = {
         let mut z = Vec::new();
+        // max(0,t-a): sebelum jendela overlay, faktor tetap ≥1 agar crop {w}x{fh}
+        // tidak gagal saat FFmpeg configure (t≈0).
         if !m.is_video {
-            z.push(format!("(1+0.07*(t-{a:.3})/{d:.3})"));
+            z.push(format!("(1+0.07*max(0\\,t-{a:.3})/{d:.3})"));
         }
         if zoom_in {
             z.push(format!("(1+0.16*max(0\\,1-(t-{a:.3})/0.35))"));
@@ -1130,14 +1216,19 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
         _ => m.scale_y.unwrap_or(0.8),
     });
     let y_expr = format!("clip({h}*{:.3}-ih/2\\,0\\,oh-ih)", m.y);
-    // Behind: fade masuk/keluar lembut (tidak terlalu panjang agar tidak “mengambang aneh”).
+    // Behind: hormati Transisi masuk (fade/zoom/flash/potong).
     let fade = if m.mode == "behind" {
-        let din = ((b - a) * 0.16).clamp(0.35, 0.60);
-        let dout = ((b - a) * 0.14).clamp(0.30, 0.50);
-        format!(
-            ",fade=t=in:st={a:.3}:d={din:.3}:alpha=1,fade=t=out:st={:.3}:d={dout:.3}:alpha=1",
-            (b - dout).max(a)
-        )
+        match m.transition.as_str() {
+            "none" => String::new(),
+            "fade" | "zoom" | "flash" | _ => {
+                let din = ((b - a) * 0.16).clamp(0.35, 0.60);
+                let dout = ((b - a) * 0.14).clamp(0.30, 0.50);
+                format!(
+                    ",fade=t=in:st={a:.3}:d={din:.3}:alpha=1,fade=t=out:st={:.3}:d={dout:.3}:alpha=1",
+                    (b - dout).max(a)
+                )
+            }
+        }
     } else if m.transition == "fade" {
         format!(
             ",fade=t=in:st={a:.3}:d=0.28:alpha=1,fade=t=out:st={:.3}:d=0.25:alpha=1",
@@ -1172,6 +1263,80 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
                 m.y,
                 full_zoom.unwrap_or_default()
             ));
+        }
+        ("grid", _) => {
+            // Split clip asli + B-roll: hstack/vstack menutupi frame penuh selama enable.
+            let frac = m.scale.clamp(0.35, 0.65);
+            let layout = match m.bg.as_str() {
+                "left" | "top" | "bottom" => m.bg.as_str(),
+                _ => "right",
+            };
+            let (spk_w, spk_h, br_w, br_h) = match layout {
+                "left" | "right" => {
+                    let br_w = even(w as f64 * frac).clamp(16, w.saturating_sub(16));
+                    let spk_w = even(w.saturating_sub(br_w) as f64).clamp(16, w.saturating_sub(16));
+                    // Pastikan jumlah genap = lebar kanvas (hindari pad yang merusak rasio).
+                    let br_w = if spk_w + br_w > w {
+                        w.saturating_sub(spk_w).max(16)
+                    } else if spk_w + br_w < w {
+                        w.saturating_sub(spk_w).max(16)
+                    } else {
+                        br_w
+                    };
+                    (spk_w, h, br_w, h)
+                }
+                _ => {
+                    let br_h = even(h as f64 * frac).clamp(16, h.saturating_sub(16));
+                    let spk_h = even(h.saturating_sub(br_h) as f64).clamp(16, h.saturating_sub(16));
+                    let br_h = if spk_h + br_h != h {
+                        h.saturating_sub(spk_h).max(16)
+                    } else {
+                        br_h
+                    };
+                    (w, spk_h, w, br_h)
+                }
+            };
+            let grid_fade = if m.transition == "none" {
+                String::new()
+            } else {
+                fade.clone()
+            };
+            // Cover-crop tiap sel (rgba + dimensi genap) lalu hstack/vstack.
+            chains.push(format!(
+                "{head},format=rgba,\
+                 scale={br_w}:{br_h}:force_original_aspect_ratio=increase:flags=lanczos,\
+                 crop={br_w}:{br_h},setsar=1{grid_fade}[{out}br]"
+            ));
+            chains.push(format!("[{base}]split[{out}bk][{out}bs]"));
+            chains.push(format!(
+                "[{out}bs]format=rgba,\
+                 scale={spk_w}:{spk_h}:force_original_aspect_ratio=increase:flags=lanczos,\
+                 crop={spk_w}:{spk_h},setsar=1[{out}spk]"
+            ));
+            let stack = match layout {
+                "left" => format!("[{out}br][{out}spk]hstack=inputs=2[{out}row]"),
+                "top" => format!("[{out}br][{out}spk]vstack=inputs=2[{out}row]"),
+                "bottom" => format!("[{out}spk][{out}br]vstack=inputs=2[{out}row]"),
+                _ => format!("[{out}spk][{out}br]hstack=inputs=2[{out}row]"),
+            };
+            chains.push(stack);
+            chains.push(format!(
+                "[{out}row]scale={w}:{h}:flags=lanczos,format=rgba,setsar=1[{out}]"
+            ));
+            let flash = if m.transition == "flash" {
+                format!(
+                    ",drawbox=x=0:y=0:w=iw:h=ih:color=white@0.85:t=fill:enable='between(t\\,{:.3}\\,{:.3})'",
+                    (a - 0.03).max(0.0),
+                    a + 0.1
+                )
+            } else {
+                String::new()
+            };
+            chains.push(format!(
+                "[{out}bk][{out}]overlay=x=0:y=0:eval=frame:eof_action=pass:\
+                 enable='between(t\\,{a:.3}\\,{b:.3})'{flash}[{out}o]"
+            ));
+            return;
         }
         ("behind", _) => {
             // Blend per aset: screen (default, hitam hilang tanpa threshold), luma (alpha dari
@@ -1360,6 +1525,8 @@ pub struct GraphParams<'a> {
     pub media: &'a [MediaOverlay],
     /// Efek dari track Efek timeline (bukan dari motion plan).
     pub effects: &'a [TimedEffect],
+    /// SFX manual dari track Audio timeline editor.
+    pub timeline_sfx: &'a [TimelineSfx],
     pub fill: BaseFill,
     pub scene: Option<&'a MotionScene>,
     pub face: Option<&'a FaceTrack>,
@@ -1765,6 +1932,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let sfx = build_sfx_chains(
         p.plan,
         p.scene,
+        p.timeline_sfx,
         first_audio_input,
         (off * 1000.0).round() as u32,
         ((off + p.duration_s) * 1000.0).round() as u32,
@@ -1839,6 +2007,7 @@ fn image_overlay(img: &ImageEl, label: &str) -> (String, String, String) {
 fn build_sfx_chains(
     plan: &ResolvedMotionPlan,
     scene: Option<&MotionScene>,
+    timeline: &[TimelineSfx],
     first_input: usize,
     window_start_ms: u32,
     window_end_ms: u32,
@@ -1865,6 +2034,14 @@ fn build_sfx_chains(
         for s in &scene.sfx {
             cues.push(Cue { id: s.id.clone(), at_ms: s.at_ms, vol: s.vol, file: s.file.clone() });
         }
+    }
+    for s in timeline {
+        cues.push(Cue {
+            id: s.id.clone(),
+            at_ms: s.at_ms,
+            vol: s.vol,
+            file: s.file.clone(),
+        });
     }
     cues.retain(|c| c.at_ms >= window_start_ms && c.at_ms < window_end_ms);
     for c in &mut cues {
@@ -1899,8 +2076,18 @@ fn build_sfx_chains(
     for (i, c) in deduped.iter().enumerate() {
         let label = format!("sfx{}", i);
         let delay = format!("adelay={}|{}", c.at_ms, c.at_ms);
-        // Cap volume siluet — dialog tetap jelas; whoosh lebih tipis lagi (smooth, bukan menyapu).
-        let vol = if is_whoosh(&c.id) {
+        // Cap volume siluet untuk SFX motion AI. File user (file_*) boleh lebih keras.
+        let is_user_file = c.id.starts_with("file_")
+            || c.file
+                .as_ref()
+                .map(|p| {
+                    let s = p.to_string_lossy();
+                    !s.contains("assets/sfx") && !s.contains("assets\\sfx")
+                })
+                .unwrap_or(false);
+        let vol = if is_user_file {
+            c.vol.clamp(0.2, 1.0)
+        } else if is_whoosh(&c.id) {
             (c.vol * 0.65).clamp(0.04, 0.20)
         } else {
             (c.vol * 0.85).clamp(0.05, 0.32)
@@ -2006,6 +2193,7 @@ pub fn build_ffmpeg_motion_filter(
         media: &[],
         plan,
         effects: &[],
+        timeline_sfx: &[],
         fill: BaseFill::Crop,
         scene: None,
         face: None,
@@ -2029,7 +2217,7 @@ pub fn build_ffmpeg_motion_filter(
 /// Kompatibilitas: rantai audio SFX dari plan saja (file nyata via amovie tidak lagi dipakai).
 pub fn build_ffmpeg_sfx_filter(plan: &ResolvedMotionPlan) -> Option<String> {
     let mut inputs = Vec::new();
-    build_sfx_chains(plan, None, 1, 0, u32::MAX, &mut inputs)
+    build_sfx_chains(plan, None, &[], 1, 0, u32::MAX, &mut inputs)
 }
 
 pub fn escape_filter_path(p: &Path) -> String {
@@ -2049,6 +2237,7 @@ mod tests {
             box_w_frac: 0.40,
             box_h_frac: 0.30,
             crop_frac: 0.0,
+            crop_y_frac: 0.0,
             center_x: 0.50,
             center_y: 0.32,
         }
@@ -2057,6 +2246,7 @@ mod tests {
             box_w_frac: 1.0,
             box_h_frac: 0.50, // masih muat di Y=0.32 tanpa clamp keluar
             crop_frac: 0.0,
+            crop_y_frac: 0.0,
             center_x: 0.50,
             center_y: 0.32,
         }
@@ -2077,6 +2267,7 @@ mod tests {
             box_w_frac: 1.0,
             box_h_frac: 0.80,
             crop_frac: 0.0,
+            crop_y_frac: 0.0,
             center_x: 0.50,
             center_y: 0.20,
         }
@@ -2092,6 +2283,7 @@ mod tests {
             box_w_frac: 0.50,
             box_h_frac: 0.40,
             crop_frac: 0.20,
+            crop_y_frac: 0.20,
             center_x: 0.5,
             center_y: 0.5,
         }
@@ -2255,6 +2447,7 @@ mod tests {
             media: &[],
             plan: &plan(vec![beat(0, 10000)]),
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: Some(&face),
@@ -2305,6 +2498,7 @@ mod tests {
             media: &[],
             plan: &plan(vec![beat(0, 10000)]),
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: Some(&face),
@@ -2338,6 +2532,7 @@ mod tests {
             media: &[],
             plan: &plan(vec![beat(0, 10000)]),
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,
@@ -2376,6 +2571,7 @@ mod tests {
             media: &media,
             plan: &plan(vec![beat(0, 10000)]),
             effects: &effects,
+            timeline_sfx: &[],
             fill,
             scene: None,
             face: None,
@@ -2410,6 +2606,7 @@ mod tests {
             media: &[],
             plan: &plan(vec![beat(0, 10000)]),
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,
@@ -2471,6 +2668,7 @@ mod tests {
             media: &[],
             plan: &p,
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,
@@ -2513,6 +2711,7 @@ mod tests {
             media: &[],
             plan: &p,
             effects: &fx,
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,
@@ -2554,6 +2753,7 @@ mod tests {
             media: &media,
             plan: &p,
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,
@@ -2600,6 +2800,7 @@ mod tests {
             media: &behind,
             plan: &p,
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,
@@ -2624,6 +2825,41 @@ mod tests {
         assert!(fb.contains("crop=1080:"), "behind full-width box: {fb}");
         assert!(gb.media_inputs[0].path.ends_with("chart.mp4"), "behind di-overlay lebih dulu");
 
+        // Mode grid: clip asli + B-roll di-hstack/vstack.
+        let grid_spec = serde_json::json!({
+            "timeline_segments": { "media": [
+                { "file": "broll.mp4", "kind": "video", "mode": "grid", "bg": "right", "scale": 0.5, "start_ms": 11000, "end_ms": 14000 }
+            ]}
+        });
+        let grid = MediaOverlay::from_edit_spec(&grid_spec, dir, 10.0, 20.0);
+        assert_eq!(grid.len(), 1);
+        assert_eq!(grid[0].mode, "grid");
+        assert_eq!(grid[0].bg, "right");
+        assert!((grid[0].scale - 0.5).abs() < 1e-9);
+        let gg = build_motion_graph(&GraphParams {
+            angles: &[],
+            media: &grid,
+            plan: &p,
+            effects: &[],
+            timeline_sfx: &[],
+            fill: BaseFill::Crop,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 20.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: false,
+            clean_out: false,
+        });
+        let fg = &gg.filter_complex;
+        assert!(fg.contains("hstack=inputs=2"), "grid kanan-kiri: {fg}");
+        assert!(fg.contains("split[mv0bk][mv0bs]"), "grid ambil clip asli: {fg}");
+        assert!(fg.contains("[mv0bk][mv0]overlay=x=0:y=0"), "grid menutupi frame: {fg}");
+
         let mut luma = behind.clone();
         luma[0].blend = "luma".into();
         let gl = build_motion_graph(&GraphParams {
@@ -2631,6 +2867,7 @@ mod tests {
             media: &luma,
             plan: &p,
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,
@@ -2649,6 +2886,7 @@ mod tests {
             media: &behind,
             plan: &p,
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,
@@ -2683,6 +2921,7 @@ mod tests {
             media: &backdrop,
             plan: &p,
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,
@@ -2712,6 +2951,7 @@ mod tests {
             media: &media,
             plan: &p,
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,
@@ -2737,6 +2977,7 @@ mod tests {
             media: &[],
             plan: &p,
             effects: &[],
+            timeline_sfx: &[],
             fill: BaseFill::Crop,
             scene: None,
             face: None,

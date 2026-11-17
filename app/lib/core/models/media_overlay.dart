@@ -69,7 +69,14 @@ class TimelineMedia {
   bool get isSlot => file.isEmpty;
   bool get isVideo => data['kind'] == 'video';
   String get mode => data['mode'] as String? ?? 'full';
-  String get bg => data['bg'] as String? ?? 'black';
+  /// Card: latar; Grid: posisi B-roll (`left`/`right`/`top`/`bottom`).
+  String get bg {
+    final raw = data['bg'] as String? ?? (mode == 'grid' ? 'right' : 'black');
+    if (mode == 'grid') {
+      return kGridLayouts.containsKey(raw) ? raw : 'right';
+    }
+    return raw;
+  }
   String get look => data['look'] as String? ?? 'none';
   String get transition =>
       data['transition'] as String? ?? (mode == 'full' ? 'flash' : 'zoom');
@@ -77,6 +84,7 @@ class TimelineMedia {
       (data['x'] as num?)?.toDouble() ?? (mode == 'behind' ? 0.5 : 0.5);
   double get y => (data['y'] as num?)?.toDouble() ??
       (mode == 'behind' ? 0.32 : (mode == 'pip' ? 0.3 : 0.5));
+  /// Grid: fraksi kanvas untuk sel B-roll (0.35–0.65). Mode lain: lebar elemen.
   double get scale =>
       (data['scale'] as num?)?.toDouble() ?? kMediaModes[mode]?.defaultScale ?? 1.0;
   /// Tinggi elemen (fraksi tinggi kanvas). Belakang default 65% (full-width backdrop).
@@ -86,8 +94,10 @@ class TimelineMedia {
     if (mode == 'behind') return 0.65;
     return 0.8;
   }
-  /// Crop tengah sumber 0..0.4 → zoom isi (rumus sama dengan FFmpeg).
+  /// Crop lebar (horizontal) tengah sumber 0..0.4 → zoom isi (rumus sama dengan FFmpeg).
   double get crop => ((data['crop'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 0.40);
+  /// Crop tinggi (vertikal) 0..0.4 — independen dari crop lebar (default 0).
+  double get cropY => ((data['crop_y'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 0.40);
   /// Ambang Belakang 0–0.60 (default 0.22 ≈ 55/255): titik hitam untuk `screen`, cutoff alpha untuk `luma`.
   double get lumaCutoff =>
       ((data['luma_cutoff'] as num?)?.toDouble() ?? 0.22).clamp(0.0, 0.60);
@@ -159,12 +169,26 @@ const kMediaModes = <String, MediaModeInfo>{
   'card': MediaModeInfo('Kartu', Icons.crop_portrait, 'Dimuat di tengah di atas latar polos', 0.86),
   'pip': MediaModeInfo('PiP', Icons.picture_in_picture_alt, 'Jendela kecil, pembicara tetap terlihat', 0.46),
   'sticker': MediaModeInfo('Stiker', Icons.emoji_emotions_outlined, 'PNG tanpa latar di atas pembicara', 0.55),
+  'grid': MediaModeInfo(
+    'Grid',
+    Icons.grid_view_rounded,
+    'Split dengan clip asli: B-roll di satu sel, pembicara di sel lain (kiri/kanan/atas/bawah).',
+    0.5,
+  ),
   'behind': MediaModeInfo(
     'Belakang',
     Icons.layers_outlined,
     'Latar editorial di belakang kepala. Pilih Blend sesuai aset; Preview/Export pakai person-matte solid.',
     1.0,
   ),
+};
+
+/// Posisi sel B-roll dalam mode Grid (`TimelineMedia.bg`).
+const kGridLayouts = <String, String>{
+  'right': 'B-roll kanan',
+  'left': 'B-roll kiri',
+  'bottom': 'B-roll bawah',
+  'top': 'B-roll atas',
 };
 
 /// Mode blend Belakang — nama sama dengan `MediaOverlay.blend` di Rust.
@@ -192,17 +216,23 @@ class BehindLayout {
   const BehindLayout({
     required this.boxW,
     required this.boxH,
-    required this.cropZoom,
+    required this.cropZoomX,
+    required this.cropZoomY,
     required this.left,
     required this.top,
   });
 
   final double boxW;
   final double boxH;
-  /// 1.0 = tanpa crop; >1 = zoom tengah (isi memenuhi bingkai lebih rapat).
-  final double cropZoom;
+  /// 1.0 = tanpa crop; >1 = zoom horizontal (Crop lebar).
+  final double cropZoomX;
+  /// 1.0 = tanpa crop; >1 = zoom vertikal (Crop tinggi).
+  final double cropZoomY;
   final double left;
   final double top;
+
+  /// Kompat: zoom seragam bila X/Y sama.
+  double get cropZoom => (cropZoomX + cropZoomY) / 2;
 
   /// [boxWFrac]/[boxHFrac] = slider Lebar/Tinggi; [cx]/[cy] = pusat aset 0..1.
   factory BehindLayout.resolve({
@@ -211,12 +241,14 @@ class BehindLayout {
     required double boxWFrac,
     required double boxHFrac,
     required double cropFrac,
+    double? cropYFrac,
     required double cx,
     required double cy,
   }) {
     final bw = (canvasW * boxWFrac.clamp(0.15, 1.0)).clamp(16.0, canvasW);
     final bh = (canvasH * boxHFrac.clamp(0.10, 1.0)).clamp(16.0, canvasH);
-    final zoom = 1.0 / (1.0 - cropFrac.clamp(0.0, 0.40));
+    final zx = 1.0 / (1.0 - cropFrac.clamp(0.0, 0.40));
+    final zy = 1.0 / (1.0 - (cropYFrac ?? cropFrac).clamp(0.0, 0.40));
     final halfW = bw / 2;
     final halfH = bh / 2;
     final safeCx = (canvasW * cx).clamp(halfW, math.max(canvasW - halfW, halfW));
@@ -224,7 +256,8 @@ class BehindLayout {
     return BehindLayout(
       boxW: bw,
       boxH: bh,
-      cropZoom: zoom,
+      cropZoomX: zx,
+      cropZoomY: zy,
       left: safeCx - halfW,
       top: safeCy - halfH,
     );
@@ -262,6 +295,114 @@ class BehindLayout {
       return ((boxHPx * srcW / srcH) / canvasW).clamp(0.15, 1.0);
     }
     return fallbackWFrac.clamp(0.15, 1.0);
+  }
+}
+
+/// Layout mode Grid: dua sel (pembicara + B-roll), 50/50 default.
+class GridLayout {
+  const GridLayout({
+    required this.layout,
+    required this.brollFrac,
+    required this.speakerLeft,
+    required this.speakerTop,
+    required this.brollLeft,
+    required this.brollTop,
+    required this.speakerW,
+    required this.speakerH,
+    required this.brollW,
+    required this.brollH,
+    required this.horizontal,
+  });
+
+  /// `left` | `right` | `top` | `bottom` — posisi sel B-roll.
+  final String layout;
+  final double brollFrac;
+  final double speakerLeft;
+  final double speakerTop;
+  final double brollLeft;
+  final double brollTop;
+  final double speakerW;
+  final double speakerH;
+  final double brollW;
+  final double brollH;
+  final bool horizontal;
+
+  factory GridLayout.resolve({
+    required double canvasW,
+    required double canvasH,
+    required String layout,
+    double brollFrac = 0.5,
+  }) {
+    final frac = brollFrac.clamp(0.35, 0.65);
+    final side = kGridLayouts.containsKey(layout) ? layout : 'right';
+    final gap = (canvasW * 0.004).clamp(1.0, 3.0);
+    switch (side) {
+      case 'left':
+        final bw = canvasW * frac;
+        final sw = canvasW - bw - gap;
+        return GridLayout(
+          layout: side,
+          brollFrac: frac,
+          brollLeft: 0,
+          brollTop: 0,
+          brollW: bw,
+          brollH: canvasH,
+          speakerLeft: bw + gap,
+          speakerTop: 0,
+          speakerW: sw,
+          speakerH: canvasH,
+          horizontal: true,
+        );
+      case 'top':
+        final bh = canvasH * frac;
+        final sh = canvasH - bh - gap;
+        return GridLayout(
+          layout: side,
+          brollFrac: frac,
+          brollLeft: 0,
+          brollTop: 0,
+          brollW: canvasW,
+          brollH: bh,
+          speakerLeft: 0,
+          speakerTop: bh + gap,
+          speakerW: canvasW,
+          speakerH: sh,
+          horizontal: false,
+        );
+      case 'bottom':
+        final bh = canvasH * frac;
+        final sh = canvasH - bh - gap;
+        return GridLayout(
+          layout: side,
+          brollFrac: frac,
+          speakerLeft: 0,
+          speakerTop: 0,
+          speakerW: canvasW,
+          speakerH: sh,
+          brollLeft: 0,
+          brollTop: sh + gap,
+          brollW: canvasW,
+          brollH: bh,
+          horizontal: false,
+        );
+      case 'right':
+      default:
+        final bw = canvasW * frac;
+        final sw = canvasW - bw - gap;
+        return GridLayout(
+          layout: side,
+          brollFrac: frac,
+          speakerLeft: 0,
+          speakerTop: 0,
+          speakerW: sw,
+          speakerH: canvasH,
+          brollLeft: sw + gap,
+          brollTop: 0,
+          brollW: bw,
+          brollH: canvasH,
+          horizontal: true,
+        );
+    }
   }
 }
 

@@ -21,6 +21,7 @@ class MotionPreviewPlayer extends StatefulWidget {
     this.followOffsetMs = 0,
     this.followPlaying,
     this.onFollowTogglePlay,
+    this.followKeepAudio = false,
     this.bare = false,
     this.onPlayStarted,
     this.pauseSignal,
@@ -53,6 +54,10 @@ class MotionPreviewPlayer extends StatefulWidget {
 
   /// Tombol play di preview mengendalikan pemutar utama saat mode ikut.
   final VoidCallback? onFollowTogglePlay;
+
+  /// true: tetap keluarkan audio saat mode ikut (SFX/dialog bake). Live proxy
+  /// harus di-mute agar tidak dobel. Default false = mute (hindari dobel).
+  final bool followKeepAudio;
 
   bool get _following => followPositionMs != null;
 
@@ -87,6 +92,10 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
   static const int _driftSeekMs = 180;
   static const int _driftWhilePausedMs = 40;
   static const Duration _seekSettle = Duration(milliseconds: 280);
+  /// Mode audio bake (Preview = sumber suara): JANGAN ubah speed, JANGAN
+  /// micro-seek — itu yang terdengar "kejar-kejaran". Hanya koreksi drift besar.
+  static const int _keepAudioSeekMs = 320;
+  static const Duration _keepAudioSettle = Duration(milliseconds: 420);
 
   double _speed = 1.0;
   DateTime _lastSeek = DateTime.fromMillisecondsSinceEpoch(0);
@@ -105,9 +114,12 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
     if (duration <= 0) return;
     final target = (source.value - widget.followOffsetMs).clamp(0, duration);
     final drift = c.value.position.inMilliseconds - target;
-    final settling = DateTime.now().difference(_lastSeek) < _seekSettle;
-    // Follow: selisih besar selalu seek (scrub Live → Preview ikut), bahkan saat play.
-    if (drift.abs() > _driftSeekMs) {
+    final keepAudio = widget.followKeepAudio;
+    final seekMs = keepAudio ? _keepAudioSeekMs : _driftSeekMs;
+    final settle = keepAudio ? _keepAudioSettle : _seekSettle;
+    final settling = DateTime.now().difference(_lastSeek) < settle;
+
+    if (drift.abs() > seekMs) {
       if (settling) return;
       _lastSeek = DateTime.now();
       _setSpeed(c, 1.0);
@@ -120,6 +132,11 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
         _lastSeek = DateTime.now();
         c.seekTo(Duration(milliseconds: target));
       }
+      return;
+    }
+    if (keepAudio) {
+      // Tetap 1.0x tanpa koreksi kecil — audio Preview mulus, Live sudah mute.
+      _setSpeed(c, 1.0);
       return;
     }
     if (settling) return;
@@ -159,6 +176,15 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
       _syncPlaying();
       _syncToLeader();
     }
+    if (old.followKeepAudio != widget.followKeepAudio) {
+      final c = _c;
+      if (c != null && c.value.isInitialized) {
+        final vol = (widget._following && !widget.followKeepAudio) ? 0.0 : 1.0;
+        c.setVolume(vol);
+        if (widget.followKeepAudio) _setSpeed(c, 1.0);
+      }
+      _syncToLeader();
+    }
     if (old.url != widget.url) {
       final prev = _c;
       setState(() {
@@ -190,7 +216,11 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
         return;
       }
       await c.setLooping(widget.loop && !widget._following);
-      if (widget._following) await c.setVolume(0);
+      if (widget._following && !widget.followKeepAudio) {
+        await c.setVolume(0);
+      } else {
+        await c.setVolume(1);
+      }
       c.addListener(() {
         if (!mounted || _c != c) return;
         widget.onPositionChanged?.call(c.value.position);

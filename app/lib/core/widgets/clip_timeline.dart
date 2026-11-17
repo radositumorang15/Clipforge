@@ -110,6 +110,23 @@ class ClipTimelineController {
           {required String label, int durMs = 3000, String? intoSlotId}) =>
       _state?._addMedia(data, label, durMs, intoSlotId);
 
+  /// Tambah SFX di playhead (track Audio).
+  /// [file] boleh path aset (`assets/sfx/…`) atau path absolut file lokal.
+  String? addSfx({
+    required String sfxId,
+    required String label,
+    required String file,
+    int durMs = 500,
+    double vol = 0.7,
+  }) =>
+      _state?._addSfx(
+        sfxId: sfxId,
+        label: label,
+        file: file,
+        durMs: durMs,
+        vol: vol,
+      );
+
   void updateMedia(String id, Map<String, dynamic> patch, {String? label}) =>
       _state?._updateMedia(id, patch, label);
 
@@ -129,6 +146,9 @@ class ClipTimelineController {
   }
 
   void select(String id) => _state?._selectById(id);
+
+  /// Muat ulang segmen dari [Clip.editSpec] (mis. setelah reset klip ke asli).
+  void reloadFromClip() => _state?._reloadFromClip();
 
   void dispose() => selectedId.dispose();
 }
@@ -282,6 +302,8 @@ class _ClipTimelineState extends State<ClipTimeline>
   int _lastSeekEmit = 0;
   int _idSeq = 0;
   Timer? _commitTimer;
+  /// Throttle sync ke parent saat geser slider media (hindari rebuild Live Edit tiap tick).
+  Timer? _mediaSyncTimer;
   _Drag? _drag;
 
   bool _audioMuted = false;
@@ -396,6 +418,7 @@ class _ClipTimelineState extends State<ClipTimeline>
   @override
   void dispose() {
     _commitTimer?.cancel();
+    _mediaSyncTimer?.cancel();
     _edgeTimer?.cancel();
     _ticker.dispose();
     if (widget.controller?._state == this) widget.controller?._state = null;
@@ -432,6 +455,22 @@ class _ClipTimelineState extends State<ClipTimeline>
         if (mounted) _jumpTo(_xOf(_playhead.value) - _viewportW * 0.25);
       });
       return;
+    }
+
+    // Reset / sync eksternal: edit_spec timeline berubah dari luar (bukan commit lokal).
+    // Abaikan echo dari [_emitSync] agar SFX/media yang baru ditambah tidak di-reload
+    // ulang di frame yang sama (bisa tampak "tidak muncul").
+    if (!_syncingOut &&
+        !_dragging &&
+        !_committing &&
+        _commitTimer?.isActive != true &&
+        _timelineEditFingerprint(old.clip) !=
+            _timelineEditFingerprint(widget.clip)) {
+      _undoStack.clear();
+      _redoStack.clear();
+      _syncFlags();
+      _loadSegments();
+      setState(() {});
     }
 
     // Perubahan rentang dari luar (mis. Trim Awal/Akhir di dialog kata)
@@ -472,6 +511,36 @@ class _ClipTimelineState extends State<ClipTimeline>
     _effectEnabled = spec['effects_enabled'] as bool? ?? true;
     _captionVisible = spec['show_captions'] as bool? ?? true;
     _mediaEnabled = spec['media_enabled'] as bool? ?? true;
+  }
+
+  /// Sidik jari ringkas agar reset/edit eksternal memicu reload segmen.
+  static String _timelineEditFingerprint(Clip clip) {
+    final spec = clip.editSpec;
+    if (spec == null || spec.isEmpty) {
+      return 'empty|m:${clip.hasMotionPlan}';
+    }
+    final tl = spec['timeline_segments'];
+    if (tl is! Map) {
+      return 'notl|m:${clip.hasMotionPlan}|e:${spec['effects_enabled']}|me:${spec['media_enabled']}';
+    }
+    int count(String k) {
+      final v = tl[k];
+      return v is List ? v.length : 0;
+    }
+    return 'v${count('video')}|m${count('media')}|a${count('audio')}|'
+        't${count('text')}|e${count('effect')}|c${count('caption')}|'
+        'en:${spec['effects_enabled']}|me:${spec['media_enabled']}|'
+        'mot:${clip.hasMotionPlan}';
+  }
+
+  void _reloadFromClip() {
+    if (!mounted) return;
+    _undoStack.clear();
+    _redoStack.clear();
+    _commitTimer?.cancel();
+    _syncFlags();
+    _loadSegments();
+    setState(() {});
   }
 
   void _loadSegments() {
@@ -682,6 +751,9 @@ class _ClipTimelineState extends State<ClipTimeline>
     if (video) _scheduleCommit();
   }
 
+  /// True saat [_emitSync] baru mengirim patch ke parent — cegah reload echo.
+  bool _syncingOut = false;
+
   void _emitSync() {
     final cb = widget.onEditSpecChanged;
     if (cb == null) return;
@@ -693,14 +765,20 @@ class _ClipTimelineState extends State<ClipTimeline>
       },
       'show_headline': _textVisible && texts.isNotEmpty,
       'show_captions': _captionVisible && _segs[_Track.caption]!.isNotEmpty,
-      'volume': (_audioMuted || _segs[_Track.audio]!.isEmpty) ? 0.0 : 1.0,
+      // Hanya mute track Audio yang men-zero volume — jangan senyapkan dialog
+      // hanya karena belum ada segmen SFX.
+      'volume': _audioMuted ? 0.0 : 1.0,
     };
     if (texts.isNotEmpty) patch['hook_headline'] = texts.first.label;
     patch['effects_enabled'] = _effectEnabled;
     patch['media_enabled'] = _mediaEnabled;
     // Filter global lama dinonaktifkan: efek hanya dari segmen track Efek
     patch['filter'] = 'Normal';
+    _syncingOut = true;
     cb(patch);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncingOut = false;
+    });
   }
 
   void _scheduleCommit() {
@@ -1147,9 +1225,19 @@ class _ClipTimelineState extends State<ClipTimeline>
   }
 
   void _add(_Track t, {String? label, int durMs = 6000}) {
-    final start = _freeSlot(t, _playhead.value, durMs);
-    if (start == null) return;
-    final end = math.min(start + durMs, _totalMs);
+    // Track audio hampir selalu punya "Audio Master" full-span — freeSlot selalu
+    // gagal. SFX/BGM boleh overlap di playhead (sama seperti [_addSfx]).
+    final int? start;
+    final int end;
+    if (t == _Track.audio) {
+      final dur = durMs.clamp(_minDur, 30000);
+      start = _ci(_playhead.value, _activeStart, math.max(_activeEnd - dur, _activeStart));
+      end = math.min(start + dur, _totalMs);
+    } else {
+      start = _freeSlot(t, _playhead.value, durMs);
+      if (start == null) return;
+      end = math.min(start + durMs, _totalMs);
+    }
     _push();
     final seg = _Seg(
       id: _newId(t.name),
@@ -1176,6 +1264,40 @@ class _ClipTimelineState extends State<ClipTimeline>
       }
     });
     _afterChange(video: t == _Track.video);
+  }
+
+  String? _addSfx({
+    required String sfxId,
+    required String label,
+    required String file,
+    int durMs = 500,
+    double vol = 0.7,
+  }) {
+    // Min 600ms agar blok timeline & trigger Live Edit tidak terlalu sempit.
+    final dur = durMs.clamp(600, 8000);
+    // SFX boleh overlap — taruh di playhead tanpa cari slot kosong.
+    final start = _ci(_playhead.value, _activeStart, math.max(_activeEnd - dur, _activeStart));
+    final end = math.min(start + dur, _totalMs);
+    _push();
+    final seg = _Seg(
+      id: _newId('sfx'),
+      label: label,
+      start: start,
+      end: end,
+      data: {
+        'kind': 'sfx',
+        'sfx_id': sfxId,
+        'file': file,
+        'vol': vol.clamp(0.05, 1.0),
+      },
+    );
+    setState(() {
+      _segs[_Track.audio]!.add(seg);
+      _audioMuted = false;
+      _selectOnly(seg.id);
+    });
+    _afterChange();
+    return seg.id;
   }
 
   void _split() {
@@ -1489,13 +1611,37 @@ class _ClipTimelineState extends State<ClipTimeline>
     if (!_effectEditing) {
       _push();
       _effectEditing = true;
-      Timer(const Duration(milliseconds: 600), () => _effectEditing = false);
+      Timer(const Duration(milliseconds: 600), () {
+        _effectEditing = false;
+        // Pastikan nilai terakhir slider tersinkron ke Live Edit / parent.
+        _flushMediaSync();
+      });
     }
     setState(() {
       seg.data.addAll(patch);
       if (label != null) seg.label = label;
     });
+    // Jangan emit tiap tick pointer — throttle agar Live Edit tetap responsif.
+    _scheduleMediaSync();
+  }
+
+  void _scheduleMediaSync() {
+    // Leading + trailing singkat: Live Edit mengikuti X/Y seperti CapCut (~60fps).
+    if (_mediaSyncTimer?.isActive ?? false) {
+      _mediaSyncTimer?.cancel();
+      _mediaSyncTimer = Timer(const Duration(milliseconds: 16), () {
+        if (mounted) _afterChange();
+      });
+      return;
+    }
     _afterChange();
+    _mediaSyncTimer = Timer(const Duration(milliseconds: 16), () {});
+  }
+
+  void _flushMediaSync() {
+    _mediaSyncTimer?.cancel();
+    _mediaSyncTimer = null;
+    if (mounted) _afterChange();
   }
 
   int _setMediaSlots(List<Map<String, dynamic>> slots) {
@@ -1648,6 +1794,11 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   Future<void> _showAddDialog(_Track t) async {
     if (t == _Track.effect) return _showEffectDialog();
+    // Audio: buka tab SFX di editor — segmen tanpa file tidak terdengar di Preview/Export.
+    if (t == _Track.audio) {
+      widget.onTrackTap?.call(1);
+      return;
+    }
     final ctrl = TextEditingController(text: _defaultLabel(t));
     double sec = 6.0;
     await showDialog<void>(
@@ -2108,8 +2259,10 @@ class _ClipTimelineState extends State<ClipTimeline>
             _chip(Icons.add, 'Teks', const Color(0xFF22B866),
                 () => _showAddDialog(_Track.text)),
             const SizedBox(width: 5),
-            _chip(Icons.add, 'Audio', const Color(0xFFA27CF4),
-                () => _showAddDialog(_Track.audio)),
+            _chip(Icons.add, 'Audio', const Color(0xFFA27CF4), () {
+              // Buka tab Audio & SFX di editor (file nyata), bukan label kosong.
+              widget.onTrackTap?.call(1);
+            }),
             const SizedBox(width: 5),
             _chip(Icons.add, 'Efek', const Color(0xFFF2456C),
                 () => _showAddDialog(_Track.effect)),
@@ -2506,8 +2659,16 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   List<_Seg> _orderedSegs(_Track t) {
     final l = [..._segs[t]!];
-    l.sort((a, b) =>
-        (a.id == _selectedId ? 1 : 0) - (b.id == _selectedId ? 1 : 0));
+    // Audio Master di belakang, SFX (punya file/sfx_id) di atas; selected paling atas.
+    int rank(_Seg s) {
+      final sfx = t == _Track.audio &&
+          ((s.data['sfx_id'] as String?)?.isNotEmpty == true ||
+              (s.data['file'] as String?)?.isNotEmpty == true);
+      var r = sfx ? 1 : 0;
+      if (s.id == _selectedId || _multi.contains(s.id)) r += 2;
+      return r;
+    }
+    l.sort((a, b) => rank(a) - rank(b));
     return l;
   }
 
@@ -2810,7 +2971,12 @@ class _ClipTimelineState extends State<ClipTimeline>
     final sel = _isSel(seg.id);
     final isVideo = t == _Track.video;
     final on = _trackOn(t);
-    final w = math.max(seg.dur / 1000.0 * _pps, 24.0);
+    final isSfx = t == _Track.audio &&
+        ((seg.data['sfx_id'] as String?)?.isNotEmpty == true ||
+            (seg.data['file'] as String?)?.isNotEmpty == true);
+    final isAudioMaster = t == _Track.audio && !isSfx;
+    // SFX pendek (80–500 ms) tetap terlihat; Audio Master full-span di belakang.
+    final w = math.max(seg.dur / 1000.0 * _pps, isSfx ? 36.0 : 24.0);
     final hw = _cd(w / 4, 10.0, 18.0);
     final fxFilter = seg.data['filter'];
     final isSlot =
@@ -2820,20 +2986,28 @@ class _ClipTimelineState extends State<ClipTimeline>
         ? effectPreset(fxFilter).color
         : isSlot
             ? _trackColor(t).withValues(alpha: 0.22)
-            : _trackColor(t);
+            : isSfx
+                ? const Color(0xFFC4B5FD)
+                : isAudioMaster
+                    ? _trackColor(t).withValues(alpha: 0.45)
+                    : _trackColor(t);
     final textColor = isVideo || thumb != null
         ? Colors.white
         : isSlot
             ? CfTrackColors.standard.overlay
             : CfColors.onAccent;
     final trailing = _trailingIcon(t);
+    final trackH = _heightOf(t);
+    // SFX di setengah atas track agar tidak tertutup Audio Master.
+    final topPad = isSfx ? 2.0 : 0.0;
+    final segH = isSfx ? math.max(trackH * 0.55, 16.0) : trackH;
 
     return Positioned(
       key: ValueKey(seg.id),
       left: _xOf(seg.start),
-      top: _topOf(t),
+      top: _topOf(t) + topPad,
       width: w,
-      height: _heightOf(t),
+      height: segH,
       child: Stack(
         children: [
           Positioned.fill(

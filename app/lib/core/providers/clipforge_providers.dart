@@ -9,6 +9,26 @@ import '../models/source.dart';
 import '../models/transcript_word.dart';
 import '../network/api_client.dart';
 import '../platform/file_saver.dart';
+import 'media_providers.dart';
+import 'motion_text_providers.dart';
+
+/// Tick per clip_id setelah reset ke asli — Editor/Review clear state lokal.
+class ClipResetTicksNotifier extends Notifier<Map<String, int>> {
+  @override
+  Map<String, int> build() => const {};
+
+  void bump(String clipId) {
+    final next = (state[clipId] ?? 0) + 1;
+    state = {...state, clipId: next};
+  }
+
+  int of(String clipId) => state[clipId] ?? 0;
+}
+
+final clipResetTicksProvider =
+    NotifierProvider<ClipResetTicksNotifier, Map<String, int>>(
+      ClipResetTicksNotifier.new,
+    );
 
 /// Notifier untuk ID sumber video yang sedang aktif diproses di Studio.
 class ActiveSourceIdNotifier extends Notifier<String?> {
@@ -674,6 +694,26 @@ Future<bool> updateClipWordOverride(
     return true;
   } catch (e) {
     debugPrint('Error updating word override for clip $clipId: $e');
+    return false;
+  }
+}
+
+/// Reset satu klip ke kondisi asli: hapus motion plan + edit_spec (media/caption/timeline).
+/// Rentang start/end klip tetap. Preview motion cache ikut dibersihkan di server.
+Future<bool> resetClipToOriginal(WidgetRef ref, String clipId) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    await api.post('/clips/$clipId/reset');
+    ref.read(clipResetTicksProvider.notifier).bump(clipId);
+    ref.invalidate(clipCaptionsProvider(clipId));
+    ref.invalidate(clipTranscriptProvider(clipId));
+    ref.invalidate(clipMediaProvider(clipId));
+    ref.invalidate(motionTextLayoutProvider(clipId));
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    return true;
+  } catch (e) {
+    debugPrint('Error resetting clip $clipId: $e');
     return false;
   }
 }

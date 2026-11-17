@@ -21,7 +21,7 @@ use clipforge_media::text_layout::{TextLayout, describe as describe_text_layout}
 use clipforge_media::transform::BaseFill;
 use clipforge_media::{
     behind_media_spans, edit_has_behind_media, merge_spans, FaceSample, FaceTrack, FfmpegMedia, ManualAngle,
-    MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan, TimedEffect,
+    MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan, TimedEffect, TimelineSfx,
 };
 
 /// Data motion siap render untuk satu klip.
@@ -31,6 +31,7 @@ struct PreparedMotion {
     face: Option<FaceTrack>,
     effects: Vec<TimedEffect>,
     media: Vec<MediaOverlay>,
+    timeline_sfx: Vec<TimelineSfx>,
     angles: Vec<ManualAngle>,
     ass_written: bool,
 }
@@ -45,6 +46,7 @@ impl PreparedMotion {
             progress: None,
             effects: &self.effects,
             media: &self.media,
+            timeline_sfx: &self.timeline_sfx,
             base_output: None,
             clean_output: None,
             angles: &self.angles,
@@ -1731,9 +1733,9 @@ impl PipelineOrchestrator {
         for (i, &(a, b)) in spans.iter().enumerate() {
             let matte_start = (a - pad).max(0.0);
             let mut matte_end = (b + pad).min(duration_s.max(matte_start + 0.5));
-            // Preview: batasi per rentang supaya rembg tetap ringan.
-            if draft && matte_end - matte_start > 8.0 {
-                matte_end = matte_start + 8.0;
+            // Preview: rentang pendek — matte RVM tiap frame; Export memakai rentang penuh.
+            if draft && matte_end - matte_start > 4.0 {
+                matte_end = matte_start + 4.0;
             }
             let with_title = title_span.is_some_and(|(ts, te)| ts < b && te > a);
             let matte_dir = video.with_extension(format!("matte{i}"));
@@ -2110,7 +2112,8 @@ impl PipelineOrchestrator {
             media.len()
         );
         let angles = ManualAngle::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
-        Ok(PreparedMotion { plan, scene, face, effects, media, angles, ass_written })
+        let timeline_sfx = TimelineSfx::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
+        Ok(PreparedMotion { plan, scene, face, effects, media, timeline_sfx, angles, ass_written })
     }
 
     /// Mode Akurat: Render potongan pendek dengan caption terbakar untuk preview (FR-67)

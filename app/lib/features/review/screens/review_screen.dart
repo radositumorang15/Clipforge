@@ -57,6 +57,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   bool _showProjectsOverview = false;
   bool _isTrimming = false;
   final Map<String, Clip> _trimOverrides = {};
+  /// Override penuh setelah reset ke asli (sampai provider refresh / edit baru).
+  final Map<String, Clip> _localClipOverrides = {};
   Clip? _boundsClip;
   final Map<String, Map<String, dynamic>> _motionPlanOverrides = {};
   final Map<String, String> _motionPreviewUrls = {};
@@ -80,6 +82,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   void _handleMotionPlanUpdated(String clipId, Map<String, dynamic> plan, String? previewPath) {
     setState(() {
       _previewVersion++;
+      _localClipOverrides.remove(clipId);
       _motionPlanOverrides[clipId] = plan;
       _motionStale.remove(clipId);
       if (previewPath != null) {
@@ -362,6 +365,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     final newHook = patch['hook_headline'] as String? ?? clip.hookHeadline;
     final updated = clip.copyWith(hookHeadline: newHook, editSpec: mergedSpec);
     setState(() {
+      _localClipOverrides.remove(clip.id);
       _trimOverrides[clip.id] = updated;
     });
     await updateClipData(ref, clip.id, {
@@ -760,6 +764,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     }
     final rawClip = candidates[_currentIndex];
     var clip = _trimOverrides[rawClip.id] ?? rawClip;
+    clip = _localClipOverrides[clip.id] ?? clip;
     if (_motionPlanOverrides.containsKey(clip.id)) {
       clip = clip.copyWith(motionSpec: _motionPlanOverrides[clip.id]);
     }
@@ -931,6 +936,15 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           ),
           IconButton(
             icon: const Icon(
+              LucideIcons.rotateCcw,
+              color: CfColors.textSecondary,
+              size: 19,
+            ),
+            tooltip: 'Reset klip ke asli',
+            onPressed: () => _confirmAndResetClip(clip),
+          ),
+          IconButton(
+            icon: const Icon(
               LucideIcons.edit3,
               color: CfColors.textSecondary,
               size: 20,
@@ -984,8 +998,102 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   void _openEditor(Clip clip) {
     _videoController?.pause();
     _pauseMotion.value++;
-    ref.read(selectedClipIdProvider.notifier).select(clip.id);
-    context.go('/editor?clipId=${clip.id}', extra: clip);
+    final open = _localClipOverrides[clip.id] ?? clip;
+    ref.read(selectedClipIdProvider.notifier).select(open.id);
+    context.go('/editor?clipId=${open.id}', extra: open);
+  }
+
+  /// Reset satu klip ke kondisi asli (hapus motion + edit_spec; rentang start/end tetap).
+  Future<void> _confirmAndResetClip(Clip clip) async {
+    _videoController?.pause();
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CfColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: CfRadius.bLg,
+          side: const BorderSide(color: CfColors.border),
+        ),
+        title: const Row(
+          children: [
+            Icon(LucideIcons.rotateCcw, color: CfColors.warning, size: 20),
+            SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                'Reset klip ke asli?',
+                style: TextStyle(
+                  color: CfColors.textPrimary,
+                  fontSize: 16,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+          ],
+        ),
+        content: const Text(
+          'Semua edit pada klip ini akan dihapus: motion plan, caption override, '
+          'media overlay, audio/SFX, dan transform. Rentang start/end klip tetap. '
+          'Tindakan ini tidak bisa dibatalkan.',
+          style: TextStyle(color: CfColors.textSecondary, fontSize: 13, height: 1.4),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(ctx).pop(false),
+            child: const Text('Batal', style: TextStyle(color: CfColors.textSecondary)),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: CfColors.warning,
+              foregroundColor: Colors.black,
+            ),
+            onPressed: () => Navigator.of(ctx).pop(true),
+            child: const Text('Reset'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    final success = await resetClipToOriginal(ref, clip.id);
+    if (!mounted) return;
+    if (!success) {
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+        backgroundColor: CfColors.surfaceRaised,
+        content: Text(
+          'Reset klip gagal. Cek backend lalu coba lagi.',
+          style: TextStyle(color: CfColors.textPrimary),
+        ),
+      ));
+      return;
+    }
+
+    final cleared = clip.clearedToOriginal();
+    setState(() {
+      _previewVersion++;
+      _motionPlanOverrides.remove(clip.id);
+      _motionPreviewUrls.remove(clip.id);
+      _motionChecked.remove(clip.id);
+      _motionStale.remove(clip.id);
+      _motionRendering.remove(clip.id);
+      _motionRenderQueued.remove(clip.id);
+      _trimOverrides.remove(clip.id);
+      _localClipOverrides[clip.id] = cleared;
+    });
+
+    final activeId = ref.read(activeSourceIdProvider);
+    if (activeId != null) {
+      ref.invalidate(clipsProvider(activeId));
+    }
+    ref.invalidate(clipsProvider(null));
+    await _setupVideoForClip(cleared, forceReload: true);
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      backgroundColor: CfColors.surfaceRaised,
+      content: Text(
+        'Klip direset ke kondisi asli.',
+        style: TextStyle(color: CfColors.textPrimary),
+      ),
+    ));
   }
 
   /// Dua pratinjau berdampingan: Live Edit (proxy + overlay live) dan Preview Motion (hasil render).
@@ -1078,6 +1186,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             : null,
         onReject: () => _handleReject(clip, total),
         onApprove: () => _handleApprove(clip, total),
+        onReset: () => _confirmAndResetClip(clip),
         onOpenEditor: () => _openEditor(clip),
       ),
     );
@@ -6233,6 +6342,7 @@ class _ReviewTransportBar extends StatelessWidget {
     required this.onNext,
     required this.onReject,
     required this.onApprove,
+    required this.onReset,
     required this.onOpenEditor,
   });
 
@@ -6247,6 +6357,7 @@ class _ReviewTransportBar extends StatelessWidget {
   final VoidCallback? onNext;
   final VoidCallback onReject;
   final VoidCallback onApprove;
+  final VoidCallback onReset;
   final VoidCallback onOpenEditor;
 
   static String _fmt(int ms) {
@@ -6366,6 +6477,13 @@ class _ReviewTransportBar extends StatelessWidget {
                     ),
                     const SizedBox(width: 6),
                     _ActionChipButton(
+                      label: 'Reset',
+                      icon: LucideIcons.rotateCcw,
+                      color: CfColors.warning,
+                      onTap: onReset,
+                    ),
+                    const SizedBox(width: 6),
+                    _ActionChipButton(
                       label: 'Editor',
                       icon: LucideIcons.edit3,
                       color: CfColors.textPrimary,
@@ -6375,6 +6493,7 @@ class _ReviewTransportBar extends StatelessWidget {
                 : [
                     _icon(LucideIcons.x, 'Tolak', onReject, color: CfColors.error),
                     _icon(LucideIcons.check, 'Approve', onApprove, color: CfColors.brand),
+                    _icon(LucideIcons.rotateCcw, 'Reset klip ke asli', onReset, color: CfColors.warning),
                     _icon(LucideIcons.edit3, 'Buka di Editor', onOpenEditor),
                   ],
           );
