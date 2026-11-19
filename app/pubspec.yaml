@@ -61,6 +61,40 @@ dev_dependencies:
   # package. See that file for information about deactivating specific lint
   # rules and activating additional ones.
   flutter_lints: ^6.0.0
+  flutter_launcher_icons: ^0.14.4
+  flutter_native_splash: ^2.4.6
+
+# Ikon launcher semua platform (Android/iOS/Web/Windows).
+flutter_launcher_icons:
+  android: true
+  ios: true
+  remove_alpha_ios: true
+  image_path: assets/images/clipforge-icon.png
+  adaptive_icon_background: "#0C0C0C"
+  adaptive_icon_foreground: assets/images/clipforge-icon.png
+  web:
+    generate: true
+    image_path: assets/images/clipforge-icon.png
+    background_color: "#0C0C0C"
+    theme_color: "#0C0C0C"
+  windows:
+    generate: true
+    image_path: assets/images/clipforge-icon.png
+    icon_size: 256
+
+# Splash native cold-start + web refresh (logo setengah ukuran di kanvas gelap).
+flutter_native_splash:
+  color: "#0C0C0C"
+  image: assets/images/clipforge-splash-native.png
+  android: true
+  ios: true
+  web: true
+  android_12:
+    color: "#0C0C0C"
+    image: assets/images/clipforge-icon.png
+  android_gravity: center
+  ios_content_mode: center
+  web_image_mode: center
 
 # For information on the generic Dart part of this file, see the
 # following page: https://dart.dev/tools/pub/pubspec
@@ -75,6 +109,9 @@ flutter:
 
   assets:
     - assets/asset_manifest.json
+    - assets/images/clipforge-icon.png
+    - assets/images/clipforge-splash.png
+    - assets/images/watermark_motionklip.png
     - assets/motion_icons/png/
     - assets/stickers/png/
     - assets/style_packs/

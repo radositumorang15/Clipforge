@@ -129,6 +129,8 @@ impl DirectorRouter {
             "suggest_concepts" => Duration::from_secs(30),
             "broll_suggest" | "typo_fix" => Duration::from_secs(60),
             "revise_beat" | "generate_hook_text" => Duration::from_secs(15),
+            // Filter caption gaming: jangan nunggu rantai Gemini timeout panjang.
+            "gaming_transcript_filter" => Duration::from_secs(12),
             _ => Duration::from_secs(30),
         };
 

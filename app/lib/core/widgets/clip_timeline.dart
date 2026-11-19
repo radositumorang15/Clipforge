@@ -460,12 +460,28 @@ class _ClipTimelineState extends State<ClipTimeline>
     // Reset / sync eksternal: edit_spec timeline berubah dari luar (bukan commit lokal).
     // Abaikan echo dari [_emitSync] agar SFX/media yang baru ditambah tidak di-reload
     // ulang di frame yang sama (bisa tampak "tidak muncul").
+    final fpChanged = _timelineEditFingerprint(old.clip) !=
+        _timelineEditFingerprint(widget.clip);
+    // Perbaikan desync: lokal kosong media tapi edit_spec punya slot/media
+    // (fingerprint sama karena wipe lokal tidak mengubah widget.clip).
+    final incomingMediaCount = () {
+      final tl = widget.clip.editSpec?['timeline_segments'];
+      if (tl is! Map) return 0;
+      final v = tl['media'];
+      return v is List ? v.length : 0;
+    }();
+    final localMediaEmpty = (_segs[_Track.media]?.isEmpty ?? true);
+    final mediaDesync = localMediaEmpty && incomingMediaCount > 0;
     if (!_syncingOut &&
         !_dragging &&
         !_committing &&
         _commitTimer?.isActive != true &&
-        _timelineEditFingerprint(old.clip) !=
-            _timelineEditFingerprint(widget.clip)) {
+        _mediaSyncTimer?.isActive != true &&
+        (fpChanged || mediaDesync)) {
+      // Jangan timpa lokal yang lebih kaya (media/SFX) dengan echo provider kosong.
+      if (!mediaDesync && _incomingTimelineWeakerThanLocal(widget.clip)) {
+        return;
+      }
       _undoStack.clear();
       _redoStack.clear();
       _syncFlags();
@@ -527,10 +543,193 @@ class _ClipTimelineState extends State<ClipTimeline>
       final v = tl[k];
       return v is List ? v.length : 0;
     }
+    final emb = spec['watermark_embed'];
+    final wmKey = emb is Map
+        ? '${emb['file']}|${emb['start_ms']}|${emb['end_ms']}|'
+            '${emb['x']}|${emb['y']}|${emb['scale']}|${spec['watermark']}'
+        : '${spec['watermark']}';
+    final cf = spec['close_footage'];
+    final cfKey = cf is Map
+        ? '${cf['enabled']}|${cf['file']}|${cf['duration_ms']}'
+        : '$cf';
     return 'v${count('video')}|m${count('media')}|a${count('audio')}|'
         't${count('text')}|e${count('effect')}|c${count('caption')}|'
         'en:${spec['effects_enabled']}|me:${spec['media_enabled']}|'
-        'mot:${clip.hasMotionPlan}';
+        'mot:${clip.hasMotionPlan}|wm:$wmKey|cf:$cfKey';
+  }
+
+  static bool _isWatermarkSeg(_Seg s) => s.id.startsWith('__wm_');
+  static bool _isCloseFootageSeg(_Seg s) => s.id.startsWith('__close_');
+
+  /// Pastikan watermark / close footage dari edit_spec muncul sebagai segmen track Media.
+  void _ensureBrandOverlaysFromEditSpec() {
+    final spec = widget.clip.editSpec ?? {};
+    final media = _segs[_Track.media]!;
+    final clipStart = widget.clip.startMs;
+    final clipEnd = math.max(widget.clip.endMs, clipStart + _minDur * 2);
+    final clipDur = (clipEnd - clipStart).clamp(1, 1 << 30);
+
+    final emb = spec['watermark_embed'];
+    final wmType = (spec['watermark_type'] as String? ?? '').toLowerCase();
+    final wmOn = spec['watermark'] != false;
+    final isImageWm =
+        wmType.contains('image') || wmType.contains('logo');
+    final embFile = emb is Map ? (emb['file'] as String?)?.trim() ?? '' : '';
+    if (wmOn && isImageWm && emb is Map && embFile.isNotEmpty) {
+      final file = embFile;
+      final startRel =
+          ((emb['start_ms'] as num?)?.toInt() ?? 0).clamp(0, clipDur);
+      final endRel = ((emb['end_ms'] as num?)?.toInt() ?? clipDur)
+          .clamp(startRel + 100, clipDur);
+      final startAbs = clipStart + startRel;
+      final endAbs = clipStart + endRel;
+      final labelRaw = (emb['label'] as String?)?.trim();
+      final label = 'WM · ${labelRaw?.isNotEmpty == true ? labelRaw : file}';
+      final data = <String, dynamic>{
+        'file': file,
+        'kind': 'image',
+        'mode': 'sticker',
+        'look': 'none',
+        'transition': 'none',
+        'x': (emb['x'] as num?)?.toDouble() ?? 0.5,
+        'y': (emb['y'] as num?)?.toDouble() ?? 0.5,
+        'scale': (emb['scale'] as num?)?.toDouble() ?? 1.0,
+        'blend': 'alpha',
+        'opacity': 1.0,
+        'lock_aspect': true,
+        'brand': 'watermark',
+        if (emb['url'] != null) 'url': emb['url'],
+        if (emb['url'] != null) 'thumb_url': emb['url'],
+      };
+      final idx = media.indexWhere(_isWatermarkSeg);
+      if (idx >= 0) {
+        final s = media[idx];
+        s
+          ..start = startAbs
+          ..end = endAbs
+          ..label = label;
+        s.data
+          ..clear()
+          ..addAll(data);
+      } else {
+        media.add(
+          _Seg(
+            id: '__wm_embed',
+            label: label,
+            start: startAbs,
+            end: endAbs,
+            data: data,
+          ),
+        );
+      }
+    } else {
+      media.removeWhere(_isWatermarkSeg);
+    }
+
+    final cf = spec['close_footage'];
+    if (cf is Map && cf['enabled'] == true) {
+      final file = (cf['file'] as String?)?.trim() ?? '';
+      if (file.isNotEmpty) {
+        final durMs = ((cf['duration_ms'] as num?)?.toInt() ?? 5000)
+            .clamp(500, clipDur);
+        final startAbs = clipEnd - durMs;
+        final endAbs = clipEnd;
+        final labelRaw = (cf['label'] as String?)?.trim();
+        final label =
+            'Close · ${labelRaw?.isNotEmpty == true ? labelRaw : file}';
+        final data = <String, dynamic>{
+          'file': file,
+          'kind': 'video',
+          'mode': 'full',
+          'look': 'none',
+          'transition': 'fade',
+          'bg': 'black',
+          'src_in_ms': 0,
+          'x': 0.5,
+          'y': 0.5,
+          'scale': 1.0,
+          'brand': 'close_footage',
+        };
+        final idx = media.indexWhere(_isCloseFootageSeg);
+        if (idx >= 0) {
+          final s = media[idx];
+          s
+            ..start = startAbs
+            ..end = endAbs
+            ..label = label;
+          s.data
+            ..clear()
+            ..addAll(data);
+        } else {
+          media.add(
+            _Seg(
+              id: '__close_footage',
+              label: label,
+              start: startAbs,
+              end: endAbs,
+              data: data,
+            ),
+          );
+        }
+      }
+    }
+  }
+
+  /// True bila [clip] masuk punya lebih sedikit media/audio terisi daripada state lokal
+  /// (biasanya echo autosave / invalidate provider) — jangan hapus kerja pengguna.
+  bool _incomingTimelineWeakerThanLocal(Clip clip) {
+    final tl = clip.editSpec?['timeline_segments'];
+    int incomingCount(String k) {
+      if (tl is! Map) return 0;
+      final v = tl[k];
+      return v is List ? v.length : 0;
+    }
+    int filledIncomingMedia() {
+      if (tl is! Map) return 0;
+      final v = tl['media'];
+      if (v is! List) return 0;
+      return v.whereType<Map>().where((m) {
+        final f = m['file']?.toString() ?? '';
+        return f.isNotEmpty;
+      }).length;
+    }
+    final localMedia = _segs[_Track.media] ?? const <_Seg>[];
+    final localFilled =
+        localMedia.where((s) => (s.data['file'] as String? ?? '').isNotEmpty).length;
+    final localAudio = _segs[_Track.audio]?.length ?? 0;
+
+    // Watermark dilepas di parent: lokal masih punya WM → wajib reload, bukan “lebih kaya”.
+    final localWm = localMedia.any(_isWatermarkSeg);
+    bool incomingWm() {
+      if (tl is! Map) return false;
+      final v = tl['media'];
+      if (v is! List) return false;
+      return v.whereType<Map>().any((m) {
+        final id = m['id']?.toString() ?? '';
+        return id.startsWith('__wm_');
+      });
+    }
+    if (localWm && !incomingWm()) return false;
+
+    final localClose = localMedia.any(_isCloseFootageSeg);
+    bool incomingClose() {
+      if (tl is! Map) return false;
+      final v = tl['media'];
+      if (v is! List) return false;
+      return v.whereType<Map>().any((m) {
+        final id = m['id']?.toString() ?? '';
+        return id.startsWith('__close_');
+      });
+    }
+    if (localClose && !incomingClose()) return false;
+
+    if (localFilled > filledIncomingMedia()) return true;
+    if (localMedia.length > incomingCount('media') && localMedia.isNotEmpty) {
+      return true;
+    }
+    // Audio master selalu ada; bandingkan SFX ekstra (>1).
+    if (localAudio > incomingCount('audio') && localAudio > 1) return true;
+    return false;
   }
 
   void _reloadFromClip() {
@@ -557,13 +756,28 @@ class _ClipTimelineState extends State<ClipTimeline>
       }
       // Segmen efek otomatis versi lama (tanpa preset) tidak diterapkan lagi
       _segs[_Track.effect]!.removeWhere((s) => s.data['filter'] is! String);
-      if (_segs[_Track.video]!.isNotEmpty) {
-        _sortAll();
-        _selectedId = _segs[_Track.video]!.first.id;
-        return;
+      // Video/audio master wajib ada — JANGAN _loadDefaults() di sini:
+      // itu menghapus slot media/SFX yang sudah ada di edit_spec.
+      final s = widget.clip.startMs;
+      final e = math.max(widget.clip.endMs, s + _minDur * 2);
+      if (_segs[_Track.video]!.isEmpty) {
+        _segs[_Track.video] = [
+          _Seg(id: _newId('video'), label: _clipTitle, start: s, end: e),
+        ];
       }
+      if (_segs[_Track.audio]!.isEmpty) {
+        _segs[_Track.audio] = [
+          _Seg(id: _newId('audio'), label: 'Audio Master', start: s, end: e),
+        ];
+      }
+      _ensureBrandOverlaysFromEditSpec();
+      _sortAll();
+      _selectedId = _segs[_Track.video]!.first.id;
+      return;
     }
     _loadDefaults();
+    _ensureBrandOverlaysFromEditSpec();
+    _sortAll();
   }
 
   void _loadDefaults() {
@@ -2259,6 +2473,11 @@ class _ClipTimelineState extends State<ClipTimeline>
             _chip(Icons.add, 'Teks', const Color(0xFF22B866),
                 () => _showAddDialog(_Track.text)),
             const SizedBox(width: 5),
+            _chip(Icons.add, 'Media', CfTrackColors.standard.overlay, () {
+              // Buka tab Media — slot AI / B-roll diisi dari panel, bukan dialog kosong.
+              widget.onTrackTap?.call(6);
+            }),
+            const SizedBox(width: 5),
             _chip(Icons.add, 'Audio', const Color(0xFFA27CF4), () {
               // Buka tab Audio & SFX di editor (file nyata), bukan label kosong.
               widget.onTrackTap?.call(1);
@@ -2673,26 +2892,31 @@ class _ClipTimelineState extends State<ClipTimeline>
   }
 
   /// Blok kecil di dasar track video untuk tiap segmen angle manual; klik = buka & edit.
+  /// Juga tampilkan momen grid/split AI yang belum punya angle (outline).
   List<Widget> _angleMarkers() {
     if (widget.onAngleTap == null) return const [];
     final angles = ClipAngle.fromEditSpec(widget.clip.editSpec);
-    if (angles.isEmpty) return const [];
     final h = math.min(16.0, _heightOf(_Track.video) * 0.36);
     final top = _topOf(_Track.video) + _heightOf(_Track.video) - h - 2;
-    return [
-      for (final a in angles)
+    final seenAngleKeys = <String>{};
+    final markers = <Widget>[
+      for (var ai = 0; ai < angles.length; ai++)
         () {
+          final a = angles[ai];
           final w = math.max((a.endMs - a.startMs) / 1000.0 * _pps, 10.0);
           final color = a.split ? const Color(0xFFF59E0B) : CfColors.brand;
+          // Hindari ValueKey ganda bila edit_spec punya id angle duplikat.
+          var key = 'angle_${a.id}';
+          if (!seenAngleKeys.add(key)) key = 'angle_${a.id}_$ai';
           return Positioned(
-            key: ValueKey('angle_${a.id}'),
+            key: ValueKey(key),
             left: _xOf(a.startMs),
             top: top,
             width: w,
             height: h,
             child: Tooltip(
               message:
-                  '${a.split ? 'Angle split atas-bawah' : 'Angle manual'} · '
+                  '${a.split ? 'GRID · Angle split' : 'Angle manual'} · '
                   '${_fmt(a.startMs - _activeStart)} – ${_fmt(a.endMs - _activeStart)} · klik untuk edit',
               child: MouseRegion(
                 cursor: SystemMouseCursors.click,
@@ -2711,14 +2935,16 @@ class _ClipTimelineState extends State<ClipTimeline>
                         : Row(
                             children: [
                               Icon(
-                                a.split ? Icons.view_agenda_outlined : Icons.videocam_outlined,
+                                a.split
+                                    ? Icons.grid_view_rounded
+                                    : Icons.videocam_outlined,
                                 size: h - 5,
                                 color: Colors.black87,
                               ),
                               const SizedBox(width: 3),
                               Flexible(
                                 child: Text(
-                                  a.split ? 'Split' : 'Angle',
+                                  a.split ? 'Grid' : 'Angle',
                                   maxLines: 1,
                                   overflow: TextOverflow.clip,
                                   style: TextStyle(
@@ -2738,6 +2964,83 @@ class _ClipTimelineState extends State<ClipTimeline>
           );
         }(),
     ];
+    // Outline untuk momen AI yang belum punya angle split overlapping.
+    final ai = ClipAngle.splitMoments(
+      widget.clip.motionSpec,
+      widget.clip.startMs,
+    );
+    final seenAi = <String>{};
+    for (var i = 0; i < ai.length; i++) {
+      final (s, e) = ai[i];
+      final covered = angles.any((a) =>
+          a.split && a.startMs < e && a.endMs > s &&
+          (math.min(a.endMs, e) - math.max(a.startMs, s)) > (e - s) * 0.4);
+      if (covered) continue;
+      final w = math.max((e - s) / 1000.0 * _pps, 10.0);
+      var aiKey = 'ai_split_${s}_$e';
+      if (!seenAi.add(aiKey)) aiKey = 'ai_split_${s}_${e}_$i';
+      markers.add(Positioned(
+        key: ValueKey(aiKey),
+        left: _xOf(s),
+        top: top,
+        width: w,
+        height: h,
+        child: Tooltip(
+          message:
+              'GRID template AI · ${_fmt(s - _activeStart)} – ${_fmt(e - _activeStart)} · klik untuk edit angle',
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                final seeded = ClipAngle.mergeSplitMoments(
+                  angles,
+                  widget.clip.motionSpec,
+                  widget.clip.startMs,
+                );
+                final hit = ClipAngle.activeAt(seeded, s) ??
+                    (seeded.isNotEmpty ? seeded.first : null);
+                if (hit != null) widget.onAngleTap!(hit);
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(
+                  color: const Color(0x33F59E0B),
+                  borderRadius: BorderRadius.circular(3),
+                  border: Border.all(
+                    color: const Color(0xFFF59E0B),
+                    width: 1.2,
+                  ),
+                ),
+                child: w < 36
+                    ? null
+                    : Row(
+                        children: [
+                          Icon(Icons.grid_view_rounded,
+                              size: h - 5, color: const Color(0xFFF59E0B)),
+                          const SizedBox(width: 3),
+                          Flexible(
+                            child: Text(
+                              'Grid AI',
+                              maxLines: 1,
+                              overflow: TextOverflow.clip,
+                              style: TextStyle(
+                                color: const Color(0xFFF59E0B),
+                                fontSize: h - 6,
+                                fontWeight: FontWeight.w700,
+                                height: 1,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        ),
+      ));
+    }
+    return markers;
   }
 
   /// Bagian video yang dibuang (celah antar segmen): dilewati saat play & export; klik = pulihkan.
@@ -2810,6 +3113,7 @@ class _ClipTimelineState extends State<ClipTimeline>
       _Track.caption => '+ Tambah auto-captions di playhead',
     };
     return Positioned(
+      key: ValueKey('empty_${t.name}'),
       left: _xOf(_activeStart),
       top: _topOf(t),
       width: math.max((_activeEnd - _activeStart) / 1000.0 * _pps, 200.0),
@@ -2975,6 +3279,8 @@ class _ClipTimelineState extends State<ClipTimeline>
         ((seg.data['sfx_id'] as String?)?.isNotEmpty == true ||
             (seg.data['file'] as String?)?.isNotEmpty == true);
     final isAudioMaster = t == _Track.audio && !isSfx;
+    final isWm = t == _Track.media && _isWatermarkSeg(seg);
+    final isClose = t == _Track.media && _isCloseFootageSeg(seg);
     // SFX pendek (80–500 ms) tetap terlihat; Audio Master full-span di belakang.
     final w = math.max(seg.dur / 1000.0 * _pps, isSfx ? 36.0 : 24.0);
     final hw = _cd(w / 4, 10.0, 18.0);
@@ -2984,18 +3290,32 @@ class _ClipTimelineState extends State<ClipTimeline>
     final thumb = t == _Track.media ? seg.data['thumb_url'] as String? : null;
     final base = t == _Track.effect && fxFilter is String
         ? effectPreset(fxFilter).color
-        : isSlot
-            ? _trackColor(t).withValues(alpha: 0.22)
-            : isSfx
-                ? const Color(0xFFC4B5FD)
-                : isAudioMaster
-                    ? _trackColor(t).withValues(alpha: 0.45)
-                    : _trackColor(t);
-    final textColor = isVideo || thumb != null
+        : isWm
+            ? const Color(0xFF0D9488)
+            : isClose
+                ? const Color(0xFF4F46E5)
+                : isSlot
+                    ? _trackColor(t).withValues(alpha: 0.22)
+                    : isSfx
+                        ? const Color(0xFFC4B5FD)
+                        : isAudioMaster
+                            ? _trackColor(t).withValues(alpha: 0.45)
+                            : _trackColor(t);
+    final textColor = isVideo || thumb != null || isWm || isClose
         ? Colors.white
         : isSlot
             ? CfTrackColors.standard.overlay
             : CfColors.onAccent;
+    final segIcon = isWm
+        ? Icons.branding_watermark_outlined
+        : isClose
+            ? Icons.movie_filter_outlined
+            : _trackIcon(t);
+    final displayLabel = isWm && !seg.label.toUpperCase().startsWith('WM')
+        ? 'WM · ${seg.label}'
+        : isClose && !seg.label.toLowerCase().startsWith('close')
+            ? 'Close · ${seg.label}'
+            : seg.label;
     final trailing = _trailingIcon(t);
     final trackH = _heightOf(t);
     // SFX di setengah atas track agar tidak tertutup Audio Master.
@@ -3003,7 +3323,8 @@ class _ClipTimelineState extends State<ClipTimeline>
     final segH = isSfx ? math.max(trackH * 0.55, 16.0) : trackH;
 
     return Positioned(
-      key: ValueKey(seg.id),
+      // Prefiks track: id bisa bentrok antar track di Stack yang sama.
+      key: ValueKey('${t.name}_${seg.id}'),
       left: _xOf(seg.start),
       top: _topOf(t) + topPad,
       width: w,
@@ -3054,9 +3375,15 @@ class _ClipTimelineState extends State<ClipTimeline>
                     border: Border.all(
                       color: sel
                           ? CfColors.selection
-                          : isSlot
-                              ? CfTrackColors.standard.overlay
-                              : (isVideo ? Colors.white54 : Colors.white24),
+                          : isWm
+                              ? const Color(0xFF5EEAD4)
+                              : isClose
+                                  ? const Color(0xFFA5B4FC)
+                                  : isSlot
+                                      ? CfTrackColors.standard.overlay
+                                      : (isVideo
+                                          ? Colors.white54
+                                          : Colors.white24),
                       width: sel ? 2.0 : 1.0,
                     ),
                   ),
@@ -3091,7 +3418,7 @@ class _ClipTimelineState extends State<ClipTimeline>
                             children: [
                               if (w > 70) ...[
                                 Icon(
-                                  _trackIcon(t),
+                                  segIcon,
                                   size: 13,
                                   color: isVideo
                                       ? CfColors.selection
@@ -3111,7 +3438,7 @@ class _ClipTimelineState extends State<ClipTimeline>
                                             CrossAxisAlignment.start,
                                         children: [
                                           Text(
-                                            seg.label,
+                                            displayLabel,
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
                                             style: TextStyle(
@@ -3148,7 +3475,7 @@ class _ClipTimelineState extends State<ClipTimeline>
                                       ),
                                     )
                                     : Text(
-                                        seg.label,
+                                        displayLabel,
                                         maxLines: 1,
                                         overflow: TextOverflow.ellipsis,
                                         style: TextStyle(

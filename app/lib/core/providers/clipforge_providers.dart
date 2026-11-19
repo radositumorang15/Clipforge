@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/caption.dart';
 import '../models/clip.dart';
+import '../models/gaming_layout.dart';
 import '../models/source.dart';
 import '../models/transcript_word.dart';
 import '../network/api_client.dart';
@@ -430,6 +431,43 @@ final selectedClipStyleProvider =
       SelectedClipStyleNotifier.new,
     );
 
+/// Mode transcript Gaming: suara gamer saja vs gamer + suara game.
+class SelectedGamingTranscriptModeNotifier
+    extends Notifier<GamingTranscriptMode> {
+  @override
+  GamingTranscriptMode build() => GamingTranscriptMode.gamerOnly;
+
+  void select(GamingTranscriptMode mode) => state = mode;
+}
+
+final selectedGamingTranscriptModeProvider = NotifierProvider<
+    SelectedGamingTranscriptModeNotifier, GamingTranscriptMode>(
+  SelectedGamingTranscriptModeNotifier.new,
+);
+
+/// Filter caption Gaming: `gamer_only` drop dialog in-game; `with_game` tampilkan semua.
+Future<Map<String, dynamic>?> applyGamingTranscriptFilter(
+  WidgetRef ref,
+  String clipId,
+  GamingTranscriptMode mode,
+) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>(
+      '/clips/$clipId/gaming/transcript-filter',
+      data: {'transcript_mode': mode.key},
+    );
+    ref.invalidate(clipCaptionsProvider(clipId));
+    ref.invalidate(motionTextLayoutProvider(clipId));
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    return res.data;
+  } catch (e) {
+    debugPrint('Error applying gaming transcript filter for $clipId: $e');
+    return null;
+  }
+}
+
 /// Gemini mempelajari gaya edit dari video referensi lokal lalu menyimpannya sebagai gaya baru.
 /// Melempar [ApiException] berisi pesan dari backend bila gagal.
 Future<Map<String, dynamic>> learnClipStyle(
@@ -470,14 +508,21 @@ Future<Map<String, dynamic>?> generateClipMotionPlan(
   String clipId, {
   String? conceptId,
   String? styleId,
+  GamingTranscriptMode? gamingTranscriptMode,
 }) async {
   final api = ref.read(apiClientProvider);
+  final sid = styleId ?? ref.read(selectedClipStyleProvider);
+  final gamingMode = gamingTranscriptMode ??
+      (sid == 'gaming'
+          ? ref.read(selectedGamingTranscriptModeProvider)
+          : null);
   try {
     final res = await api.post<Map<String, dynamic>>(
       '/clips/$clipId/motion/plan',
       data: {
         'concept_id': conceptId,
-        'style_id': styleId ?? ref.read(selectedClipStyleProvider),
+        'style_id': sid,
+        if (gamingMode != null) 'gaming_transcript_mode': gamingMode.key,
       },
     );
     ref.invalidate(clipsProvider);
@@ -606,16 +651,22 @@ Future<Map<String, dynamic>?> reviseClipBeat(
 }
 
 /// Update data klip (judul, deskripsi, edit_spec, status, hook_headline, start_ms, end_ms) ke backend PostgreSQL.
+///
+/// [invalidate] false = autosave frekuensi tinggi (media X/Y): jangan rebuild daftar klip
+/// supaya timeline tidak me-reload dan menghapus segmen lokal.
 Future<bool> updateClipData(
   WidgetRef ref,
   String clipId,
-  Map<String, dynamic> payload,
-) async {
+  Map<String, dynamic> payload, {
+  bool invalidate = true,
+}) async {
   final api = ref.read(apiClientProvider);
   try {
     await api.put('/clips/$clipId', data: payload);
-    ref.invalidate(clipsProvider);
-    ref.invalidate(allClipsProvider);
+    if (invalidate) {
+      ref.invalidate(clipsProvider);
+      ref.invalidate(allClipsProvider);
+    }
     return true;
   } catch (e) {
     debugPrint('Error updating clip $clipId: $e');
@@ -689,6 +740,7 @@ Future<bool> updateClipWordOverride(
 
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
+    ref.invalidate(motionTextLayoutProvider(clipId));
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
     return true;
@@ -737,6 +789,7 @@ Future<bool> resetClipWordOverrides(WidgetRef ref, String clipId) async {
 
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
+    ref.invalidate(motionTextLayoutProvider(clipId));
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
     return true;
@@ -769,6 +822,7 @@ Future<bool> applyAllWordOverrides(
 
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
+    ref.invalidate(motionTextLayoutProvider(clipId));
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
     return true;
@@ -931,9 +985,16 @@ Future<String?> downloadRenderedClip(
     var safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
     if (!safeName.toLowerCase().endsWith('.mp4')) safeName += '.mp4';
     final dio = ref.read(dioProvider);
+    var url = resolveMediaUrl(dio.options.baseUrl, downloadUrl);
+    // Bust cache browser (web) agar unduhan tidak mendapat file lama.
+    if (!url.contains('?')) {
+      url = '$url?v=${DateTime.now().millisecondsSinceEpoch}';
+    } else if (!url.contains('v=')) {
+      url = '$url&v=${DateTime.now().millisecondsSinceEpoch}';
+    }
     return await saveRemoteFile(
       dio,
-      url: resolveMediaUrl(dio.options.baseUrl, downloadUrl),
+      url: url,
       fileName: safeName,
       onProgress: onProgress,
     );

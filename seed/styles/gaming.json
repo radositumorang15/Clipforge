@@ -1,0 +1,50 @@
+{
+  "id": "gaming",
+  "name": "Gaming",
+  "description": "Facecam + gameplay (grid). Teks/efek ala Social Visuals Pro. Pilih mode transcript: suara gamer saja, atau gamer + dialog game.",
+  "source": "builtin",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": true,
+    "sfx": true
+  },
+  "camera": {
+    "mode": "smooth",
+    "punch_zoom": 1.0,
+    "cut_min_ms": 6000,
+    "cut_max_ms": 9000,
+    "framing": null,
+    "split_screen": false,
+    "split_every": 6
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Montserrat Black",
+    "support_font": "Montserrat",
+    "emphasis_size": 120.0,
+    "support_size": 45.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": false,
+    "emphasis_uppercase": true,
+    "position_y": 0.55,
+    "shadow": 0.5,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "kinetic",
+    "accent_color": null
+  },
+  "grade": {
+    "preset": "dark_moody",
+    "intensity": 0.8,
+    "vignette": 0.4,
+    "grain": 0.2
+  },
+  "effects": {
+    "hit_frames": 2,
+    "hit_style": "glitch_rec"
+  },
+  "director_notes": "Layout kanvas = facecam atas + gameplay bawah (crop_mode gaming). JANGAN buat jump-cut agresif atau split dua pembicara. Fokus pada tipografi lockup kinetik besar dan hit frame glitch di kata kunci — sama seperti Social Visuals Pro, tapi kamera tetap tenang agar grid gaming tidak goyang."
+}

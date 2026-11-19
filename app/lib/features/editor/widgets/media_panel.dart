@@ -234,25 +234,43 @@ List<double>? _behindMatrix(String blend, double cutoff) {
 
 /// Crop video pembicara ke sel Grid (lawan B-roll). Dipakai di Live Edit.
 class GridSpeakerFrame extends StatelessWidget {
-  const GridSpeakerFrame({super.key, required this.media, required this.child});
+  const GridSpeakerFrame({super.key, this.media, required this.child});
 
-  final TimelineMedia media;
+  /// Null / non-grid → speaker full-bleed. Pohon widget selalu sama agar
+  /// HtmlElementView (video web) tidak di-reparent → hindari `_elements.contains`.
+  final TimelineMedia? media;
   final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    if (media.mode != 'grid') return child;
+    final m = media;
+    final active = m != null && m.mode == 'grid';
     return LayoutBuilder(builder: (context, c) {
-      final g = GridLayout.resolve(
-        canvasW: c.maxWidth,
-        canvasH: c.maxHeight,
-        layout: media.bg,
-        brollFrac: media.scale.clamp(0.35, 0.65),
-      );
+      final g = active
+          ? GridLayout.resolve(
+              canvasW: c.maxWidth,
+              canvasH: c.maxHeight,
+              layout: m.bg,
+              brollFrac: m.scale.clamp(0.35, 0.65),
+            )
+          : GridLayout(
+              layout: 'full',
+              brollFrac: 0,
+              speakerLeft: 0,
+              speakerTop: 0,
+              speakerW: c.maxWidth,
+              speakerH: c.maxHeight,
+              brollLeft: 0,
+              brollTop: 0,
+              brollW: 0,
+              brollH: 0,
+              horizontal: true,
+            );
       return Stack(
         fit: StackFit.expand,
         children: [
-          const ColoredBox(color: Colors.black),
+          // Slot tetap (hitam saat grid, transparan saat full) agar urutan sibling stabil.
+          ColoredBox(color: active ? Colors.black : Colors.transparent),
           Positioned(
             left: g.speakerLeft,
             top: g.speakerTop,
@@ -283,6 +301,7 @@ class MediaLiveLayer extends StatefulWidget {
     this.followPositionMs,
     this.followPlaying = false,
     this.mediaHost,
+    this.clipId,
     this.assetBaked = false,
   });
 
@@ -295,6 +314,9 @@ class MediaLiveLayer extends StatefulWidget {
 
   /// Host API tanpa `/api/v1` — dipakai menormalkan URL relatif di web.
   final String? mediaHost;
+
+  /// Untuk fallback URL dari `file` → `/workspace/media/{clipId}/{file}`.
+  final String? clipId;
 
   @override
   State<MediaLiveLayer> createState() => _MediaLiveLayerState();
@@ -323,6 +345,9 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
     return '$host/$url';
   }
 
+  String? _resolvedMediaUrl() =>
+      media.resolveUrl(widget.mediaHost, widget.clipId);
+
   @override
   void initState() {
     super.initState();
@@ -340,7 +365,8 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
     final urlChanged = old.media.url != media.url ||
         old.media.file != media.file ||
         old.media.isVideo != media.isVideo ||
-        old.mediaHost != widget.mediaHost;
+        old.mediaHost != widget.mediaHost ||
+        old.clipId != widget.clipId;
     if (urlChanged) {
       _disposeVideo();
       if (media.isVideo) _loadVideo();
@@ -364,9 +390,10 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
   }
 
   Future<void> _loadVideo() async {
-    final url = _abs(media.url);
+    final url = _resolvedMediaUrl();
     if (url == null || url.isEmpty) {
-      setState(() => _error = 'URL video kosong');
+      // Jangan tutup proxy speaker dengan error opaque — biarkan layer di bawah terlihat.
+      setState(() => _error = 'missing_url');
       return;
     }
     final gen = ++_gen;
@@ -483,6 +510,9 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
       if (thumb != null && thumb.isNotEmpty && _error == null) {
         return _look(Image.network(thumb, fit: fit, gaplessPlayback: true));
       }
+      if (_error == 'missing_url') {
+        return const SizedBox.shrink();
+      }
       return ColoredBox(
         color: const Color(0xFF1A1A1A),
         child: Center(
@@ -495,17 +525,9 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
       );
     }
 
-    final src = _abs(media.url) ?? _abs(media.thumbUrl);
+    final src = _resolvedMediaUrl() ?? _abs(media.thumbUrl);
     if (src == null || src.isEmpty) {
-      return ColoredBox(
-        color: Colors.black87,
-        child: Center(
-          child: Text(
-            media.label.isNotEmpty ? media.label : 'Media',
-            style: const TextStyle(color: Colors.white70, fontSize: 12),
-          ),
-        ),
-      );
+      return const SizedBox.shrink();
     }
     return _look(
       Image.network(
@@ -527,6 +549,13 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
 
   @override
   Widget build(BuildContext context) {
+    // Tanpa URL/file yang bisa di-resolve: jangan tutup proxy speaker.
+    final resolved = _resolvedMediaUrl();
+    if ((resolved == null || resolved.isEmpty) &&
+        (_abs(media.thumbUrl) == null || _abs(media.thumbUrl)!.isEmpty)) {
+      return const SizedBox.shrink();
+    }
+
     final badge = Positioned(
       right: 6,
       bottom: 6,

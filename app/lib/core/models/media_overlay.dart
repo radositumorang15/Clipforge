@@ -126,6 +126,33 @@ class TimelineMedia {
   int get srcInMs => (data['src_in_ms'] as num?)?.toInt() ?? 0;
   int get durMs => endMs - startMs;
 
+  /// URL absolut untuk Live layer: `url` bila ada, else `/workspace/media/{clipId}/{file}`.
+  String? resolveUrl(String? mediaHost, String? clipId) {
+    String abs(String raw) {
+      final u = raw.trim();
+      if (u.isEmpty) return u;
+      if (u.startsWith('http://') ||
+          u.startsWith('https://') ||
+          u.startsWith('blob:') ||
+          u.startsWith('data:')) {
+        return u;
+      }
+      final host = mediaHost?.trim() ?? '';
+      if (host.isEmpty) return u;
+      return u.startsWith('/') ? '$host$u' : '$host/$u';
+    }
+
+    final direct = url?.trim() ?? '';
+    if (direct.isNotEmpty) return abs(direct);
+
+    final f = file.trim();
+    if (f.isEmpty) return null;
+    final id = clipId?.trim() ?? '';
+    final host = mediaHost?.trim() ?? '';
+    if (id.isEmpty || host.isEmpty) return null;
+    return '$host/workspace/media/$id/$f';
+  }
+
   static List<TimelineMedia> fromEditSpec(Map<String, dynamic>? spec) {
     final raw = (spec?['timeline_segments'] as Map?)?['media'];
     if (raw is! List) return const [];
@@ -148,8 +175,10 @@ class TimelineMedia {
   }
 
   /// Media yang tampil pada waktu [ms] (absolut), slot diabaikan.
+  /// Segmen watermark embed (`__wm_*`) dilewati agar layer Live khusus yang menggambarnya.
   static TimelineMedia? activeAt(List<TimelineMedia> list, int ms) {
     for (final m in list) {
+      if (m.id.startsWith('__wm_')) continue;
       if (!m.isSlot && ms >= m.startMs && ms < m.endMs) return m;
     }
     return null;

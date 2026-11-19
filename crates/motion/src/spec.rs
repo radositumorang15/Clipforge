@@ -554,6 +554,12 @@ pub struct MotionBeat {
     pub seed: u64,
     #[serde(default)]
     pub slots: Option<std::collections::HashMap<String, String>>,
+    /// Beat dikunci editor: revisi Gemini / regenerate tidak menimpa field yang sudah diedit.
+    #[serde(default)]
+    pub locked: bool,
+    /// Overlay posisi teks dari editor live (`key` → {x,y,scale}); dipakai writeback Flutter.
+    #[serde(default)]
+    pub editor_overlays: Option<std::collections::HashMap<String, serde_json::Value>>,
 
     // Kompatibilitas mundur dengan legacy v1 / v2:
     #[serde(default)]

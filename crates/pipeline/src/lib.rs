@@ -51,8 +51,46 @@ impl PreparedMotion {
             clean_output: None,
             angles: &self.angles,
             draft: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         }
     }
+
+    fn options_with_edit(
+        &self,
+        time_offset_s: f64,
+        edit_spec: &serde_json::Value,
+    ) -> MotionRenderOptions<'_> {
+        let mut opts = self.options(time_offset_s);
+        apply_gaming_layout(&mut opts, edit_spec);
+        opts
+    }
+}
+
+/// Baca `edit_spec.gaming_layout` ke opsi split FFmpeg — hanya bila crop_mode = gaming.
+fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_json::Value) {
+    let crop = edit_spec.get("crop_mode").and_then(|v| v.as_str()).unwrap_or("");
+    if crop != "gaming" {
+        return;
+    }
+    let Some(gl) = edit_spec.get("gaming_layout") else {
+        opts.split_face_frac = Some(0.38);
+        opts.split_face_first = true;
+        return;
+    };
+    opts.split_face_frac = gl
+        .get("face_frac")
+        .and_then(|v| v.as_f64())
+        .map(|f| f.clamp(0.22, 0.55));
+    let pos = gl.get("position").and_then(|v| v.as_str()).unwrap_or("top");
+    let swap = gl.get("swap").and_then(|v| v.as_bool()).unwrap_or(false);
+    opts.split_horizontal = matches!(pos, "left" | "right");
+    let face_first = match pos {
+        "bottom" | "right" => false,
+        _ => true,
+    };
+    opts.split_face_first = if swap { !face_first } else { face_first };
 }
 
 /// Sidik jari input preview penuh. Versi crate ikut agar preview lama tidak dipakai setelah kode render berubah.
@@ -216,6 +254,32 @@ fn style_framing(motion_spec: &serde_json::Value) -> Option<&'static str> {
         "blur_fill" => Some("blur_fill"),
         _ => None,
     }
+}
+
+/// Resolusi canvas export dari `edit_spec.aspect_ratio` + `edit_spec.resolution`.
+/// Default 1080p (1080×1920 untuk 9:16) — cocok TikTok/Reels.
+fn export_target_dims(edit_spec: &serde_json::Value) -> (u32, u32) {
+    let aspect = edit_spec
+        .get("aspect_ratio")
+        .and_then(|v| v.as_str())
+        .unwrap_or("9:16");
+    let (base_w, base_h) = match aspect {
+        "1:1" | "1_1" | "square" => (1080u32, 1080u32),
+        "16:9" | "16_9" | "landscape" => (1920, 1080),
+        _ => (1080, 1920),
+    };
+    let resolution = edit_spec
+        .get("resolution")
+        .and_then(|v| v.as_str())
+        .unwrap_or("1080p");
+    let mul = match resolution {
+        "720p" | "720" => 2u32,   // → *2/3
+        "4K" | "4k" | "2160p" => 6, // → *2
+        _ => 3,                     // 1080p → *1
+    };
+    let div = 3u32;
+    let even = |n: u32| (n / 2) * 2;
+    (even(base_w * mul / div), even(base_h * mul / div))
 }
 
 /// Jenis hasil export: dengan motion graphics AI, atau video biasa (caption, hook, efek timeline saja).
@@ -1646,7 +1710,7 @@ impl PipelineOrchestrator {
 
 
 
-        let words: Vec<TranscriptWord> = word_rows
+        let mut words: Vec<TranscriptWord> = word_rows
 
             .into_iter()
 
@@ -1666,7 +1730,28 @@ impl PipelineOrchestrator {
 
             .collect();
 
-
+        // Gaming gamer_only: buang kata dialog in-game yang ditandai AI.
+        if let Some(gl) = edit_spec_val.get("gaming_layout") {
+            let mode = gl
+                .get("transcript_mode")
+                .and_then(|v| v.as_str())
+                .unwrap_or("gamer_only");
+            if mode == "gamer_only" {
+                if let Some(drop) = gl.get("drop_word_idxs").and_then(|v| v.as_array()) {
+                    let drop: std::collections::HashSet<i32> = drop
+                        .iter()
+                        .filter_map(|v| {
+                            v.as_i64()
+                                .or_else(|| v.as_u64().map(|u| u as i64))
+                                .map(|i| i as i32)
+                        })
+                        .collect();
+                    if !drop.is_empty() {
+                        words.retain(|w| !drop.contains(&w.idx));
+                    }
+                }
+            }
+        }
 
         let pages = group_caption_pages(&words, start_s, end_s, &preset, Some(&edit_spec));
 
@@ -1945,8 +2030,15 @@ impl PipelineOrchestrator {
         let motion_spec: serde_json::Value = row.try_get("motion_spec").unwrap_or_else(|_| serde_json::json!({}));
         let video_path = proxy.map(PathBuf::from).filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from(&source_path));
 
+        // edit_spec.crop_mode (tab Format) menang atas framing gaya motion.
         let edit_crop = edit_spec.get("crop_mode").and_then(|v| v.as_str()).unwrap_or("blur_fill");
-        let crop_mode = style_framing(&motion_spec).unwrap_or(edit_crop);
+        let crop_mode = if edit_crop == "gaming" {
+            "gaming"
+        } else if !edit_crop.is_empty() {
+            edit_crop
+        } else {
+            style_framing(&motion_spec).unwrap_or("blur_fill")
+        };
         let (w, h) = match edit_spec.get("aspect_ratio").and_then(|v| v.as_str()).unwrap_or("9:16") {
             "1:1" | "1_1" | "square" => (1080, 1080),
             "16:9" | "16_9" | "landscape" => (1920, 1080),
@@ -2049,6 +2141,7 @@ impl PipelineOrchestrator {
             Err(e) => return Err(e),
         };
         let words = words_from_pages(&pages);
+        // Koreksi transkrip harus masuk ke teks lockup/kinetic + ASS bake.
         let fixed_spec = self.motion_spec_with_word_fixes(clip_id, motion_spec, &edit_spec.overrides).await;
         let plan = resolve_motion_spec(&fixed_spec, &words);
         let mut scene = plan
@@ -2061,7 +2154,7 @@ impl PipelineOrchestrator {
         } else {
             None
         };
-        let layout = self.text_layout_for(raw_edit_spec, motion_spec, face.as_ref(), video_path, (start_s, end_s)).await;
+        let layout = self.text_layout_for(raw_edit_spec, &fixed_spec, face.as_ref(), video_path, (start_s, end_s)).await;
         if let Some(s) = scene.as_mut() {
             layout.apply_scene(s);
         }
@@ -2078,7 +2171,7 @@ impl PipelineOrchestrator {
                 target_w,
                 target_h,
                 None,
-                Some(motion_spec),
+                Some(&fixed_spec),
                 scene.as_ref(),
                 &overlays,
                 &layout,
@@ -2212,12 +2305,15 @@ impl PipelineOrchestrator {
             .and_then(|beats| beats.first())
             .and_then(|beat| beat.get("camera"))
             .and_then(|camera| camera.as_str());
-        let crop_mode = match motion_camera {
-            Some("CAM_PUNCH_IN_SPEAKER") => "center",
-            Some("CAM_STATIC_FULL") => edit_crop_mode,
-            _ => edit_crop_mode,
+        // Zoom/punch motion tetap di layer kamera; format kanvas dari edit_spec.
+        let _ = motion_camera;
+        let crop_mode = if edit_crop_mode == "gaming" {
+            "gaming"
+        } else if !edit_crop_mode.is_empty() {
+            edit_crop_mode
+        } else {
+            style_framing(&motion_spec).unwrap_or("blur_fill")
         };
-        let crop_mode = style_framing(&motion_spec).unwrap_or(crop_mode);
 
 
 
@@ -2335,7 +2431,7 @@ impl PipelineOrchestrator {
 
         report(PreviewStage::Render, 0.0);
         let render_cb = |f: f64| report(PreviewStage::Render, f);
-        let mut opts = prepared.options(preview_start - start_s);
+        let mut opts = prepared.options_with_edit(preview_start - start_s, &raw_edit_spec);
         opts.draft = true;
         if progress.is_some() {
             opts.progress = Some(&render_cb);
@@ -2554,29 +2650,27 @@ impl PipelineOrchestrator {
             .and_then(|v| v.as_str())
 
             .unwrap_or(crop_mode);
-        let background_mode = style_framing(&motion_spec).unwrap_or(background_mode);
-
-
-
-        let aspect_ratio = raw_edit_spec
-
-            .get("aspect_ratio")
-
-            .and_then(|v| v.as_str())
-
-            .unwrap_or("9:16");
-
-        let (target_w, target_h) = match aspect_ratio {
-
-            "1:1" | "1_1" | "square" => (1080, 1080),
-
-            "16:9" | "16_9" | "landscape" => (1920, 1080),
-
-            _ => (1080, 1920),
-
+        // Tab Format (edit_spec) menang; framing template hanya fallback.
+        let background_mode = if crop_mode == "gaming" {
+            "gaming"
+        } else if !crop_mode.is_empty() {
+            crop_mode
+        } else {
+            style_framing(&motion_spec).unwrap_or(background_mode)
         };
 
 
+
+        let (target_w, target_h) = export_target_dims(&raw_edit_spec);
+        info!(
+            "Export canvas {}x{} (resolution={})",
+            target_w,
+            target_h,
+            raw_edit_spec
+                .get("resolution")
+                .and_then(|v| v.as_str())
+                .unwrap_or("1080p")
+        );
 
         let ass_path = renders_dir.join(format!("{}_{}.ass", clip_id, variant.as_str()));
         report(PreviewStage::Prepare, 0.0);
@@ -2598,7 +2692,7 @@ impl PipelineOrchestrator {
 
         report(PreviewStage::Render, 0.0);
         let render_cb = |f: f64| report(PreviewStage::Render, f);
-        let mut opts = prepared.options(0.0);
+        let mut opts = prepared.options_with_edit(0.0, &raw_edit_spec);
         if progress.is_some() {
             opts.progress = Some(&render_cb);
         }

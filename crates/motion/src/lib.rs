@@ -5,6 +5,7 @@
 
 pub mod broll;
 pub mod director;
+pub mod gaming_transcript;
 pub mod keyword_fx;
 pub mod pacing;
 pub mod resolve;

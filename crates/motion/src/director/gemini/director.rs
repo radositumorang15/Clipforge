@@ -218,6 +218,88 @@ impl GeminiDirector {
         Ok((typo::parse_fixes(&v, words), engine))
     }
 
+    /// Tandai kata Whisper yang terdengar sebagai dialog/announcer game (bukan mic gamer).
+    /// Preferensi: Qwen lokal dulu (cepat/stabil), lalu cloud bila lokal gagal.
+    pub async fn filter_gaming_transcript(
+        &self,
+        words: &[crate::typo::TypoWord],
+        local_only: bool,
+    ) -> Result<(Vec<i64>, String), CoreError> {
+        use crate::gaming_transcript as gt;
+        if words.is_empty() {
+            return Ok((Vec::new(), "none".into()));
+        }
+        let user_prompt = gt::prompt(words);
+
+        // 1) Lokal dulu — hindari antrian Gemini timeout saat mode gamer_only.
+        match self
+            .fallback
+            .execute_local_qwen(Some(gt::SYSTEM), &user_prompt)
+            .await
+        {
+            Ok(content) => {
+                let clean = RepairManager::clean_markdown_json(&content);
+                if let Ok(v) = serde_json::from_str::<Value>(&clean) {
+                    return Ok((gt::parse_drop(&v, words), "qwen-lokal".into()));
+                }
+                tracing::warn!(
+                    "Filter gaming lokal bukan JSON valid; {}",
+                    if local_only {
+                        "gagal (local_only)"
+                    } else {
+                        "lanjut cloud"
+                    }
+                );
+                if local_only {
+                    return Err(CoreError::Validation(
+                        "Jawaban qwen-lokal bukan JSON valid".into(),
+                    ));
+                }
+            }
+            Err(e) => {
+                if local_only {
+                    return Err(e);
+                }
+                tracing::warn!("Filter gaming lokal gagal ({e}); lanjut cloud");
+            }
+        }
+
+        // 2) Cloud (timeout pendek di router untuk task ini).
+        let transcript: String = words
+            .iter()
+            .map(|w| w.word.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let req = DirectorExecutionRequest {
+            task: "gaming_transcript_filter".to_string(),
+            system_instruction: Some(gt::SYSTEM.into()),
+            user_prompt,
+            response_schema: Some(gt::response_schema()),
+            transcript_words_normalized: transcript,
+            brief_json: String::new(),
+            manifest_hash: String::new(),
+            schema_version: CURRENT_SCHEMA_VERSION.to_string(),
+            prompt_version: "gaming_transcript_v1".to_string(),
+        };
+        let res = self
+            .router
+            .run(
+                Role::DirectorFast,
+                &req,
+                self.get_api_key().as_deref(),
+                Some(self.fallback.as_ref()),
+            )
+            .await?;
+        let clean = RepairManager::clean_markdown_json(&res.content);
+        let v: Value = serde_json::from_str(&clean).map_err(|e| {
+            CoreError::Validation(format!(
+                "Jawaban {} bukan JSON valid: {}",
+                res.director_engine, e
+            ))
+        })?;
+        Ok((gt::parse_drop(&v, words), res.director_engine))
+    }
+
     /// Plan motion yang mengikuti aturan gaya klip; `None` = perilaku bawaan.
     pub async fn generate_motion_plan_styled(
         &self,

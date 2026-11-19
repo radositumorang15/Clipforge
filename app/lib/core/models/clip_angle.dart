@@ -252,5 +252,74 @@ class ClipAngle {
     ];
   }
 
+  /// True bila gaya/template klip mengaktifkan split-screen / grid AI.
+  static bool templateHasGrid(Map<String, dynamic>? motionSpec) {
+    if (splitMoments(motionSpec, 0).isNotEmpty) return true;
+    final style = motionSpec?['clip_style'];
+    final camera = style is Map ? style['camera'] : null;
+    return camera is Map && camera['split_screen'] == true;
+  }
+
+  /// Gabungkan momen split AI ke daftar angle: buat/upgrade jadi [split]=true
+  /// supaya bisa diedit di tab Angle & terlihat di timeline.
+  static List<ClipAngle> mergeSplitMoments(
+    List<ClipAngle> existing,
+    Map<String, dynamic>? motionSpec,
+    int clipStartMs,
+  ) {
+    final moments = splitMoments(motionSpec, clipStartMs);
+    if (moments.isEmpty) return existing;
+    final out = List<ClipAngle>.from(existing);
+    var changed = false;
+    for (final (s, e) in moments) {
+      if (e - s < minLengthMs) continue;
+      final overlapIdx = <int>[];
+      for (var i = 0; i < out.length; i++) {
+        final a = out[i];
+        if (a.startMs < e && a.endMs > s) overlapIdx.add(i);
+      }
+      if (overlapIdx.length == 1) {
+        final a = out[overlapIdx.first];
+        if (!a.split) {
+          out[overlapIdx.first] = a.copyWith(
+            split: true,
+            x: 0.30,
+            y: 0.42,
+            zoom: math.max(a.zoom, 1.6),
+            x2: 0.70,
+            y2: 0.45,
+            zoom2: math.max(a.zoom2, 1.6),
+          );
+          changed = true;
+        }
+        continue;
+      }
+      if (overlapIdx.isNotEmpty) continue;
+      // Sudah ada angle split yang men overlapping ≥50%? lewati.
+      final covered = out.any((a) {
+        if (!a.split) return false;
+        final o = math.min(a.endMs, e) - math.max(a.startMs, s);
+        return o > (e - s) * 0.5;
+      });
+      if (covered) continue;
+      out.add(ClipAngle(
+        id: newId(),
+        startMs: s,
+        endMs: e,
+        split: true,
+        x: 0.30,
+        y: 0.42,
+        zoom: 1.6,
+        x2: 0.70,
+        y2: 0.45,
+        zoom2: 1.6,
+      ));
+      changed = true;
+    }
+    if (!changed) return existing;
+    out.sort((a, b) => a.startMs.compareTo(b.startMs));
+    return out;
+  }
+
   static String newId() => 'angle_${DateTime.now().microsecondsSinceEpoch}';
 }

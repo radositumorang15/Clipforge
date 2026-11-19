@@ -1,6 +1,8 @@
 // Layar Studio & Eksekusi Pipeline Otomatis ClipForge.
 // Lihat DESIGN.md §5.1, §5.3 dan PRD FR-28, FR-41, FR-42.
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -13,6 +15,7 @@ import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/cf_chip.dart';
+import '../../../core/widgets/floating_progress_chip.dart';
 import '../../../core/widgets/pipeline_card.dart';
 
 class StudioScreen extends ConsumerStatefulWidget {
@@ -108,6 +111,13 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   CfStatusType _renderStatus = CfStatusType.queued;
   double _renderProgress = 0.0;
 
+  // Chip progres mengambang (sinkron stage pipeline)
+  String? _workChipTitle;
+  String? _workChipDetail;
+  double? _workChipPercent;
+  FloatingProgressPhase _workChipPhase = FloatingProgressPhase.running;
+  Timer? _workChipHide;
+
   @override
   void initState() {
     super.initState();
@@ -119,12 +129,66 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   @override
   void dispose() {
     _pollGeneration++;
+    _workChipHide?.cancel();
     _urlController.dispose();
     _localPathController.dispose();
     _audienceController.dispose();
     _customPromptController.dispose();
     _logScrollController.dispose();
     super.dispose();
+  }
+
+  bool get _workChipVisible => _workChipTitle != null;
+
+  String _chipTitleForStage(String stage) {
+    switch (stage) {
+      case 'transcribe':
+        return 'Transcribe Audio';
+      case 'analyze':
+      case 'scoring':
+        return 'Analyze Highlights';
+      case 'render':
+        return 'Generate Clips';
+      case 'ingest':
+      case 'queued':
+      default:
+        return 'Ingest Footage';
+    }
+  }
+
+  /// Dipanggil dari dalam setState / bersama update stage (tanpa setState sendiri).
+  void _applyWorkChipRunning(String stage, double progress, String? stageLabel) {
+    _workChipHide?.cancel();
+    _workChipTitle = _chipTitleForStage(stage);
+    _workChipDetail = (stageLabel != null && stageLabel.trim().isNotEmpty)
+        ? stageLabel
+        : _statusMessage;
+    _workChipPercent = (progress * 100).clamp(0, 99);
+    _workChipPhase = FloatingProgressPhase.running;
+  }
+
+  void _scheduleWorkChipHide([Duration delay = const Duration(seconds: 3)]) {
+    _workChipHide?.cancel();
+    _workChipHide = Timer(delay, () {
+      if (!mounted) return;
+      setState(() {
+        _workChipTitle = null;
+        _workChipDetail = null;
+        _workChipPercent = null;
+        _workChipPhase = FloatingProgressPhase.running;
+      });
+    });
+  }
+
+  void _dismissWorkChip() {
+    _workChipHide?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _workChipTitle = null;
+      _workChipDetail = null;
+      _workChipPercent = null;
+      _workChipPhase = FloatingProgressPhase.running;
+    });
   }
 
   /// Samakan label Studio dengan id snake_case dari backend (`podcast_talk`, dll).
@@ -241,6 +305,27 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     if (stageLabel != null && stageLabel.isNotEmpty) {
       _statusMessage = stageLabel;
     }
+    if (stage == 'done') {
+      _workChipHide?.cancel();
+      _workChipTitle = 'Pipeline Selesai';
+      _workChipDetail =
+          stageLabel ?? 'Kandidat klip siap direview';
+      _workChipPercent = 100;
+      _workChipPhase = FloatingProgressPhase.success;
+    } else if (stage == 'failed' || stage == 'cancelled') {
+      _workChipHide?.cancel();
+      _workChipTitle =
+          stage == 'cancelled' ? 'Pipeline Dibatalkan' : 'Pipeline Gagal';
+      _workChipDetail = stageLabel ?? _statusMessage;
+      _workChipPercent = (_workChipPercent ?? progress * 100).clamp(0, 100);
+      _workChipPhase = FloatingProgressPhase.error;
+    } else {
+      _applyWorkChipRunning(
+        stage == 'queued' ? 'ingest' : stage,
+        progress,
+        stageLabel,
+      );
+    }
   }
 
   /// Memeriksa ke backend apakah ada background job yang sedang berjalan
@@ -271,6 +356,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                 _activeJobId = null;
                 _updateStageUI('done', 1.0, 'Pipeline Selesai! Kandidat klip siap direview.');
               });
+              _scheduleWorkChipHide();
               return;
             }
           } catch (_) {}
@@ -410,6 +496,11 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           'message': 'Mendaftarkan job ke backend ClipForge...',
         }
       ];
+      _applyWorkChipRunning(
+        'ingest',
+        0.02,
+        'Menghubungi backend ClipForge...',
+      );
     });
 
     try {
@@ -476,12 +567,17 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         _transcribeStatus = CfStatusType.queued;
         _analyzeStatus = CfStatusType.queued;
         _statusMessage = 'Error: $errText';
+        _workChipTitle = 'Pipeline Gagal';
+        _workChipDetail = errText;
+        _workChipPercent = _workChipPercent ?? 0;
+        _workChipPhase = FloatingProgressPhase.error;
         _jobLogs.add({
           'timestamp': DateTime.now().toIso8601String(),
           'stage': 'ERROR',
           'message': 'Gagal memulai pipeline: $errText',
         });
       });
+      _scheduleWorkChipHide();
       _scrollToBottomLogs();
 
       if (!mounted) return;
@@ -563,6 +659,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             _isProcessing = false;
             _activeJobId = null;
           });
+          _scheduleWorkChipHide();
           _scrollToBottomLogs();
           _onJobFinished();
           return;
@@ -574,6 +671,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             _isCancelling = false;
             _activeJobId = null;
           });
+          _scheduleWorkChipHide();
           _scrollToBottomLogs();
           return;
         case 'failed':
@@ -584,6 +682,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             _isProcessing = false;
             _activeJobId = null;
           });
+          _scheduleWorkChipHide();
           _scrollToBottomLogs();
           return;
       }
@@ -591,6 +690,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   }
 
   void _onJobFinished() {
+    // Invalidasi agresif agar Review/Editor & preview tidak memakai cache lama.
     ref.invalidate(sourcesProvider);
     final activeSourceId = ref.read(activeSourceIdProvider);
     if (activeSourceId != null) {
@@ -1077,7 +1177,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     final currentUrl = _urlController.text.trim();
     final platformName = _detectPlatform(currentUrl);
 
-    return Scaffold(
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        Scaffold(
       backgroundColor: CfColors.bg,
       appBar: AppBar(
         backgroundColor: CfColors.bg,
@@ -1670,6 +1773,18 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           ],
         ),
       ),
+    ),
+        if (_workChipVisible)
+          FloatingProgressChip(
+            visible: true,
+            title: _workChipTitle ?? '',
+            detail: _workChipDetail,
+            percent: _workChipPercent,
+            phase: _workChipPhase,
+            initialOffset: const Offset(16, 72),
+            onDismiss: _dismissWorkChip,
+          ),
+      ],
     );
   }
 

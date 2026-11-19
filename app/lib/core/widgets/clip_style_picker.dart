@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../models/gaming_layout.dart';
 import '../network/api_client.dart';
 import '../providers/clipforge_providers.dart';
 import '../theme/cf_colors.dart';
@@ -10,9 +11,16 @@ import '../theme/cf_space.dart';
 
 /// Pilihan gaya klip untuk AI Motion Director + aksi "Pelajari gaya baru" dari video referensi.
 class ClipStylePicker extends ConsumerWidget {
-  const ClipStylePicker({super.key, this.enabled = true});
+  const ClipStylePicker({
+    super.key,
+    this.enabled = true,
+    this.onGamingTranscriptModeChanged,
+  });
 
   final bool enabled;
+
+  /// Dipanggil saat mode transcript Gaming diganti (Review: apply filter ke klip aktif).
+  final ValueChanged<GamingTranscriptMode>? onGamingTranscriptModeChanged;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -88,6 +96,70 @@ class ClipStylePicker extends ConsumerWidget {
             current['description'] as String,
             style: const TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
           ),
+        ],
+        if (selected == 'gaming') ...[
+          const SizedBox(height: CfSpace.s3),
+          const Text(
+            'Mode transcript',
+            style: TextStyle(
+              color: CfColors.textSecondary,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Builder(builder: (_) {
+            final mode = ref.watch(selectedGamingTranscriptModeProvider);
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                Wrap(
+                  spacing: 6,
+                  runSpacing: 6,
+                  children: [
+                    for (final m in GamingTranscriptMode.values)
+                      ChoiceChip(
+                        label: Text(
+                          m.label,
+                          style: const TextStyle(fontSize: 11),
+                        ),
+                        selected: mode == m,
+                        onSelected: enabled
+                            ? (_) {
+                                ref
+                                    .read(selectedGamingTranscriptModeProvider
+                                        .notifier)
+                                    .select(m);
+                                onGamingTranscriptModeChanged?.call(m);
+                              }
+                            : null,
+                        selectedColor: const Color(0xFF1E3A8A),
+                        labelStyle: TextStyle(
+                          color: mode == m
+                              ? const Color(0xFF93C5FD)
+                              : CfColors.textSecondary,
+                        ),
+                        backgroundColor: CfColors.surfaceRaised,
+                        side: BorderSide(
+                          color: mode == m
+                              ? const Color(0xFF3B82F6)
+                              : CfColors.border,
+                        ),
+                        visualDensity: VisualDensity.compact,
+                      ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  mode.hint,
+                  style: const TextStyle(
+                    color: CfColors.textTertiary,
+                    fontSize: 10.5,
+                  ),
+                ),
+              ],
+            );
+          }),
         ],
       ],
     );

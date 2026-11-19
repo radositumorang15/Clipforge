@@ -13,11 +13,13 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:video_player/video_player.dart';
 import '../../../core/models/caption.dart';
 import '../../../core/models/clip.dart';
+import '../../../core/models/gaming_layout.dart';
 import '../../../core/models/paragraph_overrides.dart';
 import '../../../core/models/source.dart';
 import '../../../core/models/transcript_word.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/providers/clipforge_providers.dart';
+import '../../../core/providers/motion_text_providers.dart';
 import '../../../core/responsive/adaptive_layout.dart';
 import '../../../core/theme/cf_colors.dart';
 import '../../../core/theme/cf_radius.dart';
@@ -79,6 +81,44 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   String get _mediaHost =>
       ref.read(dioProvider).options.baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
 
+  /// Gabungkan override lokal tanpa menimpa `captions` / data server yang lebih baru.
+  Clip _resolveDisplayedClip(Clip rawClip) {
+    var clip = _localClipOverrides[rawClip.id] ?? rawClip;
+    final trim = _trimOverrides[rawClip.id];
+    if (trim != null) {
+      final mergedEdit = <String, dynamic>{
+        ...?rawClip.editSpec,
+        ...?trim.editSpec,
+      };
+      // Captions selalu dari server (raw) — override kata disimpan lewat /edit.
+      final serverCaps = rawClip.editSpec?['captions'];
+      if (serverCaps is Map<String, dynamic>) {
+        mergedEdit['captions'] = Map<String, dynamic>.from(serverCaps);
+      }
+      final fromProvider =
+          ref.read(clipCaptionsProvider(rawClip.id)).value?.editSpec;
+      if (fromProvider != null) {
+        final caps = Map<String, dynamic>.from(
+          (mergedEdit['captions'] as Map<String, dynamic>?) ?? {},
+        );
+        caps['overrides'] =
+            fromProvider.overrides.map((o) => o.toJson()).toList();
+        mergedEdit['captions'] = caps;
+      }
+      clip = clip.copyWith(
+        startMs: trim.startMs,
+        endMs: trim.endMs,
+        durationMs: trim.durationMs,
+        hookHeadline: trim.hookHeadline ?? clip.hookHeadline,
+        editSpec: mergedEdit,
+      );
+    }
+    if (_motionPlanOverrides.containsKey(clip.id)) {
+      clip = clip.copyWith(motionSpec: _motionPlanOverrides[clip.id]);
+    }
+    return clip;
+  }
+
   void _handleMotionPlanUpdated(String clipId, Map<String, dynamic> plan, String? previewPath) {
     setState(() {
       _previewVersion++;
@@ -96,7 +136,11 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     ref.invalidate(allClipsProvider);
   }
 
+  /// Sig override caption terakhir per klip — deteksi edit tanpa bergantung prev.value.
+  final Map<String, String> _captionOverrideSig = {};
+
   /// Ambil preview motion yang sudah ada di server (tanpa merender).
+  /// Jika cache basi (mis. setelah koreksi transkrip), bake ulang otomatis.
   Future<void> _checkMotionPreview(Clip clip) async {
     _motionChecked.add(clip.id);
     final urls = await fetchMotionPreview(ref, clip.id, cachedOnly: true);
@@ -107,15 +151,21 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       }
       urls.stale ? _motionStale.add(clip.id) : _motionStale.remove(clip.id);
     });
+    if (urls.stale && clip.hasMotionPlan) {
+      _captionMotionTimer?.cancel();
+      _captionMotionTimer = Timer(const Duration(milliseconds: 400), () {
+        if (mounted) _renderMotionPreview(clip, force: true);
+      });
+    }
   }
 
-  Future<void> _renderMotionPreview(Clip clip) async {
+  Future<void> _renderMotionPreview(Clip clip, {bool force = false}) async {
     if (_motionRendering.contains(clip.id)) {
       _motionRenderQueued.add(clip.id);
       return;
     }
     setState(() => _motionRendering.add(clip.id));
-    final urls = await fetchMotionPreview(ref, clip.id);
+    final urls = await fetchMotionPreview(ref, clip.id, force: force);
     if (!mounted) return;
     final again = _motionRenderQueued.remove(clip.id);
     setState(() {
@@ -126,7 +176,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       }
     });
     if (again) {
-      _renderMotionPreview(clip);
+      _renderMotionPreview(clip, force: true);
       return;
     }
     if (urls.preview == null) {
@@ -157,15 +207,30 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   /// ulang di latar, versi lama tetap diputar sampai yang baru siap.
   void _listenCaptionEdits(Clip clip) {
     ref.listen<AsyncValue<ClipCaptionsData?>>(clipCaptionsProvider(clip.id), (prev, next) {
-      final before = prev?.value?.editSpec.overrides;
+      if (next.isLoading || !clip.hasMotionPlan) return;
       final after = next.value?.editSpec.overrides;
-      if (before == null || after == null || next.isLoading || !clip.hasMotionPlan) return;
-      String sig(List<CaptionOverride> o) => jsonEncode(o.map((e) => e.toJson()).toList());
-      if (sig(before) == sig(after)) return;
+      if (after == null) return;
+      final sig = jsonEncode(after.map((e) => e.toJson()).toList());
+      final prevSig = _captionOverrideSig[clip.id];
+      _captionOverrideSig[clip.id] = sig;
+      // Cold start / data sama → jangan bake.
+      if (prevSig == null || prevSig == sig) return;
+      // Jaga salinan lokal agar captions.overrides ikut server (hindari wipe lewat timeline PUT).
+      final trim = _trimOverrides[clip.id];
+      if (trim != null) {
+        final caps = Map<String, dynamic>.from(
+          (trim.editSpec?['captions'] as Map<String, dynamic>?) ?? {},
+        );
+        caps['overrides'] = after.map((e) => e.toJson()).toList();
+        _trimOverrides[clip.id] = trim.copyWith(
+          editSpec: {...?trim.editSpec, 'captions': caps},
+        );
+      }
       setState(() => _motionStale.add(clip.id));
+      ref.invalidate(motionTextLayoutProvider(clip.id));
       _captionMotionTimer?.cancel();
       _captionMotionTimer = Timer(const Duration(milliseconds: 800), () {
-        if (mounted) _renderMotionPreview(clip);
+        if (mounted) _renderMotionPreview(clip, force: true);
       });
     });
   }
@@ -218,8 +283,12 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       _loadedSourceId = clip.sourceId;
       final baseUrl = ref.read(dioProvider).options.baseUrl;
       final mediaHost = baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
+      // Web: bust cache proxy agar frame/audio tidak tertahan browser.
+      final bust = kIsWeb
+          ? '?v=${clip.id.hashCode.abs()}_${clip.motionSchemaVersion ?? 0}'
+          : '';
       final videoUrl =
-          '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4';
+          '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4$bust';
 
       final newController = VideoPlayerController.networkUrl(
         Uri.parse(videoUrl),
@@ -361,17 +430,58 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     Clip clip,
     Map<String, dynamic> patch,
   ) async {
-    final mergedSpec = <String, dynamic>{...?clip.editSpec, ...patch};
+    // Hanya kirim kunci patch — JSONB || di server menggabungkan tanpa
+    // menimpa captions.overrides dari salinan lokal yang usang.
+    final safePatch = Map<String, dynamic>.from(patch)..remove('captions');
+    final mergedSpec = <String, dynamic>{...?clip.editSpec, ...safePatch};
+    // Pertahankan captions dari server bila salinan lokal tidak punya overrides terbaru.
+    final serverCaps = clip.editSpec?['captions'];
+    if (serverCaps is Map<String, dynamic>) {
+      mergedSpec['captions'] = Map<String, dynamic>.from(serverCaps);
+    }
+    final capsFromProvider =
+        ref.read(clipCaptionsProvider(clip.id)).value?.editSpec;
+    if (capsFromProvider != null) {
+      final caps = Map<String, dynamic>.from(
+        (mergedSpec['captions'] as Map<String, dynamic>?) ?? {},
+      );
+      caps['overrides'] =
+          capsFromProvider.overrides.map((o) => o.toJson()).toList();
+      mergedSpec['captions'] = caps;
+    }
     final newHook = patch['hook_headline'] as String? ?? clip.hookHeadline;
     final updated = clip.copyWith(hookHeadline: newHook, editSpec: mergedSpec);
     setState(() {
       _localClipOverrides.remove(clip.id);
       _trimOverrides[clip.id] = updated;
     });
-    await updateClipData(ref, clip.id, {
-      ...?newHook == null ? null : {'hook_headline': newHook},
-      'edit_spec': mergedSpec,
+    final ok = await updateClipData(ref, clip.id, {
+      if (newHook != null) 'hook_headline': newHook,
+      'edit_spec': safePatch,
     });
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Gagal menyimpan perubahan timeline'),
+          backgroundColor: CfColors.error,
+        ),
+      );
+    }
+  }
+
+  /// Setelah filter "Suara gamer saja": Live ikut drop_word_idxs, bake ulang Motion/export.
+  void _handleGamingTranscriptApplied(
+    Clip clip,
+    Map<String, dynamic> editSpec,
+  ) {
+    final updated = clip.copyWith(editSpec: editSpec);
+    setState(() {
+      _trimOverrides[clip.id] = updated;
+      if (clip.hasMotionPlan) _motionStale.add(clip.id);
+    });
+    if (clip.hasMotionPlan) {
+      unawaited(_renderMotionPreview(updated));
+    }
   }
 
   void _handleReject(Clip currentClip, int totalClips) {
@@ -763,11 +873,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       });
     }
     final rawClip = candidates[_currentIndex];
-    var clip = _trimOverrides[rawClip.id] ?? rawClip;
-    clip = _localClipOverrides[clip.id] ?? clip;
-    if (_motionPlanOverrides.containsKey(clip.id)) {
-      clip = clip.copyWith(motionSpec: _motionPlanOverrides[clip.id]);
-    }
+    var clip = _resolveDisplayedClip(rawClip);
 
     if (clip.hasMotionPlan && !_motionChecked.contains(clip.id)) {
       final c = clip;
@@ -971,6 +1077,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                 _videoController?.seekTo(Duration(milliseconds: value)),
             onEditSpecChanged: (patch) => _handleTimelineSpecPatch(clip, patch),
             onMotionPlanUpdated: (plan, previewPath) => _handleMotionPlanUpdated(clip.id, plan, previewPath),
+            onGamingTranscriptApplied: (spec) =>
+                _handleGamingTranscriptApplied(clip, spec),
           ),
           expanded: (ctx) => _ReviewDesktopView(
             clip: clip,
@@ -989,6 +1097,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                 _videoController?.seekTo(Duration(milliseconds: value)),
             onEditSpecChanged: (patch) => _handleTimelineSpecPatch(clip, patch),
             onMotionPlanUpdated: (plan, previewPath) => _handleMotionPlanUpdated(clip.id, plan, previewPath),
+            onGamingTranscriptApplied: (spec) =>
+                _handleGamingTranscriptApplied(clip, spec),
           ),
         ),
       ),
@@ -1698,6 +1808,7 @@ class _ReviewCompactView extends StatelessWidget {
     this.onSeek,
     this.onEditSpecChanged,
     this.onMotionPlanUpdated,
+    this.onGamingTranscriptApplied,
   });
 
   final Clip clip;
@@ -1713,6 +1824,7 @@ class _ReviewCompactView extends StatelessWidget {
   final ValueChanged<int>? onSeek;
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
   final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
+  final ValueChanged<Map<String, dynamic>>? onGamingTranscriptApplied;
 
   @override
   Widget build(BuildContext context) {
@@ -1812,6 +1924,7 @@ class _ReviewCompactView extends StatelessWidget {
                 _ClipMotionDirectorCard(
                   clip: clip,
                   onMotionPlanUpdated: onMotionPlanUpdated,
+                  onGamingTranscriptApplied: onGamingTranscriptApplied,
                 ),
                 const SizedBox(height: CfSpace.s4),
 
@@ -1853,6 +1966,7 @@ class _ReviewDesktopView extends StatelessWidget {
     this.onSeek,
     this.onEditSpecChanged,
     this.onMotionPlanUpdated,
+    this.onGamingTranscriptApplied,
   });
 
   final Clip clip;
@@ -1867,6 +1981,7 @@ class _ReviewDesktopView extends StatelessWidget {
   final ValueChanged<int>? onSeek;
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
   final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
+  final ValueChanged<Map<String, dynamic>>? onGamingTranscriptApplied;
 
   @override
   Widget build(BuildContext context) {
@@ -2078,6 +2193,7 @@ class _ReviewDesktopView extends StatelessWidget {
                 _ClipMotionDirectorCard(
                   clip: clip,
                   onMotionPlanUpdated: onMotionPlanUpdated,
+                  onGamingTranscriptApplied: onGamingTranscriptApplied,
                 ),
                 const SizedBox(height: CfSpace.s3),
                 _ClipCaptionSettingsCard(clip: clip),
@@ -3018,10 +3134,14 @@ class _ClipMotionDirectorCard extends ConsumerStatefulWidget {
   const _ClipMotionDirectorCard({
     required this.clip,
     this.onMotionPlanUpdated,
+    this.onGamingTranscriptApplied,
   });
 
   final Clip clip;
   final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
+
+  /// Setelah filter transcript gaming: update Live + bake ulang Preview Motion.
+  final void Function(Map<String, dynamic> editSpec)? onGamingTranscriptApplied;
 
   @override
   ConsumerState<_ClipMotionDirectorCard> createState() =>
@@ -3032,6 +3152,7 @@ class _ClipMotionDirectorCardState
     extends ConsumerState<_ClipMotionDirectorCard> {
   bool _isGenerating = false;
   bool _isRevising = false;
+  bool _isFilteringTranscript = false;
   String? _selectedBeatId;
   Map<String, dynamic>? _generatedPlan;
   final TextEditingController _reviseController = TextEditingController();
@@ -3048,6 +3169,70 @@ class _ClipMotionDirectorCardState
     if (oldWidget.clip.id != widget.clip.id) {
       _generatedPlan = null;
       _selectedBeatId = null;
+    }
+  }
+
+  Future<void> _handleGamingTranscriptMode(GamingTranscriptMode mode) async {
+    if (_isFilteringTranscript || _isGenerating) return;
+    setState(() => _isFilteringTranscript = true);
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          mode == GamingTranscriptMode.gamerOnly
+              ? 'Memfilter dialog in-game dari caption…'
+              : 'Mengaktifkan caption gamer + suara game…',
+        ),
+        duration: const Duration(seconds: 2),
+        backgroundColor: CfColors.surfaceHigh,
+      ),
+    );
+    try {
+      final res = await applyGamingTranscriptFilter(ref, widget.clip.id, mode);
+      if (!mounted) return;
+      if (res == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Gagal memfilter transcript gaming.'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+        return;
+      }
+      final drop = (res['drop_word_idxs'] as List?)
+              ?.map((e) => (e as num?)?.toInt())
+              .whereType<int>()
+              .toList() ??
+          const <int>[];
+      final gl = GamingLayout.fromEditSpec(widget.clip.editSpec).copyWith(
+        transcriptMode: mode,
+        dropWordIdxs: mode == GamingTranscriptMode.gamerOnly ? drop : const [],
+      );
+      final spec = {
+        ...?widget.clip.editSpec,
+        'crop_mode': 'gaming',
+        'gaming_layout': gl.toJson(),
+      };
+      widget.onGamingTranscriptApplied?.call(spec);
+      final n = (res['dropped'] as num?)?.toInt() ?? drop.length;
+      final partial = res['partial'] == true;
+      final engine = res['engine']?.toString() ?? '';
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            mode == GamingTranscriptMode.gamerOnly
+                ? (partial
+                    ? 'Mode gamer saja disimpan, filter AI belum selesai — coba lagi.'
+                    : (n > 0
+                        ? 'Dialog game dibuang ($n kata, $engine). Live + Motion diperbarui.'
+                        : 'Tidak ada dialog game terdeteksi ($engine).'))
+                : 'Caption menampilkan gamer + suara game.',
+          ),
+          duration: const Duration(seconds: 3),
+          backgroundColor: partial ? CfColors.error : CfColors.brand,
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _isFilteringTranscript = false);
     }
   }
 
@@ -3231,7 +3416,10 @@ class _ClipMotionDirectorCardState
               style: TextStyle(color: CfColors.textSecondary, fontSize: 11),
             ),
             const SizedBox(height: CfSpace.s3),
-            ClipStylePicker(enabled: !_isGenerating),
+            ClipStylePicker(
+              enabled: !_isGenerating && !_isFilteringTranscript,
+              onGamingTranscriptModeChanged: _handleGamingTranscriptMode,
+            ),
             const SizedBox(height: CfSpace.s3),
             SizedBox(
               width: double.infinity,
@@ -3469,7 +3657,10 @@ class _ClipMotionDirectorCardState
               ],
             ),
             const SizedBox(height: CfSpace.s3),
-            ClipStylePicker(enabled: !_isGenerating),
+            ClipStylePicker(
+              enabled: !_isGenerating && !_isFilteringTranscript,
+              onGamingTranscriptModeChanged: _handleGamingTranscriptMode,
+            ),
             const SizedBox(height: CfSpace.s3),
             CfButton.secondary(
               label: _isGenerating ? 'Memperbarui...' : 'Generate Ulang',
@@ -5216,8 +5407,10 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
         if (o.idx != null) o.idx!: o,
     };
 
+    final gamingDrop = GamingLayout.dropIdxSet(clip.editSpec);
     final filteredWords = <TranscriptWord>[];
     for (final w in rawWords) {
+      if (gamingDrop.contains(w.idx)) continue;
       final o = overrideMap[w.idx];
       if (o?.delete != true) {
         filteredWords.add(

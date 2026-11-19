@@ -41,32 +41,35 @@ class CapCutCaptionOverlay extends StatelessWidget {
     return fallback;
   }
 
+  /// Binary search pada kata terurut by startMs (O(log n) per frame).
+  static int activeWordIndex(List<TranscriptWord> words, int ms) {
+    if (words.isEmpty) return 0;
+    if (ms < words.first.startMs) return 0;
+    if (ms > words.last.endMs) return words.length - 1;
+    var lo = 0;
+    var hi = words.length - 1;
+    while (lo <= hi) {
+      final mid = (lo + hi) >> 1;
+      final w = words[mid];
+      if (ms < w.startMs) {
+        hi = mid - 1;
+      } else if (ms > w.endMs) {
+        lo = mid + 1;
+      } else {
+        return mid;
+      }
+    }
+    return lo.clamp(0, words.length - 1);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (words.isEmpty) return const SizedBox.shrink();
 
-    // 1. Cari kata yang sedang aktif pada milidetik saat ini
-    TranscriptWord? activeWord = words.where(
-      (w) => currentPlaybackMs >= w.startMs && currentPlaybackMs <= w.endMs,
-    ).firstOrNull;
-
-    int currentIdx;
-    if (activeWord != null) {
-      currentIdx = words.indexOf(activeWord);
-    } else {
-      if (currentPlaybackMs < words.first.startMs) {
-        currentIdx = 0;
-      } else if (currentPlaybackMs > words.last.endMs) {
-        currentIdx = words.length - 1;
-      } else {
-        final nextWord = words.where((w) => w.startMs >= currentPlaybackMs).firstOrNull;
-        if (nextWord != null) {
-          currentIdx = words.indexOf(nextWord);
-        } else {
-          currentIdx = 0;
-        }
-      }
-    }
+    final currentIdx = activeWordIndex(words, currentPlaybackMs);
+    final activeWord = words[currentIdx];
+    final inRange = currentPlaybackMs >= activeWord.startMs &&
+        currentPlaybackMs <= activeWord.endMs;
 
     // Tentukan jendela 3 kata yang ditampilkan sekaligus di layar (PRD §16.1 max_words: 3)
     final startIdx = (currentIdx - 1).clamp(0, words.length);
@@ -106,7 +109,7 @@ class CapCutCaptionOverlay extends StatelessWidget {
         spacing: 6,
         runSpacing: 4,
         children: visibleWords.map((wordItem) {
-          final isCurrent = activeWord != null && wordItem.idx == activeWord.idx;
+          final isCurrent = inRange && wordItem.idx == activeWord.idx;
           return _CapCutWordTile(
             word: isUppercase ? wordItem.word.toUpperCase() : wordItem.word,
             isCurrent: isCurrent,

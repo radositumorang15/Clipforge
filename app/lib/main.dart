@@ -4,6 +4,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'core/theme/cf_theme.dart';
+import 'core/widgets/app_splash.dart';
 import 'router.dart';
 
 import 'dart:io';
@@ -32,6 +33,7 @@ class ClipForgeApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: buildCfTheme(),
       routerConfig: appRouter,
+      builder: (context, child) => AppSplashGate(child: child),
     );
   }
 }

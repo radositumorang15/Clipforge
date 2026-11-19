@@ -25,7 +25,7 @@ pub use transform::{
 };
 
 /// Data motion yang sudah disiapkan pipeline untuk satu render.
-#[derive(Default, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct MotionRenderOptions<'a> {
     pub resolved: Option<&'a ResolvedMotionPlan>,
     pub scene: Option<&'a MotionScene>,
@@ -49,18 +49,57 @@ pub struct MotionRenderOptions<'a> {
     pub angles: &'a [transform::ManualAngle],
     /// Preview: encode cepat berkualitas cukup, bukan pengaturan export final.
     pub draft: bool,
+    /// Mode Gaming: fraksi tinggi/lebar panel face (None = 0.5 klasik).
+    pub split_face_frac: Option<f64>,
+    /// Mode Gaming: true = face|game berdampingan (hstack), false = atas-bawah.
+    pub split_horizontal: bool,
+    /// Mode Gaming: true = face di slot pertama (atas/kiri).
+    pub split_face_first: bool,
 }
 
-/// Parameter kualitas encode klip final. Tanpa ini NVENC memakai bitrate default ~2 Mbps
-/// (blok/blur pada 1080x1920 yang penuh zoom & teks).
+impl Default for MotionRenderOptions<'_> {
+    fn default() -> Self {
+        Self {
+            resolved: None,
+            scene: None,
+            face_track: None,
+            time_offset_s: 0.0,
+            progress: None,
+            effects: &[],
+            media: &[],
+            timeline_sfx: &[],
+            base_output: None,
+            clean_output: None,
+            angles: &[],
+            draft: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
+        }
+    }
+}
+
+/// Parameter kualitas encode klip final (TikTok/Reels re-encode sumber).
+/// Target ~12–16 Mbps @1080p30 High Profile agar tetap tajam setelah upload.
 fn video_quality_args(vcodec: &str) -> &'static [&'static str] {
     match vcodec {
         "h264_nvenc" => &[
-            "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "19", "-b:v", "0",
-            "-maxrate", "20M", "-bufsize", "40M", "-spatial-aq", "1", "-profile:v", "high",
+            "-preset", "p5", "-tune", "hq", "-rc", "vbr",
+            "-cq", "15", "-b:v", "14M", "-maxrate", "28M", "-bufsize", "56M",
+            "-spatial-aq", "1", "-temporal-aq", "1", "-aq-strength", "8",
+            "-profile:v", "high", "-bf", "2", "-g", "60",
         ],
-        _ => &["-preset", "fast", "-crf", "18", "-profile:v", "high"],
+        _ => &[
+            "-preset", "medium", "-crf", "15", "-profile:v", "high",
+            "-x264-params", "keyint=60:min-keyint=60:scenecut=0:ref=4:bframes=2",
+            "-maxrate", "28M", "-bufsize", "56M",
+        ],
     }
+}
+
+/// Audio AAC untuk export final — 320k agar tidak terdengar “pipih” setelah re-encode platform.
+fn audio_quality_args() -> &'static [&'static str] {
+    &["-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2"]
 }
 
 /// Jalankan FFmpeg; bila `progress` ada, baca `-progress pipe:1` dan laporkan fraksi waktu ter-encode.
@@ -1001,16 +1040,8 @@ impl FfmpegMedia {
             }
 
             base_cmd.args(["-c:v", vcodec]).args(video_quality_args(vcodec));
-            base_cmd.args([
-                "-pix_fmt", "yuv420p",
-
-                "-movflags", "+faststart",
-
-                "-c:a", "aac",
-
-                "-b:a", "192k",
-
-            ]);
+            base_cmd.args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"]);
+            base_cmd.args(audio_quality_args());
 
             base_cmd.arg(output_path.as_os_str());
 
@@ -1116,15 +1147,38 @@ impl FfmpegMedia {
         };
 
         let src_size = Self::probe_dimensions(input_path).await.ok();
-        let split = motion_spec.map(transform::split_ranges).unwrap_or_default();
+        let fill = transform::BaseFill::from_crop_mode(crop_mode);
+        // Blur/White/Black/Square = 16:9 (+blur/pad) di 9:16 — tanpa split facecam+game.
+        let no_split = fill.disables_split();
+        let split = if no_split {
+            Vec::new()
+        } else {
+            motion_spec.map(transform::split_ranges).unwrap_or_default()
+        };
+        let angles_nosplit: Vec<transform::ManualAngle> = if no_split {
+            opts.angles
+                .iter()
+                .map(|a| transform::ManualAngle {
+                    split: None,
+                    ..a.clone()
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let angles: &[transform::ManualAngle] = if no_split {
+            angles_nosplit.as_slice()
+        } else {
+            opts.angles
+        };
         let graph = transform::build_motion_graph(&transform::GraphParams {
-            angles: opts.angles,
+            angles,
             split: &split,
             plan,
             media: opts.media,
             effects: opts.effects,
             timeline_sfx: opts.timeline_sfx,
-            fill: transform::BaseFill::from_crop_mode(crop_mode),
+            fill,
             scene: opts.scene,
             face: opts.face_track,
             src_size,
@@ -1135,6 +1189,9 @@ impl FfmpegMedia {
             time_offset_s: opts.time_offset_s,
             base_out: opts.base_output.is_some(),
             clean_out: opts.clean_output.is_some(),
+            split_face_frac: if no_split { None } else { opts.split_face_frac },
+            split_horizontal: opts.split_horizontal,
+            split_face_first: opts.split_face_first,
         });
 
         // Filter ditulis ke file: ekspresi kamera bisa melebihi batas panjang command line Windows
@@ -1184,14 +1241,9 @@ impl FfmpegMedia {
             } else {
                 cmd.args(video_quality_args(vcodec));
             }
-            cmd.args([
-                "-pix_fmt", "yuv420p",
-                "-r", "30",
-                "-movflags", "+faststart",
-                "-c:a", "aac",
-                "-b:a", "192k",
-                "-t", &duration_str,
-            ]);
+            cmd.args(["-pix_fmt", "yuv420p", "-r", "30", "-movflags", "+faststart"]);
+            cmd.args(audio_quality_args());
+            cmd.args(["-t", &duration_str]);
             if opts.progress.is_some() {
                 cmd.args(["-progress", "pipe:1", "-nostats"]);
             }
@@ -1385,7 +1437,7 @@ impl FfmpegMedia {
                 .arg(path.as_os_str())
                 .args(["-filter_complex", &graph, "-map", "[vout]"]);
             if has_audio {
-                cmd.args(["-map", "[aout]", "-c:a", "aac", "-b:a", "192k"]);
+                cmd.args(["-map", "[aout]"]).args(audio_quality_args());
             }
             cmd.args(["-c:v", vcodec])
                 .args(video_quality_args(vcodec))

@@ -216,10 +216,13 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
         return;
       }
       await c.setLooping(widget.loop && !widget._following);
+      // Ikut Live tanpa keepAudio → selalu mute (cegah tabrakan audio dual preview / web).
       if (widget._following && !widget.followKeepAudio) {
         await c.setVolume(0);
-      } else {
+      } else if (widget.followKeepAudio || !widget._following) {
         await c.setVolume(1);
+      } else {
+        await c.setVolume(0);
       }
       c.addListener(() {
         if (!mounted || _c != c) return;

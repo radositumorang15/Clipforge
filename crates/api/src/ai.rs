@@ -102,6 +102,40 @@ fn redact_pii(input: &str) -> String {
         .join(" ")
 }
 
+async fn clip_transcript_words(
+    pool: &clipforge_db::DbPool,
+    clip_id: &str,
+) -> Result<Vec<clipforge_motion::typo::TypoWord>, CoreError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT tw.idx, tw.word
+        FROM transcript_words tw
+        JOIN clips c ON c.source_id = tw.source_id
+        WHERE c.id = $1::uuid
+          AND tw.start_s >= c.start_s
+          AND tw.end_s <= c.end_s
+        ORDER BY tw.start_s, tw.idx
+        "#,
+    )
+    .bind(clip_id)
+    .fetch_all(pool)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("Gagal membaca transcript klip: {}", e)))?;
+
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            let idx: i64 = row.try_get("idx").ok()?;
+            let word: String = row.try_get("word").ok()?;
+            let word = word.trim().to_string();
+            if word.is_empty() {
+                return None;
+            }
+            Some(clipforge_motion::typo::TypoWord { idx, word })
+        })
+        .collect())
+}
+
 async fn clip_transcript(pool: &clipforge_db::DbPool, clip_id: &str) -> Result<String, CoreError> {
     let rows = sqlx::query(
         r#"
@@ -540,6 +574,80 @@ pub struct FixTyposRequest {
 }
 
 /// Usulan perbaikan typo kata transkrip; tidak mengubah apa pun sampai klien menerapkan override.
+#[derive(Deserialize)]
+pub struct GamingTranscriptFilterRequest {
+    /// `gamer_only` | `with_game`
+    #[serde(default)]
+    pub transcript_mode: Option<String>,
+    /// Paksa pakai Qwen lokal (tanpa cloud).
+    #[serde(default)]
+    pub engine: Option<String>,
+}
+
+/// Terapkan / hapus filter caption Gaming menurut `transcript_mode`.
+/// `gamer_only` → AI tandai dialog game lalu simpan `drop_word_idxs`.
+/// `with_game` → hapus filter agar semua kata caption tampil.
+pub async fn apply_gaming_transcript_filter(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<String>,
+    Json(req): Json<GamingTranscriptFilterRequest>,
+) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
+    refresh_ai_settings(&state).await?;
+    let mode = match req.transcript_mode.as_deref() {
+        Some("with_game") | Some("game") | Some("both") => "with_game",
+        _ => "gamer_only",
+    };
+    let mut drop_idxs: Vec<i64> = Vec::new();
+    let mut engine = "none".to_string();
+    if mode == "gamer_only" {
+        let words = clip_transcript_words(&state.pool, &clip_id)
+            .await
+            .map_err(|e| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": e.to_string() })),
+                )
+            })?;
+        if !words.is_empty() {
+            let local_only = req
+                .engine
+                .as_deref()
+                .is_some_and(|e| e.eq_ignore_ascii_case("qwen"));
+            match state
+                .ai
+                .director
+                .filter_gaming_transcript(&words, local_only)
+                .await
+            {
+                Ok((drop, eng)) => {
+                    drop_idxs = drop;
+                    engine = eng;
+                }
+                Err(e) => {
+                    // Tetap simpan mode agar Live/export ikut gamer_only; drop kosong = belum dibersihkan AI.
+                    tracing::warn!("Gagal filter transcript gaming (mode tetap disimpan): {e}");
+                    engine = format!("error:{e}");
+                }
+            }
+        }
+    }
+    ensure_gaming_edit_spec(&state, &clip_id, mode, &drop_idxs)
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e })),
+            )
+        })?;
+    Ok(Json(json!({
+        "transcript_mode": mode,
+        "drop_word_idxs": drop_idxs,
+        "dropped": drop_idxs.len(),
+        "engine": engine,
+        "partial": engine.starts_with("error:"),
+    })))
+}
+
 pub async fn fix_transcript_typos(
     State(state): State<Arc<AppState>>,
     Path(_clip_id): Path<String>,
@@ -692,6 +800,9 @@ pub struct MotionPlanRequest {
     pub concept_id: Option<String>,
     #[serde(default)]
     pub style_id: Option<String>,
+    /// Mode transcript Gaming: `gamer_only` | `with_game`.
+    #[serde(default)]
+    pub gaming_transcript_mode: Option<String>,
 }
 
 pub(crate) fn style_library(state: &AppState) -> clipforge_motion::style::StyleLibrary {
@@ -806,11 +917,81 @@ async fn generate_motion_plan_inner(
     };
 
     let styles = style_library(&state);
-    let style = payload
+    let gaming_transcript_mode = payload
+        .gaming_transcript_mode
+        .as_deref()
+        .map(|s| match s {
+            "with_game" | "game" | "both" => "with_game",
+            _ => "gamer_only",
+        })
+        .or_else(|| {
+            // Default Gaming: suara gamer saja.
+            (payload.style_id.as_deref() == Some("gaming")).then_some("gamer_only")
+        });
+    let mut style = payload
         .style_id
         .as_deref()
         .and_then(|id| styles.get(id))
         .or_else(|| styles.get(clipforge_motion::style::DEFAULT_STYLE_ID));
+    if let (Some(s), Some(mode)) = (style.as_mut(), gaming_transcript_mode) {
+        if s.id == "gaming" {
+            let note = match mode {
+                "with_game" => {
+                    "TRANSCRIPT: Captionkan ucapan gamer/streamer DAN dialog/announcer/NPC dari dalam game. \
+                     Hit frame & lockup boleh menekan kata dari keduanya."
+                }
+                _ => {
+                    "TRANSCRIPT: HANYA captionkan ucapan gamer/streamer (mic facecam). \
+                     ABAIKAN dialog NPC, cutscene, announcer, dan suara UI game. \
+                     Hit frame & lockup hanya dari kata yang diucapkan gamer."
+                }
+            };
+            if !s.director_notes.contains("TRANSCRIPT:") {
+                s.director_notes = format!("{}\n{}", s.director_notes.trim(), note);
+            }
+        }
+    }
+
+    // Gaming gamer_only: buang dialog in-game dari teks yang dikirim ke director + caption.
+    let mut gaming_drop_idxs: Vec<i64> = Vec::new();
+    let mut transcript = transcript;
+    if gaming_transcript_mode == Some("gamer_only")
+        && style.as_ref().is_some_and(|s| s.id == "gaming")
+    {
+        set_motion_progress(
+            &state,
+            &clip_id,
+            "transcript",
+            5.0,
+            Some("Memisahkan ucapan gamer vs dialog game".into()),
+        );
+        match clip_transcript_words(&state.pool, &clip_id).await {
+            Ok(words) if !words.is_empty() => {
+                match service.director.filter_gaming_transcript(&words, false).await {
+                    Ok((drop, engine)) => {
+                        gaming_drop_idxs = drop;
+                        let filtered =
+                            clipforge_motion::gaming_transcript::filtered_transcript(
+                                &words,
+                                &gaming_drop_idxs,
+                            );
+                        if !filtered.trim().is_empty() {
+                            transcript = filtered;
+                        }
+                        tracing::info!(
+                            "Gaming transcript filter ({engine}): drop {} kata dialog game",
+                            gaming_drop_idxs.len()
+                        );
+                    }
+                    Err(e) => {
+                        tracing::warn!("Gagal filter transcript gaming: {e}");
+                    }
+                }
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!("Gagal baca kata transcript untuk filter gaming: {e}"),
+        }
+    }
 
     let word_count = transcript.split_whitespace().count();
     set_motion_progress(
@@ -844,7 +1025,8 @@ async fn generate_motion_plan_inner(
     // Query kata-kata Whisper untuk resolusi waktu beat dan slot
     let word_rows = sqlx::query(
         r#"
-        SELECT tw.word, tw.start_s::float8 as start_s, tw.end_s::float8 as end_s, c.start_s::float8 as clip_start_s
+        SELECT tw.idx, tw.word, tw.start_s::float8 as start_s, tw.end_s::float8 as end_s,
+               c.start_s::float8 as clip_start_s
         FROM transcript_words tw
         JOIN clips c ON c.source_id = tw.source_id
         WHERE c.id = $1::uuid
@@ -858,8 +1040,17 @@ async fn generate_motion_plan_inner(
     .await
     .unwrap_or_default();
 
+    let drop_set: std::collections::HashSet<i64> =
+        gaming_drop_idxs.iter().copied().collect();
     let clip_words: Vec<clipforge_motion::resolve::WordTimestamp> = word_rows
         .iter()
+        .filter(|r| {
+            if drop_set.is_empty() {
+                return true;
+            }
+            let idx: i64 = sqlx::Row::try_get(*r, "idx").unwrap_or(-1);
+            !drop_set.contains(&idx)
+        })
         .map(|r| {
             let word: String = sqlx::Row::try_get(r, "word").unwrap_or_default();
             let start_s: f64 = sqlx::Row::try_get(r, "start_s").unwrap_or(0.0);
@@ -1342,6 +1533,21 @@ async fn generate_motion_plan_inner(
         }
     }
 
+    // Gaya Gaming: paksa crop_mode + layout facecam/game + angle split full-klip.
+    let style_id = payload.style_id.as_deref().or(style.as_ref().map(|s| s.id.as_str()));
+    if style_id == Some("gaming") {
+        if let Err(e) = ensure_gaming_edit_spec(
+            &state,
+            &clip_id,
+            gaming_transcript_mode.unwrap_or("gamer_only"),
+            &gaming_drop_idxs,
+        )
+        .await
+        {
+            tracing::warn!("Gagal menulis gaming layout ke edit_spec klip {}: {}", clip_id, e);
+        }
+    }
+
     let clip_uuid = clip_id.parse().map_err(|e| {
         (
             StatusCode::BAD_REQUEST,
@@ -1420,10 +1626,23 @@ pub async fn revise_motion_beat_handler(
         .ok_or_else(|| (StatusCode::NOT_FOUND, Json(json!({
             "error": format!("Beat {} tidak ditemukan", beat_id)
         }))))?;
+    if beat.get("locked").and_then(|v| v.as_bool()).unwrap_or(false) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "error": format!(
+                    "Beat {} terkunci (diedit di Editor). Buka kunci dulu sebelum revisi AI.",
+                    beat_id
+                )
+            })),
+        ));
+    }
     if let Some(beat_obj) = beat.as_object_mut() {
         if let Some(rev_obj) = revised.as_object() {
             for (k, v) in rev_obj {
-                if k != "beat_id" && k != "start_ms" && k != "end_ms" {
+                if k != "beat_id" && k != "start_ms" && k != "end_ms" && k != "locked"
+                    && k != "editor_overlays"
+                {
                     beat_obj.insert(k.clone(), v.clone());
                 }
             }
@@ -1492,6 +1711,114 @@ pub async fn get_ai_usage_handler(
         })
         .collect::<Vec<_>>();
     Ok(Json(json!({ "usage": logs })))
+}
+
+/// Aktifkan layout Gaming di edit_spec setelah generate motion gaya `gaming`.
+async fn ensure_gaming_edit_spec(
+    state: &AppState,
+    clip_id: &str,
+    transcript_mode: &str,
+    drop_word_idxs: &[i64],
+) -> Result<(), String> {
+    let row = sqlx::query(
+        r#"SELECT start_s::float8 AS start_s, end_s::float8 AS end_s, edit_spec
+           FROM clips WHERE id = $1::uuid"#,
+    )
+    .bind(clip_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(row) = row else {
+        return Ok(());
+    };
+    let start_s: f64 = row.try_get("start_s").unwrap_or(0.0);
+    let end_s: f64 = row.try_get("end_s").unwrap_or(start_s + 30.0);
+    let start_ms = (start_s * 1000.0).round() as i64;
+    let end_ms = (end_s * 1000.0).round() as i64;
+    let mut edit_spec: serde_json::Value = row
+        .try_get::<Option<serde_json::Value>, _>("edit_spec")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}));
+    if !edit_spec.is_object() {
+        edit_spec = json!({});
+    }
+    let obj = edit_spec
+        .as_object_mut()
+        .ok_or_else(|| "edit_spec bukan objek".to_string())?;
+    obj.insert("crop_mode".into(), json!("gaming"));
+    let mode = match transcript_mode {
+        "with_game" | "game" | "both" => "with_game",
+        _ => "gamer_only",
+    };
+    let mut gl = obj
+        .get("gaming_layout")
+        .cloned()
+        .unwrap_or_else(|| {
+            json!({
+                "face_frac": 0.38,
+                "position": "top",
+                "gap_px": 2,
+                "border_color": "#3B82F6",
+                "swap": false
+            })
+        });
+    if let Some(map) = gl.as_object_mut() {
+        map.insert("transcript_mode".into(), json!(mode));
+        if mode == "gamer_only" {
+            map.insert("drop_word_idxs".into(), json!(drop_word_idxs));
+        } else {
+            map.remove("drop_word_idxs");
+        }
+    }
+    obj.insert("gaming_layout".into(), gl);
+    // Seed angle split full-klip bila belum ada yang menutup hampir seluruh klip.
+    let reframe = obj
+        .get("reframe")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let dur = (end_ms - start_ms).max(1);
+    let has_covering = reframe.iter().any(|a| {
+        let split = a.get("layout").and_then(|v| v.as_str()) == Some("split");
+        let a0 = a.get("start_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+        let a1 = a.get("end_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+        split && a0 <= start_ms + 200 && a1 >= end_ms - 200 && (a1 - a0) >= dur * 85 / 100
+    });
+    if !has_covering {
+        let seeded = json!({
+            "id": format!("angle_gaming_{}", start_ms),
+            "start_ms": start_ms,
+            "end_ms": end_ms,
+            "layout": "split",
+            "x": 0.5,
+            "y": 0.36,
+            "zoom": 1.9,
+            "x2": 0.5,
+            "y2": 0.55,
+            "zoom2": 1.12
+        });
+        let mut next: Vec<serde_json::Value> = reframe
+            .into_iter()
+            .filter(|a| {
+                let split = a.get("layout").and_then(|v| v.as_str()) == Some("split");
+                let a0 = a.get("start_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                let a1 = a.get("end_ms").and_then(|v| v.as_i64()).unwrap_or(0);
+                // Buang split lama yang overlapping besar dengan full-klip.
+                !(split && a0 < end_ms && a1 > start_ms && (a1 - a0) > dur / 2)
+            })
+            .collect();
+        next.insert(0, seeded);
+        obj.insert("reframe".into(), json!(next));
+    }
+    sqlx::query("UPDATE clips SET edit_spec = $1 WHERE id = $2::uuid")
+        .bind(&edit_spec)
+        .bind(clip_id)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    tracing::info!("Gaming layout diterapkan ke edit_spec klip {}", clip_id);
+    Ok(())
 }
 
 /// Tulis slot media kosong ke `edit_spec` agar user tinggal generate/isi aset.

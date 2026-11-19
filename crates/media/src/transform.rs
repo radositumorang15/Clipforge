@@ -600,10 +600,20 @@ impl BaseFill {
             "blur_fill" | "blur" | "blur_bg" => BaseFill::BlurFill,
             "white" | "white_bg" => BaseFill::Pad("white"),
             "black" | "black_bg" => BaseFill::Pad("black"),
-            "square_frame" | "square" | "gaming" => BaseFill::SquareFrame,
+            // Gaming pakai split layer, bukan SquareFrame letterbox.
+            "square_frame" | "square" => BaseFill::SquareFrame,
+            "gaming" => BaseFill::Crop,
             "frame_3x4" => BaseFill::Frame34,
             _ => BaseFill::Crop,
         }
+    }
+
+    /// Letterbox 16:9/1:1 di kanvas 9:16 — jangan pakai split facecam+game.
+    pub fn disables_split(&self) -> bool {
+        matches!(
+            self,
+            BaseFill::BlurFill | BaseFill::Pad(_) | BaseFill::SquareFrame
+        )
     }
 
     /// Mode yang memotong sumber sehingga perlu track wajah.
@@ -1116,6 +1126,8 @@ impl MediaOverlay {
                     let scale = match mode.as_str() {
                         "behind" => num("scale", default_scale, 0.15, 1.0),
                         "grid" => num("scale", default_scale, 0.35, 0.65),
+                        // Sticker/watermark boleh >1 agar cocok dengan slider Editor.
+                        "sticker" => num("scale", default_scale, 0.08, 1.5),
                         _ => num("scale", default_scale, 0.1, 1.0),
                     };
                     (x, y, scale)
@@ -1546,6 +1558,12 @@ pub struct GraphParams<'a> {
     /// Tambah keluaran `[vclean]` (resolusi penuh) bila ada media `behind` di jendela render:
     /// lapisan orang untuk `composite_behind` diambil dari sini, bukan dari video yang sudah berisi aset.
     pub clean_out: bool,
+    /// Fraksi kanvas panel face untuk split Gaming (None / di luar rentang → 0.5).
+    pub split_face_frac: Option<f64>,
+    /// true = hstack (kiri-kanan), false = vstack (atas-bawah).
+    pub split_horizontal: bool,
+    /// true = face di slot pertama (atas atau kiri).
+    pub split_face_first: bool,
 }
 
 fn even(v: f64) -> u32 {
@@ -1621,10 +1639,16 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let margin = if cam.has_tilt() { TILT_MARGIN } else { 1.0 };
     let wm = even(w as f64 * margin);
     let hm = even(h as f64 * margin);
-    let z = if ang_z.is_empty() {
+    let z_raw = if ang_z.is_empty() {
         cam.zoom_expr()
     } else {
         format!("({})*({})", cam.zoom_expr(), override_expr("1".into(), &ang_z))
+    };
+    // Letterbox 16:9 + blur: izinkan zoom motion, tapi batasi ekstrem agar tidak crop penuh 9:16.
+    let z = if p.fill.disables_split() {
+        format!("min(({z_raw})\\,1.85)")
+    } else {
+        z_raw
     };
     let zw = format!("(trunc({wm}*({z})/2)*2)");
     let zh = format!("(trunc({hm}*({z})/2)*2)");
@@ -1647,12 +1671,34 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let shift = if off > 0.0005 { format!("setpts=PTS-STARTPTS+{:.4}/TB,", off) } else { String::new() };
     let even_fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
 
-    // Split atas-bawah: panel = crop (x, y, w, h) piksel sumber. Otomatis dari dua wajah (rentang tanpa
-    // dua wajah terlihat dilewati) atau dari angle manual berlayout split.
-    // Rentang dengan crop yang hampir sama digabung agar memakai satu rantai crop.
+    // Split atas-bawah (atau kiri-kanan): panel = crop (x, y, w, h) piksel sumber.
+    // Otomatis dari dua wajah atau angle manual berlayout split. Gaming: face_frac ≠ 0.5.
     type Panel = (f64, f64, f64, f64);
-    let ph = even(h as f64 / 2.0);
-    let pa = w as f64 / ph as f64;
+    let face_frac = p
+        .split_face_frac
+        .unwrap_or(0.5)
+        .clamp(0.22, 0.55);
+    let (face_span, game_span) = if p.split_horizontal {
+        let fw = even(w as f64 * face_frac);
+        let gw = even(w as f64 - fw as f64).max(2);
+        (fw, gw)
+    } else {
+        let fh = even(h as f64 * face_frac);
+        let gh = even(h as f64 - fh as f64).max(2);
+        (fh, gh)
+    };
+    let pa_face = if p.split_horizontal {
+        face_span as f64 / h as f64
+    } else {
+        w as f64 / face_span as f64
+    };
+    let pa_game = if p.split_horizontal {
+        game_span as f64 / h as f64
+    } else {
+        w as f64 / game_span as f64
+    };
+    // Legacy 50/50 aspect (auto two-speaker).
+    let pa = (pa_face + pa_game) / 2.0;
     type SplitGroup = ((Panel, Panel), Vec<(f64, f64)>);
     let mut split_groups: Vec<SplitGroup> = Vec::new();
     if let Some((sw, sh)) = p.src_size {
@@ -1667,10 +1713,19 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             ((cx * sw - cw / 2.0).clamp(0.0, sw - cw), (cy * sh - ch * 0.38).clamp(0.0, sh - ch), cw, ch)
         };
         // Sama dengan `ClipAngle.cropWindow` di editor (rasio panel).
-        let view_panel = |(x, y, zoom): (f64, f64, f64)| -> Panel {
-            let (fw, fh) = if sw / sh > pa { (sh * pa, sh) } else { (sw, sw / pa) };
+        let view_panel = |(x, y, zoom): (f64, f64, f64), panel_pa: f64| -> Panel {
+            let (fw, fh) = if sw / sh > panel_pa {
+                (sh * panel_pa, sh)
+            } else {
+                (sw, sw / panel_pa)
+            };
             let (cw, ch) = (fw / zoom, fh / zoom);
-            ((x * sw - cw / 2.0).clamp(0.0, sw - cw), (y * sh - ch / 2.0).clamp(0.0, sh - ch), cw, ch)
+            (
+                (x * sw - cw / 2.0).clamp(0.0, sw - cw),
+                (y * sh - ch / 2.0).clamp(0.0, sh - ch),
+                cw,
+                ch,
+            )
         };
         let mut push = |panels: (Panel, Panel), range: (f64, f64)| {
             let near = |g: &(Panel, Panel)| {
@@ -1694,7 +1749,13 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         }
         for m in p.angles {
             if let Some(bottom) = m.split {
-                push((view_panel((m.x, m.y, m.zoom)), view_panel(bottom)), (m.start_s, m.end_s));
+                push(
+                    (
+                        view_panel((m.x, m.y, m.zoom), pa_face),
+                        view_panel(bottom, pa_game),
+                    ),
+                    (m.start_s, m.end_s),
+                );
             }
         }
     }
@@ -1708,14 +1769,15 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let base = match p.fill {
         BaseFill::Crop => format!("{src}{shift}{base_crop},scale={wm}:{hm}:flags=lanczos,setsar=1"),
         BaseFill::BlurFill => {
-            chains.push(format!("{src}{shift}split[bsrc][fsrc]"));
+            // CapCut-style: fit 16:9 dulu, lalu blur = scale-up frame yang sama
+            // (bukan crop-cover sumber — itu membuat "double camera" di atas/bawah).
             chains.push(format!(
-                "[bsrc]scale={wm}:{hm}:force_original_aspect_ratio=increase,crop={wm}:{hm},boxblur=20:2[bblur]"
+                "{src}{shift}scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit},split[bfit][bforblur]"
             ));
             chains.push(format!(
-                "[fsrc]scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit}[bfg]"
+                "[bforblur]scale={wm}:{hm}:force_original_aspect_ratio=increase,crop={wm}:{hm},boxblur=32:5[bblur]"
             ));
-            "[bblur][bfg]overlay=(W-w)/2:(H-h)/2,setsar=1".to_string()
+            "[bblur][bfit]overlay=(W-w)/2:(H-h)/2,setsar=1".to_string()
         }
         BaseFill::Pad(color) => format!(
             "{src}{shift}scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit},\
@@ -1768,28 +1830,54 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     if split_layer.is_some() {
         v.push_str("[vsingle]");
         chains.push(v);
-        let panel = |(x, y, cw, ch): Panel, label: &str| {
+        let scale_panel = |label: &str, out_w: u32, out_h: u32, (x, y, cw, ch): Panel| {
             format!(
-                "[{label}]crop={}:{}:{}:{},scale={w}:{ph}:flags=lanczos,setsar=1[{label}o]",
-                even(cw), even(ch), x.round(), y.round()
+                "[{label}]crop={}:{}:{}:{},scale={out_w}:{out_h}:flags=lanczos,setsar=1[{label}o]",
+                even(cw),
+                even(ch),
+                x.round(),
+                y.round()
             )
         };
         let n = split_groups.len();
         if n == 1 {
             chains.push(format!("[srcS]{shift}null[sg0]"));
-            } else {
+        } else {
             let outs: String = (0..n).map(|k| format!("[sg{k}]")).collect();
             chains.push(format!("[srcS]{shift}split={n}{outs}"));
         }
         let mut prev = "vsingle".to_string();
         v = String::new();
-        for (k, ((top, bottom), ranges)) in split_groups.iter().enumerate() {
+        for (k, ((face_p, game_p), ranges)) in split_groups.iter().enumerate() {
             chains.push(format!("[sg{k}]split[spa{k}][spb{k}]"));
-            chains.push(panel(*top, &format!("spa{k}")));
-            chains.push(panel(*bottom, &format!("spb{k}")));
-            chains.push(format!("[spa{k}o][spb{k}o]vstack,scale={w}:{h}[vsplit{k}]"));
-            let en: Vec<String> = ranges.iter().map(|(a, b)| format!("between(t\\,{a:.3}\\,{b:.3})")).collect();
-            let overlay = format!("[{prev}][vsplit{k}]overlay=0:0:eof_action=pass:enable='{}'", en.join("+"));
+            // spa = face, spb = game — ukuran sel mengikuti face_frac.
+            if p.split_horizontal {
+                chains.push(scale_panel(&format!("spa{k}"), face_span, h, *face_p));
+                chains.push(scale_panel(&format!("spb{k}"), game_span, h, *game_p));
+                let stack = if p.split_face_first {
+                    format!("[spa{k}o][spb{k}o]hstack")
+                } else {
+                    format!("[spb{k}o][spa{k}o]hstack")
+                };
+                chains.push(format!("{stack},scale={w}:{h}[vsplit{k}]"));
+            } else {
+                chains.push(scale_panel(&format!("spa{k}"), w, face_span, *face_p));
+                chains.push(scale_panel(&format!("spb{k}"), w, game_span, *game_p));
+                let stack = if p.split_face_first {
+                    format!("[spa{k}o][spb{k}o]vstack")
+                } else {
+                    format!("[spb{k}o][spa{k}o]vstack")
+                };
+                chains.push(format!("{stack},scale={w}:{h}[vsplit{k}]"));
+            }
+            let en: Vec<String> = ranges
+                .iter()
+                .map(|(a, b)| format!("between(t\\,{a:.3}\\,{b:.3})"))
+                .collect();
+            let overlay = format!(
+                "[{prev}][vsplit{k}]overlay=0:0:eof_action=pass:enable='{}'",
+                en.join("+")
+            );
             if k + 1 == n {
                 v = overlay;
             } else {
@@ -2206,6 +2294,9 @@ pub fn build_ffmpeg_motion_filter(
         split: &[],
         base_out: false,
         clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
     });
     g.filter_complex
         .split(";\n")
@@ -2402,6 +2493,43 @@ mod tests {
         assert!(in_out_sine.contains("cos(PI*"));
     }
 
+    /// Tabel emas shared dengan `app/test/motion/ease_parity_test.dart`.
+    /// Jangan ubah angka tanpa memperbarui tes Dart.
+    #[test]
+    fn ease_value_golden_parity_with_dart() {
+        let u = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let check = |ease: Ease, expected: [f64; 5]| {
+            for (i, &ui) in u.iter().enumerate() {
+                let got = ease_value(ease, ui);
+                assert!(
+                    (got - expected[i]).abs() < 1e-9,
+                    "{:?} u={ui}: got {got} expected {}",
+                    ease,
+                    expected[i]
+                );
+            }
+        };
+        check(Ease::Linear, [0.0, 0.25, 0.5, 0.75, 1.0]);
+        check(Ease::OutCubic, [0.0, 0.578125, 0.875, 0.984375, 1.0]);
+        check(Ease::InCubic, [0.0, 0.015625, 0.125, 0.421875, 1.0]);
+        check(
+            Ease::InOutSine,
+            [0.0, 0.1464466094067262, 0.5, 0.8535533905932737, 1.0],
+        );
+        check(
+            Ease::OutBack,
+            [0.0, 0.8174096875, 1.0876975, 1.0641365625, 1.0],
+        );
+        check(
+            Ease::OutExpo,
+            [0.0, 0.8232233047033631, 0.96875, 0.99447572827198, 0.9990234375],
+        );
+        check(
+            Ease::Spring,
+            [0.0, 1.2646959177854336, 0.9419571408393528, 1.0089998517056675, 1.0],
+        );
+    }
+
     #[test]
     fn zoom_track_animates_per_beat() {
         let p = plan(vec![beat(0, 3000), beat(3000, 6000)]);
@@ -2460,6 +2588,9 @@ mod tests {
             split: &split,
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         assert!(g.filter_complex.contains("[0:v]split[src0][srcS]"));
         assert!(g.filter_complex.contains("vstack"));
@@ -2511,6 +2642,9 @@ mod tests {
             split: &split,
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         assert!(g.filter_complex.contains("enable='between(t\\,5.500\\,9.000)'"));
         assert!(!g.filter_complex.contains("between(t\\,0.500\\,4.000)"));
@@ -2545,6 +2679,9 @@ mod tests {
             split: &split,
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         let f = &g.filter_complex;
         // x=0.9 di sumber 16:9 -> jendela crop di kanan (base_x dibatasi 1.0)
@@ -2584,6 +2721,9 @@ mod tests {
             split: &[],
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         let f = &g.filter_complex;
         // Sumber 16:9 di-crop ke 0.77 (832x1080), diperkecil ke 1080x1402 lalu diberi pita hitam
@@ -2619,6 +2759,9 @@ mod tests {
             split: &[],
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         let f = &g.filter_complex;
         // Panel 1080x960 (rasio 1.125) dari sumber 1080p, zoom 2: 608x540; kiri di x=0.25*1920-304=176
@@ -2681,6 +2824,9 @@ mod tests {
             split: &[],
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         assert!(g.filter_complex.contains("eval=frame"));
         assert!(g.filter_complex.contains("rotate=a="));
@@ -2724,6 +2870,9 @@ mod tests {
             split: &[],
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         assert!(g.filter_complex.contains("eq=saturation=1.300:contrast=1.040:enable='between(t\\,1.000\\,3.000)'"));
         assert!(g.filter_complex.contains("hue=s=0.200:enable='between(t\\,0.000\\,0.500)'"));
@@ -2766,6 +2915,9 @@ mod tests {
             split: &[],
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         assert_eq!(g.media_inputs.len(), 3);
         assert_eq!(g.media_inputs[0].args[..2], ["-stream_loop".to_string(), "-1".to_string()]);
@@ -2813,6 +2965,9 @@ mod tests {
             split: &[],
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         let fb = &gb.filter_complex;
         assert_eq!(behind[0].blend, "screen", "default blend Belakang = screen");
@@ -2854,6 +3009,9 @@ mod tests {
             split: &[],
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         let fg = &gg.filter_complex;
         assert!(fg.contains("hstack=inputs=2"), "grid kanan-kiri: {fg}");
@@ -2880,6 +3038,9 @@ mod tests {
             split: &[],
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         let gc = build_motion_graph(&GraphParams {
             angles: &[],
@@ -2899,6 +3060,9 @@ mod tests {
             split: &[],
             base_out: true,
             clean_out: true,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         let fc = &gc.filter_complex;
         assert!(gc.has_clean);
@@ -2934,6 +3098,9 @@ mod tests {
             split: &[],
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         let fd = &gd.filter_complex;
         assert!(fd.contains("gblur=sigma=1.60"), "latar blur DOF: {fd}");
@@ -2964,6 +3131,9 @@ mod tests {
             split: &[],
             base_out: false,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         assert_eq!(g.media_inputs.len(), 1);
         assert_eq!(g.media_inputs[0].args[3], "1.000");
@@ -2990,6 +3160,9 @@ mod tests {
             split: &[],
             base_out: true,
             clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
         });
         let fc = &g.filter_complex;
         assert!(fc.contains("split=2[vpre][vbsrc]"), "{fc}");

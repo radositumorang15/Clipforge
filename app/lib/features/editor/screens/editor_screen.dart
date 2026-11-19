@@ -3,7 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:ui';
+import 'dart:ui' as ui;
 
 import 'package:audioplayers/audioplayers.dart';
 import 'package:desktop_drop/desktop_drop.dart';
@@ -27,6 +27,7 @@ import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/capcut_caption_overlay.dart';
+import '../../../core/widgets/floating_progress_chip.dart';
 import '../../../core/models/timeline_effects.dart';
 import '../widgets/export_dialog.dart';
 import '../../../core/widgets/motion_preview_player.dart';
@@ -40,8 +41,14 @@ import '../widgets/media_panel.dart';
 import '../widgets/ae_asset_slots_bar.dart';
 import '../widgets/motion_text_layer.dart';
 import '../../../core/models/clip_angle.dart';
+import '../../../core/models/gaming_layout.dart';
+import '../../../core/motion/editor_scene_source.dart';
+import '../../../core/motion/motion_camera_sampler.dart';
+import '../../../core/motion/motion_edit_commands.dart';
 import '../../../core/widgets/angle_framed_video.dart';
+import '../../../core/widgets/mirror_video.dart';
 import '../widgets/angle_panel.dart';
+import '../widgets/gaming_split_view.dart';
 import '../../../core/providers/media_providers.dart';
 
 class EditorScreen extends ConsumerStatefulWidget {
@@ -78,7 +85,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   // --- State Tab 0: Format & Crop (Grid 2 Kolom) ---
   String _selectedAspectRatio = '9:16';
-  String _selectedCropMode = 'blur_bg';
+  /// Default motion = Auto-Frame; Blur BG hanya jika user / edit_spec memilih.
+  String _selectedCropMode = 'auto_frame';
+  GamingLayout _gamingLayout = GamingLayout.defaults();
 
   // --- State Tab 2: Text & Typography (Template Hook Visual) ---
   late TextEditingController _headlineController;
@@ -105,8 +114,49 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   late TextEditingController _watermarkController;
   String _watermarkText = '@username';
   int _watermarkOutlinePx = 1;
+  /// Watermark gambar: file apa saja di library media klip (PNG/WebP/JPG).
+  static const String _kWmExampleAsset =
+      'assets/images/watermark_motionklip.png';
+  static const String _kWmExampleFileName = 'watermark_motionklip.png';
+  static const String _kWmSegId = '__wm_embed';
+  String? _watermarkFile;
+  String? _watermarkLabel;
+  String? _watermarkUrl;
+  /// Posisi & ukuran PNG (0..1 untuk x/y pusat; scale = fraksi lebar kanvas).
+  double _watermarkX = 0.5;
+  double _watermarkY = 0.5;
+  double _watermarkScale = 1.0;
+  /// Offset ms relatif awal klip: kapan watermark mulai tampil.
+  int _watermarkStartMs = 0;
+  /// Offset ms relatif akhir tampilan; diabaikan bila [_watermarkUntilEnd].
+  int _watermarkEndMs = 0;
+  bool _watermarkUntilEnd = true;
+  bool _watermarkSyncing = false;
+  /// Setelah bake watermark/close selesai, pindah ke pane Preview Motion.
+  bool _showBakeAfterNextRefresh = false;
+  /// Debounce simpan X/Y/scale tanpa memicu bake berat tiap geser slider.
+  Timer? _wmXformSave;
   bool _showTimerBar = true;
   bool _showIntroOutro = false;
+
+  /// Close footage (outro) — video apa saja, full di akhir klip.
+  static const String _kCloseSegId = '__close_footage';
+  static const String _kCloseExamplePath =
+      r'c:\Users\tamu\Downloads\GTAVI_OutroVideo.mov';
+  bool _closeFootageEnabled = false;
+  String? _closeFootageFile;
+  String? _closeFootageLabel;
+  int _closeFootageDurationMs = 0;
+  bool _closeFootageSyncing = false;
+
+  /// Chip progres mengambang (bake / watermark / close / angle / motion).
+  String? _workChipTitle;
+  String? _workChipDetail;
+  double? _workChipPercent;
+  FloatingProgressPhase _workChipPhase = FloatingProgressPhase.running;
+  Timer? _workChipPoll;
+  Timer? _workChipHide;
+  final Stopwatch _workChipWatch = Stopwatch();
 
   // --- State Tab 3: Effects (segmen di track Efek timeline, tidak pernah otomatis) ---
   final ClipTimelineController _timelineCtl = ClipTimelineController();
@@ -135,8 +185,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Tick reset terakhir yang sudah diterapkan ke state lokal Editor.
   int _appliedResetTick = 0;
 
-  /// Mix SFX timeline ke Live Edit (Preview Motion sudah di-bake FFmpeg).
+  /// Mix SFX timeline ke Live Edit (satu preview proxy; Bake opsional).
   final _LiveSfxMixer _liveSfx = _LiveSfxMixer();
+
+  /// Undo/redo edit_spec + motion_spec (snapshot).
+  final MotionEditCommandStack _editUndo = MotionEditCommandStack();
+
+  /// `false` = Live (proxy + layer, 1 decoder). `true` = Bake (hanya MP4 bake).
+  /// Tidak pernah mount keduanya bersamaan.
+  bool _previewBakeMode = false;
 
   @override
   void initState() {
@@ -172,15 +229,37 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _captionInitialized = true;
   }
 
+  /// Format awal dari motion plan — jangan default ke Blur BG.
+  String _cropModeFromMotion(Clip clip) {
+    final style = clip.motionSpec?['clip_style'];
+    final styleMap = style is Map ? Map<String, dynamic>.from(style) : null;
+    final styleId = styleMap?['id'] as String? ??
+        clip.editSpec?['style_id'] as String?;
+    if (styleId == 'gaming') return 'gaming';
+    final cam = styleMap?['camera'];
+    final framing = cam is Map ? cam['framing'] as String? : null;
+    return switch (framing) {
+      'blur_fill' => 'blur_bg',
+      'letterbox' => 'black_bg',
+      'frame_3x4' => 'square',
+      'crop' => 'auto_frame',
+      _ => clip.hasMotionPlan ? 'auto_frame' : 'blur_bg',
+    };
+  }
+
   void _initEditSettingsFromClip(Clip clip) {
     final spec = clip.editSpec ?? {};
     _selectedAspectRatio = spec['aspect_ratio'] as String? ?? '9:16';
-    final rawCrop = spec['crop_mode'] as String? ?? 'blur_bg';
+    final rawCrop = spec['crop_mode'] as String?;
+    if (rawCrop == null || rawCrop.isEmpty) {
+      _selectedCropMode = _cropModeFromMotion(clip);
+    } else {
     _selectedCropMode = rawCrop == 'center'
         ? 'auto_frame'
         : rawCrop == 'blur_fill'
         ? 'blur_bg'
         : rawCrop;
+    }
     _hookTemplate = spec['hook_template'] as String? ?? 'classy';
     _selectedFont = spec['font'] as String? ?? 'Geist';
     _selectedWeight = spec['weight'] as String? ?? 'Regular';
@@ -191,13 +270,56 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _loudnessNormalization = spec['loudness_norm'] as bool? ?? true;
     _volumeLevel = (spec['volume'] as num?)?.toDouble() ?? 1.0;
     _showWatermark = spec['watermark'] as bool? ?? true;
+    _watermarkType = spec['watermark_type'] as String? ?? 'Text';
     _watermarkText = spec['watermark_text'] as String? ?? '@username';
     _watermarkController.text = _watermarkText;
     _watermarkOutlinePx = (spec['watermark_outline'] as num?)?.toInt() ?? 1;
+    final emb = spec['watermark_embed'];
+    if (emb is Map) {
+      _watermarkStartMs = (emb['start_ms'] as num?)?.toInt() ?? 0;
+      _watermarkUntilEnd = emb['until_end'] != false;
+      _watermarkEndMs = (emb['end_ms'] as num?)?.toInt() ?? 0;
+      _watermarkFile = emb['file'] as String?;
+      _watermarkLabel = emb['label'] as String? ?? _watermarkFile;
+      _watermarkX = ((emb['x'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0);
+      _watermarkY = ((emb['y'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0);
+      _watermarkScale =
+          ((emb['scale'] as num?)?.toDouble() ?? 1.0).clamp(0.08, 1.5);
+      final u = emb['url'] as String?;
+      _watermarkUrl = (u != null && u.isNotEmpty)
+          ? (u.startsWith('http') ? u : '$_mediaHost$u')
+          : (_watermarkFile != null
+              ? '$_mediaHost/workspace/media/${clip.id}/$_watermarkFile'
+              : null);
+    } else {
+      _watermarkStartMs = 0;
+      _watermarkUntilEnd = true;
+      _watermarkEndMs = 0;
+      _watermarkFile = null;
+      _watermarkLabel = null;
+      _watermarkUrl = null;
+      _watermarkX = 0.5;
+      _watermarkY = 0.5;
+      _watermarkScale = 1.0;
+    }
     _showTimerBar = spec['timer_bar'] as bool? ?? true;
+    final close = spec['close_footage'];
+    if (close is Map) {
+      _closeFootageEnabled = close['enabled'] == true;
+      _closeFootageFile = close['file'] as String?;
+      _closeFootageLabel = close['label'] as String?;
+      _closeFootageDurationMs = (close['duration_ms'] as num?)?.toInt() ?? 0;
+      _showIntroOutro = _closeFootageEnabled;
+    } else {
+      _closeFootageEnabled = false;
+      _closeFootageFile = null;
+      _closeFootageLabel = null;
+      _closeFootageDurationMs = 0;
+    }
     _showCaptions = spec['show_captions'] as bool? ?? true;
     _exportResolution = spec['resolution'] as String? ?? '1080p';
     _editorMode = spec['editor_mode'] as String?;
+    _gamingLayout = GamingLayout.fromEditSpec(spec);
     _syncAnglesLive(clip);
   }
 
@@ -312,14 +434,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     ));
   }
 
-  /// Membuat objek Clip dengan editSpec live dari state Editor saat ini
-  /// agar ClipTimeline dan ReviewScreen selalu menerima state terbaru.
-  Clip? get _liveSyncedClip {
-    final clip = _currentClip;
-    if (clip == null) return null;
+  /// Gabungkan gaya caption lokal dengan override kata terbaru dari provider
+  /// agar PUT edit_spec tidak menimpa koreksi transkrip di server.
+  Map<String, dynamic> _captionsJsonForSave(Clip clip) {
     final currentCaptions =
         (clip.editSpec?['captions'] as Map<String, dynamic>?) ?? {};
-    final mergedCaptions = Map<String, dynamic>.from(currentCaptions)
+    final merged = Map<String, dynamic>.from(currentCaptions)
       ..['preset'] = _captionPreset
       ..['active_word_color'] = _captionActiveColor
       ..['position_y'] = _captionPositionY
@@ -327,11 +447,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       ..['animation'] = _captionAnimation
       ..['font_size'] = _captionFontSize
       ..['words_per_page'] = 3;
+    final latest = ref.read(clipCaptionsProvider(clip.id)).value?.editSpec;
+    if (latest != null) {
+      merged['overrides'] = latest.overrides.map((o) => o.toJson()).toList();
+    }
+    return merged;
+  }
+
+  /// Membuat objek Clip dengan editSpec live dari state Editor saat ini
+  /// agar ClipTimeline dan ReviewScreen selalu menerima state terbaru.
+  Clip? get _liveSyncedClip {
+    final clip = _currentClip;
+    if (clip == null) return null;
+    final mergedCaptions = _captionsJsonForSave(clip);
 
     final liveEditSpec = {
       ...?clip.editSpec,
       'aspect_ratio': _selectedAspectRatio,
       'crop_mode': _selectedCropMode,
+      if (_selectedCropMode == 'gaming')
+        'gaming_layout': _gamingLayout.toJson(),
       'hook_template': _hookTemplate,
       'font': _selectedFont,
       'weight': _selectedWeight,
@@ -345,7 +480,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       'watermark_type': _watermarkType,
       'watermark_text': _watermarkText,
       'watermark_outline': _watermarkOutlinePx,
+      'watermark_embed': _watermarkEmbedJson(clip),
       'timer_bar': _showTimerBar,
+      'close_footage': {
+        'enabled': _closeFootageEnabled,
+        if (_closeFootageFile != null) 'file': _closeFootageFile,
+        if (_closeFootageLabel != null) 'label': _closeFootageLabel,
+        'duration_ms': _closeFootageDurationMs,
+      },
       'filter': 'Normal',
       'show_captions': _showCaptions,
       'caption_style': _captionPreset,
@@ -377,11 +519,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  /// Ctrl+V di luar kolom teks: tempel gambar / file yang disalin ke timeline.
+  /// Ctrl+Z/Y undo edit; Ctrl+V tempel media ke timeline.
   bool _onPasteKey(KeyEvent e) {
-    if (e is! KeyDownEvent || e.logicalKey != LogicalKeyboardKey.keyV) return false;
-    if (!HardwareKeyboard.instance.isControlPressed) return false;
+    if (e is! KeyDownEvent) return false;
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false;
+    if (HardwareKeyboard.instance.isControlPressed) {
+      if (e.logicalKey == LogicalKeyboardKey.keyZ) {
+        if (HardwareKeyboard.instance.isShiftPressed) {
+          _redoEdit();
+        } else {
+          _undoEdit();
+        }
+        return true;
+      }
+      if (e.logicalKey == LogicalKeyboardKey.keyY) {
+        _redoEdit();
+        return true;
+      }
+    }
+    if (e.logicalKey != LogicalKeyboardKey.keyV) return false;
+    if (!HardwareKeyboard.instance.isControlPressed) return false;
     final ctx = FocusManager.instance.primaryFocus?.context;
     if (ctx != null &&
         (ctx.widget is EditableText ||
@@ -433,6 +590,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   Timer? _textLayoutSave;
+  /// Debounce autosave media/timeline agar tidak race dengan invalidate provider.
+  Timer? _mediaPersistTimer;
 
   static const int _angleTab = 7;
   static const int _mediaTab = 6;
@@ -467,39 +626,1052 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _anglesLive.value = ClipAngle.fromEditSpec((clip ?? _currentClip)?.editSpec);
   }
 
-  /// Format kanvas yang benar-benar dipakai render: framing gaya klip menang atas tab Format.
-  String get _effectiveCropMode {
-    final motion = _currentClip?.motionSpec;
-    final style = motion?['clip_style'];
-    final camera = style is Map ? style['camera'] : null;
-    final framing = camera is Map ? camera['framing'] : null;
-    switch (framing) {
-      case 'crop':
-      case 'frame_3x4':
-        return 'auto_frame';
-      case 'letterbox':
-        return 'black_bg';
-      case 'blur_fill':
-        return 'blur_bg';
+  /// Template dengan split_moments / split_screen → seed angle grid yang bisa diedit.
+  String? _seededGridForClipId;
+  /// Sudah terapkan aturan letterbox 16:9 (rasio tetap, motion tetap) untuk klip ini.
+  String? _letterboxRulesForClipId;
+
+  /// Aturan semua motion + Blur/White/Black/Square:
+  /// rasio letterbox 16:9 (+blur/pad), tanpa split; zoom/teks/AE tetap.
+  void _ensureLetterboxMotionRules(Clip clip, {bool persist = true}) {
+    if (!clip.hasMotionPlan || !_isLetterboxFormat) return;
+    if (_letterboxRulesForClipId == clip.id) return;
+    _letterboxRulesForClipId = clip.id;
+
+    final framing = _framingForCropMode(_selectedCropMode);
+    final raw = clip.motionSpec;
+    if (raw == null) return;
+
+    final adapted = _adaptMotionForLetterbox16x9(
+      Map<String, dynamic>.from(raw),
+      framing: framing,
+    );
+    final curAngles = _angles;
+    final cleaned = curAngles.any((a) => a.split)
+        ? [for (final a in curAngles) a.split ? a.copyWith(split: false) : a]
+        : curAngles;
+    if (!identical(cleaned, curAngles)) {
+      _anglesLive.value = List<ClipAngle>.from(cleaned);
     }
-    final beats = motion?['beats'];
-    if (beats is List &&
-        beats.isNotEmpty &&
-        beats.first is Map &&
-        (beats.first as Map)['camera'] == 'CAM_PUNCH_IN_SPEAKER') {
-      return 'auto_frame';
-    }
-    return _selectedCropMode;
+
+    final spec = {
+      ...?clip.editSpec,
+      'crop_mode': _selectedCropMode,
+      'background_mode':
+          _selectedCropMode == 'blur_bg' ? 'blur_fill' : _selectedCropMode,
+      if (cleaned.isNotEmpty) 'reframe': ClipAngle.toEditSpec(cleaned),
+    };
+    final updated = clip.copyWith(editSpec: spec, motionSpec: adapted);
+    _currentClip = updated;
+    if (!persist) return;
+    updateClipData(
+      ref,
+      clip.id,
+      {'edit_spec': spec, 'motion_spec': adapted},
+      invalidate: false,
+    );
   }
 
-  /// [live] true: hanya perbarui Live Edit (tanpa setState penuh / tanpa render preview).
-  /// [live] false: commit ke edit_spec + debounce simpan ringan & Preview Motion.
+  void _ensureTemplateGridAngles(Clip clip) {
+    if (!clip.hasMotionPlan) return;
+    // Blur/White/Black/Square = video 16:9 asli + motion — jangan seed split facecam.
+    if (_isLetterboxFormat) {
+      _seededGridForClipId = clip.id;
+      return;
+    }
+    if (_seededGridForClipId == clip.id) return;
+    if (!ClipAngle.templateHasGrid(clip.motionSpec)) {
+      _seededGridForClipId = clip.id;
+      return;
+    }
+    final before = ClipAngle.fromEditSpec(clip.editSpec);
+    final after =
+        ClipAngle.mergeSplitMoments(before, clip.motionSpec, clip.startMs);
+    _seededGridForClipId = clip.id;
+    if (after.length == before.length) {
+      var same = true;
+      for (var i = 0; i < before.length; i++) {
+        if (before[i].split != after[i].split ||
+            before[i].id != after[i].id) {
+          same = false;
+          break;
+        }
+      }
+      if (same) {
+        _syncAnglesLive(clip);
+        return;
+      }
+    }
+    _setAngles(after, live: false);
+  }
+
+  bool get _templateHasGrid =>
+      ClipAngle.templateHasGrid(_currentClip?.motionSpec);
+
+  /// Format kanvas Live/export: pilihan tab Format menang, termasuk setelah motion generate.
+  String get _effectiveCropMode => _selectedCropMode;
+
+  /// Blur/White/Black/Square = 16:9 (atau 1:1) di kanvas 9:16 — tanpa split facecam+game.
+  bool get _isLetterboxFormat => const {
+        'blur_bg',
+        'white_bg',
+        'black_bg',
+        'square',
+      }.contains(_effectiveCropMode);
+
+  /// Framing motion_spec yang selaras dengan [cropMode] (agar bake/export tidak menimpa).
+  static String? _framingForCropMode(String cropMode) => switch (cropMode) {
+        'blur_bg' => 'blur_fill',
+        'auto_frame' => 'crop',
+        'black_bg' => 'letterbox',
+        'white_bg' => 'letterbox',
+        'square' => 'frame_3x4',
+        _ => null,
+      };
+
+  /// Ganti Video Format (boleh setelah motion).
+  /// Blur/White/Black/Square = video 16:9 asli + motion (tanpa split facecam).
+  Future<void> _setCropMode(String id) async {
+    if (id == 'gaming') {
+      _activateGamingMode();
+      return;
+    }
+    final clip = _currentClip;
+    setState(() => _selectedCropMode = id);
+    if (clip == null) return;
+
+    final letterbox = const {
+      'blur_bg',
+      'white_bg',
+      'black_bg',
+      'square',
+    }.contains(id);
+
+    // Hapus hanya split facecam — zoom/teks/AE motion tetap.
+    if (letterbox) {
+      final cur = _angles;
+      if (cur.any((a) => a.split)) {
+        _anglesLive.value = [
+          for (final a in cur) a.split ? a.copyWith(split: false) : a,
+        ];
+      }
+    }
+
+    final framing = _framingForCropMode(id);
+    Map<String, dynamic>? nextMotion;
+    final rawMotion = clip.motionSpec;
+    if (rawMotion != null && (framing != null || letterbox)) {
+      // Rasio → letterbox 16:9 + blur; beats/zoom/teks/AE tetap (semua gaya motion).
+      nextMotion = _adaptMotionForLetterbox16x9(
+        Map<String, dynamic>.from(rawMotion),
+        framing: framing,
+      );
+      if (letterbox) _letterboxRulesForClipId = clip.id;
+    } else if (!letterbox) {
+      _letterboxRulesForClipId = null;
+    }
+
+    final spec = {
+      ...?clip.editSpec,
+      'crop_mode': id,
+      'background_mode': id == 'blur_bg' ? 'blur_fill' : id,
+      if (letterbox && _angles.isNotEmpty)
+        'reframe': ClipAngle.toEditSpec(_angles),
+    };
+    final updated = clip.copyWith(editSpec: spec, motionSpec: nextMotion);
+    _currentClip = updated;
+    _markBakeStale();
+    setState(() {
+      _motionPreviewUrl = null;
+      _motionBaseUrl = null;
+      _motionPreviewStale = true;
+      // Live dulu: 16:9 + blur + zoom/teks motion langsung terlihat.
+      if (letterbox) _previewBakeMode = false;
+    });
+
+    await updateClipData(
+      ref,
+      clip.id,
+      {
+        'edit_spec': spec,
+        if (nextMotion != null) 'motion_spec': nextMotion,
+      },
+      invalidate: false,
+    );
+    if (!mounted) return;
+
+    if (letterbox && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            id == 'blur_bg'
+                ? 'Blur BG: rasio 16:9 + blur. Zoom, teks, dan AE motion tetap aktif.'
+                : 'Letterbox 16:9: rasio diperbaiki, motion tetap.',
+          ),
+          duration: const Duration(seconds: 3),
+          backgroundColor: CfColors.brand,
+        ),
+      );
+    }
+
+    if (!_isMotionMode(updated)) return;
+    _scheduleMotionRefresh(delayMs: 400);
+  }
+
+  /// Letterbox 16:9: ganti framing saja — beats/zoom/teks/AE tetap.
+  Map<String, dynamic> _adaptMotionForLetterbox16x9(
+    Map<String, dynamic> motion, {
+    String? framing,
+  }) {
+    final out = Map<String, dynamic>.from(motion);
+    out['split_moments'] = <dynamic>[];
+
+    final styleRaw = out['clip_style'];
+    final style = styleRaw is Map
+        ? Map<String, dynamic>.from(styleRaw)
+        : <String, dynamic>{};
+    final cameraRaw = style['camera'];
+    final camera = cameraRaw is Map
+        ? Map<String, dynamic>.from(cameraRaw)
+        : <String, dynamic>{};
+    if (framing != null) camera['framing'] = framing;
+    camera['split_screen'] = false;
+    style['camera'] = camera;
+    out['clip_style'] = style;
+    // Jangan ubah beats[].camera / keyframes — zoom motion tetap jalan di atas letterbox.
+    return out;
+  }
+
+  bool get _isGamingMode => _effectiveCropMode == 'gaming';
+
+  bool get _isImageWatermark =>
+      _watermarkType == 'Image / Logo' || _watermarkType == 'Logo + Text';
+
+  Map<String, dynamic> _watermarkEmbedJson(Clip clip) {
+    final dur = (clip.endMs - clip.startMs).clamp(1, 1 << 30);
+    // Selalu sisakan ≥0.5s jendela tampil (Mulai=akhir klip → watermark tidak pernah muncul).
+    final maxStart = math.max(0, dur - 500);
+    final start = _watermarkStartMs.clamp(0, maxStart);
+    final end = _watermarkUntilEnd
+        ? dur
+        : _watermarkEndMs.clamp(start + 500, dur);
+    return {
+      if (_watermarkFile != null) 'file': _watermarkFile,
+      if (_watermarkLabel != null) 'label': _watermarkLabel,
+      if (_watermarkUrl != null) 'url': _watermarkUrl,
+      'x': _watermarkX,
+      'y': _watermarkY,
+      'scale': _watermarkScale,
+      'start_ms': start,
+      'end_ms': end,
+      'until_end': _watermarkUntilEnd,
+    };
+  }
+
+  bool get _isOverlayTab => _activeTabIndex == 4;
+
+  bool _watermarkInTimelineRange(Clip clip, int absMs) {
+    final rel = absMs - clip.startMs;
+    final emb = _watermarkEmbedJson(clip);
+    final a = (emb['start_ms'] as num).toInt();
+    final b = (emb['end_ms'] as num).toInt();
+    return b > a && rel >= a && rel < b;
+  }
+
+  bool _watermarkVisibleAt(Clip clip, int absMs, {bool forPreviewEdit = false}) {
+    if (!_showWatermark ||
+        !_isImageWatermark ||
+        _watermarkFile == null ||
+        _watermarkFile!.isEmpty) {
+      return false;
+    }
+    // Tab Overlay: selalu tampilkan agar X/Y/scale bisa diatur tanpa scrub timeline.
+    if (forPreviewEdit || _isOverlayTab) return true;
+    return _watermarkInTimelineRange(clip, absMs);
+  }
+
+  /// Live & Bake (saat basi): overlay Flutter agar X/Y/scale langsung terlihat.
+  bool get _showFlutterWatermarkOverlay =>
+      _showWatermark &&
+      _isImageWatermark &&
+      _watermarkFile != null &&
+      _watermarkFile!.isNotEmpty &&
+      (!_previewBakeMode || _motionPreviewStale || _isOverlayTab);
+
+  Widget _buildWatermarkImage({BoxFit fit = BoxFit.cover}) {
+    final url = _watermarkUrl;
+    if (url != null && url.isNotEmpty) {
+      return Image.network(
+        url,
+        fit: fit,
+        filterQuality: FilterQuality.medium,
+        errorBuilder: (_, __, ___) => _watermarkFile == _kWmExampleFileName
+            ? Image.asset(_kWmExampleAsset, fit: fit)
+            : const ColoredBox(color: Colors.black26),
+      );
+    }
+    if (_watermarkFile == _kWmExampleFileName) {
+      return Image.asset(_kWmExampleAsset, fit: fit);
+    }
+    return const ColoredBox(color: Colors.black26);
+  }
+
+  /// Layer watermark PNG dengan posisi X/Y + skala (semua preview).
+  Widget _buildWatermarkOverlayLayer(Clip clip) {
+    return ValueListenableBuilder<int>(
+      valueListenable: _playbackMs,
+      builder: (_, ms, _) {
+        final editing = _isOverlayTab;
+        final inRange = _watermarkInTimelineRange(clip, ms);
+        if (!_watermarkVisibleAt(clip, ms) && !editing) {
+          return const SizedBox.shrink();
+        }
+        if (!inRange && !editing) return const SizedBox.shrink();
+        return LayoutBuilder(
+          builder: (context, c) {
+            if (c.maxWidth <= 0 || c.maxHeight <= 0) {
+              return const SizedBox.shrink();
+            }
+            final scale = _watermarkScale.clamp(0.08, 1.5);
+            // Jangan clamp ke ukuran kanvas: scale 100% + clamp
+            // membuat left/top selalu 0 sehingga X/Y “mati”.
+            final w = math.max(8.0, c.maxWidth * scale);
+            final h = math.max(8.0, w * (16 / 9));
+            // Pusat di (X,Y); biarkan sebagian keluar kanvas agar slider responsif.
+            final left = (c.maxWidth * _watermarkX - w / 2)
+                .clamp(-w * 0.85, c.maxWidth - w * 0.15)
+                .toDouble();
+            final top = (c.maxHeight * _watermarkY - h / 2)
+                .clamp(-h * 0.85, c.maxHeight - h * 0.15)
+                .toDouble();
+            final outside = !inRange && editing;
+            return Stack(
+              clipBehavior: ui.Clip.none,
+              children: [
+                Positioned(
+                  left: left,
+                  top: top,
+                  width: w,
+                  height: h,
+                  child: Opacity(
+                    opacity: outside ? 0.45 : 1,
+                    child: _buildWatermarkImage(fit: BoxFit.contain),
+                  ),
+                ),
+                if (outside)
+                  Positioned(
+                    left: 8,
+                    bottom: 8,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 4,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.black54,
+                        borderRadius: BorderRadius.circular(6),
+                      ),
+                      child: Text(
+                        'Watermark mulai ${_fmtWmSec(_watermarkStartMs)} — di luar playhead',
+                        style: const TextStyle(
+                          color: Colors.white70,
+                          fontSize: 10,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ),
+                  ),
+              ],
+            );
+          },
+        );
+      },
+    );
+  }
+
+  void _onWatermarkXformLive({double? x, double? y, double? scale}) {
+    setState(() {
+      if (x != null) _watermarkX = x.clamp(0.0, 1.0);
+      if (y != null) _watermarkY = y.clamp(0.0, 1.0);
+      if (scale != null) _watermarkScale = scale.clamp(0.08, 1.5);
+      // Agar overlay muncul di pane Bake sambil menunggu FFmpeg.
+      _motionPreviewStale = true;
+    });
+    // Simpan diam-diam — jangan bake / chip tiap tick slider.
+    _wmXformSave?.cancel();
+    _wmXformSave = Timer(const Duration(milliseconds: 450), () {
+      unawaited(_persistWatermarkXformOnly());
+    });
+  }
+
+  Future<void> _commitWatermarkXform() async {
+    _wmXformSave?.cancel();
+    await _persistWatermarkXformOnly();
+  }
+
+  /// Update X/Y/scale ke edit_spec + segmen timeline tanpa bake ulang.
+  Future<void> _persistWatermarkXformOnly() async {
+    final clip = _currentClip;
+    if (clip == null || !_showWatermark || !_isImageWatermark) return;
+    if (_watermarkFile == null || _watermarkFile!.isEmpty) return;
+    final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
+    final emb = _watermarkEmbedJson(clip);
+    spec['watermark_embed'] = emb;
+    spec['watermark'] = _showWatermark;
+    spec['watermark_type'] = _watermarkType;
+    final tl = Map<String, dynamic>.from(spec['timeline_segments'] as Map? ?? {});
+    final media = List<Map<String, dynamic>>.from(
+      ((tl['media'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m)),
+    );
+    final wi = media.indexWhere(
+      (m) => (m['id'] as String?)?.startsWith('__wm_') == true,
+    );
+    if (wi >= 0) {
+      media[wi]['x'] = _watermarkX;
+      media[wi]['y'] = _watermarkY;
+      media[wi]['scale'] = _watermarkScale.clamp(0.08, 1.5);
+      media[wi]['file'] = _watermarkFile;
+      if (_watermarkUrl != null) {
+        media[wi]['url'] = _watermarkUrl;
+        media[wi]['thumb_url'] = _watermarkUrl;
+      }
+    }
+    tl['media'] = media;
+    spec['timeline_segments'] = tl;
+    if (!mounted) return;
+    setState(() {
+      _currentClip = clip.copyWith(editSpec: spec);
+      _motionPreviewStale = true;
+    });
+    final patch = Map<String, dynamic>.from(spec)..remove('captions');
+    await updateClipData(
+      ref,
+      clip.id,
+      {'edit_spec': patch},
+      invalidate: false,
+    );
+  }
+
+  /// Sync watermark PNG (file bebas) ke timeline untuk Live + bake/export.
+  Future<void> _syncWatermarkEmbed({bool toast = false}) async {
+    final clip = _currentClip;
+    if (clip == null || _watermarkSyncing) return;
+    _watermarkSyncing = true;
+    _beginWorkChip(
+      'Watermark',
+      detail: _showWatermark && _isImageWatermark
+          ? 'Menyisipkan PNG ke Live + Bake…'
+          : 'Melepas watermark…',
+      percent: 10,
+    );
+    try {
+      final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
+      final tl = Map<String, dynamic>.from(spec['timeline_segments'] as Map? ?? {});
+      final media = List<Map<String, dynamic>>.from(
+        ((tl['media'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m)),
+      );
+      media.removeWhere((m) => (m['id'] as String?)?.startsWith('__wm_') == true);
+
+      final file = _watermarkFile;
+      if (_showWatermark &&
+          _isImageWatermark &&
+          file != null &&
+          file.isNotEmpty) {
+        final emb = _watermarkEmbedJson(clip);
+        final startAbs = clip.startMs + (emb['start_ms'] as num).toInt();
+        final endAbs = clip.startMs + (emb['end_ms'] as num).toInt();
+        media.add({
+          'id': _kWmSegId,
+          'label': _watermarkLabel ?? file,
+          'start_ms': startAbs,
+          'end_ms': endAbs,
+          'file': file,
+          'kind': 'image',
+          'mode': 'sticker',
+          'look': 'none',
+          'transition': 'none',
+          'x': _watermarkX,
+          'y': _watermarkY,
+          'scale': _watermarkScale.clamp(0.08, 1.5),
+          'blend': 'alpha',
+          'opacity': 1.0,
+          'lock_aspect': true,
+          if (_watermarkUrl != null) 'url': _watermarkUrl,
+          if (_watermarkUrl != null) 'thumb_url': _watermarkUrl,
+        });
+        spec['media_enabled'] = true;
+      }
+
+      tl['media'] = media;
+      spec['timeline_segments'] = tl;
+      spec['watermark'] = _showWatermark;
+      spec['watermark_type'] = _watermarkType;
+      spec['watermark_text'] = _watermarkText;
+      spec['watermark_outline'] = _watermarkOutlinePx;
+      final embedActive = _showWatermark &&
+          _isImageWatermark &&
+          file != null &&
+          file.isNotEmpty;
+      if (embedActive) {
+        spec['watermark_embed'] = _watermarkEmbedJson(clip);
+      } else {
+        // Hapus penuh agar timeline/bake tidak menghidupkan lagi dari sisa key.
+        spec['watermark_embed'] = <String, dynamic>{};
+      }
+
+      if (!mounted) return;
+      setState(() {
+        _currentClip = clip.copyWith(editSpec: spec);
+        _motionPreviewStale = true;
+      });
+      final wmPatch = Map<String, dynamic>.from(spec)..remove('captions');
+      await updateClipData(ref, clip.id, {'edit_spec': wmPatch});
+      // Paksa timeline buang segmen WM (hindari skip reload “lokal lebih kaya”).
+      _timelineCtl.reloadFromClip();
+
+      // Pastikan playhead di dalam rentang watermark agar overlay Live terlihat.
+      if (_showWatermark && _isImageWatermark && file != null) {
+        final emb = _watermarkEmbedJson(clip);
+        final a = clip.startMs + (emb['start_ms'] as num).toInt();
+        final b = clip.startMs + (emb['end_ms'] as num).toInt();
+        final cur = _playbackMs.value;
+        if (cur < a || cur >= b) {
+          final peek = (a + 200).clamp(a, math.max(a, b - 1)).toInt();
+          _playbackMs.value = peek;
+          final vc = _videoController;
+          if (vc != null && vc.value.isInitialized) {
+            unawaited(vc.seekTo(Duration(milliseconds: peek)));
+          }
+        }
+      }
+
+      _markBakeStale();
+      final willBake = _isMotionMode(_currentClip);
+      if (willBake) {
+        // Jangan end chip di sini — bake mengambil alih chip sampai Preview Motion siap.
+        _showBakeAfterNextRefresh = true;
+        _preferLiveForGamingEdit(); // overlay Live sementara bake jalan
+        _scheduleMotionRefresh(delayMs: 400, angleOnly: false);
+      } else {
+        _endWorkChip(
+          success: true,
+          detail: _showWatermark && _isImageWatermark && file != null
+              ? 'Watermark disisipkan (Live / export)'
+              : 'Watermark dilepas',
+        );
+      }
+      if (toast && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _showWatermark && _isImageWatermark && file != null
+                  ? (willBake
+                      ? 'Watermark "$file" disisipkan — bake Preview Motion…'
+                      : 'Watermark "$file" disisipkan (Live + export).')
+                  : 'Watermark gambar dilepas dari timeline.',
+            ),
+            backgroundColor: CfColors.brand,
+          ),
+        );
+      }
+    } catch (e) {
+      _endWorkChip(success: false, detail: 'Gagal sync watermark');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal sync watermark: $e'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    } finally {
+      _watermarkSyncing = false;
+    }
+  }
+
+  Future<void> _setWatermarkFromMediaItem(MediaItem it) async {
+    final clip = _currentClip;
+    if (clip == null) return;
+    final url = it.url.isNotEmpty
+        ? (it.url.startsWith('http') ? it.url : '$_mediaHost${it.url}')
+        : '$_mediaHost/workspace/media/${clip.id}/${it.name}';
+    setState(() {
+      _showWatermark = true;
+      if (_watermarkType == 'Text') _watermarkType = 'Image / Logo';
+      _watermarkFile = it.name;
+      _watermarkLabel = it.name;
+      _watermarkUrl = url;
+    });
+    await _syncWatermarkEmbed(toast: true);
+  }
+
+  Future<void> _pickWatermarkImage() async {
+    final clip = _currentClip;
+    if (clip == null) return;
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Pilih gambar watermark (PNG / WebP / JPG)',
+      type: FileType.custom,
+      allowedExtensions: const ['png', 'webp', 'jpg', 'jpeg'],
+    );
+    if (files.isEmpty) return;
+    final paths = files
+        .map((f) => f.path)
+        .whereType<String>()
+        .where((p) => p.isNotEmpty)
+        .toList();
+    try {
+      if (paths.isNotEmpty) {
+        final items = await importClipMedia(ref, clip.id, paths);
+        if (items.isEmpty) throw Exception('Impor gagal');
+        await _setWatermarkFromMediaItem(items.first);
+        return;
+      }
+      for (final f in files) {
+        final bytes = await f.xFile.readAsBytes();
+        if (bytes.isEmpty) continue;
+        final item = await uploadClipMedia(ref, clip.id, bytes, f.name);
+        await _setWatermarkFromMediaItem(item);
+        return;
+      }
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal impor watermark: $e'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _useWatermarkExample() async {
+    final clip = _currentClip;
+    if (clip == null) return;
+    try {
+      final bytes =
+          (await rootBundle.load(_kWmExampleAsset)).buffer.asUint8List();
+      final item =
+          await uploadClipMedia(ref, clip.id, bytes, _kWmExampleFileName);
+      await _setWatermarkFromMediaItem(item);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal muat contoh watermark: $e'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  Map<String, dynamic> _closeFootageJson() => {
+        'enabled': _closeFootageEnabled,
+        if (_closeFootageFile != null) 'file': _closeFootageFile,
+        if (_closeFootageLabel != null) 'label': _closeFootageLabel,
+        'duration_ms': _closeFootageDurationMs,
+      };
+
+  /// Pasang / lepas close footage di akhir klip (mode full, bake + Live).
+  Future<void> _syncCloseFootage({bool toast = false}) async {
+    final clip = _currentClip;
+    if (clip == null || _closeFootageSyncing) return;
+    _closeFootageSyncing = true;
+    _beginWorkChip(
+      'Close footage',
+      detail: _closeFootageEnabled
+          ? 'Memasang outro di akhir klip…'
+          : 'Melepas close footage…',
+      percent: 12,
+    );
+    try {
+      final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
+      final tl = Map<String, dynamic>.from(
+        spec['timeline_segments'] as Map? ?? {},
+      );
+      final media = List<Map<String, dynamic>>.from(
+        ((tl['media'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m)),
+      );
+      media.removeWhere(
+        (m) => (m['id'] as String?) == _kCloseSegId,
+      );
+
+      if (_closeFootageEnabled &&
+          _closeFootageFile != null &&
+          _closeFootageFile!.isNotEmpty) {
+        final clipDur = (clip.endMs - clip.startMs).clamp(1, 1 << 30);
+        final dur = _closeFootageDurationMs > 0
+            ? _closeFootageDurationMs.clamp(500, clipDur)
+            : math.min(5000, clipDur);
+        final startAbs = clip.endMs - dur;
+        final endAbs = clip.endMs;
+        final closeFile = _closeFootageFile!;
+        final closeUrl =
+            '$_mediaHost/workspace/media/${clip.id}/$closeFile';
+        media.add({
+          'id': _kCloseSegId,
+          'label': _closeFootageLabel ?? 'Close footage',
+          'start_ms': startAbs,
+          'end_ms': endAbs,
+          'file': closeFile,
+          'kind': 'video',
+          'mode': 'full',
+          'look': 'none',
+          'transition': 'fade',
+          'bg': 'black',
+          'src_in_ms': 0,
+          'x': 0.5,
+          'y': 0.5,
+          'scale': 1.0,
+          'url': closeUrl,
+          'thumb_url': closeUrl,
+        });
+        spec['media_enabled'] = true;
+      }
+
+      tl['media'] = media;
+      spec['timeline_segments'] = tl;
+      spec['close_footage'] = _closeFootageJson();
+
+      if (!mounted) return;
+      setState(() {
+        _currentClip = clip.copyWith(editSpec: spec);
+        _showIntroOutro = _closeFootageEnabled;
+        _motionPreviewStale = true;
+      });
+      final closePatch = Map<String, dynamic>.from(spec)..remove('captions');
+      await updateClipData(ref, clip.id, {'edit_spec': closePatch});
+      // Loncat ke ujung klip agar Live langsung menampilkan close footage.
+      if (_closeFootageEnabled && _closeFootageFile != null) {
+        final peek = (clip.endMs - 400).clamp(clip.startMs, clip.endMs);
+        _playbackMs.value = peek;
+        final vc = _videoController;
+        if (vc != null && vc.value.isInitialized) {
+          unawaited(vc.seekTo(Duration(milliseconds: peek)));
+        }
+      }
+      _markBakeStale();
+      final willBake = _isMotionMode(_currentClip);
+      if (willBake) {
+        _showBakeAfterNextRefresh = true;
+        _preferLiveForGamingEdit();
+        _scheduleMotionRefresh(delayMs: 400, angleOnly: false);
+      } else {
+        _endWorkChip(
+          success: true,
+          detail: _closeFootageEnabled && _closeFootageFile != null
+              ? 'Close footage terpasang'
+              : 'Close footage dilepas',
+        );
+      }
+      if (toast && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _closeFootageEnabled && _closeFootageFile != null
+                  ? 'Close footage dipasang di ${_fmtWmSec((clip.endMs - clip.startMs) - (_closeFootageDurationMs > 0 ? _closeFootageDurationMs.clamp(500, clip.endMs - clip.startMs) : math.min(5000, clip.endMs - clip.startMs)))} → akhir klip.${willBake ? ' Bake Preview Motion…' : ''}'
+                  : 'Close footage dilepas.',
+            ),
+            backgroundColor: CfColors.brand,
+          ),
+        );
+      }
+    } catch (e) {
+      _endWorkChip(success: false, detail: 'Gagal sync close footage');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal sync close footage: $e'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    } finally {
+      _closeFootageSyncing = false;
+    }
+  }
+
+  Future<void> _importCloseFootagePaths(List<String> paths) async {
+    final clip = _currentClip;
+    if (clip == null || paths.isEmpty) return;
+    try {
+      final items = await importClipMedia(ref, clip.id, paths);
+      if (!mounted) return;
+      if (items.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Gagal impor video close footage.'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+        return;
+      }
+      final it = items.first;
+      setState(() {
+        _closeFootageEnabled = true;
+        _closeFootageFile = it.name;
+        _closeFootageLabel = it.name;
+        _closeFootageDurationMs =
+            it.durationMs > 0 ? it.durationMs : 5000;
+        _showIntroOutro = true;
+      });
+      await _syncCloseFootage(toast: true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              e.toString().replaceFirst(
+                RegExp(r'^ApiException( \(\d+\))?: '),
+                '',
+              ),
+            ),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _pickCloseFootage() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Pilih video close footage / outro',
+      type: FileType.custom,
+      allowedExtensions: const ['mp4', 'mov', 'm4v', 'webm', 'mkv'],
+    );
+    if (files.isEmpty) return;
+    final paths = files
+        .map((f) => f.path)
+        .whereType<String>()
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (paths.isEmpty) {
+      // Web: upload bytes
+      final out = <String>[];
+      for (final f in files) {
+        final bytes = await f.xFile.readAsBytes();
+        if (bytes.isEmpty) continue;
+        final clip = _currentClip;
+        if (clip == null) return;
+        final item = await uploadClipMedia(ref, clip.id, bytes, f.name);
+        setState(() {
+          _closeFootageEnabled = true;
+          _closeFootageFile = item.name;
+          _closeFootageLabel = item.name;
+          _closeFootageDurationMs =
+              item.durationMs > 0 ? item.durationMs : 5000;
+          _showIntroOutro = true;
+        });
+        await _syncCloseFootage(toast: true);
+        return;
+      }
+      if (out.isEmpty && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Tidak ada file video yang dipilih.'),
+          ),
+        );
+      }
+      return;
+    }
+    await _importCloseFootagePaths(paths);
+  }
+
+  Future<void> _importCloseFootageExample() async {
+    if (!File(_kCloseExamplePath).existsSync()) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'File contoh tidak ditemukan. Pilih video manual.',
+            ),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+      await _pickCloseFootage();
+      return;
+    }
+    await _importCloseFootagePaths([_kCloseExamplePath]);
+  }
+
+  void _setGamingLayout(GamingLayout next, {bool live = false}) {
+    final clip = _currentClip;
+    if (clip == null) return;
+    final modeChanged = next.transcriptMode != _gamingLayout.transcriptMode;
+    _gamingLayout = next;
+    final spec = {
+      ...?clip.editSpec,
+      'crop_mode': 'gaming',
+      'gaming_layout': next.toJson(),
+    };
+    _currentClip = clip.copyWith(editSpec: spec);
+    _preferLiveForGamingEdit();
+    if (live) {
+      setState(() {});
+      return;
+    }
+    setState(() {});
+    updateClipData(ref, clip.id, {'edit_spec': spec});
+    if (modeChanged) {
+      unawaited(_applyGamingTranscriptMode(next.transcriptMode));
+    } else {
+      _scheduleMotionRefresh(delayMs: 700, angleOnly: true);
+    }
+  }
+
+  /// Jalankan filter AI agar caption/teks motion ikut mode gamer_only / with_game.
+  Future<void> _applyGamingTranscriptMode(GamingTranscriptMode mode) async {
+    final clip = _currentClip;
+    if (clip == null) return;
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            mode == GamingTranscriptMode.gamerOnly
+                ? 'Memfilter dialog in-game dari caption…'
+                : 'Mengaktifkan caption gamer + suara game…',
+          ),
+          duration: const Duration(seconds: 2),
+          backgroundColor: CfColors.surfaceHigh,
+        ),
+      );
+    }
+    final res = await applyGamingTranscriptFilter(ref, clip.id, mode);
+    if (!mounted) return;
+    if (res == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Gagal memfilter transcript gaming.'),
+          backgroundColor: CfColors.error,
+        ),
+      );
+      return;
+    }
+    final drop = (res['drop_word_idxs'] as List?)
+            ?.map((e) => (e as num?)?.toInt())
+            .whereType<int>()
+            .toList() ??
+        const <int>[];
+    final next = _gamingLayout.copyWith(
+      transcriptMode: mode,
+      dropWordIdxs: mode == GamingTranscriptMode.gamerOnly ? drop : const [],
+    );
+    _gamingLayout = next;
+    final spec = {
+      ...?_currentClip?.editSpec,
+      'crop_mode': 'gaming',
+      'gaming_layout': next.toJson(),
+    };
+    setState(() {
+      _currentClip = _currentClip?.copyWith(editSpec: spec);
+    });
+    final n = (res['dropped'] as num?)?.toInt() ?? drop.length;
+    final partial = res['partial'] == true;
+    final engine = res['engine']?.toString() ?? '';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+          mode == GamingTranscriptMode.gamerOnly
+              ? (partial
+                  ? 'Mode gamer saja disimpan, filter AI belum selesai — coba lagi.'
+                  : (n > 0
+                      ? 'Dialog game dibuang ($n kata, $engine). Live + Motion diperbarui.'
+                      : 'Tidak ada dialog game terdeteksi — caption dari suara gamer ($engine).'))
+              : 'Caption menampilkan gamer + suara game. Live + Motion diperbarui.',
+        ),
+        duration: const Duration(seconds: 3),
+        backgroundColor: partial ? CfColors.error : CfColors.brand,
+      ),
+    );
+    // Full bake: ASS/export ikut drop_word_idxs (bukan angleOnly).
+    _preferLiveForGamingEdit();
+    _scheduleMotionRefresh(delayMs: 400, angleOnly: false);
+  }
+
+  /// Aktifkan Gaming: layout facecam+game + seed angle split full-klip.
+  void _activateGamingMode({bool reseedsAngles = false}) {
+    final clip = _currentClip;
+    setState(() => _selectedCropMode = 'gaming');
+    if (clip == null) return;
+    _gamingLayout = GamingLayout.fromEditSpec(clip.editSpec);
+    if (clip.editSpec?['gaming_layout'] == null) {
+      _gamingLayout = GamingLayout.defaults();
+    }
+    final existing = List<ClipAngle>.from(_angles);
+    final dur = clip.endMs - clip.startMs;
+    final hasCoveringSplit = existing.any(
+      (a) =>
+          a.split &&
+          a.startMs <= clip.startMs + 200 &&
+          a.endMs >= clip.endMs - 200 &&
+          (a.endMs - a.startMs) >= dur * 0.85,
+    );
+    if (!hasCoveringSplit || reseedsAngles) {
+      final seeded = ClipAngle(
+        id: ClipAngle.newId(),
+        startMs: clip.startMs,
+        endMs: clip.endMs,
+        split: true,
+        // Face: close-up atas tubuh
+        x: 0.50,
+        y: 0.36,
+        zoom: 1.90,
+        // Game: lebih lebar
+        x2: 0.50,
+        y2: 0.55,
+        zoom2: 1.12,
+      );
+      // Hapus split lama yang overlapping penuh agar tidak dobel.
+      final kept = existing
+          .where((a) =>
+              !(a.split &&
+                  a.startMs < seeded.endMs &&
+                  a.endMs > seeded.startMs &&
+                  (a.endMs - a.startMs) > dur * 0.5))
+          .toList();
+      _setAngles([seeded, ...kept], live: false);
+    }
+    final spec = {
+      ...?_currentClip?.editSpec,
+      'crop_mode': 'gaming',
+      'gaming_layout': _gamingLayout.toJson(),
+      'reframe': ClipAngle.toEditSpec(_angles),
+    };
+    _currentClip = clip.copyWith(editSpec: spec);
+    _preferLiveForGamingEdit();
+    setState(() {
+      _activeTabIndex = _angleTab;
+      _showToolPanel = true;
+      _angleEditPanel = 0;
+    });
+    updateClipData(ref, clip.id, {'edit_spec': spec});
+    _scheduleMotionRefresh(delayMs: 700, angleOnly: true);
+  }
+
+  /// [live] true: hanya perbarui preview live (tanpa setState penuh / tanpa bake).
+  /// [live] false: commit edit_spec.reframe + kunci beat + debounce simpan.
   void _setAngles(List<ClipAngle> angles, {bool live = false}) {
     final clip = _currentClip;
     if (clip == null) return;
+    if (!live) {
+      _pushEditUndo('angle');
+    }
     final spec = {...?clip.editSpec, 'reframe': ClipAngle.toEditSpec(angles)};
-    _currentClip = clip.copyWith(editSpec: spec);
+    // Angle → edit_spec.reframe + kunci beat (waktu relatif klip).
+    final motion = live
+        ? clip.motionSpec
+        : lockBeatAt(clip.motionSpec, _playbackMs.value - clip.startMs);
+    _currentClip = clip.copyWith(editSpec: spec, motionSpec: motion);
     _anglesLive.value = List<ClipAngle>.from(angles);
+    if (_isGamingMode) _preferLiveForGamingEdit();
     if (!_angleDirty) {
       setState(() => _angleDirty = true);
     }
@@ -512,14 +1684,27 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       return;
     }
     _angleSave?.cancel();
-    // Simpan edit_spec saja (tanpa invalidate caption/clips) lalu render preview di latar.
     _angleSave = Timer(const Duration(milliseconds: 160), () async {
       final c = _currentClip;
       if (c == null) return;
-      await updateClipData(ref, c.id, {'edit_spec': c.editSpec});
-      if (mounted) {
-        _scheduleMotionRefresh(delayMs: 250, angleOnly: true);
+      // invalidate:false — hindari reload clipsProvider yang menghapus media lokal.
+      await updateClipData(
+        ref,
+        c.id,
+        EditorSceneSource(
+          motionSpec: c.motionSpec,
+          editSpec: c.editSpec,
+        ).toPersistPayload(),
+        invalidate: false,
+      );
+      if (mounted && _angleDirty) {
+        setState(() => _angleDirty = false);
       }
+      if (_isGamingMode) _preferLiveForGamingEdit();
+      _scheduleMotionRefresh(
+        delayMs: 500,
+        angleOnly: true,
+      );
     });
   }
 
@@ -569,20 +1754,55 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         void pickPanel(Offset local) {
           final a = ClipAngle.activeAt(_angles, _playbackMs.value);
           if (a == null || !a.split) return;
-          final i = local.dy < h / 2 ? 0 : 1;
-          if (i != _angleEditPanel) setState(() => _angleEditPanel = i);
+          final g = _gamingLayout;
+          final faceFirst = g.faceIndex == 0;
+          int visualSlot;
+          if (g.horizontal) {
+            final cut = faceFirst
+                ? w * g.clampedFaceFrac
+                : w * (1 - g.clampedFaceFrac);
+            visualSlot = local.dx < cut ? 0 : 1;
+          } else {
+            final cut = faceFirst
+                ? h * g.clampedFaceFrac
+                : h * (1 - g.clampedFaceFrac);
+            visualSlot = local.dy < cut ? 0 : 1;
+          }
+          // Slot visual 0 = panel pertama di layar → angle face atau game.
+          final angleIdx = faceFirst
+              ? visualSlot
+              : (visualSlot == 0 ? 1 : 0);
+          if (angleIdx != _angleEditPanel) {
+            setState(() => _angleEditPanel = angleIdx);
+          }
         }
 
         void pan(Offset d) {
           editView((v, split) {
-            if (split || _effectiveCropMode == 'auto_frame') {
+            if (split || _effectiveCropMode == 'auto_frame' || _isGamingMode) {
+              final isFace = _angleEditPanel == 0;
+              final targetAspect = split || _isGamingMode
+                  ? _gamingLayout.panelAspect(isFace ? 0 : 1)
+                  : 9 / 16;
+              final panelH = (split || _isGamingMode)
+                  ? h *
+                      (isFace
+                          ? _gamingLayout.clampedFaceFrac
+                          : _gamingLayout.gameFrac)
+                  : h;
+              final panelW = (split || _isGamingMode) && _gamingLayout.horizontal
+                  ? w *
+                      (isFace
+                          ? _gamingLayout.clampedFaceFrac
+                          : _gamingLayout.gameFrac)
+                  : w;
               final win = v.cropWindow(
                 srcAspect: controller.value.aspectRatio,
-                targetAspect: split ? AnglePanel.panelAspect : 9 / 16,
+                targetAspect: targetAspect,
               );
               return v.copyWith(
-                x: v.x - d.dx / w * win.width,
-                y: v.y - d.dy / (split ? h / 2 : h) * win.height,
+                x: v.x - d.dx / panelW * win.width,
+                y: v.y - d.dy / panelH * win.height,
               );
             }
             return v.copyWith(
@@ -728,6 +1948,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final synced = _liveSyncedClip;
     if (synced != null) {
       updateClipData(ref, synced.id, {'edit_spec': synced.editSpec});
+      // Aktifkan Motion + format letterbox → terapkan aturan rasio ke semua gaya.
+      if (mode == 'motion' && _isLetterboxFormat && synced.hasMotionPlan) {
+        _letterboxRulesForClipId = null;
+        _ensureLetterboxMotionRules(synced);
+      }
     }
   }
 
@@ -745,8 +1970,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       return Tooltip(
         message: disabledTip ??
             (mode == 'motion'
-                ? 'Edit teks motion (geser & ubah ukuran) + preview hasil render motion'
-                : 'Edit biasa: caption karaoke & hook, satu preview besar'),
+                ? 'Proxy + layer motion live; Bake opsional untuk cek FFmpeg'
+                : 'Edit biasa: caption karaoke & hook, satu preview'),
         child: InkWell(
           onTap: enabled ? () => _setEditorMode(mode) : null,
           borderRadius: BorderRadius.circular(16),
@@ -801,10 +2026,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  /// Simpan posisi teks motion hasil geser/resize ke edit_spec.text_layout (`null` = kembali otomatis).
+  /// Simpan posisi teks motion ke edit_spec + kunci beat di motion_spec (`null` = reset).
   void _setTextXform(String key, TextXform? xform) {
     final clip = _currentClip;
     if (clip == null) return;
+    _pushEditUndo('text_layout');
     final spec = {...?clip.editSpec};
     final tl = Map<String, dynamic>.from(spec['text_layout'] as Map? ?? const {});
     if (xform == null) {
@@ -813,16 +2039,78 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       tl[key] = xform.toJson();
     }
     spec['text_layout'] = tl;
-    setState(() => _currentClip = clip.copyWith(editSpec: spec));
+    final relMs = _playbackMs.value - clip.startMs;
+    Map<String, dynamic>? motion = clip.motionSpec;
+    if (xform != null) {
+      motion = writeTextLayoutToMotionPlan(
+        motionSpec: motion,
+        absoluteMs: relMs,
+        key: key,
+        x: xform.x,
+        y: xform.y,
+        scale: xform.scale,
+      );
+    } else {
+      motion = lockBeatAt(motion, relMs);
+    }
+    setState(() => _currentClip = clip.copyWith(editSpec: spec, motionSpec: motion));
+    // Geser/scale teks: ke Live supaya handle + font Flutter langsung terlihat.
+    _preferLiveForGamingEdit();
     _textLayoutSave?.cancel();
     _textLayoutSave = Timer(const Duration(milliseconds: 500), () async {
       final synced = _liveSyncedClip;
       if (synced == null) return;
-      await updateClipData(ref, synced.id, {'edit_spec': synced.editSpec});
+      await updateClipData(
+        ref,
+        synced.id,
+        {
+          'edit_spec': synced.editSpec,
+          if (synced.motionSpec != null) 'motion_spec': synced.motionSpec,
+        },
+        invalidate: false,
+      );
       if (!mounted) return;
       ref.invalidate(motionTextLayoutProvider(synced.id));
-      _scheduleMotionRefresh();
+      _markBakeStale();
     });
+  }
+
+  MotionEditSnapshot _currentEditSnapshot([String label = '']) =>
+      MotionEditSnapshot(
+        label: label,
+        editSpec: _currentClip?.editSpec,
+        motionSpec: _currentClip?.motionSpec,
+      );
+
+  void _pushEditUndo(String label) {
+    _editUndo.pushBefore(_currentEditSnapshot(label));
+  }
+
+  void _applyEditSnapshot(MotionEditSnapshot snap) {
+    final clip = _currentClip;
+    if (clip == null) return;
+    setState(() {
+      _currentClip = clip.copyWith(
+        editSpec: snap.editSpec,
+        motionSpec: snap.motionSpec,
+      );
+      _syncAnglesLive(_currentClip);
+    });
+    _markBakeStale();
+    updateClipData(ref, clip.id, {
+      'edit_spec': snap.editSpec,
+      if (snap.motionSpec != null) 'motion_spec': snap.motionSpec,
+    });
+  }
+
+  void _undoEdit() {
+    final prev = _editUndo.undo(_currentEditSnapshot('undo'));
+    if (prev != null) _applyEditSnapshot(prev);
+  }
+
+  void _redoEdit() {
+    final next = _editUndo.redo(_currentEditSnapshot('redo'));
+    if (next != null) _applyEditSnapshot(next);
   }
 
   /// Lapisan teks motion yang bisa digeser & diubah ukurannya di Live Edit.
@@ -847,6 +2135,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   @override
   void dispose() {
     _textLayoutSave?.cancel();
+    _mediaPersistTimer?.cancel();
     _angleSave?.cancel();
     HardwareKeyboard.instance.removeHandler(_onPasteKey);
     _videoController?.removeListener(_onVideoTick);
@@ -857,6 +2146,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _anglesLive.dispose();
     _timelineCtl.dispose();
     _motionRefreshTimer?.cancel();
+    _wmXformSave?.cancel();
+    _workChipPoll?.cancel();
+    _workChipHide?.cancel();
     _liveSfx.dispose();
     super.dispose();
   }
@@ -880,14 +2172,137 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Preview yang tampil dibuat dari pengaturan lama (sedang/akan diperbarui).
   bool _motionPreviewStale = false;
 
-  /// Perubahan di Live Edit ikut ke Preview Motion: render ulang otomatis sesaat setelah edit terakhir.
-  /// [angleOnly] true: jangan jalankan `_handleApplySettings` penuh (invalidate caption/clips bikin UI lag).
-  void _scheduleMotionRefresh({int delayMs = 1200, bool angleOnly = false}) {
+  /// True saat dialog layar penuh terbuka — pane kecil jadi placeholder
+  /// agar satu VideoPlayerController tidak di-mount dua kali.
+  bool _fullPreviewOpen = false;
+
+  /// Buka preview layar penuh (Live / Tanpa Motion / Bake Motion).
+  Future<void> _openFullPreview(Clip? clip) async {
+    if (!mounted) return;
+    final bake = _isMotionMode(clip) &&
+        _previewBakeMode &&
+        _motionPreviewUrl != null &&
+        !_isMotionPreviewLoading &&
+        !_isMotionPreviewRendering;
+    if (bake) {
+      await showMotionPreviewDialog(context, _motionPreviewUrl!);
+      return;
+    }
+    // Live / plain: pindahkan preview ke dialog (satu decoder).
+    setState(() => _fullPreviewOpen = true);
+    await showGeneralDialog<void>(
+      context: context,
+      barrierDismissible: true,
+      barrierLabel: 'Tutup preview',
+      barrierColor: Colors.black.withValues(alpha: 0.92),
+      transitionDuration: const Duration(milliseconds: 180),
+      pageBuilder: (ctx, _, __) {
+        return SafeArea(
+          child: Material(
+            color: Colors.transparent,
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                Center(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 28,
+                    ),
+                    child: AspectRatio(
+                      aspectRatio: 9 / 16,
+                      child: _buildVideoPreviewContainer(clip),
+                    ),
+                  ),
+                ),
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: IconButton(
+                    tooltip: 'Tutup',
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black54,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(LucideIcons.x),
+                    onPressed: () => Navigator.of(ctx).pop(),
+                  ),
+                ),
+                Positioned(
+                  top: 12,
+                  left: 16,
+                  child: Text(
+                    _isMotionMode(clip)
+                        ? 'Preview Live · layar penuh'
+                        : 'Preview · layar penuh',
+                    style: const TextStyle(
+                      color: Colors.white70,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (mounted) setState(() => _fullPreviewOpen = false);
+  }
+
+  Widget _fullPreviewButton(Clip? clip) {
+    return IconButton(
+      tooltip: 'Buka preview layar penuh',
+      iconSize: 15,
+      visualDensity: VisualDensity.compact,
+      padding: EdgeInsets.zero,
+      constraints: const BoxConstraints(minWidth: 26, minHeight: 22),
+      color: CfColors.textSecondary,
+      onPressed: () => _openFullPreview(clip),
+      icon: const Icon(LucideIcons.maximize2),
+    );
+  }
+
+  /// Tombol Refresh Motion: simpan pengaturan lalu bake ulang Preview Motion sekarang.
+  Future<void> _refreshMotionPreview() async {
     final clip = _currentClip;
     if (clip == null || !_isMotionMode(clip)) return;
-    if (_motionPreviewUrl != null && !_motionPreviewStale && mounted) {
-      setState(() => _motionPreviewStale = true);
+    if (_isMotionPreviewLoading || _isMotionPreviewRendering || _motionRefreshing) {
+      return;
     }
+    _motionRefreshTimer?.cancel();
+    _markBakeStale();
+    final proxy = _videoController;
+    if (proxy != null && proxy.value.isInitialized && proxy.value.isPlaying) {
+      await proxy.pause();
+    }
+    if (!mounted) return;
+    setState(() {
+      _previewBakeMode = true;
+      _isPlaying = false;
+      _motionPreviewUrl = null;
+      _motionBaseUrl = null;
+    });
+    await _loadMotionPreview(clip, render: true, background: false);
+  }
+
+  /// Debounce bake ulang Preview Motion di latar. Live (proxy + GamingSplitView)
+  /// tetap ikut setState; pane Motion diperbarui setelah FFmpeg selesai.
+  void _scheduleMotionRefresh({int delayMs = 1200, bool angleOnly = false}) {
+    final clip = _currentClip;
+    if (clip == null || !_isMotionMode(clip)) {
+      _markBakeStale();
+      return;
+    }
+    _markBakeStale();
+    _beginWorkChip(
+      angleOnly ? 'Update Preview Motion' : 'Bake Preview Motion',
+      detail: angleOnly
+          ? 'Menunggu bake angle / layout…'
+          : 'Menunggu bake watermark / footage / teks…',
+      percent: 2,
+    );
     _motionRefreshTimer?.cancel();
     _motionRefreshTimer = Timer(Duration(milliseconds: delayMs), () {
       final c = _currentClip;
@@ -899,6 +2314,111 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           skipHeavyApply: angleOnly,
         );
       }
+    });
+  }
+
+  /// Edit gaming/angle: tampilkan Live segera agar clip ikut berubah, bake di latar.
+  void _preferLiveForGamingEdit() {
+    if (!_previewBakeMode || !mounted) return;
+    setState(() => _previewBakeMode = false);
+    _syncLiveProxyVolume();
+  }
+
+  void _markBakeStale() {
+    if (_motionPreviewUrl != null && !_motionPreviewStale && mounted) {
+      setState(() => _motionPreviewStale = true);
+    } else if (!_motionPreviewStale && mounted && _isMotionMode(_currentClip)) {
+      setState(() => _motionPreviewStale = true);
+    }
+  }
+
+  bool get _workChipVisible => _workChipTitle != null;
+
+  void _beginWorkChip(String title, {String? detail, double? percent}) {
+    _workChipHide?.cancel();
+    _workChipPoll?.cancel();
+    _workChipWatch
+      ..reset()
+      ..start();
+    if (!mounted) return;
+    setState(() {
+      _workChipTitle = title;
+      _workChipDetail = detail;
+      _workChipPercent = percent ?? 4;
+      _workChipPhase = FloatingProgressPhase.running;
+    });
+    _workChipPoll = Timer.periodic(const Duration(milliseconds: 450), (_) {
+      unawaited(_pollWorkChip());
+    });
+  }
+
+  Future<void> _pollWorkChip() async {
+    if (!mounted || _workChipTitle == null) return;
+    if (_workChipPhase != FloatingProgressPhase.running) return;
+    final clipId = _currentClip?.id ?? _motionPreviewClipId;
+    double? serverPct;
+    String? serverDetail;
+    if (clipId != null &&
+        (_isMotionPreviewRendering ||
+            _motionRefreshing ||
+            (_workChipTitle?.toLowerCase().contains('motion') ?? false) ||
+            (_workChipTitle?.toLowerCase().contains('bake') ?? false) ||
+            (_workChipTitle?.toLowerCase().contains('preview') ?? false))) {
+      final res = await fetchMotionProgress(ref, clipId);
+      if (res != null && res['done'] != true) {
+        serverPct = (res['percent'] as num?)?.toDouble();
+        serverDetail = res['detail'] as String? ?? res['stage'] as String?;
+      }
+    }
+    if (!mounted) return;
+    setState(() {
+      if (serverDetail != null && serverDetail.trim().isNotEmpty) {
+        _workChipDetail = serverDetail;
+      }
+      if (serverPct != null) {
+        _workChipPercent = serverPct.clamp(0, 99);
+      } else {
+        // Estimasi halus saat server belum kirim persen.
+        final t = _workChipWatch.elapsedMilliseconds / 1000.0;
+        final est = 8 + 72 * (1 - math.exp(-t / 14));
+        final cur = _workChipPercent ?? 0;
+        _workChipPercent = math.max(cur, est).clamp(0, 92);
+      }
+    });
+  }
+
+  void _endWorkChip({bool success = true, String? detail}) {
+    _workChipPoll?.cancel();
+    _workChipPoll = null;
+    if (!mounted || _workChipTitle == null) return;
+    setState(() {
+      _workChipPhase =
+          success ? FloatingProgressPhase.success : FloatingProgressPhase.error;
+      _workChipPercent = success ? 100 : (_workChipPercent ?? 0);
+      _workChipDetail = detail ??
+          (success ? 'Berhasil diterapkan ke preview' : 'Gagal — coba lagi');
+    });
+    _workChipHide?.cancel();
+    _workChipHide = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
+      setState(() {
+        _workChipTitle = null;
+        _workChipDetail = null;
+        _workChipPercent = null;
+        _workChipPhase = FloatingProgressPhase.running;
+      });
+    });
+  }
+
+  void _dismissWorkChip() {
+    _workChipPoll?.cancel();
+    _workChipHide?.cancel();
+    if (!mounted) return;
+    setState(() {
+      _workChipTitle = null;
+      _workChipDetail = null;
+      _workChipPercent = null;
+      _workChipPhase = FloatingProgressPhase.running;
     });
   }
 
@@ -928,14 +2448,35 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _isMotionPreviewRendering = render;
       });
     }
+    if (render) {
+      _beginWorkChip(
+        skipHeavyApply ? 'Update Preview Motion' : 'Bake Preview Motion',
+        detail: skipHeavyApply
+            ? 'Angle / layout → FFmpeg…'
+            : 'Watermark, footage, teks → FFmpeg…',
+        percent: 6,
+      );
+    }
     _motionPreviewClipId = clip.id;
     if (render && !skipHeavyApply) {
       await _handleApplySettings(showToast: false, refreshMotion: false);
     } else if (render && skipHeavyApply) {
-      // Pastikan server punya edit_spec terbaru tanpa memukul provider caption/clips.
-      await updateClipData(ref, clip.id, {'edit_spec': clip.editSpec});
+      // Pastikan server punya edit_spec terbaru tanpa menimpa captions.overrides.
+      final editWithoutCaptions =
+          Map<String, dynamic>.from(clip.editSpec ?? {})..remove('captions');
+      await updateClipData(
+        ref,
+        clip.id,
+        {'edit_spec': editWithoutCaptions},
+        invalidate: false,
+      );
     }
-    final urls = await fetchMotionPreview(ref, clip.id, cachedOnly: !render);
+    final urls = await fetchMotionPreview(
+      ref,
+      clip.id,
+      cachedOnly: !render,
+      force: render && !skipHeavyApply,
+    );
     if (!mounted) return;
     if (_motionPreviewClipId != clip.id) {
       _motionRefreshing = false;
@@ -959,13 +2500,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       }
       final path = urls.preview;
       if (path != null) {
+        // path dari API sudah punya ?v=; tambah g= untuk paksa reload player (web+desktop).
         final url = '$_mediaHost$path';
         if (render) {
           _motionPreviewGen++;
           _motionPreviewUrl =
               '$url${url.contains('?') ? '&' : '?'}g=$_motionPreviewGen';
-        } else if (url != _motionPreviewUrl?.replaceAll(RegExp(r'[&?]g=\d+'), '')) {
-          _motionPreviewUrl = url;
+        } else {
+          final bare = url.replaceAll(RegExp(r'[&?]g=\d+'), '');
+          final cur = _motionPreviewUrl?.replaceAll(RegExp(r'[&?]g=\d+'), '');
+          if (bare != cur) {
+            _motionPreviewGen++;
+            _motionPreviewUrl =
+                '$bare${bare.contains('?') ? '&' : '?'}g=$_motionPreviewGen';
+          }
         }
         _motionPreviewStale = urls.stale;
       } else if (failed && !background) {
@@ -982,7 +2530,28 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           !(_motionRefreshTimer?.isActive ?? false)) {
         _angleDirty = false;
       }
+      // Watermark/close: setelah bake sukses, tampilkan pane Preview Motion.
+      if (render &&
+          !failed &&
+          _showBakeAfterNextRefresh &&
+          !_motionRefreshQueued) {
+        _showBakeAfterNextRefresh = false;
+        _previewBakeMode = true;
+        _motionPreviewStale = false;
+      } else if (failed) {
+        _showBakeAfterNextRefresh = false;
+      }
     });
+    if (render) {
+      _endWorkChip(
+        success: !failed,
+        detail: failed
+            ? 'Bake Preview Motion gagal'
+            : (urls.stale
+                ? 'Preview diperbarui (masih menyesuaikan cache)'
+                : 'Preview Motion siap'),
+      );
+    }
     if (failed && background && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1045,8 +2614,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   void _setupVideoForClip(Clip clip, {bool forceReload = false}) {
     final baseUrl = ref.read(dioProvider).options.baseUrl;
     final mediaHost = baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
+    // Web: cache-bust proxy agar browser tidak menahan frame/audio lama.
+    final bust = kIsWeb
+        ? '?v=${clip.id.hashCode.abs()}_${clip.motionSchemaVersion ?? 0}'
+        : '';
     final previewUrl =
-        '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4';
+        '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4$bust';
     if (!forceReload &&
         _loadedVideoUrl == previewUrl &&
         _loadedClipId == clip.id &&
@@ -1118,15 +2691,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         });
   }
 
-  /// Audio hanya dari Preview Motion (bake). Live selalu mute saat preview ada.
+  /// Saat Preview Motion (bake) aktif, audio dari file bake — jangan mix SFX proxy.
   bool get _previewCarriesAudio =>
-      _motionPreviewUrl != null && !_isMotionPreviewRendering;
+      _previewBakeMode && _motionPreviewUrl != null;
 
   void _syncLiveProxyVolume() {
     final c = _videoController;
     if (c == null || !c.value.isInitialized) return;
-    // Preview Motion = satu-satunya sumber suara → Live 0.
-    final vol = _previewCarriesAudio ? 0.0 : _volumeLevel.clamp(0.0, 1.0);
+    final vol = _volumeLevel.clamp(0.0, 1.0);
     if ((c.value.volume - vol).abs() > 0.001) {
       c.setVolume(vol);
     }
@@ -1169,6 +2741,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   void _togglePlayPause() {
+    // Mode Bake: proxy tidak di-mount; playhead dikontrol lewat followPlaying.
+    if (_previewBakeMode && _isMotionMode(_currentClip)) {
+      final clip = _currentClip!;
+      var ms = _playbackMs.value;
+      if (ms < clip.startMs || ms >= clip.endMs) {
+        ms = clip.startMs;
+        _playbackMs.value = ms;
+      }
+      setState(() => _isPlaying = !_isPlaying);
+      return;
+    }
+
     final controller = _videoController;
     if (controller == null || !controller.value.isInitialized) return;
 
@@ -1209,13 +2793,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (refreshMotion) _scheduleMotionRefresh();
     final synced = _liveSyncedClip;
     if (synced != null) {
+      // Jangan kirim `captions` lewat PUT /clips (JSONB || menimpa seluruh objek
+      // dan bisa menghapus overrides kata). Gaya caption → endpoint /edit.
+      final editWithoutCaptions = Map<String, dynamic>.from(synced.editSpec ?? {})
+        ..remove('captions');
       await updateClipData(ref, synced.id, {
         'hook_headline': _headlineController.text,
-        'edit_spec': synced.editSpec,
+        'edit_spec': editWithoutCaptions,
+        if (synced.motionSpec != null) 'motion_spec': synced.motionSpec,
       });
 
       _currentClip = synced;
 
+      final latestOverrides =
+          ref.read(clipCaptionsProvider(synced.id)).value?.editSpec.overrides ??
+              const <CaptionOverride>[];
       final spec = CaptionEditSpec(
         preset: _captionPreset,
         activeWordColor: _captionActiveColor,
@@ -1223,6 +2815,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         uppercase: _captionUppercase,
         animation: _captionAnimation,
         wordsPerPage: 3,
+        overrides: latestOverrides,
       );
       await updateClipCaptionSettings(ref, synced.id, spec);
 
@@ -1392,10 +2985,59 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _motionPreviewUrl = null;
       _motionBaseUrl = null;
       _motionPreviewError = null;
-      _motionPreviewStale = false;
+      _motionPreviewStale = true;
       _angleDirty = false;
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted) _loadMotionPreview(clip);
+      _seededGridForClipId = null;
+      _letterboxRulesForClipId = null;
+      _previewBakeMode = false;
+      _editUndo.clear();
+      WidgetsBinding.instance.addPostFrameCallback((_) async {
+        if (!mounted) return;
+        // Letterbox (Blur/White/Black/Square) hanya jika user/edit_spec memilih —
+        // jangan auto-apply Blur BG saat buka Motion.
+        final c = _currentClip ?? clip;
+        if (_isLetterboxFormat) {
+          _ensureLetterboxMotionRules(c);
+        }
+        _ensureTemplateGridAngles(c);
+        // Prefetch cache bake (sama Preview Motion di Review) — tetap di Live
+        // agar kamera/layer/media bisa diedit; chip Motion = cek bake final.
+        await _loadMotionPreview(
+          _currentClip ?? c,
+          render: false,
+          background: true,
+        );
+      });
+    }
+
+    // Koreksi transkrip → Live ikut provider; bake ulang Preview Motion (teks ASS + lockup).
+    final listenClip = activeClip ?? _currentClip;
+    if (listenClip != null && listenClip.hasMotionPlan) {
+      ref.listen<AsyncValue<ClipCaptionsData?>>(
+          clipCaptionsProvider(listenClip.id), (prev, next) {
+        if (next.isLoading) return;
+        final after = next.value?.editSpec.overrides;
+        if (after == null) return;
+        final before = prev?.value?.editSpec.overrides;
+        String sig(List<CaptionOverride> o) =>
+            jsonEncode(o.map((e) => e.toJson()).toList());
+        // Cold start: simpan sig, jangan bake.
+        if (before == null && prev == null) return;
+        if (before != null && sig(before) == sig(after)) return;
+        // Sinkronkan override ke _currentClip agar bake berikutnya tidak menimpa.
+        final c = _currentClip;
+        if (c != null && c.id == listenClip.id) {
+          final caps = Map<String, dynamic>.from(
+            (c.editSpec?['captions'] as Map<String, dynamic>?) ?? {},
+          );
+          caps['overrides'] = after.map((o) => o.toJson()).toList();
+          _currentClip = c.copyWith(
+            editSpec: {...?c.editSpec, 'captions': caps},
+          );
+        }
+        ref.invalidate(motionTextLayoutProvider(listenClip.id));
+        _markBakeStale();
+        _scheduleMotionRefresh(delayMs: 800, angleOnly: false);
       });
     }
 
@@ -1444,6 +3086,32 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ),
         ),
         actions: [
+          if (_isMotionMode(liveClip))
+            IconButton(
+              tooltip: _motionPreviewStale
+                  ? 'Refresh Motion (perubahan belum di-bake)'
+                  : 'Refresh Motion',
+              onPressed: (_isMotionPreviewLoading ||
+                      _isMotionPreviewRendering ||
+                      _motionRefreshing)
+                  ? null
+                  : _refreshMotionPreview,
+              icon: (_isMotionPreviewLoading ||
+                      _isMotionPreviewRendering ||
+                      _motionRefreshing)
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Icon(
+                      LucideIcons.refreshCw,
+                      color: _motionPreviewStale
+                          ? const Color(0xFFF59E0B)
+                          : CfColors.textPrimary,
+                      size: 18,
+                    ),
+            ),
           IconButton(
             tooltip: 'Reset klip ke asli',
             onPressed: _currentClip == null ? null : _confirmAndResetClip,
@@ -1558,6 +3226,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     ),
                   ),
                 ),
+              if (_workChipVisible)
+                FloatingProgressChip(
+                  visible: true,
+                  title: _workChipTitle ?? '',
+                  detail: _workChipDetail,
+                  percent: _workChipPercent,
+                  phase: _workChipPhase,
+                  initialOffset: const Offset(16, 72),
+                  onDismiss: _dismissWorkChip,
+                ),
             ],
           ),
         ),
@@ -1653,25 +3331,57 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       valueListenable: _anglesLive,
       builder: (_, angles, _) {
         final angle = ClipAngle.activeAt(angles, ms);
-        if (angle == null) return _buildVideoLayerBase(controller);
+        if (angle == null) {
+          if (_isGamingMode) {
+            // Belum ada angle: tampilkan grid gaming default lalu user bisa atur.
+            final fallback = ClipAngle(
+              id: 'gaming_preview',
+              startMs: 0,
+              endMs: 1,
+              split: true,
+              x: 0.5,
+              y: 0.36,
+              zoom: 1.9,
+              x2: 0.5,
+              y2: 0.55,
+              zoom2: 1.12,
+            );
+            return GamingSplitView(
+              controller: controller,
+              angle: fallback,
+              layout: _gamingLayout,
+              editPanel: _angleEditPanel,
+              onFaceFracChanged: (f) =>
+                  _setGamingLayout(_gamingLayout.copyWith(faceFrac: f), live: true),
+              onFaceFracCommit: (f) =>
+                  _setGamingLayout(_gamingLayout.copyWith(faceFrac: f)),
+            );
+          }
+          return _buildVideoLayerBase(controller);
+        }
+        // Blur/White/Black/Square = framing klip biasa 16:9 (+blur/pad), tanpa angle zoom.
+        if (_isLetterboxFormat) {
+          return _buildVideoLayerBase(controller);
+        }
         final srcAspect = controller.value.aspectRatio;
-        if (angle.split) {
-          return Column(
-            children: [
-              for (var i = 0; i < 2; i++)
-                Expanded(
-                  child: AngleCropVideo(
-                    // Kunci stabil per panel agar MirrorVideo web tidak dibuat ulang tiap seret.
-                    key: ValueKey('angle-panel-$i'),
+        if (_isGamingMode || angle.split) {
+          final splitAngle = angle.split
+              ? angle
+              : angle.copyWith(
+                  split: true,
+                  x2: angle.x,
+                  y2: angle.y,
+                  zoom2: angle.zoom,
+                );
+          return GamingSplitView(
                     controller: controller,
-                    mirror: i == 1,
-                    window: angle.panel(i).cropWindow(
-                      srcAspect: srcAspect,
-                      targetAspect: AnglePanel.panelAspect,
-                    ),
-                  ),
-                ),
-            ],
+            angle: splitAngle,
+            layout: _gamingLayout,
+            editPanel: _angleEditPanel,
+            onFaceFracChanged: (f) =>
+                _setGamingLayout(_gamingLayout.copyWith(faceFrac: f), live: true),
+            onFaceFracCommit: (f) =>
+                _setGamingLayout(_gamingLayout.copyWith(faceFrac: f)),
           );
         }
         if (_effectiveCropMode == 'auto_frame' ||
@@ -1700,7 +3410,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   Widget _buildVideoLayerBase(VideoPlayerController controller) {
-    final videoWidget = FittedBox(
+    // Satu VideoPlayer per controller. Duplikat instance/widget yang sama
+    // di tree → assertion `_elements.contains(element)` (terutama Flutter web).
+    Widget cover({Key? key}) => FittedBox(
+          key: key,
       fit: BoxFit.cover,
       child: SizedBox(
         width: controller.value.size.width,
@@ -1708,6 +3421,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         child: VideoPlayer(controller),
       ),
     );
+    Widget letterbox({required Color bg, required double aspect}) => ColoredBox(
+          color: bg,
+          child: Center(
+            child: AspectRatio(aspectRatio: aspect, child: cover()),
+          ),
+        );
 
     switch (_effectiveCropMode) {
       case 'blur_bg' when kIsWeb:
@@ -1719,19 +3438,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             const ColoredBox(color: Colors.black),
             if (clipId != null)
               ImageFiltered(
-                imageFilter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
                 child: Image.network(
                   '$_mediaHost/api/v1/clips/$clipId/thumbnail',
                   fit: BoxFit.cover,
+                  cacheWidth: 540,
                   errorBuilder: (_, _, _) => const SizedBox.shrink(),
                 ),
               ),
             Container(color: Colors.black.withValues(alpha: 0.35)),
             Center(
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: VideoPlayer(controller),
-              ),
+              child: AspectRatio(aspectRatio: 16 / 9, child: cover()),
             ),
           ],
         );
@@ -1739,116 +3456,323 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         return Stack(
           fit: StackFit.expand,
           children: [
-            videoWidget,
-            BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: Container(color: Colors.black.withValues(alpha: 0.35)),
+            // Latar blur: MirrorVideo agar tidak mount VideoPlayer(controller) dua kali.
+            ImageFiltered(
+              imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+              child: cover(key: const ValueKey('blur-bg-fill')),
             ),
+            Container(color: Colors.black.withValues(alpha: 0.35)),
             Center(
               child: AspectRatio(
                 aspectRatio: 16 / 9,
-                child: VideoPlayer(controller),
+                child: MirrorVideo(controller: controller),
               ),
             ),
           ],
         );
       case 'white_bg':
-        return ColoredBox(
-          color: Colors.white,
-          child: Center(
-            child: AspectRatio(
-              aspectRatio: 16 / 9,
-              child: VideoPlayer(controller),
-            ),
-          ),
-        );
+        return letterbox(bg: Colors.white, aspect: 16 / 9);
       case 'black_bg':
-        return ColoredBox(
-          color: Colors.black,
-          child: Center(
-            child: AspectRatio(
-              aspectRatio: 16 / 9,
-              child: VideoPlayer(controller),
-            ),
-          ),
-        );
+        return letterbox(bg: Colors.black, aspect: 16 / 9);
       case 'square':
-        return ColoredBox(
-          color: Colors.black,
-          child: Center(
-            child: AspectRatio(aspectRatio: 1.0, child: videoWidget),
-          ),
-        );
+        return letterbox(bg: Colors.black, aspect: 1.0);
       case 'gaming':
-        return Column(
-          children: [
-            Expanded(flex: 2, child: SizedBox.expand(child: videoWidget)),
-            const Divider(height: 2, thickness: 2, color: Color(0xFF3B82F6)),
-            Expanded(flex: 3, child: SizedBox.expand(child: videoWidget)),
-          ],
+        // Fallback bila belum ada angle split — grid facecam+game.
+        return GamingSplitView(
+          controller: controller,
+          angle: ClipAngle(
+            id: 'gaming_base',
+            startMs: 0,
+            endMs: 1,
+            split: true,
+            x: 0.5,
+            y: 0.36,
+            zoom: 1.9,
+            x2: 0.5,
+            y2: 0.55,
+            zoom2: 1.12,
+          ),
+          layout: _gamingLayout,
+          editPanel: _angleEditPanel,
         );
       case 'auto_frame':
       default:
-        return videoWidget;
+        return cover();
     }
   }
 
-  /// Live Edit (klip asli + overlay) dan Preview Motion (hasil render) berdampingan.
+  /// Satu pane, satu decoder: toggle Live | Bake (tidak mount keduanya).
   Widget _buildPreviewArea(Clip? clip) {
     final motion = _isMotionMode(clip);
-    final live = _buildPreviewPane(
-      label: motion ? 'Live Edit · Motion' : 'Live Edit · Tanpa Motion',
-      icon: LucideIcons.video,
-      child: _buildVideoPreviewContainer(clip),
+    final bake = motion && _previewBakeMode;
+    final label = !motion
+        ? 'Preview · Tanpa Motion'
+        : bake
+            ? (_motionPreviewStale
+                ? 'Preview Motion · versi lama'
+                : 'Preview Motion')
+            : (_templateHasGrid
+                ? 'Live · proxy + layer'
+                : 'Live · proxy + layer');
+    final trailing = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        if (motion && clip != null) ...[
+          if (_editUndo.canUndo)
+            IconButton(
+              tooltip: 'Urungkan (Ctrl+Z)',
+              iconSize: 13,
+              visualDensity: VisualDensity.compact,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+              color: CfColors.textSecondary,
+              onPressed: _undoEdit,
+              icon: const Icon(LucideIcons.undo2),
+            ),
+          _previewModeChip(
+            label: 'Live',
+            selected: !_previewBakeMode,
+            onTap: () => _setPreviewBakeMode(false),
+          ),
+          const SizedBox(width: 4),
+          _previewModeChip(
+            label: _motionPreviewStale ? 'Motion!' : 'Motion',
+            selected: _previewBakeMode,
+            accent: _motionPreviewStale,
+            onTap: () => _setPreviewBakeMode(
+              true,
+              clip: clip,
+              allowStale: false,
+            ),
+          ),
+          const SizedBox(width: 2),
+          IconButton(
+            tooltip: _motionPreviewStale
+                ? 'Refresh Motion (format/edit berubah)'
+                : 'Refresh Motion',
+            iconSize: 14,
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 26, minHeight: 22),
+            color: _motionPreviewStale
+                ? const Color(0xFFF59E0B)
+                : CfColors.textSecondary,
+            onPressed: (_isMotionPreviewLoading ||
+                    _isMotionPreviewRendering ||
+                    _motionRefreshing)
+                ? null
+                : _refreshMotionPreview,
+            icon: (_isMotionPreviewLoading ||
+                    _isMotionPreviewRendering ||
+                    _motionRefreshing)
+                ? const SizedBox(
+                    width: 12,
+                    height: 12,
+                    child: CircularProgressIndicator(strokeWidth: 1.6),
+                  )
+                : const Icon(LucideIcons.refreshCw),
+          ),
+          const SizedBox(width: 2),
+        ],
+        _fullPreviewButton(clip),
+      ],
     );
-    if (clip == null || !motion) {
-      return Padding(padding: const EdgeInsets.all(6), child: live);
-    }
     return Padding(
       padding: const EdgeInsets.all(6),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Expanded(child: live),
-          const SizedBox(width: 12),
-          Expanded(
             child: _buildPreviewPane(
-              label: _motionRefreshing
-                  ? 'Preview Motion · memperbarui…'
-                  : _motionPreviewStale
-                  ? 'Preview Motion · versi lama'
-                  : 'Preview Motion',
-              icon: LucideIcons.sparkles,
-              trailing: _motionRefreshing
-                  ? const Padding(
-                      padding: EdgeInsets.all(4),
-                      child: SizedBox(
-                        width: 12,
-                        height: 12,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 1.6,
-                          color: CfColors.brand,
+        label: label,
+        icon: bake ? LucideIcons.flame : (motion ? LucideIcons.sparkles : LucideIcons.video),
+        trailing: trailing,
+        // Satu anak saja: Live = proxy+layer; Bake = MP4 bake (proxy di-pause & tidak di-mount).
+        // Saat full preview Live terbuka, pane kecil jadi placeholder (hindari 2× VideoPlayer).
+        child: _fullPreviewOpen && !(bake && clip != null)
+            ? Container(
+                decoration: BoxDecoration(
+                  color: CfColors.surfaceRaised,
+                  borderRadius: CfRadius.bMd,
+                  border: Border.all(color: CfColors.border),
+                ),
+                child: const Center(
+                  child: Text(
+                    'Preview di layar penuh…',
+                    style: TextStyle(
+                      color: CfColors.textSecondary,
+                      fontSize: 11,
+                    ),
                         ),
                       ),
                     )
-                  : IconButton(
-                      tooltip: 'Simpan pengaturan & perbarui preview',
-                      iconSize: 13,
-                      visualDensity: VisualDensity.compact,
-                      padding: EdgeInsets.zero,
-                      constraints:
-                          const BoxConstraints(minWidth: 22, minHeight: 22),
-                      color: CfColors.textSecondary,
-                      onPressed: _isMotionPreviewLoading
-                          ? null
-                          : () => _loadMotionPreview(clip, render: true),
-                      icon: const Icon(LucideIcons.refreshCw),
-                    ),
-              child: _buildMotionPreviewBody(clip),
+            : bake && clip != null
+                ? _buildBakePreviewBody(clip)
+                : _buildVideoPreviewContainer(clip),
+      ),
+    );
+  }
+
+  Widget _previewModeChip({
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+    bool accent = false,
+  }) {
+    final color = selected
+        ? (accent ? const Color(0xFFF59E0B) : CfColors.brand)
+        : CfColors.textSecondary;
+    return Material(
+      color: selected ? color.withValues(alpha: 0.2) : Colors.transparent,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+          child: Text(
+            label,
+            style: TextStyle(
+              fontSize: 11,
+              fontWeight: FontWeight.w700,
+              color: color,
             ),
           ),
-        ],
+        ),
       ),
+    );
+  }
+
+  /// Ganti mode: pastikan hanya satu decoder aktif.
+  /// [allowStale] true: pakai bake cache meski basi (sama seperti Review “Versi lama”).
+  Future<void> _setPreviewBakeMode(
+    bool bake, {
+    Clip? clip,
+    bool allowStale = false,
+  }) async {
+    if (bake == _previewBakeMode &&
+        !(bake && _motionPreviewStale && !allowStale && _motionPreviewUrl != null)) {
+      // Sudah bake + URL ada (+ boleh stale): tidak perlu kerja ulang.
+      if (bake && _previewBakeMode && _motionPreviewUrl != null) return;
+    }
+    if (!bake) {
+      setState(() => _previewBakeMode = false);
+      // Proxy kembali ke tree; pulihkan volume + seek ke playhead bake.
+      final c = _videoController;
+      if (c != null && c.value.isInitialized) {
+        await c.seekTo(Duration(milliseconds: _playbackMs.value));
+      }
+      _syncLiveProxyVolume();
+      return;
+    }
+    final c = clip ?? _currentClip;
+    if (c == null) return;
+    // Pause proxy sebelum unmount agar tidak ada dua A/V.
+    final proxy = _videoController;
+    if (proxy != null && proxy.value.isInitialized && proxy.value.isPlaying) {
+      await proxy.pause();
+      if (mounted) setState(() => _isPlaying = false);
+    }
+    setState(() => _previewBakeMode = true);
+    final needRender = _motionPreviewUrl == null ||
+        (_motionPreviewStale && !allowStale);
+    if (needRender) {
+      await _loadMotionPreview(c, render: true, background: false);
+      if (!mounted) return;
+      if (_motionPreviewUrl == null) {
+        setState(() => _previewBakeMode = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(_motionPreviewError ?? 'Bake gagal.'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  /// Hanya player bake — proxy tidak di-mount (satu decoder).
+  Widget _buildBakePreviewBody(Clip clip) {
+    final url = _motionPreviewUrl;
+    if (_isMotionPreviewLoading || _isMotionPreviewRendering) {
+      return Container(
+        decoration: BoxDecoration(
+          color: CfColors.surfaceRaised,
+          borderRadius: CfRadius.bMd,
+          border: Border.all(color: CfColors.border),
+        ),
+        child: const Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              CircularProgressIndicator(color: CfColors.brand),
+              SizedBox(height: 10),
+              Text(
+                'Bake FFmpeg…',
+                style: TextStyle(color: CfColors.textSecondary, fontSize: 11),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (url == null) {
+      return Container(
+        decoration: BoxDecoration(
+          color: CfColors.surfaceRaised,
+          borderRadius: CfRadius.bMd,
+          border: Border.all(color: CfColors.border),
+        ),
+        padding: const EdgeInsets.all(16),
+        child: Center(
+          child: TextButton.icon(
+            onPressed: () => _setPreviewBakeMode(true, clip: clip),
+            icon: const Icon(LucideIcons.flame, size: 14),
+            label: const Text('Render Bake'),
+          ),
+        ),
+      );
+    }
+    // File yang sama dengan Preview Motion di Review: satu decoder bake.
+    // Follow playhead editor agar timeline/seek sinkron; audio dari bake.
+    // chromeOnly: teks sudah di video bake — hanya kotak/handle tata letak.
+    final textLayout = ref.watch(motionTextLayoutProvider(clip.id)).value;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        MotionPreviewPlayer(
+          key: ValueKey('bake-$url'),
+          url: url,
+          autoPlay: false,
+          maxHeight: double.infinity,
+          followPositionMs: _playbackMs,
+          followOffsetMs: clip.startMs,
+          followPlaying: _isPlaying,
+          followKeepAudio: true,
+          onFollowTogglePlay: _togglePlayPause,
+          onPositionChanged: (d) {
+            final abs = clip.startMs + d.inMilliseconds;
+            if ((abs - _playbackMs.value).abs() >= 15) {
+              _playbackMs.value = abs;
+            }
+          },
+          onFullscreen: () => _openFullPreview(clip),
+        ),
+        if (textLayout != null && !textLayout.isEmpty)
+          Positioned.fill(
+            child: IgnorePointer(
+              ignoring: _isAngleTab,
+              child: _buildMotionTextLayer(
+                clip,
+                textLayout,
+                chromeOnly: true,
+              ),
+            ),
+          ),
+        // Watermark/close: overlay Flutter saat bake basi agar X/Y/scale langsung terlihat.
+        if (_showFlutterWatermarkOverlay)
+          Positioned.fill(
+            child: IgnorePointer(
+              child: _buildWatermarkOverlayLayer(clip),
+            ),
+          ),
+      ],
     );
   }
 
@@ -1892,84 +3816,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  Widget _buildMotionPreviewBody(Clip clip) {
-    final url = _motionPreviewUrl;
-    if (url != null && !_isMotionPreviewRendering) {
-      // Ikut playhead Live Edit agar frame Belakang/person-matte terlihat di detik yang sama.
-      return MotionPreviewPlayer(
-        key: ValueKey(url),
-        url: url,
-        autoPlay: false,
-        maxHeight: double.infinity,
-        followPositionMs: _playbackMs,
-        followOffsetMs: clip.startMs,
-        followPlaying: _isPlaying,
-        // Audio hanya di Preview Motion. Live mute. Speed tetap 1.0x (no chase).
-        followKeepAudio: true,
-        onFollowTogglePlay: _togglePlayPause,
-        onFullscreen: () => showMotionPreviewDialog(context, url),
-      );
-    }
-    return Container(
-      decoration: BoxDecoration(
-        color: CfColors.surfaceRaised,
-        borderRadius: CfRadius.bMd,
-        border: Border.all(color: CfColors.border),
-      ),
-      padding: const EdgeInsets.all(16),
-      child: Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: _isMotionPreviewLoading
-              ? [
-                  const CircularProgressIndicator(color: CfColors.brand),
-                  const SizedBox(height: 12),
-                  Text(
-                    _isMotionPreviewRendering
-                        ? 'Merender preview motion...\nKlip panjang bisa 1–2 menit.'
-                        : 'Memuat preview motion...',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: CfColors.textSecondary,
-                      fontSize: 11,
-                    ),
-                  ),
-                ]
-              : [
-                  const Icon(
-                    LucideIcons.sparkles,
-                    size: 28,
-                    color: CfColors.textTertiary,
-                  ),
-                  const SizedBox(height: 10),
-                  Text(
-                    _motionPreviewError ??
-                        'Belum ada preview motion untuk pengaturan klip ini.',
-                    textAlign: TextAlign.center,
-                    style: const TextStyle(
-                      color: CfColors.textSecondary,
-                      fontSize: 11,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  ElevatedButton.icon(
-                    onPressed: () => _loadMotionPreview(clip, render: true),
-                    icon: const Icon(LucideIcons.play, size: 13),
-                    label: const Text(
-                      'Render Preview',
-                      style: TextStyle(fontSize: 11),
-                    ),
-                    style: ElevatedButton.styleFrom(
-                      backgroundColor: CfColors.brand,
-                      foregroundColor: CfColors.onAccent,
-                    ),
-                  ),
-                ],
-        ),
-      ),
-    );
-  }
-
   Widget _buildVideoPreviewContainer(Clip? clip) {
     final controller = _videoController;
     final textLayout = clip == null || !_isMotionMode(clip)
@@ -1979,43 +3825,55 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         textLayout?.elements.any((e) => e.kind == 'caption') ?? false;
     final hasMotionHook =
         textLayout?.elements.any((e) => e.kind == 'hook') ?? false;
-    // Live Edit = video Preview Motion yang sama (font/teks bakaran libass),
-    // supaya yang diedit terlihat identik dengan preview sebenarnya.
-    // Klip asli hanya saat tab Angle + angle kotor (butuh framing live).
-    final preferLiveAngleSource = _angleDirty && _isAngleTab;
-    final motionBase = _motionBaseUrl;
-    final motionPreview = _motionPreviewUrl;
-    // Belakang/Grid: Live pakai video dasar bersih + overlay Flutter (seperti CapCut),
-    // supaya layout instan. Preview kanan tetap hasil bake.
+    // Satu decoder: proxy + layer Flutter. Kamera dari motion_spec via Matrix4.
+    const liveUsesBakedText = false;
     final mediaEnabled =
         _currentClip?.editSpec?['media_enabled'] as bool? ?? true;
     final timelineMedia = TimelineMedia.fromEditSpec(_currentClip?.editSpec);
-    final hasBehindLive = mediaEnabled &&
-        timelineMedia.any((m) => m.mode == 'behind' && m.file.isNotEmpty);
-    final hasGridLive = mediaEnabled &&
-        timelineMedia.any((m) => m.mode == 'grid' && m.file.isNotEmpty);
-    String? liveMotionUrl;
-    if (clip != null && _isMotionMode(clip) && !preferLiveAngleSource) {
-      // Belakang/Grid: video bersih agar overlay live bisa digeser instan.
-      // Lainnya: preview bakaran supaya teks/caption sama dengan panel kanan.
-      liveMotionUrl = (hasBehindLive || hasGridLive)
-          ? motionBase
-          : (motionPreview ?? motionBase);
-    }
-    // Preview penuh: teks/caption sudah dibakar → overlay live hanya chrome edit.
-    final liveUsesBakedText = liveMotionUrl != null &&
-        motionPreview != null &&
-        identical(liveMotionUrl, motionPreview);
+    // Letterbox: tetap sample zoom motion, diterapkan di atas video 16:9 + blur.
+    final cameraSampler = _isMotionMode(clip)
+        ? MotionCameraSampler(clip?.motionSpec)
+        : null;
 
     Widget wrapSpeaker(Widget video) {
+      // Selalu GridSpeakerFrame (struktur tetap) — jangan mount/unmount di sekitar
+      // HtmlElementView video web (assertion `_elements.contains`).
       return ValueListenableBuilder<int>(
         valueListenable: _playbackMs,
         builder: (_, ms, child) {
           final m = TimelineMedia.activeAt(timelineMedia, ms);
-          if (m == null || m.mode != 'grid' || liveUsesBakedText) {
+          final grid = m != null && m.mode == 'grid' && !liveUsesBakedText;
+          return GridSpeakerFrame(media: grid ? m : null, child: child!);
+        },
+        child: video,
+      );
+    }
+
+    Widget wrapCamera(Widget video) {
+      if (cameraSampler == null) return video;
+      final clipStart = clip?.startMs ?? 0;
+      return ValueListenableBuilder<int>(
+        valueListenable: _playbackMs,
+        builder: (_, ms, child) {
+          final angle = ClipAngle.activeAt(_angles, ms);
+          // Saat edit angle manual, framing angle menang; selain itu kamera MotionPlan.
+          if (angle != null && (_isAngleTab || _angleDirty)) {
             return child!;
           }
-          return GridSpeakerFrame(media: m, child: child!);
+          // Beat times di motion_spec = relatif awal klip (sama strip Beats Motion).
+          final cam = cameraSampler.sampleAt(ms - clipStart);
+          Widget out = child!;
+          if (cam.tiltRad.abs() > 0.001) {
+            out = Transform.rotate(angle: cam.tiltRad, child: out);
+          }
+          if (cam.zoom <= 1.001 && cam.focusX == 0.5 && cam.focusY == 0.5) {
+            return out;
+          }
+          return CanvasZoomPan(
+            zoom: cam.zoom,
+            focus: cam.focus,
+            child: out,
+          );
         },
         child: video,
       );
@@ -2035,27 +3893,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             child: Stack(
               fit: StackFit.expand,
               children: [
-                // Mode Motion: video motion (sama sumber dengan Preview kanan).
-                if (liveMotionUrl != null)
+                if (controller != null && controller.value.isInitialized)
                   wrapSpeaker(
-                    MotionPreviewPlayer(
-                      key: ValueKey(liveMotionUrl),
-                      url: liveMotionUrl,
-                      bare: true,
-                      autoPlay: false,
-                      followPositionMs: _playbackMs,
-                      followOffsetMs: clip!.startMs,
-                      followPlaying: _isPlaying,
-                    ),
-                  )
-                else if (controller != null && controller.value.isInitialized)
-                  wrapSpeaker(
+                    wrapCamera(
                     ValueListenableBuilder<int>(
                       valueListenable: _playbackMs,
                       builder: (_, ms, _) => TimelineEffectLayer(
                         active: TimelineEffect.activeAt(
                             _currentClip?.editSpec, ms),
                         child: _buildVideoLayer(controller, ms),
+                        ),
                       ),
                     ),
                   )
@@ -2072,8 +3919,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     ),
                   ),
 
-                // Media live: behind/grid selalu overlay (feedback posisi).
-                // Mode lain disembunyikan di atas preview bakaran agar tidak double.
+                // Media live di atas proxy (semua mode).
                 if (mediaEnabled)
                   Positioned.fill(
                     child: IgnorePointer(
@@ -2082,29 +3928,87 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         builder: (_, ms, _) {
                           final m = TimelineMedia.activeAt(timelineMedia, ms);
                           if (m == null) return const SizedBox.shrink();
-                          if (liveUsesBakedText &&
-                              m.mode != 'behind' &&
-                              m.mode != 'grid') {
-                            return const SizedBox.shrink();
-                          }
                           return MediaLiveLayer(
                             key: ValueKey('${m.id}_${m.file}_${m.mode}'),
                             media: m,
                             mediaHost: _mediaHost,
+                            clipId: clip?.id ?? _currentClip?.id,
                             followPositionMs: _playbackMs,
                             followPlaying: _isPlaying,
-                            // Belakang/Grid: overlay live di atas video bersih.
-                            assetBaked: liveUsesBakedText &&
-                                ((m.mode == 'behind' && !hasBehindLive) ||
-                                    (m.mode == 'grid' && !hasGridLive)),
+                            assetBaked: false,
                           );
                         },
                       ),
                     ),
                   ),
 
-                // Watermark dengan Outline Stroke
-                if (_showWatermark && _watermarkText.trim().isNotEmpty)
+                // Penanda GRID/Split saat playhead di momen template atau angle split / B-roll grid.
+                Positioned(
+                  top: 8,
+                  left: 8,
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _playbackMs,
+                    builder: (_, ms, _) {
+                      final angle = ClipAngle.activeAt(_angles, ms);
+                      final gridMedia = TimelineMedia.activeAt(timelineMedia, ms);
+                      final aiSplit = ClipAngle.splitMoments(
+                            clip?.motionSpec,
+                            clip?.startMs ?? 0,
+                          ).any((m) => ms >= m.$1 && ms < m.$2);
+                      final label = gridMedia?.mode == 'grid'
+                          ? 'GRID · B-roll'
+                          : (angle?.split == true
+                              ? 'GRID · Split angle'
+                              : (aiSplit || _templateHasGrid
+                                  ? 'GRID · Template'
+                                  : null));
+                      if (label == null && !_templateHasGrid) {
+                        return const SizedBox.shrink();
+                      }
+                      if (label == null) {
+                        return const SizedBox.shrink();
+                      }
+                      return Material(
+                        color: const Color(0xE6F59E0B),
+                        borderRadius: BorderRadius.circular(4),
+                        child: InkWell(
+                          onTap: () => setState(() {
+                            _activeTabIndex = _angleTab;
+                            _showToolPanel = true;
+                            _angleEditPanel = 0;
+                          }),
+                          borderRadius: BorderRadius.circular(4),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 7, vertical: 3),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                const Icon(Icons.grid_view_rounded,
+                                    size: 11, color: Colors.black87),
+                                const SizedBox(width: 4),
+                                Text(
+                                  label,
+                                  style: const TextStyle(
+                                    color: Colors.black87,
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w800,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
+
+                // Watermark teks (sudut) dan/atau embed PNG MotionKlip (timeline).
+                if (_showWatermark &&
+                    (_watermarkType == 'Text' ||
+                        _watermarkType == 'Logo + Text') &&
+                    _watermarkText.trim().isNotEmpty)
                   Positioned(
                     top: 14,
                     left: 14,
@@ -2122,7 +4026,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                 ..color = Colors.black,
                             ),
                           ),
-
                         Text(
                           _watermarkText,
                           style: const TextStyle(
@@ -2132,6 +4035,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           ),
                         ),
                       ],
+                    ),
+                  ),
+                if (clip != null && _showFlutterWatermarkOverlay)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: _buildWatermarkOverlayLayer(clip),
                     ),
                   ),
 
@@ -2179,8 +4088,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         if (o.idx != null) o.idx!: o,
                     };
 
+                    final gamingDrop = GamingLayout.dropIdxSet(clip.editSpec);
                     final filteredWords = <TranscriptWord>[];
                     for (final w in rawWords) {
+                      if (gamingDrop.contains(w.idx)) continue;
                       final o = overrideMap[w.idx];
                       if (o?.delete != true) {
                         filteredWords.add(
@@ -2253,13 +4164,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       child: LayoutBuilder(
                         builder: (context, box) {
                           final h = box.maxHeight;
+                          final w = box.maxWidth;
+                          if (!w.isFinite || !h.isFinite || w <= 0 || h <= 0) {
+                            return const SizedBox.shrink();
+                          }
                           final k = h / 460;
                           final s = k.clamp(0.6, 2.5);
+                          final topLo = 60.0 * k;
+                          final topHi = math.max(topLo, h - 50 * k);
+                          final captionW =
+                              math.max(0.0, (w - 24) / s);
                           return Stack(
                             children: [
                               Positioned(
                                 top: (h * _captionPositionY - 20 * k)
-                                    .clamp(60.0 * k, h - 50 * k),
+                                    .clamp(topLo, topHi),
                                 left: 0,
                                 right: 0,
                                 child: Center(
@@ -2267,7 +4186,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                     scale: s,
                                     alignment: Alignment.topCenter,
                                     child: SizedBox(
-                                      width: (box.maxWidth - 24) / s,
+                                      width: captionW,
                                       child: Center(child: overlay),
                                     ),
                                   ),
@@ -2299,8 +4218,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     ),
                   ),
 
-                // Teks motion: geser & ubah ukuran. Bila video = preview bakaran,
-                // hanya chrome (kotak/handle) agar font tetap sama dengan Preview.
+                // Teks motion digambar Flutter (parity export lewat text-layout + edit_spec).
                 if (clip != null && textLayout != null)
                   Positioned.fill(
                     child: IgnorePointer(
@@ -2308,7 +4226,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       child: _buildMotionTextLayer(
                         clip,
                         textLayout,
-                        chromeOnly: liveUsesBakedText,
+                        chromeOnly: false,
                       ),
                     ),
                   ),
@@ -2317,93 +4235,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     controller != null &&
                     controller.value.isInitialized)
                   Positioned.fill(child: _buildAngleGestureLayer(controller)),
-
-                if (clip != null && _isMotionMode(clip) && _angleDirty)
-                  Positioned(
-                    top: 8,
-                    right: 8,
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 8,
-                        vertical: 4,
-                      ),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.6),
-                        borderRadius: BorderRadius.circular(12),
-                      ),
-                      child: Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          const SizedBox(
-                            width: 10,
-                            height: 10,
-                            child: CircularProgressIndicator(
-                              strokeWidth: 1.5,
-                              color: Colors.white,
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          Text(
-                            _motionRefreshing
-                                ? 'Angle baru · merender motion…'
-                                : 'Angle baru · motion segera diperbarui',
-                            style: const TextStyle(
-                              color: Colors.white,
-                              fontSize: 10,
-                              fontWeight: FontWeight.w600,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                  ),
-
-                if (clip != null &&
-                    _isMotionMode(clip) &&
-                    liveMotionUrl == null &&
-                    !_isMotionPreviewLoading)
-                  Positioned(
-                    top: 8,
-                    right: 8,
-                    child: Tooltip(
-                      message:
-                          'Live Edit masih memakai klip asli. Render ulang Preview Motion '
-                          'untuk memakai video motion (kamera, efek, B-roll) di sini.',
-                      child: InkWell(
-                        onTap: () => _loadMotionPreview(clip, render: true),
-                        borderRadius: BorderRadius.circular(12),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 4,
-                          ),
-                          decoration: BoxDecoration(
-                            color: Colors.black.withValues(alpha: 0.6),
-                            borderRadius: BorderRadius.circular(12),
-                          ),
-                          child: const Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                LucideIcons.refreshCw,
-                                size: 11,
-                                color: Colors.white,
-                              ),
-                              SizedBox(width: 4),
-                              Text(
-                                'Klip asli · muat video motion',
-                                style: TextStyle(
-                                  color: Colors.white,
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w600,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
               ],
             ),
           ),
@@ -2652,6 +4483,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             tooltip: 'Ulang dari awal klip',
             onPressed: _replayClip,
           ),
+          IconButton(
+            icon: const Icon(
+              LucideIcons.maximize2,
+              color: CfColors.textSecondary,
+              size: 16,
+            ),
+            tooltip: 'Buka preview layar penuh',
+            onPressed: () => _openFullPreview(clip),
+          ),
         ],
       ),
     );
@@ -2783,25 +4623,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       {
         'id': 'square',
         'title': '1:1',
-        'sub': 'Square (9:16)',
+        'sub': 'Kotak di kanvas 9:16',
         'icon': LucideIcons.square,
       },
       {
         'id': 'blur_bg',
         'title': 'Blur BG',
-        'sub': 'Blur BG (9:16)',
+        'sub': '16:9 + latar blur',
         'icon': LucideIcons.sparkles,
       },
       {
         'id': 'white_bg',
         'title': 'White BG',
-        'sub': 'White BG (9:16)',
+        'sub': '16:9 + latar putih',
         'icon': LucideIcons.square,
       },
       {
         'id': 'black_bg',
         'title': 'Black BG',
-        'sub': 'Black BG (9:16)',
+        'sub': '16:9 + latar hitam',
         'icon': LucideIcons.square,
       },
     ];
@@ -2827,9 +4667,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   final item = formats[i];
                   final isSelected = _selectedCropMode == item['id'];
                   return InkWell(
-                    onTap: () => setState(
-                      () => _selectedCropMode = item['id'] as String,
-                    ),
+                    onTap: () => _setCropMode(item['id'] as String),
                     borderRadius: BorderRadius.circular(12),
                     child: Container(
                       padding: const EdgeInsets.all(12),
@@ -2928,10 +4766,231 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   );
                 },
               ),
+              if (_selectedCropMode == 'gaming') ...[
+                const SizedBox(height: 18),
+                _buildGamingCustomizeSection(),
+              ],
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildGamingCustomizeSection() {
+    final g = _gamingLayout;
+    Widget posChip(GamingFacePosition p) {
+      final on = g.position == p;
+      return ChoiceChip(
+        label: Text(p.label, style: const TextStyle(fontSize: 11)),
+        selected: on,
+        onSelected: (_) => _setGamingLayout(g.copyWith(position: p)),
+        selectedColor: const Color(0xFF1E3A8A),
+        labelStyle: TextStyle(
+          color: on ? const Color(0xFF93C5FD) : CfColors.textSecondary,
+        ),
+        backgroundColor: CfColors.surfaceRaised,
+        side: BorderSide(
+          color: on ? const Color(0xFF3B82F6) : CfColors.border,
+        ),
+        visualDensity: VisualDensity.compact,
+      );
+    }
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const Text(
+          'Customize Gaming',
+          style: TextStyle(
+            color: CfColors.textPrimary,
+            fontSize: 13,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
+        const SizedBox(height: 4),
+        const Text(
+          'Face cam + gameplay dari satu video. Geser garis di preview, '
+          'atur angle tiap panel di tab Angle (seret / scroll zoom).',
+          style: TextStyle(color: CfColors.textTertiary, fontSize: 11, height: 1.35),
+        ),
+        const SizedBox(height: 12),
+        Text(
+          'Posisi face cam',
+          style: TextStyle(color: CfColors.textSecondary, fontSize: 11),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: GamingFacePosition.values.map(posChip).toList(),
+        ),
+        const SizedBox(height: 14),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Ukuran face ${(g.clampedFaceFrac * 100).round()}%',
+                style: const TextStyle(color: CfColors.textSecondary, fontSize: 11),
+              ),
+            ),
+            TextButton(
+              onPressed: () => _setGamingLayout(
+                g.copyWith(faceFrac: 0.38),
+              ),
+              child: const Text('Reset 38%', style: TextStyle(fontSize: 11)),
+            ),
+          ],
+        ),
+        Slider(
+          value: g.clampedFaceFrac,
+          min: GamingLayout.minFaceFrac,
+          max: GamingLayout.maxFaceFrac,
+          divisions: 33,
+          activeColor: const Color(0xFF3B82F6),
+          onChanged: (v) =>
+              _setGamingLayout(g.copyWith(faceFrac: v), live: true),
+          onChangeEnd: (v) => _setGamingLayout(g.copyWith(faceFrac: v)),
+        ),
+        const SizedBox(height: 4),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                'Celah ${g.gapPx.round()} px',
+                style: const TextStyle(color: CfColors.textSecondary, fontSize: 11),
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: g.gapPx.clamp(0, 12),
+          min: 0,
+          max: 12,
+          divisions: 12,
+          activeColor: const Color(0xFF3B82F6),
+          onChanged: (v) =>
+              _setGamingLayout(g.copyWith(gapPx: v), live: true),
+          onChangeEnd: (v) => _setGamingLayout(g.copyWith(gapPx: v)),
+        ),
+        const SizedBox(height: 8),
+        const Text(
+          'Mode transcript',
+          style: TextStyle(color: CfColors.textSecondary, fontSize: 11),
+        ),
+        const SizedBox(height: 6),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final m in GamingTranscriptMode.values)
+              ChoiceChip(
+                label: Text(m.label, style: const TextStyle(fontSize: 11)),
+                selected: g.transcriptMode == m,
+                // Selalu jalankan filter (meski mode sama) agar klip lama ikut dibersihkan.
+                onSelected: (_) {
+                  final next = g.copyWith(transcriptMode: m);
+                  _gamingLayout = next;
+                  final clip = _currentClip;
+                  if (clip == null) return;
+                  final spec = {
+                    ...?clip.editSpec,
+                    'crop_mode': 'gaming',
+                    'gaming_layout': next.toJson(),
+                  };
+                  setState(() {
+                    _currentClip = clip.copyWith(editSpec: spec);
+                  });
+                  updateClipData(ref, clip.id, {'edit_spec': spec});
+                  unawaited(_applyGamingTranscriptMode(m));
+                },
+                selectedColor: const Color(0xFF1E3A8A),
+                labelStyle: TextStyle(
+                  color: g.transcriptMode == m
+                      ? const Color(0xFF93C5FD)
+                      : CfColors.textSecondary,
+                ),
+                backgroundColor: CfColors.surfaceRaised,
+                side: BorderSide(
+                  color: g.transcriptMode == m
+                      ? const Color(0xFF3B82F6)
+                      : CfColors.border,
+                ),
+                visualDensity: VisualDensity.compact,
+              ),
+          ],
+        ),
+        const SizedBox(height: 4),
+        Text(
+          g.transcriptMode.hint,
+          style: const TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
+        ),
+        const SizedBox(height: 8),
+        SwitchListTile(
+          contentPadding: EdgeInsets.zero,
+          dense: true,
+          activeTrackColor: const Color(0xFF3B82F6),
+          title: const Text(
+            'Tukar face ↔ game',
+            style: TextStyle(color: CfColors.textPrimary, fontSize: 12.5),
+          ),
+          subtitle: const Text(
+            'Pindahkan isi panel tanpa mengubah posisi layout',
+            style: TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
+          ),
+          value: g.swap,
+          onChanged: (v) => _setGamingLayout(g.copyWith(swap: v)),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            _gamingPresetChip('Close face', () {
+              _editAngleAtPlayhead(
+                (a) => a.copyWith(split: true, zoom: 2.2, y: 0.32),
+              );
+            }),
+            _gamingPresetChip('Wide game', () {
+              _editAngleAtPlayhead(
+                (a) => a.copyWith(split: true, zoom2: 1.05, y2: 0.5),
+              );
+            }),
+            _gamingPresetChip('Face 30%', () {
+              _setGamingLayout(g.copyWith(faceFrac: 0.30));
+            }),
+            _gamingPresetChip('Face 45%', () {
+              _setGamingLayout(g.copyWith(faceFrac: 0.45));
+            }),
+            _gamingPresetChip('Buka tab Angle', () {
+              setState(() {
+                _activeTabIndex = _angleTab;
+                _showToolPanel = true;
+              });
+            }),
+          ],
+        ),
+        const SizedBox(height: 10),
+        OutlinedButton.icon(
+          onPressed: () => _activateGamingMode(reseedsAngles: true),
+          icon: const Icon(LucideIcons.refreshCw, size: 14),
+          label: const Text('Reset angle Gaming (full klip)', style: TextStyle(fontSize: 12)),
+          style: OutlinedButton.styleFrom(
+            foregroundColor: CfColors.textPrimary,
+            side: const BorderSide(color: CfColors.border),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _gamingPresetChip(String label, VoidCallback onTap) {
+    return ActionChip(
+      label: Text(label, style: const TextStyle(fontSize: 11)),
+      onPressed: onTap,
+      backgroundColor: CfColors.surfaceRaised,
+      side: const BorderSide(color: CfColors.border),
+      visualDensity: VisualDensity.compact,
     );
   }
 
@@ -3288,8 +5347,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     // Setelah SFX masuk timeline, pastikan Preview Motion ikut di-render ulang.
     if (id != null) {
       _scheduleMotionRefresh(delayMs: 700);
-      // Uji bunyi segera agar jelas audioplayers + aset OK.
-      unawaited(_liveSfx.playFile(sfx.file, vol: 0.9));
+      // Jangan one-shot saat Preview sudah membawa audio (hindari tabrakan dual play).
+      if (!_previewCarriesAudio) {
+        unawaited(_liveSfx.playFile(sfx.file, vol: 0.9));
+      }
     }
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -3402,7 +5463,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         );
         if (id != null) {
           added++;
-          unawaited(_liveSfx.playFile(copied, vol: 0.9));
+          if (!_previewCarriesAudio) {
+            unawaited(_liveSfx.playFile(copied, vol: 0.9));
+          }
         }
       }
       if (!mounted) return;
@@ -3609,9 +5672,338 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
+  String _fmtWmSec(int ms) {
+    final s = (ms / 1000).floor().clamp(0, 99999);
+    final m = s ~/ 60;
+    final r = s % 60;
+    return '${m.toString().padLeft(2, '0')}:${r.toString().padLeft(2, '0')}';
+  }
+
+  Widget _wmSliderRow({
+    required String label,
+    required double value,
+    required double min,
+    required double max,
+    required String display,
+    required ValueChanged<double> onChanged,
+    required VoidCallback onCommit,
+  }) {
+    return Row(
+      children: [
+        SizedBox(
+          width: 52,
+          child: Text(
+            label,
+            style: const TextStyle(
+              color: CfColors.textSecondary,
+              fontSize: 11,
+            ),
+          ),
+        ),
+        Expanded(
+          child: Slider(
+            value: value.clamp(min, max),
+            min: min,
+            max: max,
+            activeColor: const Color(0xFF3B82F6),
+            label: display,
+            onChanged: onChanged,
+            onChangeEnd: (_) => onCommit(),
+          ),
+        ),
+        SizedBox(
+          width: 44,
+          child: Text(
+            display,
+            textAlign: TextAlign.right,
+            style: const TextStyle(
+              color: CfColors.textPrimary,
+              fontSize: 11,
+              fontWeight: FontWeight.w600,
+              fontFamily: 'GeistMono',
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _removeActiveImageWatermark() async {
+    setState(() {
+      _watermarkFile = null;
+      _watermarkLabel = null;
+      _watermarkUrl = null;
+      _watermarkStartMs = 0;
+      _watermarkUntilEnd = true;
+      // Tetap Image/Logo agar UI “Belum ada gambar”; matikan tampilan.
+      _showWatermark = false;
+    });
+    await _syncWatermarkEmbed(toast: true);
+    // Bake ulang agar logo yang sudah terbakar di Preview Motion ikut hilang.
+    if (_isMotionMode(_currentClip)) {
+      _showBakeAfterNextRefresh = true;
+      _scheduleMotionRefresh(delayMs: 300, angleOnly: false);
+    }
+  }
+
+  Future<void> _removeActiveTextWatermark() async {
+    setState(() {
+      if (_watermarkType == 'Logo + Text') {
+        _watermarkType = 'Image / Logo';
+      } else {
+        _showWatermark = false;
+      }
+      _watermarkText = '@username';
+      _watermarkController.text = _watermarkText;
+    });
+    final clip = _currentClip;
+    if (clip != null) {
+      final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
+      spec['watermark'] = _showWatermark;
+      spec['watermark_type'] = _watermarkType;
+      spec['watermark_text'] = _watermarkText;
+      setState(() => _currentClip = clip.copyWith(editSpec: spec));
+      await updateClipData(
+        ref,
+        clip.id,
+        {
+          'edit_spec': {
+            'watermark': _showWatermark,
+            'watermark_type': _watermarkType,
+            'watermark_text': _watermarkText,
+          },
+        },
+        invalidate: false,
+      );
+    }
+  }
+
+  Future<void> _removeActiveTimerBar() async {
+    setState(() => _showTimerBar = false);
+    final clip = _currentClip;
+    if (clip == null) return;
+    final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
+    spec['timer_bar'] = false;
+    setState(() => _currentClip = clip.copyWith(editSpec: spec));
+    await updateClipData(
+      ref,
+      clip.id,
+      {
+        'edit_spec': {'timer_bar': false},
+      },
+      invalidate: false,
+    );
+  }
+
+  Future<void> _removeActiveCloseFootage() async {
+    setState(() {
+      _closeFootageEnabled = false;
+      _showIntroOutro = false;
+      _closeFootageFile = null;
+      _closeFootageLabel = null;
+      _closeFootageDurationMs = 0;
+    });
+    await _syncCloseFootage(toast: true);
+  }
+
+  Widget _buildActiveOverlaysSection(Clip? clip) {
+    final items = <({
+      String id,
+      IconData icon,
+      String title,
+      String detail,
+      Color accent,
+      Future<void> Function() onRemove,
+      VoidCallback? onSelect,
+    })>[];
+
+    final hasImageWm = _showWatermark &&
+        _isImageWatermark &&
+        _watermarkFile != null &&
+        _watermarkFile!.isNotEmpty;
+    if (hasImageWm) {
+      items.add((
+        id: 'wm_image',
+        icon: LucideIcons.stamp,
+        title: 'Watermark gambar',
+        detail:
+            '${_watermarkLabel ?? _watermarkFile} · ${_fmtWmSec(_watermarkStartMs)}→${_watermarkUntilEnd ? 'akhir' : _fmtWmSec(_watermarkEndMs)} · X ${(_watermarkX * 100).round()}% Y ${(_watermarkY * 100).round()}%',
+        accent: const Color(0xFF0D9488),
+        onRemove: _removeActiveImageWatermark,
+        onSelect: () => setState(() => _overlaySubTab = 0),
+      ));
+    }
+
+    final hasTextWm = _showWatermark &&
+        (_watermarkType == 'Text' || _watermarkType == 'Logo + Text') &&
+        _watermarkText.trim().isNotEmpty;
+    if (hasTextWm) {
+      items.add((
+        id: 'wm_text',
+        icon: LucideIcons.type,
+        title: 'Watermark teks',
+        detail: _watermarkText.trim(),
+        accent: const Color(0xFF2563EB),
+        onRemove: _removeActiveTextWatermark,
+        onSelect: () => setState(() => _overlaySubTab = 0),
+      ));
+    }
+
+    if (_showTimerBar) {
+      items.add((
+        id: 'timer',
+        icon: LucideIcons.timer,
+        title: 'Timer bar',
+        detail: 'Progress bar di atas preview',
+        accent: const Color(0xFFF59E0B),
+        onRemove: _removeActiveTimerBar,
+        onSelect: () => setState(() => _overlaySubTab = 1),
+      ));
+    }
+
+    if (_closeFootageEnabled &&
+        _closeFootageFile != null &&
+        _closeFootageFile!.isNotEmpty) {
+      items.add((
+        id: 'close',
+        icon: LucideIcons.film,
+        title: 'Close footage',
+        detail:
+            '${_closeFootageLabel ?? _closeFootageFile} · ${_fmtWmSec(_closeFootageDurationMs > 0 ? _closeFootageDurationMs : 5000)} di akhir klip',
+        accent: const Color(0xFF4F46E5),
+        onRemove: _removeActiveCloseFootage,
+        onSelect: () => setState(() => _overlaySubTab = 2),
+      ));
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: CfColors.surfaceRaised,
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(color: CfColors.border),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(
+                LucideIcons.layers,
+                size: 14,
+                color: CfColors.textSecondary,
+              ),
+              const SizedBox(width: 6),
+              const Expanded(
+                child: Text(
+                  'Overlay aktif di video',
+                  style: TextStyle(
+                    color: CfColors.textPrimary,
+                    fontSize: 13,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+              Text(
+                '${items.length}',
+                style: const TextStyle(
+                  color: CfColors.textTertiary,
+                  fontSize: 11,
+                  fontWeight: FontWeight.w700,
+                  fontFamily: 'GeistMono',
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          if (items.isEmpty)
+            const Text(
+              'Belum ada overlay. Sisipkan watermark, timer, atau close footage di bawah.',
+              style: TextStyle(
+                color: CfColors.textTertiary,
+                fontSize: 11,
+                height: 1.35,
+              ),
+            )
+          else
+            for (var i = 0; i < items.length; i++) ...[
+              if (i > 0) const SizedBox(height: 6),
+              Material(
+                color: CfColors.surface,
+                borderRadius: BorderRadius.circular(10),
+                child: InkWell(
+                  onTap: items[i].onSelect,
+                  borderRadius: BorderRadius.circular(10),
+                  child: Padding(
+                    padding: const EdgeInsets.fromLTRB(10, 8, 4, 8),
+                    child: Row(
+                      children: [
+                        Container(
+                          width: 28,
+                          height: 28,
+                          decoration: BoxDecoration(
+                            color: items[i].accent.withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Icon(
+                            items[i].icon,
+                            size: 14,
+                            color: items[i].accent,
+                          ),
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                items[i].title,
+                                style: const TextStyle(
+                                  color: CfColors.textPrimary,
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                items[i].detail,
+                                maxLines: 2,
+                                overflow: TextOverflow.ellipsis,
+                                style: const TextStyle(
+                                  color: CfColors.textTertiary,
+                                  fontSize: 10,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        IconButton(
+                          tooltip: 'Hapus dari video',
+                          iconSize: 16,
+                          visualDensity: VisualDensity.compact,
+                          onPressed: () => unawaited(items[i].onRemove()),
+                          icon: const Icon(
+                            LucideIcons.trash2,
+                            color: Color(0xFFF87171),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ],
+        ],
+      ),
+    );
+  }
+
   Widget _buildOverlayPanel(bool isDesktop) {
     final subTabs = ['Watermark', 'Timer Bar', 'Intro / Outro'];
     final wmTypes = ['Text', 'Image / Logo', 'Logo + Text'];
+    final clip = _currentClip;
+    final clipDur = ((clip?.endMs ?? 30000) - (clip?.startMs ?? 0)).clamp(1000, 1 << 30);
 
     return Column(
       children: [
@@ -3620,6 +6012,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           child: ListView(
             padding: const EdgeInsets.all(CfSpace.s4),
             children: [
+              _buildActiveOverlaysSection(clip),
+              const SizedBox(height: 12),
               Row(
                 children: List.generate(subTabs.length, (i) {
                   final active = _overlaySubTab == i;
@@ -3686,8 +6080,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           Switch(
                             value: _showWatermark,
                             activeTrackColor: const Color(0xFF2563EB),
-                            onChanged: (v) =>
-                                setState(() => _showWatermark = v),
+                            onChanged: (v) {
+                              setState(() => _showWatermark = v);
+                              if (_isImageWatermark) {
+                                unawaited(_syncWatermarkEmbed(toast: true));
+                              }
+                            },
                           ),
                         ],
                       ),
@@ -3709,7 +6107,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                 horizontal: 2,
                               ),
                               child: InkWell(
-                                onTap: () => setState(() => _watermarkType = t),
+                                onTap: () {
+                                  setState(() => _watermarkType = t);
+                                  unawaited(_syncWatermarkEmbed());
+                                },
                                 borderRadius: BorderRadius.circular(8),
                                 child: Container(
                                   padding: const EdgeInsets.symmetric(
@@ -3729,6 +6130,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                   child: Center(
                                     child: Text(
                                       t,
+                                      textAlign: TextAlign.center,
                                       style: TextStyle(
                                         color: selected
                                             ? Colors.white
@@ -3744,6 +6146,362 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           );
                         }).toList(),
                       ),
+                      if (_isImageWatermark) ...[
+                        const SizedBox(height: 14),
+                        const Text(
+                          'Gambar watermark (PNG / WebP / JPG apa saja)',
+                          style: TextStyle(
+                            color: CfColors.textSecondary,
+                            fontSize: 12,
+                          ),
+                        ),
+                        const SizedBox(height: 6),
+                        if (_watermarkFile != null) ...[
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(8),
+                            child: AspectRatio(
+                              aspectRatio: 9 / 16,
+                              child: ColoredBox(
+                                color: Colors.black,
+                                child: _buildWatermarkImage(
+                                  fit: BoxFit.contain,
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            _watermarkLabel ?? _watermarkFile!,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: CfColors.textTertiary,
+                              fontSize: 11,
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                        ] else
+                          Padding(
+                            padding: const EdgeInsets.only(bottom: 8),
+                            child: Text(
+                              'Belum ada gambar — pilih file atau contoh MotionKlip.',
+                              style: TextStyle(
+                                color: CfColors.textTertiary.withValues(
+                                  alpha: 0.9,
+                                ),
+                                fontSize: 11,
+                              ),
+                            ),
+                          ),
+                        Row(
+                          children: [
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _watermarkSyncing
+                                    ? null
+                                    : () => unawaited(_pickWatermarkImage()),
+                                icon: const Icon(
+                                  LucideIcons.imagePlus,
+                                  size: 14,
+                                ),
+                                label: const Text(
+                                  'Pilih PNG',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Expanded(
+                              child: OutlinedButton.icon(
+                                onPressed: _watermarkSyncing
+                                    ? null
+                                    : () => unawaited(_useWatermarkExample()),
+                                icon: const Icon(
+                                  LucideIcons.sparkles,
+                                  size: 14,
+                                ),
+                                label: const Text(
+                                  'Contoh',
+                                  style: TextStyle(fontSize: 12),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        if (_watermarkFile != null) ...[
+                          const SizedBox(height: 14),
+                          const Text(
+                            'Ukuran & posisi',
+                            style: TextStyle(
+                              color: CfColors.textPrimary,
+                              fontSize: 13,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                          const SizedBox(height: 4),
+                          Text(
+                            'Scale ${(_watermarkScale * 100).round()}% · '
+                            'X ${(_watermarkX * 100).round()}% · '
+                            'Y ${(_watermarkY * 100).round()}%',
+                            style: const TextStyle(
+                              color: CfColors.textTertiary,
+                              fontSize: 11,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          _wmSliderRow(
+                            label: 'Scale',
+                            value: _watermarkScale,
+                            min: 0.08,
+                            max: 1.5,
+                            display: '${(_watermarkScale * 100).round()}%',
+                            onChanged: (v) =>
+                                _onWatermarkXformLive(scale: v),
+                            onCommit: _commitWatermarkXform,
+                          ),
+                          _wmSliderRow(
+                            label: 'X',
+                            value: _watermarkX,
+                            min: 0,
+                            max: 1,
+                            display: '${(_watermarkX * 100).round()}%',
+                            onChanged: (v) => _onWatermarkXformLive(x: v),
+                            onCommit: _commitWatermarkXform,
+                          ),
+                          _wmSliderRow(
+                            label: 'Y',
+                            value: _watermarkY,
+                            min: 0,
+                            max: 1,
+                            display: '${(_watermarkY * 100).round()}%',
+                            onChanged: (v) => _onWatermarkXformLive(y: v),
+                            onCommit: _commitWatermarkXform,
+                          ),
+                          Align(
+                            alignment: Alignment.centerRight,
+                            child: TextButton(
+                              onPressed: () {
+                                _onWatermarkXformLive(
+                                  x: 0.5,
+                                  y: 0.5,
+                                  scale: 1.0,
+                                );
+                                unawaited(_commitWatermarkXform());
+                              },
+                              child: const Text(
+                                'Reset posisi',
+                                style: TextStyle(fontSize: 11),
+                              ),
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 12),
+                        const Text(
+                          'Timeline tampil',
+                          style: TextStyle(
+                            color: CfColors.textPrimary,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          'Mulai ${_fmtWmSec(_watermarkStartMs)}'
+                          '${_watermarkUntilEnd ? ' → akhir klip' : ' → ${_fmtWmSec(_watermarkEndMs.clamp(_watermarkStartMs + 500, clipDur))}'}',
+                          style: const TextStyle(
+                            color: CfColors.textTertiary,
+                            fontSize: 11,
+                          ),
+                        ),
+                        if (_watermarkStartMs > 0)
+                          Padding(
+                            padding: const EdgeInsets.only(top: 4),
+                            child: Text(
+                              'Playhead di ${_fmtWmSec((_playbackMs.value - (clip?.startMs ?? 0)).clamp(0, clipDur))} — watermark baru terlihat setelah ${_fmtWmSec(_watermarkStartMs)}. Set Mulai ke 00:00 agar langsung muncul.',
+                              style: const TextStyle(
+                                color: Color(0xFFF59E0B),
+                                fontSize: 10,
+                                height: 1.3,
+                              ),
+                            ),
+                          ),
+                        const SizedBox(height: 8),
+                        Row(
+                          children: [
+                            const SizedBox(
+                              width: 52,
+                              child: Text(
+                                'Mulai',
+                                style: TextStyle(
+                                  color: CfColors.textSecondary,
+                                  fontSize: 11,
+                                ),
+                              ),
+                            ),
+                            Expanded(
+                              child: Slider(
+                                value: _watermarkStartMs
+                                    .clamp(0, math.max(0, clipDur - 500))
+                                    .toDouble(),
+                                min: 0,
+                                max: math.max(1, clipDur - 500).toDouble(),
+                                divisions: math.max(1, (clipDur / 1000).round()),
+                                activeColor: const Color(0xFF3B82F6),
+                                label: _fmtWmSec(_watermarkStartMs),
+                                onChanged: (v) => setState(() {
+                                  _watermarkStartMs = v.round();
+                                  if (!_watermarkUntilEnd &&
+                                      _watermarkEndMs < _watermarkStartMs + 500) {
+                                    _watermarkEndMs = (_watermarkStartMs + 1000)
+                                        .clamp(0, clipDur);
+                                  }
+                                }),
+                                onChangeEnd: (_) =>
+                                    unawaited(_syncWatermarkEmbed()),
+                              ),
+                            ),
+                            SizedBox(
+                              width: 44,
+                              child: Text(
+                                _fmtWmSec(_watermarkStartMs),
+                                textAlign: TextAlign.right,
+                                style: const TextStyle(
+                                  color: CfColors.textPrimary,
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  fontFamily: 'GeistMono',
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        Align(
+                          alignment: Alignment.centerRight,
+                          child: TextButton(
+                            onPressed: () {
+                              setState(() => _watermarkStartMs = 0);
+                              unawaited(_syncWatermarkEmbed());
+                            },
+                            child: const Text(
+                              'Mulai dari 00:00',
+                              style: TextStyle(fontSize: 11),
+                            ),
+                          ),
+                        ),
+                        SwitchListTile(
+                          contentPadding: EdgeInsets.zero,
+                          dense: true,
+                          activeTrackColor: const Color(0xFF2563EB),
+                          title: const Text(
+                            'Sampai akhir video',
+                            style: TextStyle(
+                              color: CfColors.textPrimary,
+                              fontSize: 12,
+                            ),
+                          ),
+                          subtitle: const Text(
+                            'Nonaktifkan untuk pilih menit/detik selesai',
+                            style: TextStyle(
+                              color: CfColors.textTertiary,
+                              fontSize: 10,
+                            ),
+                          ),
+                          value: _watermarkUntilEnd,
+                          onChanged: (v) {
+                            setState(() {
+                              _watermarkUntilEnd = v;
+                              if (!v && _watermarkEndMs <= _watermarkStartMs) {
+                                _watermarkEndMs = clipDur;
+                              }
+                            });
+                            unawaited(_syncWatermarkEmbed());
+                          },
+                        ),
+                        if (!_watermarkUntilEnd)
+                          Row(
+                            children: [
+                              const SizedBox(
+                                width: 52,
+                                child: Text(
+                                  'Selesai',
+                                  style: TextStyle(
+                                    color: CfColors.textSecondary,
+                                    fontSize: 11,
+                                  ),
+                                ),
+                              ),
+                              Expanded(
+                                child: Slider(
+                                  value: _watermarkEndMs
+                                      .clamp(_watermarkStartMs + 100, clipDur)
+                                      .toDouble(),
+                                  min: (_watermarkStartMs + 100).toDouble(),
+                                  max: clipDur.toDouble(),
+                                  divisions:
+                                      math.max(1, (clipDur / 1000).round()),
+                                  activeColor: const Color(0xFF3B82F6),
+                                  label: _fmtWmSec(_watermarkEndMs),
+                                  onChanged: (v) => setState(
+                                    () => _watermarkEndMs = v.round(),
+                                  ),
+                                  onChangeEnd: (_) =>
+                                      unawaited(_syncWatermarkEmbed()),
+                                ),
+                              ),
+                              SizedBox(
+                                width: 44,
+                                child: Text(
+                                  _fmtWmSec(_watermarkEndMs),
+                                  textAlign: TextAlign.right,
+                                  style: const TextStyle(
+                                    color: CfColors.textPrimary,
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    fontFamily: 'GeistMono',
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        const SizedBox(height: 8),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFF2563EB),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                            ),
+                            onPressed: _watermarkSyncing ||
+                                    _watermarkFile == null
+                                ? null
+                                : () => unawaited(
+                                      _syncWatermarkEmbed(toast: true),
+                                    ),
+                            icon: _watermarkSyncing
+                                ? const SizedBox(
+                                    width: 14,
+                                    height: 14,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: Colors.white,
+                                    ),
+                                  )
+                                : const Icon(LucideIcons.stamp, size: 14),
+                            label: Text(
+                              _watermarkSyncing
+                                  ? 'Menyisipkan…'
+                                  : 'Sisipkan ke video (Live + export)',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (_watermarkType == 'Text' ||
+                          _watermarkType == 'Logo + Text') ...[
                       const SizedBox(height: 12),
                       const Text(
                         'Watermark Text',
@@ -3758,7 +6516,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         decoration: const InputDecoration(
                           hintText: '@username',
                         ),
-                        onChanged: (v) => setState(() => _watermarkText = v),
+                          onChanged: (v) =>
+                              setState(() => _watermarkText = v),
                       ),
                       const SizedBox(height: 12),
                       Row(
@@ -3799,6 +6558,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           ),
                         ],
                       ),
+                      ],
                     ],
                   ),
                 )
@@ -3821,15 +6581,191 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   onChanged: (v) => setState(() => _showTimerBar = v),
                 )
               else
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  activeTrackColor: const Color(0xFF2563EB),
-                  title: const Text(
-                    'Aktifkan Bumper Intro / Outro',
-                    style: TextStyle(color: CfColors.textPrimary, fontSize: 13),
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: CfColors.surfaceRaised,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: CfColors.border),
                   ),
-                  value: _showIntroOutro,
-                  onChanged: (v) => setState(() => _showIntroOutro = v),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Close footage (outro)',
+                              style: TextStyle(
+                                color: CfColors.textPrimary,
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          Switch(
+                            value: _closeFootageEnabled,
+                  activeTrackColor: const Color(0xFF2563EB),
+                            onChanged: (v) {
+                              setState(() {
+                                _closeFootageEnabled = v;
+                                _showIntroOutro = v;
+                              });
+                              unawaited(_syncCloseFootage(toast: true));
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Video apa saja (MP4/MOV/…) full-screen di akhir klip. '
+                        'Live + bake/export. Tombol Contoh hanya shortcut file GTAVI.',
+                        style: TextStyle(
+                          color: CfColors.textTertiary,
+                          fontSize: 11,
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (_closeFootageFile != null) ...[
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: CfColors.surface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: CfColors.border),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                LucideIcons.film,
+                                size: 16,
+                                color: Color(0xFF3B82F6),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _closeFootageLabel ?? _closeFootageFile!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: CfColors.textPrimary,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      _closeFootageDurationMs > 0
+                                          ? 'Durasi ${_fmtWmSec(_closeFootageDurationMs)} · dipasang di akhir klip'
+                                          : 'Dipasang di akhir klip',
+                                      style: const TextStyle(
+                                        color: CfColors.textTertiary,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Lepas',
+                                iconSize: 16,
+                                onPressed: _closeFootageSyncing
+                                    ? null
+                                    : () {
+                                        setState(() {
+                                          _closeFootageEnabled = false;
+                                          _closeFootageFile = null;
+                                          _closeFootageLabel = null;
+                                          _closeFootageDurationMs = 0;
+                                          _showIntroOutro = false;
+                                        });
+                                        unawaited(
+                                          _syncCloseFootage(toast: true),
+                                        );
+                                      },
+                                icon: const Icon(
+                                  LucideIcons.trash2,
+                                  color: CfColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _closeFootageSyncing
+                                  ? null
+                                  : () => unawaited(_pickCloseFootage()),
+                              icon: const Icon(LucideIcons.folderOpen, size: 14),
+                              label: const Text(
+                                'Pilih video',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _closeFootageSyncing
+                                  ? null
+                                  : () =>
+                                      unawaited(_importCloseFootageExample()),
+                              icon: const Icon(LucideIcons.sparkles, size: 14),
+                              label: const Text(
+                                'Contoh GTAVI',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 10),
+                      SizedBox(
+                        width: double.infinity,
+                        child: ElevatedButton.icon(
+                          style: ElevatedButton.styleFrom(
+                            backgroundColor: const Color(0xFF2563EB),
+                            foregroundColor: Colors.white,
+                            padding: const EdgeInsets.symmetric(vertical: 10),
+                          ),
+                          onPressed: _closeFootageSyncing ||
+                                  _closeFootageFile == null
+                              ? null
+                              : () {
+                                  setState(() => _closeFootageEnabled = true);
+                                  unawaited(_syncCloseFootage(toast: true));
+                                },
+                          icon: _closeFootageSyncing
+                              ? const SizedBox(
+                                  width: 14,
+                                  height: 14,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                    color: Colors.white,
+                                  ),
+                                )
+                              : const Icon(LucideIcons.circlePlay, size: 14),
+                          label: Text(
+                            _closeFootageSyncing
+                                ? 'Memasang…'
+                                : 'Pasang close footage di akhir',
+                            style: const TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
             ],
           ),
@@ -4419,8 +7355,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             builder: (context, ms, _) => MotionBeatsTimelineStrip(
               clip: clip,
               currentPlaybackMs: ms,
-              onSeek: (ms) =>
-                  _videoController?.seekTo(Duration(milliseconds: ms)),
+              onSeek: (ms) {
+                _playbackMs.value = ms;
+                if (!_previewBakeMode) {
+                  _videoController?.seekTo(Duration(milliseconds: ms));
+                }
+              },
             ),
           ),
         if (_isMotionMode(clip)) ...[
@@ -4435,8 +7375,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               currentPlaybackMs: ms,
               suggesting: _aeSlotsSuggesting,
               selectedSlotId: _aeSelectedSlotId,
-              onSeek: (ms) =>
-                  _videoController?.seekTo(Duration(milliseconds: ms)),
+              onSeek: (ms) {
+                _playbackMs.value = ms;
+                if (!_previewBakeMode) {
+                  _videoController?.seekTo(Duration(milliseconds: ms));
+                }
+              },
               onOpenMediaTab: _openMediaTab,
               onSuggest: () => _suggestAeAssetSlots(_currentClip ?? clip),
               onSelectSlot: (s) => setState(() => _aeSelectedSlotId = s.id),
@@ -4456,6 +7400,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               _showToolPanel = true;
             }),
             onAngleTap: (a) {
+              final c = _currentClip ?? clip;
+              // Marker Grid AI → pastikan angle split tersimpan agar bisa diedit.
+              final merged = ClipAngle.mergeSplitMoments(
+                _angles,
+                c.motionSpec,
+                c.startMs,
+              );
+              final known = merged.any((x) => x.id == a.id);
+              if (!known || merged.length != _angles.length) {
+                _setAngles(merged, live: false);
+              } else if (a.split &&
+                  ClipAngle.activeAt(_angles, a.startMs)?.split != true) {
+                _setAngles(merged, live: false);
+              }
               setState(() {
                 _activeTabIndex = _angleTab;
                 _showToolPanel = true;
@@ -4481,19 +7439,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   _volumeLevel = (patch['volume'] as num).toDouble();
                   _syncLiveProxyVolume();
                 }
+                // Selalu merge ke edit_spec lokal (pertahankan media/SFX/efek).
                 final mergedSpec = {...?_currentClip?.editSpec, ...patch};
                 _currentClip = _currentClip?.copyWith(editSpec: mergedSpec);
               });
-              // Media/B-roll berubah → simpan. Live Edit sudah ikut X/Y instan.
-              // Preview Motion (bake+matte) hanya di-render bila file/mode/blend berubah,
-              // atau setelah lama idle untuk transform (posisi/opacity) — seperti CapCut.
+              // Media/B-roll: simpan edit_spec saja (jangan kirim motion_spec +
+              // invalidate tiap tick — itu yang membuat segmen media hilang).
               if (mediaChanged) {
                 final c = _currentClip;
                 if (c != null) {
-                  updateClipData(ref, c.id, {'edit_spec': c.editSpec});
                   final media = TimelineMedia.fromEditSpec(c.editSpec);
-                  final hasBehind =
-                      media.any((m) => m.mode == 'behind' && m.file.isNotEmpty);
                   final audio = c.editSpec?['timeline_segments'];
                   final audioList = audio is Map ? audio['audio'] : null;
                   final audioFp = audioList is List
@@ -4508,31 +7463,43 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           '${m.id}|${m.file}|${m.mode}|${m.blend}|${m.startMs}|${m.endMs}')
                       .join(';');
                   final bakeFp = '$mediaFp#a:$audioFp';
-                  final prevFp = _mediaBakeFingerprint;
-                  final bakeChanged = bakeFp != prevFp;
-                  final prevAudio = prevFp?.contains('#a:') == true
-                      ? prevFp!.split('#a:').last
-                      : '';
-                  final audioChanged = audioFp != prevAudio;
+                  final structural = bakeFp != _mediaBakeFingerprint;
                   _mediaBakeFingerprint = bakeFp;
-                  if (bakeChanged) {
-                    // SFX/audio berubah → render cepat agar Preview punya bunyi.
-                    _scheduleMotionRefresh(
-                      delayMs: audioChanged
-                          ? 700
-                          : (hasBehind ? 1600 : 900),
-                    );
-                  } else if (hasBehind) {
-                    // Hanya geser X/Y/opacity: Live sudah akurat; Preview bake belakangan.
-                    _scheduleMotionRefresh(delayMs: 5000);
-                  } else {
-                    _scheduleMotionRefresh(delayMs: 900);
+
+                  // Kunci beat hanya saat struktur media berubah (file/mode), bukan X/Y.
+                  if (structural && c.hasMotionPlan) {
+                    final rel = _playbackMs.value - c.startMs;
+                    final locked = lockBeatAt(c.motionSpec, rel);
+                    if (locked != null) {
+                      _currentClip = c.copyWith(motionSpec: locked);
+                    }
                   }
+
+                  _mediaPersistTimer?.cancel();
+                  _mediaPersistTimer = Timer(
+                    Duration(milliseconds: structural ? 200 : 450),
+                    () async {
+                      final latest = _currentClip;
+                      if (latest == null || !mounted) return;
+                      // Hanya edit_spec; invalidate ditunda agar timeline tidak reload kosong.
+                      await updateClipData(
+                        ref,
+                        latest.id,
+                        {'edit_spec': latest.editSpec},
+                        invalidate: false,
+                      );
+                      if (structural) _markBakeStale();
+                    },
+                  );
                 }
               }
             },
-            onSeek: (value) =>
-                _videoController?.seekTo(Duration(milliseconds: value)),
+            onSeek: (value) {
+              _playbackMs.value = value;
+              if (!_previewBakeMode) {
+                _videoController?.seekTo(Duration(milliseconds: value));
+              }
+            },
             onTrim: (startMs, endMs) =>
                 _handleTimelineTrim(clip, startMs, endMs),
           ),

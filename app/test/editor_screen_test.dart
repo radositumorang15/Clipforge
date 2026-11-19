@@ -49,7 +49,8 @@ void main() {
     // Toggle mode editor; klip tanpa motion plan otomatis di mode Tanpa Motion
     expect(find.text('Motion'), findsOneWidget);
     expect(find.text('Tanpa Motion'), findsOneWidget);
-    expect(find.text('Live Edit · Tanpa Motion'), findsOneWidget);
+    // Tanpa motion plan: satu pane Live (bukan dual bake).
+    expect(find.textContaining('Preview · Tanpa Motion'), findsOneWidget);
 
     // Pastikan bilah tab memiliki 6 tab editor utama sesuai PRD
     expect(find.text('Format'), findsWidgets);

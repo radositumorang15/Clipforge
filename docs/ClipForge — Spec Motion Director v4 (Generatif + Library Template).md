@@ -459,3 +459,73 @@ Pekerjaan dibagi lima fase. Setiap fase punya gate: fase berikutnya baru dimulai
 2. Apakah `canvas_theme` sudah dibaca renderer pada versi terbaru.
 3. Variabel `t` dan `n` tersedia untuk `scale`, `rotate`, dan `crop` pada versi FFmpeg yang terpasang di mesin pengguna.
 4. Apakah Chromium atau Edge WebView sudah tersedia di mesin pengguna, dan bagaimana distribusinya dalam aplikasi desktop.
+
+## 13. Preview live Editor (proxy + layer Flutter) dan kriteria performa
+
+**Keputusan arsitektur (Nov 2026)**
+
+Preview Motion di Editor **bukan** dua video bake berdampingan. Satu pane, toggle **Live | Bake**:
+
+| Mode | Isi | Decoder |
+| --- | --- | --- |
+| **Live** | Proxy + layer Flutter `f(t)` | 1 (`VideoPlayerController` proxy) |
+| **Bake** | MP4 hasil `prepare_motion_render` | 1 (player bake); proxy di-pause & **tidak di-mount** |
+
+Tidak pernah mount dua pemutar bersamaan. FFmpeg hanya saat pengguna memilih Bake (atau Export).
+
+```
+Live:  Proxy ──► CameraSampler(f(t)) ──► Angle / Media-grid / Text / Caption
+Bake:  MP4 bake saja (cek final)
+                ▲
+     EditorSceneSource(motion_spec + edit_spec) ── sama dengan export
+```
+
+### Lima gerbang penerimaan (wajib sebelum “performa beres”)
+
+1. **Satu decoder.** Toggle Live | Bake; assertion manual: DevTools / task manager tidak membuka dua decoder saat scrub Live.
+2. **Satu sumber data.** `EditorSceneSource`: pasangan `motion_spec` + `edit_spec` — bukan dua model independen. Export = `prepare_motion_render` membaca pasangan yang sama dari DB setelah PUT.
+3. **Easing + kamera bersama.** `ease_value` Rust ↔ Dart; tes emas `ease_value_golden_parity_with_dart` + `ease_parity_test.dart` harus lulus keduanya.
+4. **Transcript, grid, angle ikut sinkron.**
+   - Angle → `edit_spec.reframe` + `locked` beat
+   - Grid/media → `edit_spec.timeline_segments` + `locked`
+   - Caption/transcript override → `edit_spec.captions` (+ stale bake)
+   - Teks motion → `edit_spec.text_layout` + `motion_spec.editor_overlays` + `locked`
+5. **Kriteria tes (bukan hanya daftar file):**
+
+| Metrik | Target | Cara ukur |
+| --- | --- | --- |
+| Frame budget | ≤ 16,6 ms build+raster | `flutter run -d windows --profile` → DevTools Performance |
+| Decoder aktif | 1 | Hanya satu `VideoPlayer` di tree (Live XOR Bake) |
+| Auto FFmpeg saat edit | 0 | Network: tidak ada `POST …/preview-render` saat seret/ketik |
+| Caption lookup | O(log n) | unit test binary search |
+| Easing parity | Δ < 1e-9 | `cargo test ease_value_golden` + `flutter test ease_parity` |
+| Uji beban | 50 klip / 10 gambar / 300 kata | proyek realistis di Editor |
+| Paritas visual Bake | selisih font/AA kecil | bandingkan frame Live vs Bake pada `t` sama |
+
+**Ukur ulang setelah perubahan:** catat frame time sebelum/sesudah di DevTools; jangan anggap bottleneck selesai tanpa angka.
+
+**Command & undo**
+
+- Snapshot `edit_spec` + `motion_spec` (`MotionEditCommandStack`, Ctrl+Z/Y).
+- Revisi Gemini beat menolak `locked` (HTTP 409).
+
+**Provider**
+
+- Playhead: `ValueNotifier<int>` di luar Riverpod.
+- Autosave debounce ~160–500 ms; jangan HTTP per frame.
+
+**File kunci**
+
+| Area | Path |
+| --- | --- |
+| Editor Live\|Bake | `app/lib/features/editor/screens/editor_screen.dart` |
+| Sumber tunggal | `app/lib/core/motion/editor_scene_source.dart` |
+| Easing bersama | `app/lib/core/motion/ease.dart` ↔ `crates/media/src/transform.rs` |
+| Sampler kamera | `app/lib/core/motion/motion_camera_sampler.dart` |
+| Undo + lock | `app/lib/core/motion/motion_edit_commands.dart` |
+| Export/bake | `crates/pipeline/src/lib.rs` `prepare_motion_render` |
+
+**Catatan batas**
+
+- Preview Flutter adalah pendekatan. Person-matte / blur berat akurat hanya setelah Bake/Export.
+- Chromium headless **tidak** dipakai; production = FFmpeg+libass.

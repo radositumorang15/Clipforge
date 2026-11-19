@@ -117,6 +117,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/ai/usage", get(ai::get_ai_usage_handler))
         .route("/api/v1/clips/{id}/text/generate", post(ai::generate_clip_text_v3))
         .route("/api/v1/clips/{id}/transcript/fix-typos", post(ai::fix_transcript_typos))
+        .route(
+            "/api/v1/clips/{id}/gaming/transcript-filter",
+            post(ai::apply_gaming_transcript_filter),
+        )
         .route("/api/v1/clips/{id}/motion/concepts", post(ai::suggest_motion_concepts))
         .route("/api/v1/clips/{id}/motion/plan", post(ai::generate_motion_plan_handler))
         .route("/api/v1/clips/{id}/motion/progress", get(ai::get_motion_progress_handler))
@@ -783,6 +787,8 @@ struct UpdateClipRequest {
     start_ms: Option<i64>,
     end_ms: Option<i64>,
     edit_spec: Option<serde_json::Value>,
+    /// Writeback dari Editor live (locked beats / editor_overlays).
+    motion_spec: Option<serde_json::Value>,
 }
 
 async fn update_clip(
@@ -825,9 +831,37 @@ async fn update_clip(
             .execute(&state.pool)
             .await;
     }
-    if let Some(spec) = payload.edit_spec {
+    if let Some(mut spec) = payload.edit_spec {
+        // Jangan biarkan patch top-level `captions` menghapus overrides kata
+        // (client lama sering mengirim gaya caption tanpa overrides).
+        if let Some(caps) = spec.get_mut("captions") {
+            let incoming_empty = caps
+                .get("overrides")
+                .and_then(|v| v.as_array())
+                .map(|a| a.is_empty())
+                .unwrap_or(true);
+            if incoming_empty {
+                if let Ok(Some(row)) = sqlx::query("SELECT edit_spec FROM clips WHERE id = $1")
+                    .bind(clip_id)
+                    .fetch_optional(&state.pool)
+                    .await
+                {
+                    let existing: serde_json::Value = row.get("edit_spec");
+                    if let Some(ov) = existing.pointer("/captions/overrides") {
+                        caps["overrides"] = ov.clone();
+                    }
+                }
+            }
+        }
         let _ = sqlx::query("UPDATE clips SET edit_spec = COALESCE(edit_spec, '{}'::jsonb) || $1 WHERE id = $2")
             .bind(spec)
+            .bind(clip_id)
+            .execute(&state.pool)
+            .await;
+    }
+    if let Some(ms) = payload.motion_spec {
+        let _ = sqlx::query("UPDATE clips SET motion_spec = $1 WHERE id = $2")
+            .bind(ms)
             .bind(clip_id)
             .execute(&state.pool)
             .await;

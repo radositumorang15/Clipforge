@@ -314,21 +314,56 @@ class AnglePanel extends StatelessWidget {
                     for (final a in angles) _segmentRow(a, ms),
                   if (_splitMoments.isNotEmpty) ...[
                     const SizedBox(height: CfSpace.s3),
-                    _sectionTitle('Momen split-screen AI'),
+                    _sectionTitle('Momen grid / split-screen AI'),
                     const SizedBox(height: 6),
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: TextButton.icon(
+                        onPressed: () {
+                          final merged = ClipAngle.mergeSplitMoments(
+                            angles,
+                            clip.motionSpec,
+                            clip.startMs,
+                          );
+                          onChanged(merged);
+                          if (merged.isNotEmpty) onSeek(merged.first.startMs);
+                        },
+                        icon: const Icon(LucideIcons.grid2x2, size: 14),
+                        label: const Text(
+                          'Aktifkan semua sebagai angle grid',
+                          style: TextStyle(fontSize: 11.5),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
                     Wrap(
                       spacing: 6,
                       runSpacing: 6,
                       children: [
                         for (final m in _splitMoments)
                           ActionChip(
-                            onPressed: () => onSeek(m.$1),
-                            backgroundColor: CfColors.surfaceRaised,
-                            side: const BorderSide(color: CfColors.border),
+                            onPressed: () {
+                              onSeek(m.$1);
+                              // Pastikan ada angle split di rentang ini agar bisa diedit.
+                              final merged = ClipAngle.mergeSplitMoments(
+                                angles,
+                                clip.motionSpec,
+                                clip.startMs,
+                              );
+                              final hit = ClipAngle.activeAt(merged, m.$1);
+                              if (hit == null || !hit.split) {
+                                onChanged(merged);
+                              } else if (merged.length != angles.length) {
+                                onChanged(merged);
+                              }
+                              onEditPanel(0);
+                            },
+                            backgroundColor: const Color(0x22F59E0B),
+                            side: const BorderSide(color: Color(0xFFF59E0B)),
                             avatar: const Icon(
                               LucideIcons.rows2,
                               size: 12,
-                              color: CfColors.textSecondary,
+                              color: Color(0xFFF59E0B),
                             ),
                             label: Text(
                               '${_fmt(m.$1)} – ${_fmt(m.$2)}',

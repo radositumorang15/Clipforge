@@ -14,6 +14,7 @@ const BUILTIN_JSON: &[&str] = &[
     include_str!("../styles/premium_podcast.json"),
     include_str!("../styles/cinematic_letterbox.json"),
     include_str!("../styles/bold_hype.json"),
+    include_str!("../styles/gaming.json"),
 ];
 
 pub const DEFAULT_STYLE_ID: &str = "explainer";
