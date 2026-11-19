@@ -20,8 +20,8 @@ pub mod transform;
 pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
 pub use motion_scene::MotionScene;
 pub use transform::{
-    behind_media_span, behind_media_spans, edit_has_behind_media, merge_spans, FaceSample, FaceTrack, ManualAngle, MediaOverlay,
-    TimedEffect, TimelineSfx,
+    behind_media_span, behind_media_spans, close_footage_tail, edit_has_behind_media, merge_spans,
+    FaceSample, FaceTrack, ManualAngle, MediaOverlay, TimedEffect, TimelineSfx,
 };
 
 /// Data motion yang sudah disiapkan pipeline untuk satu render.
@@ -1458,5 +1458,97 @@ impl FfmpegMedia {
         }
         let _ = tokio::fs::remove_file(&tmp).await;
         Err(CoreError::ExternalService(format!("FFmpeg jump cut failed: {}", last_err)))
+    }
+
+    /// Sisipkan video outro di **akhir** file utama (concat), tanpa memotong isi sebelumnya.
+    /// `tail` di-scale/pad ke `size`, dipotong ke `tail_dur_s` detik pertama.
+    pub async fn append_tail_video(
+        main: &Path,
+        tail: &Path,
+        tail_dur_s: f64,
+        size: (u32, u32),
+        try_nvenc: bool,
+    ) -> Result<(), CoreError> {
+        let dur = tail_dur_s.clamp(0.5, 120.0);
+        let (w, h) = size;
+        let main_dur = Self::probe_duration(main).await.unwrap_or(1.0).max(0.1);
+        let main_a = Self::probe_has_audio(main).await;
+        let tail_a = Self::probe_has_audio(tail).await;
+        let vf = format!(
+            "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,\
+             pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p"
+        );
+        let af = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
+
+        // Input: 0=main, 1=tail, 2=silent (lavfi) untuk track tanpa audio.
+        let mut graph = String::new();
+        graph.push_str(&format!("[0:v]{vf},setpts=PTS-STARTPTS[v0];"));
+        graph.push_str(&format!(
+            "[1:v]trim=0:{dur:.3},setpts=PTS-STARTPTS,{vf}[v1];"
+        ));
+        if main_a {
+            graph.push_str(&format!("[0:a]{af},asetpts=PTS-STARTPTS[a0];"));
+        } else {
+            graph.push_str(&format!(
+                "[2:a]atrim=0:{main_dur:.3},asetpts=PTS-STARTPTS,{af}[a0];"
+            ));
+        }
+        if tail_a {
+            graph.push_str(&format!(
+                "[1:a]atrim=0:{dur:.3},asetpts=PTS-STARTPTS,{af}[a1];"
+            ));
+        } else {
+            graph.push_str(&format!(
+                "[2:a]atrim=0:{dur:.3},asetpts=PTS-STARTPTS,{af}[a1];"
+            ));
+        }
+        graph.push_str("[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout][aout]");
+
+        let tmp = main.with_extension("outro.tmp.mp4");
+        let codecs = if try_nvenc {
+            vec!["h264_nvenc", "libx264"]
+        } else {
+            vec!["libx264"]
+        };
+        let mut last_err = String::new();
+        for vcodec in codecs {
+            let mut cmd = Command::new("ffmpeg");
+            cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
+            cmd.arg("-i").arg(main.as_os_str());
+            cmd.arg("-i").arg(tail.as_os_str());
+            cmd.args([
+                "-f",
+                "lavfi",
+                "-t",
+                &format!("{:.3}", main_dur.max(dur) + 1.0),
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+            ]);
+            cmd.args(["-filter_complex", &graph, "-map", "[vout]", "-map", "[aout]"]);
+            cmd.args(["-c:v", vcodec])
+                .args(video_quality_args(vcodec))
+                .args(audio_quality_args())
+                .args(["-pix_fmt", "yuv420p", "-r", "30", "-movflags", "+faststart"])
+                .arg(tmp.as_os_str());
+            match cmd.output().await {
+                Ok(out) if out.status.success() => {
+                    tokio::fs::rename(&tmp, main).await?;
+                    info!(
+                        "Close footage di-append {:.1}s setelah isi -> {:?}",
+                        dur, main
+                    );
+                    return Ok(());
+                }
+                Ok(out) => {
+                    last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    warn!("FFmpeg append outro with {} failed: {}", vcodec, last_err);
+                }
+                Err(e) => last_err = e.to_string(),
+            }
+        }
+        let _ = tokio::fs::remove_file(&tmp).await;
+        Err(CoreError::ExternalService(format!(
+            "FFmpeg append close footage failed: {last_err}"
+        )))
     }
 }

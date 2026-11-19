@@ -778,6 +778,66 @@ async fn update_settings(
     StatusCode::OK
 }
 
+/// Buang segmen `__wm_*` dari array media bila watermark dimatikan / embed tanpa file.
+fn strip_wm_media_segments(tl: &mut serde_json::Value) {
+    let Some(media) = tl.get_mut("media").and_then(|m| m.as_array_mut()) else {
+        return;
+    };
+    media.retain(|seg| {
+        !seg
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .starts_with("__wm_")
+    });
+}
+
+/// Saat client clear watermark tanpa (atau dengan) timeline parsial, pastikan patch
+/// membawa `timeline_segments.media` tanpa `__wm_*` agar `jsonb ||` menimpa yang lama.
+fn sanitize_watermark_edit_patch(
+    spec: &mut serde_json::Value,
+    existing: Option<&serde_json::Value>,
+) {
+    let wm_off = spec.get("watermark").and_then(|v| v.as_bool()) == Some(false);
+    let emb = spec.get("watermark_embed");
+    let emb_file = emb
+        .and_then(|e| e.get("file"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim();
+    let emb_cleared = emb
+        .map(|e| {
+            e.as_object()
+                .map(|o| o.is_empty() || emb_file.is_empty())
+                .unwrap_or(emb_file.is_empty())
+        })
+        .unwrap_or(false);
+
+    if !(wm_off || emb_cleared) {
+        return;
+    }
+
+    // Pastikan embed benar-benar kosong di DB setelah merge.
+    if emb_cleared || wm_off {
+        spec["watermark_embed"] = serde_json::json!({});
+    }
+
+    let mut tl = spec
+        .get("timeline_segments")
+        .cloned()
+        .or_else(|| existing.and_then(|e| e.get("timeline_segments").cloned()))
+        .unwrap_or_else(|| serde_json::json!({}));
+
+    if !tl.is_object() {
+        tl = serde_json::json!({});
+    }
+    if tl.get("media").is_none() {
+        tl["media"] = serde_json::json!([]);
+    }
+    strip_wm_media_segments(&mut tl);
+    spec["timeline_segments"] = tl;
+}
+
 #[derive(Deserialize)]
 struct UpdateClipRequest {
     title: Option<String>,
@@ -834,6 +894,16 @@ async fn update_clip(
     if let Some(mut spec) = payload.edit_spec {
         // Jangan biarkan patch top-level `captions` menghapus overrides kata
         // (client lama sering mengirim gaya caption tanpa overrides).
+        let existing_edit: Option<serde_json::Value> =
+            match sqlx::query("SELECT edit_spec FROM clips WHERE id = $1")
+                .bind(clip_id)
+                .fetch_optional(&state.pool)
+                .await
+            {
+                Ok(Some(row)) => Some(row.get("edit_spec")),
+                _ => None,
+            };
+
         if let Some(caps) = spec.get_mut("captions") {
             let incoming_empty = caps
                 .get("overrides")
@@ -841,18 +911,19 @@ async fn update_clip(
                 .map(|a| a.is_empty())
                 .unwrap_or(true);
             if incoming_empty {
-                if let Ok(Some(row)) = sqlx::query("SELECT edit_spec FROM clips WHERE id = $1")
-                    .bind(clip_id)
-                    .fetch_optional(&state.pool)
-                    .await
-                {
-                    let existing: serde_json::Value = row.get("edit_spec");
+                if let Some(existing) = existing_edit.as_ref() {
                     if let Some(ov) = existing.pointer("/captions/overrides") {
                         caps["overrides"] = ov.clone();
                     }
                 }
             }
         }
+
+        // Watermark: shallow `||` bisa meninggalkan segmen `__wm_*` di timeline
+        // bila patch hanya mengirim watermark/watermark_embed. Strip agar bake/export
+        // tidak memakai PNG lama setelah hapus/ganti.
+        sanitize_watermark_edit_patch(&mut spec, existing_edit.as_ref());
+
         let _ = sqlx::query("UPDATE clips SET edit_spec = COALESCE(edit_spec, '{}'::jsonb) || $1 WHERE id = $2")
             .bind(spec)
             .bind(clip_id)

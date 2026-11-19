@@ -20,8 +20,9 @@ use clipforge_media::motion_scene::{build_motion_scene, resolve_motion_spec, wor
 use clipforge_media::text_layout::{TextLayout, describe as describe_text_layout};
 use clipforge_media::transform::BaseFill;
 use clipforge_media::{
-    behind_media_spans, edit_has_behind_media, merge_spans, FaceSample, FaceTrack, FfmpegMedia, ManualAngle,
-    MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan, TimedEffect, TimelineSfx,
+    behind_media_spans, close_footage_tail, edit_has_behind_media, merge_spans, FaceSample, FaceTrack,
+    FfmpegMedia, ManualAngle, MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan,
+    TimedEffect, TimelineSfx,
 };
 
 /// Data motion siap render untuk satu klip.
@@ -34,6 +35,8 @@ struct PreparedMotion {
     timeline_sfx: Vec<TimelineSfx>,
     angles: Vec<ManualAngle>,
     ass_written: bool,
+    /// `motion_spec` setelah koreksi kata transkrip — wajib untuk hook_behind & text-layout.
+    fixed_spec: serde_json::Value,
 }
 
 impl PreparedMotion {
@@ -93,6 +96,9 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
     opts.split_face_first = if swap { !face_first } else { face_first };
 }
 
+/// Naikkan bila logika bake teks berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
+const PREVIEW_TEXT_FIX_REV: &str = "transcript-fix-behind-v1+close-append-v1";
+
 /// Sidik jari input preview penuh. Versi crate ikut agar preview lama tidak dipakai setelah kode render berubah.
 fn preview_cache_key(
     start_s: f64,
@@ -108,6 +114,7 @@ fn preview_cache_key(
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
     env!("CARGO_PKG_VERSION").hash(&mut h);
+    PREVIEW_TEXT_FIX_REV.hash(&mut h);
     format!("{start_s:.3}|{end_s:.3}|{with_captions}").hash(&mut h);
     spec.to_string().hash(&mut h);
     motion_spec.to_string().hash(&mut h);
@@ -168,12 +175,13 @@ fn apply_word_fixes(v: &mut serde_json::Value, fixes: &[(String, String)]) {
 }
 
 fn fix_words(s: &str, fixes: &[(String, String)]) -> String {
-    fn flush(word: &mut String, out: &mut String, fixes: &[(String, String)]) {
+    fn flush(word: &mut String, out: &mut String, fixes: &[(String, String)]) -> bool {
         if word.is_empty() {
-            return;
+            return false;
         }
         let lower = word.to_lowercase();
-        match fixes.iter().find(|(from, _)| from.to_lowercase() == lower) {
+        let removed = match fixes.iter().find(|(from, _)| from.to_lowercase() == lower) {
+            Some((_, to)) if to.is_empty() => true,
             Some((_, to)) => {
                 let letters: Vec<char> = word.chars().filter(|c| c.is_alphabetic()).collect();
                 if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
@@ -187,24 +195,41 @@ fn fix_words(s: &str, fixes: &[(String, String)]) -> String {
                 } else {
                     out.push_str(to);
                 }
+                false
             }
-            None => out.push_str(word),
-        }
+            None => {
+                out.push_str(word);
+                false
+            }
+        };
         word.clear();
+        removed
     }
     let (mut out, mut word, mut escaped) = (String::with_capacity(s.len()), String::new(), false);
+    let mut skip_next_space = false;
     for c in s.chars() {
         if !escaped && (c.is_alphanumeric() || c == '_') {
             word.push(c);
             continue;
         }
-        flush(&mut word, &mut out, fixes);
+        let removed = flush(&mut word, &mut out, fixes);
+        if removed && (c == ' ' || c == '\t') {
+            // Buang spasi setelah kata yang dihapus ("KALIMAT SAD" → "KALIMASADA ").
+            skip_next_space = false;
+            continue;
+        }
+        if skip_next_space && (c == ' ' || c == '\t') {
+            skip_next_space = false;
+            continue;
+        }
+        skip_next_space = false;
         out.push(c);
         // `\N` (baris baru ASS): huruf setelah backslash bukan bagian kata
         escaped = c == '\\' && !escaped;
     }
-    flush(&mut word, &mut out, fixes);
-    out
+    let _ = flush(&mut word, &mut out, fixes);
+    // Rapikan spasi ganda sisa hapus kata (hook_title, dll.).
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -226,6 +251,22 @@ mod word_fix_tests {
         assert_eq!(b["content"]["emphasis_words"][0], "majemuk");
         assert_eq!(b["layers"][0]["text"], "Bunga\\NMajemuk");
         assert_eq!(b["layers"][0]["label"], "MAJEMUK");
+    }
+
+    #[test]
+    fn fixes_hook_title_and_deletes_words() {
+        let fixes = vec![
+            ("kalimat".to_string(), "Kalimasada".to_string()),
+            ("sad".to_string(), String::new()),
+        ];
+        let mut spec = serde_json::json!({
+            "hook_title": { "text": "NAH INI BUAT KALIMAT SAD AJA NIH", "start_ms": 300, "end_ms": 2100 }
+        });
+        apply_word_fixes(&mut spec, &fixes);
+        assert_eq!(
+            spec["hook_title"]["text"],
+            "NAH INI BUAT KALIMASADA AJA NIH"
+        );
     }
 }
 
@@ -1777,6 +1818,23 @@ impl PipelineOrchestrator {
 
 
 
+    /// Append close footage setelah isi video (bukan overlay yang memotong detik terakhir).
+    async fn append_close_footage_if_any(
+        &self,
+        clip_id: Uuid,
+        video: &Path,
+        edit_spec: &serde_json::Value,
+        size: (u32, u32),
+    ) {
+        let media_dir = self.config.work_dir.join("media").join(clip_id.to_string());
+        let Some((tail, dur_s)) = close_footage_tail(edit_spec, &media_dir) else {
+            return;
+        };
+        if let Err(e) = FfmpegMedia::append_tail_video(video, &tail, dur_s, size, true).await {
+            warn!("Close footage gagal di-append ke {:?}: {}", video, e);
+        }
+    }
+
     /// Occlusion orang di atas layer belakang: judul `hook_behind` dan/atau media mode `behind`
     /// (chart/aset melayang di belakang kepala). Mask dari sidecar `/v1/person-matte`.
     /// `video_start_abs_s` = detik absolut sumber di t=0 file `video`.
@@ -2058,11 +2116,12 @@ impl PipelineOrchestrator {
         } else {
             None
         };
-        let layout = self.text_layout_for(&edit_spec, &motion_spec, face.as_ref(), &video_path, (start_s, end_s)).await;
+        // Pakai fixed_spec agar Live/Editor text-layout ikut koreksi transkrip (bukan KALIMAT lama).
+        let layout = self.text_layout_for(&edit_spec, &fixed_spec, face.as_ref(), &video_path, (start_s, end_s)).await;
         let caption_pages: &[CaptionPage] = if show_captions { &pages } else { &[] };
         Ok(describe_text_layout(
             caption_pages,
-            Some(&motion_spec),
+            Some(&fixed_spec),
             scene.as_ref(),
             &layout,
             |mid_s| scene.as_ref().is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32)),
@@ -2071,7 +2130,7 @@ impl PipelineOrchestrator {
         ))
     }
 
-    /// `motion_spec` dengan koreksi kata transkrip (override teks satu kata) diterapkan ke teks motion.
+    /// `motion_spec` dengan koreksi kata transkrip (override teks / hapus kata) diterapkan ke teks motion.
     async fn motion_spec_with_word_fixes(
         &self,
         clip_id: Uuid,
@@ -2083,11 +2142,19 @@ impl PipelineOrchestrator {
             .filter(|o| o.after_idx.is_none() && o.delete != Some(true))
             .filter_map(|o| Some((o.idx?, o.text.as_deref()?)))
             .collect();
+        let deletes: Vec<i32> = overrides
+            .iter()
+            .filter(|o| o.after_idx.is_none() && o.delete == Some(true))
+            .filter_map(|o| o.idx)
+            .collect();
         let mut spec = motion_spec.clone();
-        if edits.is_empty() {
+        if edits.is_empty() && deletes.is_empty() {
             return spec;
         }
-        let idx: Vec<i32> = edits.iter().map(|e| e.0).collect();
+        let mut idx: Vec<i32> = edits.iter().map(|e| e.0).collect();
+        idx.extend(deletes.iter().copied());
+        idx.sort_unstable();
+        idx.dedup();
         let rows = sqlx::query(
             "SELECT t.idx, t.word FROM transcript_words t JOIN clips c ON c.source_id = t.source_id \
              WHERE c.id = $1 AND t.idx = ANY($2)",
@@ -2100,14 +2167,24 @@ impl PipelineOrchestrator {
         let orig: std::collections::HashMap<i32, String> =
             rows.into_iter().map(|r| (r.get("idx"), r.get("word"))).collect();
         let core = |s: &str| s.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
-        let fixes: Vec<(String, String)> = edits
+        let mut fixes: Vec<(String, String)> = edits
             .iter()
             .filter_map(|(i, text)| {
                 let (from, to) = (core(orig.get(i)?), core(text));
-                (!from.is_empty() && !to.is_empty() && !to.contains(' ') && from.to_lowercase() != to.to_lowercase())
-                    .then_some((from, to))
+                (!from.is_empty()
+                    && !to.is_empty()
+                    && !to.contains(' ')
+                    && from.to_lowercase() != to.to_lowercase())
+                .then_some((from, to))
             })
             .collect();
+        // Hapus kata: ganti ke string kosong agar hilang dari hook_title / lockup.
+        for i in &deletes {
+            let from = core(orig.get(i).map(String::as_str).unwrap_or(""));
+            if !from.is_empty() {
+                fixes.push((from, String::new()));
+            }
+        }
         if !fixes.is_empty() {
             apply_word_fixes(&mut spec, &fixes);
         }
@@ -2206,7 +2283,17 @@ impl PipelineOrchestrator {
         );
         let angles = ManualAngle::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
         let timeline_sfx = TimelineSfx::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
-        Ok(PreparedMotion { plan, scene, face, effects, media, timeline_sfx, angles, ass_written })
+        Ok(PreparedMotion {
+            plan,
+            scene,
+            face,
+            effects,
+            media,
+            timeline_sfx,
+            angles,
+            ass_written,
+            fixed_spec,
+        })
     }
 
     /// Mode Akurat: Render potongan pendek dengan caption terbakar untuk preview (FR-67)
@@ -2453,15 +2540,16 @@ impl PipelineOrchestrator {
             target_h,
             true,
             prepared.ass_written.then_some(ass_path.as_path()),
-            Some(&motion_spec),
+            Some(&prepared.fixed_spec),
             opts,
         )
         .await?;
+        // hook_behind membaca hook_title dari spec ini — harus fixed_spec (bukan DB mentah).
         let behind_res = self
             .apply_behind_layers(
                 &output_tmp,
                 Some(&clean_tmp),
-                &motion_spec,
+                &prepared.fixed_spec,
                 &raw_edit_spec,
                 preview_start,
                 start_s,
@@ -2474,6 +2562,9 @@ impl PipelineOrchestrator {
         if let Err(e) = behind_res {
             warn!("Layer belakang subjek dilewati di preview: {}", e);
         }
+        // Close footage: concat di akhir (isi klip utuh, tidak ditimpa).
+        self.append_close_footage_if_any(clip_id, &output_tmp, &raw_edit_spec, (target_w, target_h))
+            .await;
 
         // Render ke file sementara lalu ganti, agar pemutar yang sedang memutar versi lama tidak rusak
         replace_file(&output_tmp, &output_path).await?;
@@ -2710,7 +2801,7 @@ impl PipelineOrchestrator {
             target_h,
             true,
             prepared.ass_written.then_some(ass_path.as_path()),
-            Some(&motion_spec),
+            Some(&prepared.fixed_spec),
             opts,
         )
         .await?;
@@ -2718,7 +2809,7 @@ impl PipelineOrchestrator {
             .apply_behind_layers(
                 &output_clip_path,
                 Some(&clean_path),
-                &motion_spec,
+                &prepared.fixed_spec,
                 &raw_edit_spec,
                 start_s,
                 start_s,
@@ -2736,6 +2827,14 @@ impl PipelineOrchestrator {
         if let Some(keep) = clipforge_media::transform::timeline_keep_ranges(&raw_edit_spec, start_s, end_s) {
             FfmpegMedia::cut_to_ranges(&output_clip_path, &keep, true).await?;
         }
+        // Outro setelah jump-cut — tetap di ujung hasil akhir.
+        self.append_close_footage_if_any(
+            clip_id,
+            &output_clip_path,
+            &raw_edit_spec,
+            (target_w, target_h),
+        )
+        .await;
 
 
 

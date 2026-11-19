@@ -347,9 +347,15 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   int get _totalMs {
     final s = _srcDur;
-    return s > 0
+    var mediaMax = 0;
+    for (final seg in _segs[_Track.media] ?? const <_Seg>[]) {
+      mediaMax = math.max(mediaMax, seg.end);
+    }
+    final base = s > 0
         ? math.max(s, widget.clip.endMs)
         : widget.clip.endMs + 5000;
+    // Close footage duduk setelah OUT — perlu ruang timeline di kanan klip.
+    return math.max(base, mediaMax);
   }
 
   int get _activeStart {
@@ -630,10 +636,11 @@ class _ClipTimelineState extends State<ClipTimeline>
     if (cf is Map && cf['enabled'] == true) {
       final file = (cf['file'] as String?)?.trim() ?? '';
       if (file.isNotEmpty) {
-        final durMs = ((cf['duration_ms'] as num?)?.toInt() ?? 5000)
-            .clamp(500, clipDur);
-        final startAbs = clipEnd - durMs;
-        final endAbs = clipEnd;
+        // Setelah OUT klip — tidak menimpa detik terakhir isi video.
+        final durMs =
+            ((cf['duration_ms'] as num?)?.toInt() ?? 5000).clamp(500, 120000);
+        final startAbs = clipEnd;
+        final endAbs = clipEnd + durMs;
         final labelRaw = (cf['label'] as String?)?.trim();
         final label =
             'Close · ${labelRaw?.isNotEmpty == true ? labelRaw : file}';
@@ -672,6 +679,8 @@ class _ClipTimelineState extends State<ClipTimeline>
           );
         }
       }
+    } else {
+      media.removeWhere(_isCloseFootageSeg);
     }
   }
 
@@ -698,18 +707,36 @@ class _ClipTimelineState extends State<ClipTimeline>
         localMedia.where((s) => (s.data['file'] as String? ?? '').isNotEmpty).length;
     final localAudio = _segs[_Track.audio]?.length ?? 0;
 
-    // Watermark dilepas di parent: lokal masih punya WM → wajib reload, bukan “lebih kaya”.
+    // Watermark dilepas/diganti di parent: wajib reload, jangan anggap lokal “lebih kaya”.
     final localWm = localMedia.any(_isWatermarkSeg);
-    bool incomingWm() {
-      if (tl is! Map) return false;
+    String? incomingWmFile() {
+      if (tl is! Map) return null;
       final v = tl['media'];
-      if (v is! List) return false;
-      return v.whereType<Map>().any((m) {
+      if (v is! List) return null;
+      for (final m in v.whereType<Map>()) {
         final id = m['id']?.toString() ?? '';
-        return id.startsWith('__wm_');
-      });
+        if (!id.startsWith('__wm_')) continue;
+        final f = m['file']?.toString() ?? '';
+        if (f.isNotEmpty) return f;
+      }
+      return null;
     }
-    if (localWm && !incomingWm()) return false;
+    final inWmFile = incomingWmFile();
+    if (localWm && inWmFile == null) return false;
+    if (localWm && inWmFile != null) {
+      final localFile = localMedia
+          .where(_isWatermarkSeg)
+          .map((s) => s.data['file']?.toString() ?? '')
+          .firstWhere((f) => f.isNotEmpty, orElse: () => '');
+      if (localFile.isNotEmpty && localFile != inWmFile) return false;
+    }
+    // Parent clear watermark_embed / watermark:false → paksa reload meski count sama.
+    final emb = clip.editSpec?['watermark_embed'];
+    final embFile = emb is Map ? (emb['file']?.toString() ?? '') : '';
+    final wmFlag = clip.editSpec?['watermark'];
+    if (localWm && (wmFlag == false || (emb is Map && embFile.isEmpty))) {
+      return false;
+    }
 
     final localClose = localMedia.any(_isCloseFootageSeg);
     bool incomingClose() {

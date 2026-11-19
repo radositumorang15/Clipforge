@@ -1069,6 +1069,30 @@ pub fn merge_spans(mut spans: Vec<(f64, f64)>, gap: f64) -> Vec<(f64, f64)> {
     out
 }
 
+/// Close footage dari `edit_spec.close_footage`: file di `media_dir` + durasi detik.
+/// Dipakai untuk append setelah render utama (bukan overlay di dalam klip).
+pub fn close_footage_tail(spec: &serde_json::Value, media_dir: &Path) -> Option<(std::path::PathBuf, f64)> {
+    let cf = spec.get("close_footage")?;
+    if cf.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    let file = cf.get("file").and_then(|v| v.as_str())?.trim();
+    if file.is_empty() || file.contains(['/', '\\']) || file.contains("..") {
+        return None;
+    }
+    let path = media_dir.join(file);
+    if !path.is_file() {
+        return None;
+    }
+    let dur_s = cf
+        .get("duration_ms")
+        .and_then(|v| v.as_f64())
+        .map(|ms| ms / 1000.0)
+        .unwrap_or(5.0)
+        .clamp(0.5, 120.0);
+    Some((path, dur_s))
+}
+
 impl MediaOverlay {
     /// Baca `edit_spec.timeline_segments.media` (ms absolut sumber). Segmen tanpa `file` (slot rekomendasi AI) diabaikan.
     /// `file` hanya nama file di dalam `media_dir`; path dengan pemisah folder ditolak.
@@ -1090,6 +1114,14 @@ impl MediaOverlay {
             .filter_map(|seg| {
                 let file = seg.get("file")?.as_str()?.trim();
                 if file.is_empty() || file.contains(['/', '\\']) || file.contains("..") {
+                    return None;
+                }
+                // Close footage di-append setelah render utama — jangan overlay di dalam klip
+                // (itu yang memotong/menimpa detik terakhir video).
+                let id = seg.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                if id.starts_with("__close_")
+                    || seg.get("brand").and_then(|v| v.as_str()) == Some("close_footage")
+                {
                     return None;
                 }
                 let a = seg.get("start_ms")?.as_f64()? / 1000.0 - clip_start_s;
@@ -1220,8 +1252,11 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
     };
     let even_fit = "scale=trunc(iw/2)*2:trunc(ih/2)*2";
     let bw = even(w as f64 * m.scale);
+    // Sticker/watermark: tinggi ikut rasio sumber (bukan kotak 0.62 tetap).
+    // PNG full-frame 9:16 (mis. banner watermark) sebelumnya dipaksa muat ke
+    // tinggi 62% kanvas → mengecil meski scale=1.0; Live Flutter memakai lebar×scale.
     let bh = even(h as f64 * match m.mode.as_str() {
-        "sticker" => 0.62,
+        "sticker" => m.scale.clamp(0.08, 1.5),
         "behind" => m
             .scale_y
             .unwrap_or_else(|| (0.48 + m.scale * 0.40).clamp(0.50, 0.88)),
@@ -1439,8 +1474,17 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
             } else {
                 String::new()
             };
+            // Sticker: kunci ke LEBAR (scale×kanvas), tinggi otomatis — parity Live Flutter.
+            // Pip/card tetap pakai kotak bw×bh + decrease.
+            let scale_filter = if mode == "sticker" {
+                format!("scale={bw}:-2:flags=lanczos")
+            } else {
+                format!(
+                    "scale={bw}:{bh}:force_original_aspect_ratio=decrease:flags=lanczos"
+                )
+            };
             chains.push(format!(
-                "{head},format=rgba,scale={bw}:{bh}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit}{border}{pop},setsar=1{fade}[{out}]"
+                "{head},format=rgba,{scale_filter},{even_fit}{border}{pop},setsar=1{fade}[{out}]"
             ));
             overlay_xy = (format!("{w}*{:.3}-w/2", m.x), format!("{h}*{:.3}-h/2", m.y));
         }

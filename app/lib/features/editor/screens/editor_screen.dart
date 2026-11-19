@@ -139,7 +139,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   bool _showTimerBar = true;
   bool _showIntroOutro = false;
 
-  /// Close footage (outro) — video apa saja, full di akhir klip.
+  /// Close footage (outro) — disisipkan setelah video habis (tidak memotong isi).
   static const String _kCloseSegId = '__close_footage';
   static const String _kCloseExamplePath =
       r'c:\Users\tamu\Downloads\GTAVI_OutroVideo.mov';
@@ -269,13 +269,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _noiseReduction = spec['noise_reduction'] as bool? ?? true;
     _loudnessNormalization = spec['loudness_norm'] as bool? ?? true;
     _volumeLevel = (spec['volume'] as num?)?.toDouble() ?? 1.0;
-    _showWatermark = spec['watermark'] as bool? ?? true;
     _watermarkType = spec['watermark_type'] as String? ?? 'Text';
     _watermarkText = spec['watermark_text'] as String? ?? '@username';
     _watermarkController.text = _watermarkText;
     _watermarkOutlinePx = (spec['watermark_outline'] as num?)?.toInt() ?? 1;
     final emb = spec['watermark_embed'];
-    if (emb is Map) {
+    if (emb is Map && emb.isNotEmpty) {
       _watermarkStartMs = (emb['start_ms'] as num?)?.toInt() ?? 0;
       _watermarkUntilEnd = emb['until_end'] != false;
       _watermarkEndMs = (emb['end_ms'] as num?)?.toInt() ?? 0;
@@ -292,16 +291,51 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               ? '$_mediaHost/workspace/media/${clip.id}/$_watermarkFile'
               : null);
     } else {
-      _watermarkStartMs = 0;
-      _watermarkUntilEnd = true;
-      _watermarkEndMs = 0;
-      _watermarkFile = null;
-      _watermarkLabel = null;
-      _watermarkUrl = null;
-      _watermarkX = 0.5;
-      _watermarkY = 0.5;
-      _watermarkScale = 1.0;
+      // Juga pulihkan dari segmen timeline __wm_* bila embed kosong tapi media masih ada.
+      final tlMedia = (spec['timeline_segments'] as Map?)?['media'];
+      Map? wmSeg;
+      if (tlMedia is List) {
+        for (final m in tlMedia.whereType<Map>()) {
+          final id = m['id']?.toString() ?? '';
+          if (id.startsWith('__wm_') && (m['file']?.toString() ?? '').isNotEmpty) {
+            wmSeg = m;
+            break;
+          }
+        }
+      }
+      if (wmSeg != null) {
+        _watermarkFile = wmSeg['file'] as String?;
+        _watermarkLabel = wmSeg['label'] as String? ?? _watermarkFile;
+        _watermarkX = ((wmSeg['x'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0);
+        _watermarkY = ((wmSeg['y'] as num?)?.toDouble() ?? 0.5).clamp(0.0, 1.0);
+        _watermarkScale =
+            ((wmSeg['scale'] as num?)?.toDouble() ?? 1.0).clamp(0.08, 1.5);
+        _watermarkStartMs =
+            ((wmSeg['start_ms'] as num?)?.toInt() ?? clip.startMs) - clip.startMs;
+        _watermarkEndMs =
+            ((wmSeg['end_ms'] as num?)?.toInt() ?? clip.endMs) - clip.startMs;
+        _watermarkUntilEnd = true;
+        final u = wmSeg['url'] as String?;
+        _watermarkUrl = (u != null && u.isNotEmpty)
+            ? (u.startsWith('http') ? u : '$_mediaHost$u')
+            : (_watermarkFile != null
+                ? '$_mediaHost/workspace/media/${clip.id}/$_watermarkFile'
+                : null);
+      } else {
+        _watermarkStartMs = 0;
+        _watermarkUntilEnd = true;
+        _watermarkEndMs = 0;
+        _watermarkFile = null;
+        _watermarkLabel = null;
+        _watermarkUrl = null;
+        _watermarkX = 0.5;
+        _watermarkY = 0.5;
+        _watermarkScale = 1.0;
+      }
     }
+    // Jangan default true saat embed/timeline kosong (sisa hapus watermark).
+    _showWatermark = spec['watermark'] as bool? ??
+        (_watermarkFile != null && _watermarkFile!.isNotEmpty);
     _showTimerBar = spec['timer_bar'] as bool? ?? true;
     final close = spec['close_footage'];
     if (close is Map) {
@@ -456,10 +490,73 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   /// Membuat objek Clip dengan editSpec live dari state Editor saat ini
   /// agar ClipTimeline dan ReviewScreen selalu menerima state terbaru.
+  /// Bake/export membaca `timeline_segments.media`, bukan field UI — harus sama
+  /// dengan state watermark Editor.
+  bool get _imageWatermarkActive =>
+      _showWatermark &&
+      _isImageWatermark &&
+      _watermarkFile != null &&
+      _watermarkFile!.isNotEmpty;
+
+  /// Embed untuk disimpan: `{}` saat off agar tidak menghidupkan lagi di timeline.
+  Map<String, dynamic> _watermarkEmbedForSave(Clip clip) =>
+      _imageWatermarkActive ? _watermarkEmbedJson(clip) : <String, dynamic>{};
+
+  /// Samakan segmen `__wm_*` di timeline dengan state UI (sumber kebenaran bake).
+  Map<String, dynamic> _timelineWithSyncedWatermark(
+    Map<String, dynamic>? rawTl,
+    Clip clip,
+  ) {
+    final tl = Map<String, dynamic>.from(rawTl ?? const {});
+    final media = List<Map<String, dynamic>>.from(
+      ((tl['media'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m)),
+    );
+    media.removeWhere((m) => (m['id'] as String?)?.startsWith('__wm_') == true);
+
+    if (_imageWatermarkActive) {
+      final file = _watermarkFile!;
+      final emb = _watermarkEmbedJson(clip);
+      final startAbs = clip.startMs + (emb['start_ms'] as num).toInt();
+      final endAbs = clip.startMs + (emb['end_ms'] as num).toInt();
+      media.add({
+        'id': _kWmSegId,
+        'label': _watermarkLabel ?? file,
+        'start_ms': startAbs,
+        'end_ms': endAbs,
+        'file': file,
+        'kind': 'image',
+        'mode': 'sticker',
+        'look': 'none',
+        'transition': 'none',
+        'x': _watermarkX,
+        'y': _watermarkY,
+        'scale': _watermarkScale.clamp(0.08, 1.5),
+        'blend': 'alpha',
+        'opacity': 1.0,
+        'lock_aspect': true,
+        'brand': 'watermark',
+        if (_watermarkUrl != null) 'url': _watermarkUrl,
+        if (_watermarkUrl != null) 'thumb_url': _watermarkUrl,
+      });
+      tl['media'] = media;
+      return tl;
+    }
+
+    tl['media'] = media;
+    return tl;
+  }
+
   Clip? get _liveSyncedClip {
     final clip = _currentClip;
     if (clip == null) return null;
     final mergedCaptions = _captionsJsonForSave(clip);
+    final rawTl = clip.editSpec?['timeline_segments'];
+    final syncedTl = _timelineWithSyncedWatermark(
+      rawTl is Map ? Map<String, dynamic>.from(rawTl) : null,
+      clip,
+    );
 
     final liveEditSpec = {
       ...?clip.editSpec,
@@ -480,7 +577,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       'watermark_type': _watermarkType,
       'watermark_text': _watermarkText,
       'watermark_outline': _watermarkOutlinePx,
-      'watermark_embed': _watermarkEmbedJson(clip),
+      'watermark_embed': _watermarkEmbedForSave(clip),
+      // Bake/export: timeline selalu ikut state UI (hindari WM lama tersisa).
+      'timeline_segments': syncedTl,
+      if (_imageWatermarkActive) 'media_enabled': true,
       'timer_bar': _showTimerBar,
       'close_footage': {
         'enabled': _closeFootageEnabled,
@@ -890,13 +990,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     return _watermarkInTimelineRange(clip, absMs);
   }
 
-  /// Live & Bake (saat basi): overlay Flutter agar X/Y/scale langsung terlihat.
+  /// Hanya di Live: Preview Motion sudah bake watermark lewat FFmpeg — overlay
+  /// Flutter di atasnya = dobel (satu dari video, satu dari UI).
   bool get _showFlutterWatermarkOverlay =>
-      _showWatermark &&
-      _isImageWatermark &&
-      _watermarkFile != null &&
-      _watermarkFile!.isNotEmpty &&
-      (!_previewBakeMode || _motionPreviewStale || _isOverlayTab);
+      _imageWatermarkActive && !_previewBakeMode;
 
   Widget _buildWatermarkImage({BoxFit fit = BoxFit.cover}) {
     final url = _watermarkUrl;
@@ -994,9 +1091,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (x != null) _watermarkX = x.clamp(0.0, 1.0);
       if (y != null) _watermarkY = y.clamp(0.0, 1.0);
       if (scale != null) _watermarkScale = scale.clamp(0.08, 1.5);
-      // Agar overlay muncul di pane Bake sambil menunggu FFmpeg.
       _motionPreviewStale = true;
     });
+    // Edit X/Y di Live (bukan Motion) supaya tidak dobel dengan watermark bake.
+    _preferLiveForGamingEdit();
     // Simpan diam-diam — jangan bake / chip tiap tick slider.
     _wmXformSave?.cancel();
     _wmXformSave = Timer(const Duration(milliseconds: 450), () {
@@ -1012,34 +1110,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Update X/Y/scale ke edit_spec + segmen timeline tanpa bake ulang.
   Future<void> _persistWatermarkXformOnly() async {
     final clip = _currentClip;
-    if (clip == null || !_showWatermark || !_isImageWatermark) return;
-    if (_watermarkFile == null || _watermarkFile!.isEmpty) return;
+    if (clip == null || !_imageWatermarkActive) return;
     final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
-    final emb = _watermarkEmbedJson(clip);
-    spec['watermark_embed'] = emb;
+    spec['watermark_embed'] = _watermarkEmbedForSave(clip);
     spec['watermark'] = _showWatermark;
     spec['watermark_type'] = _watermarkType;
-    final tl = Map<String, dynamic>.from(spec['timeline_segments'] as Map? ?? {});
-    final media = List<Map<String, dynamic>>.from(
-      ((tl['media'] as List?) ?? const [])
-          .whereType<Map>()
-          .map((m) => Map<String, dynamic>.from(m)),
+    spec['timeline_segments'] = _timelineWithSyncedWatermark(
+      spec['timeline_segments'] is Map
+          ? Map<String, dynamic>.from(spec['timeline_segments'] as Map)
+          : null,
+      clip,
     );
-    final wi = media.indexWhere(
-      (m) => (m['id'] as String?)?.startsWith('__wm_') == true,
-    );
-    if (wi >= 0) {
-      media[wi]['x'] = _watermarkX;
-      media[wi]['y'] = _watermarkY;
-      media[wi]['scale'] = _watermarkScale.clamp(0.08, 1.5);
-      media[wi]['file'] = _watermarkFile;
-      if (_watermarkUrl != null) {
-        media[wi]['url'] = _watermarkUrl;
-        media[wi]['thumb_url'] = _watermarkUrl;
-      }
-    }
-    tl['media'] = media;
-    spec['timeline_segments'] = tl;
+    spec['media_enabled'] = true;
     if (!mounted) return;
     setState(() {
       _currentClip = clip.copyWith(editSpec: spec);
@@ -1059,68 +1141,32 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final clip = _currentClip;
     if (clip == null || _watermarkSyncing) return;
     _watermarkSyncing = true;
+    // Batalkan autosave media/xform yang bisa menimpa timeline dengan WM lama.
+    _mediaPersistTimer?.cancel();
+    _wmXformSave?.cancel();
     _beginWorkChip(
       'Watermark',
-      detail: _showWatermark && _isImageWatermark
+      detail: _imageWatermarkActive
           ? 'Menyisipkan PNG ke Live + Bake…'
           : 'Melepas watermark…',
       percent: 10,
     );
     try {
       final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
-      final tl = Map<String, dynamic>.from(spec['timeline_segments'] as Map? ?? {});
-      final media = List<Map<String, dynamic>>.from(
-        ((tl['media'] as List?) ?? const [])
-            .whereType<Map>()
-            .map((m) => Map<String, dynamic>.from(m)),
-      );
-      media.removeWhere((m) => (m['id'] as String?)?.startsWith('__wm_') == true);
-
       final file = _watermarkFile;
-      if (_showWatermark &&
-          _isImageWatermark &&
-          file != null &&
-          file.isNotEmpty) {
-        final emb = _watermarkEmbedJson(clip);
-        final startAbs = clip.startMs + (emb['start_ms'] as num).toInt();
-        final endAbs = clip.startMs + (emb['end_ms'] as num).toInt();
-        media.add({
-          'id': _kWmSegId,
-          'label': _watermarkLabel ?? file,
-          'start_ms': startAbs,
-          'end_ms': endAbs,
-          'file': file,
-          'kind': 'image',
-          'mode': 'sticker',
-          'look': 'none',
-          'transition': 'none',
-          'x': _watermarkX,
-          'y': _watermarkY,
-          'scale': _watermarkScale.clamp(0.08, 1.5),
-          'blend': 'alpha',
-          'opacity': 1.0,
-          'lock_aspect': true,
-          if (_watermarkUrl != null) 'url': _watermarkUrl,
-          if (_watermarkUrl != null) 'thumb_url': _watermarkUrl,
-        });
-        spec['media_enabled'] = true;
-      }
-
-      tl['media'] = media;
-      spec['timeline_segments'] = tl;
+      spec['timeline_segments'] = _timelineWithSyncedWatermark(
+        spec['timeline_segments'] is Map
+            ? Map<String, dynamic>.from(spec['timeline_segments'] as Map)
+            : null,
+        clip,
+      );
       spec['watermark'] = _showWatermark;
       spec['watermark_type'] = _watermarkType;
       spec['watermark_text'] = _watermarkText;
       spec['watermark_outline'] = _watermarkOutlinePx;
-      final embedActive = _showWatermark &&
-          _isImageWatermark &&
-          file != null &&
-          file.isNotEmpty;
-      if (embedActive) {
-        spec['watermark_embed'] = _watermarkEmbedJson(clip);
-      } else {
-        // Hapus penuh agar timeline/bake tidak menghidupkan lagi dari sisa key.
-        spec['watermark_embed'] = <String, dynamic>{};
+      spec['watermark_embed'] = _watermarkEmbedForSave(clip);
+      if (_imageWatermarkActive) {
+        spec['media_enabled'] = true;
       }
 
       if (!mounted) return;
@@ -1129,12 +1175,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _motionPreviewStale = true;
       });
       final wmPatch = Map<String, dynamic>.from(spec)..remove('captions');
-      await updateClipData(ref, clip.id, {'edit_spec': wmPatch});
-      // Paksa timeline buang segmen WM (hindari skip reload “lokal lebih kaya”).
+      // invalidate:false — hindari clipsProvider stale yang mengembalikan WM lama.
+      await updateClipData(
+        ref,
+        clip.id,
+        {'edit_spec': wmPatch},
+        invalidate: false,
+      );
+      // Paksa timeline buang/ganti segmen WM (hindari skip reload “lokal lebih kaya”).
       _timelineCtl.reloadFromClip();
 
       // Pastikan playhead di dalam rentang watermark agar overlay Live terlihat.
-      if (_showWatermark && _isImageWatermark && file != null) {
+      if (_imageWatermarkActive && file != null) {
         final emb = _watermarkEmbedJson(clip);
         final a = clip.startMs + (emb['start_ms'] as num).toInt();
         final b = clip.startMs + (emb['end_ms'] as num).toInt();
@@ -1159,7 +1211,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       } else {
         _endWorkChip(
           success: true,
-          detail: _showWatermark && _isImageWatermark && file != null
+          detail: _imageWatermarkActive
               ? 'Watermark disisipkan (Live / export)'
               : 'Watermark dilepas',
         );
@@ -1168,7 +1220,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              _showWatermark && _isImageWatermark && file != null
+              _imageWatermarkActive && file != null
                   ? (willBake
                       ? 'Watermark "$file" disisipkan — bake Preview Motion…'
                       : 'Watermark "$file" disisipkan (Live + export).')
@@ -1277,7 +1329,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         'duration_ms': _closeFootageDurationMs,
       };
 
-  /// Pasang / lepas close footage di akhir klip (mode full, bake + Live).
+  /// Pasang / lepas close footage setelah video habis (append di bake/export).
   Future<void> _syncCloseFootage({bool toast = false}) async {
     final clip = _currentClip;
     if (clip == null || _closeFootageSyncing) return;
@@ -1285,7 +1337,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _beginWorkChip(
       'Close footage',
       detail: _closeFootageEnabled
-          ? 'Memasang outro di akhir klip…'
+          ? 'Menyisipkan outro setelah video…'
           : 'Melepas close footage…',
       percent: 12,
     );
@@ -1306,12 +1358,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (_closeFootageEnabled &&
           _closeFootageFile != null &&
           _closeFootageFile!.isNotEmpty) {
-        final clipDur = (clip.endMs - clip.startMs).clamp(1, 1 << 30);
-        final dur = _closeFootageDurationMs > 0
-            ? _closeFootageDurationMs.clamp(500, clipDur)
-            : math.min(5000, clipDur);
-        final startAbs = clip.endMs - dur;
-        final endAbs = clip.endMs;
+        // Sisipkan SETELAH klip habis — jangan timpa/potong detik terakhir video.
+        final dur = (_closeFootageDurationMs > 0
+                ? _closeFootageDurationMs
+                : 5000)
+            .clamp(500, 120000);
+        final startAbs = clip.endMs;
+        final endAbs = clip.endMs + dur;
         final closeFile = _closeFootageFile!;
         final closeUrl =
             '$_mediaHost/workspace/media/${clip.id}/$closeFile';
@@ -1330,9 +1383,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           'x': 0.5,
           'y': 0.5,
           'scale': 1.0,
+          'brand': 'close_footage',
           'url': closeUrl,
           'thumb_url': closeUrl,
         });
+        // Tetap media_enabled untuk watermark/B-roll; close di-append di pipeline.
         spec['media_enabled'] = true;
       }
 
@@ -1348,15 +1403,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       });
       final closePatch = Map<String, dynamic>.from(spec)..remove('captions');
       await updateClipData(ref, clip.id, {'edit_spec': closePatch});
-      // Loncat ke ujung klip agar Live langsung menampilkan close footage.
+      // Loncat ke detik terakhir isi klip (sebelum outro) — isi video utuh.
       if (_closeFootageEnabled && _closeFootageFile != null) {
-        final peek = (clip.endMs - 400).clamp(clip.startMs, clip.endMs);
+        final peek = (clip.endMs - 200).clamp(clip.startMs, clip.endMs);
         _playbackMs.value = peek;
         final vc = _videoController;
         if (vc != null && vc.value.isInitialized) {
           unawaited(vc.seekTo(Duration(milliseconds: peek)));
         }
       }
+      _timelineCtl.reloadFromClip();
       _markBakeStale();
       final willBake = _isMotionMode(_currentClip);
       if (willBake) {
@@ -1367,16 +1423,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _endWorkChip(
           success: true,
           detail: _closeFootageEnabled && _closeFootageFile != null
-              ? 'Close footage terpasang'
+              ? 'Close footage disisipkan setelah video'
               : 'Close footage dilepas',
         );
       }
       if (toast && mounted) {
+        final durSec = ((_closeFootageDurationMs > 0
+                    ? _closeFootageDurationMs
+                    : 5000)
+                .clamp(500, 120000) /
+            1000);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               _closeFootageEnabled && _closeFootageFile != null
-                  ? 'Close footage dipasang di ${_fmtWmSec((clip.endMs - clip.startMs) - (_closeFootageDurationMs > 0 ? _closeFootageDurationMs.clamp(500, clip.endMs - clip.startMs) : math.min(5000, clip.endMs - clip.startMs)))} → akhir klip.${willBake ? ' Bake Preview Motion…' : ''}'
+                  ? 'Close footage ${durSec.toStringAsFixed(1)}s disisipkan setelah video habis (tidak memotong isi).${willBake ? ' Bake Preview Motion…' : ''}'
                   : 'Close footage dilepas.',
             ),
             backgroundColor: CfColors.brand,
@@ -2883,13 +2944,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   Future<void> _handleExport() async {
-    final clip = _liveSyncedClip ?? _currentClip;
-    if (clip == null) return;
-    final effects = TimelineEffect.fromEditSpec(clip.editSpec);
+    final previewClip = _liveSyncedClip ?? _currentClip;
+    if (previewClip == null) return;
+    final effects = TimelineEffect.fromEditSpec(previewClip.editSpec);
     final variants = await showExportChoiceDialog(
       context,
-      clip: clip,
-      preferred: _isMotionMode(clip) ? ExportVariant.motion : ExportVariant.plain,
+      clip: previewClip,
+      preferred:
+          _isMotionMode(previewClip) ? ExportVariant.motion : ExportVariant.plain,
       summary: [
         ('Resolusi Output', '$_exportResolution · 9:16'),
         ('Format Kanvas', _selectedCropMode.toUpperCase()),
@@ -2899,8 +2961,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       ],
     );
     if (variants.isEmpty || !mounted) return;
+    // Persist dulu (timeline WM ikut UI), lalu export pakai clip yang sudah tersinkron.
     await _handleApplySettings(showToast: false, refreshMotion: false);
     if (!mounted) return;
+    final clip = _liveSyncedClip ?? _currentClip ?? previewClip;
     await runExportJobs(context, clip: clip, variants: variants);
   }
 
@@ -3425,8 +3489,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           color: bg,
           child: Center(
             child: AspectRatio(aspectRatio: aspect, child: cover()),
-          ),
-        );
+      ),
+    );
 
     switch (_effectiveCropMode) {
       case 'blur_bg' when kIsWeb:
@@ -5738,12 +5802,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       // Tetap Image/Logo agar UI “Belum ada gambar”; matikan tampilan.
       _showWatermark = false;
     });
+    // _syncWatermarkEmbed sudah strip __wm_ + jadwalkan bake Preview Motion.
     await _syncWatermarkEmbed(toast: true);
-    // Bake ulang agar logo yang sudah terbakar di Preview Motion ikut hilang.
-    if (_isMotionMode(_currentClip)) {
-      _showBakeAfterNextRefresh = true;
-      _scheduleMotionRefresh(delayMs: 300, angleOnly: false);
-    }
   }
 
   Future<void> _removeActiveTextWatermark() async {
@@ -5817,10 +5877,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       VoidCallback? onSelect,
     })>[];
 
-    final hasImageWm = _showWatermark &&
-        _isImageWatermark &&
-        _watermarkFile != null &&
-        _watermarkFile!.isNotEmpty;
+    final hasImageWm = _imageWatermarkActive;
     if (hasImageWm) {
       items.add((
         id: 'wm_image',
@@ -5832,6 +5889,27 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         onRemove: _removeActiveImageWatermark,
         onSelect: () => setState(() => _overlaySubTab = 0),
       ));
+    }
+
+    // Segmen __wm_* di timeline yang tidak cocok UI (sisa bake lama) — tampilkan agar bisa dihapus.
+    final tlMedia = (clip?.editSpec?['timeline_segments'] as Map?)?['media'];
+    if (tlMedia is List) {
+      for (final raw in tlMedia.whereType<Map>()) {
+        final id = raw['id']?.toString() ?? '';
+        if (!id.startsWith('__wm_')) continue;
+        final file = raw['file']?.toString() ?? '';
+        if (file.isEmpty) continue;
+        if (hasImageWm && file == _watermarkFile) continue;
+        items.add((
+          id: 'wm_orphan_$id',
+          icon: LucideIcons.stamp,
+          title: 'Watermark (timeline)',
+          detail: '$file · sisa di bake/export — hapus agar Preview Motion bersih',
+          accent: const Color(0xFFDC2626),
+          onRemove: _removeActiveImageWatermark,
+          onSelect: () => setState(() => _overlaySubTab = 0),
+        ));
+      }
     }
 
     final hasTextWm = _showWatermark &&
@@ -5869,7 +5947,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         icon: LucideIcons.film,
         title: 'Close footage',
         detail:
-            '${_closeFootageLabel ?? _closeFootageFile} · ${_fmtWmSec(_closeFootageDurationMs > 0 ? _closeFootageDurationMs : 5000)} di akhir klip',
+            '${_closeFootageLabel ?? _closeFootageFile} · ${_fmtWmSec(_closeFootageDurationMs > 0 ? _closeFootageDurationMs : 5000)} setelah video habis',
         accent: const Color(0xFF4F46E5),
         onRemove: _removeActiveCloseFootage,
         onSelect: () => setState(() => _overlaySubTab = 2),
@@ -6756,7 +6834,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           label: Text(
                             _closeFootageSyncing
                                 ? 'Memasang…'
-                                : 'Pasang close footage di akhir',
+                                : 'Sisipkan setelah video habis',
                             style: const TextStyle(
                               fontSize: 12,
                               fontWeight: FontWeight.w700,

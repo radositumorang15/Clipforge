@@ -176,9 +176,10 @@ class TimelineMedia {
 
   /// Media yang tampil pada waktu [ms] (absolut), slot diabaikan.
   /// Segmen watermark embed (`__wm_*`) dilewati agar layer Live khusus yang menggambarnya.
+  /// Close footage (`__close_*`) di-append setelah bake — jangan overlay di Live (memotong isi).
   static TimelineMedia? activeAt(List<TimelineMedia> list, int ms) {
     for (final m in list) {
-      if (m.id.startsWith('__wm_')) continue;
+      if (m.id.startsWith('__wm_') || m.id.startsWith('__close_')) continue;
       if (!m.isSlot && ms >= m.startMs && ms < m.endMs) return m;
     }
     return null;
