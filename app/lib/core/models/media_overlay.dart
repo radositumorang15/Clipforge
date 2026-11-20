@@ -98,6 +98,10 @@ class TimelineMedia {
   double get crop => ((data['crop'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 0.40);
   /// Crop tinggi (vertikal) 0..0.4 — independen dari crop lebar (default 0).
   double get cropY => ((data['crop_y'] as num?)?.toDouble() ?? 0.0).clamp(0.0, 0.40);
+  /// Zoom isi klip dalam bingkai Belakang/AE: 1.0 = cover (default), <1 zoom out
+  /// (16:9 lebih utuh di atas blur BG), >1 zoom in tambahan. Rentang 0.50–2.00.
+  double get contentZoom =>
+      ((data['content_zoom'] as num?)?.toDouble() ?? 1.0).clamp(0.50, 2.00);
   /// Ambang Belakang 0–0.60 (default 0.22 ≈ 55/255): titik hitam untuk `screen`, cutoff alpha untuk `luma`.
   double get lumaCutoff =>
       ((data['luma_cutoff'] as num?)?.toDouble() ?? 0.22).clamp(0.0, 0.60);
@@ -272,13 +276,15 @@ class BehindLayout {
     required double boxHFrac,
     required double cropFrac,
     double? cropYFrac,
+    double contentZoom = 1.0,
     required double cx,
     required double cy,
   }) {
     final bw = (canvasW * boxWFrac.clamp(0.15, 1.0)).clamp(16.0, canvasW);
     final bh = (canvasH * boxHFrac.clamp(0.10, 1.0)).clamp(16.0, canvasH);
-    final zx = 1.0 / (1.0 - cropFrac.clamp(0.0, 0.40));
-    final zy = 1.0 / (1.0 - (cropYFrac ?? cropFrac).clamp(0.0, 0.40));
+    final z = contentZoom.clamp(0.50, 2.00);
+    final zx = (1.0 / (1.0 - cropFrac.clamp(0.0, 0.40))) * z;
+    final zy = (1.0 / (1.0 - (cropYFrac ?? cropFrac).clamp(0.0, 0.40))) * z;
     final halfW = bw / 2;
     final halfH = bh / 2;
     final safeCx = (canvasW * cx).clamp(halfW, math.max(canvasW - halfW, halfW));

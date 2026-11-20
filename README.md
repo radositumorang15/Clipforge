@@ -125,11 +125,13 @@ Setelah `git pull` di PC 1 / laptop, jalankan daemon sekali agar migrasi SQL iku
 ```powershell
 cd D:\flutter_project\Clipforge   # sesuaikan path clone Anda
 git pull
-.\build.ps1                       # migrasi di migrations/ dijalankan otomatis saat daemon start
+.\build.ps1                       # WAJIB rebuild daemon Rust — Zoom klip & fix caption export ada di FFmpeg
 cd app
 flutter pub get
 flutter run -d windows
 ```
+
+> **Penting:** setelah pull fitur Zoom klip / fix export caption, jalankan `.\build.ps1` atau `.\build.ps1 -Only rust`. Hot reload Flutter saja **tidak** cukup — bake Preview memakai binary daemon. Kalau daemon lama, slider Zoom terlihat di Live tapi hasil Bake tetap seperti zoom 100%.
 
 ### Migrasi wajib (20 Nov 2026)
 
@@ -150,7 +152,14 @@ Harus muncul dua baris. Bila kosong → restart daemon / `.\build.ps1`.
 
 Urutan terbaru dulu. Detail fitur ada di bagian bawah README; ini agar PC lain tahu apa yang berubah sejak pull terakhir.
 
-#### 20 Nov — Live ≈ export + concurrency (`e5ecf10`)
+#### 20 Nov (sore) — Zoom klip AE + fix transcript export
+
+1. **Zoom klip** di panel Slot aset AE (mode Belakang): field `content_zoom` 50–200% (default slot baru 85%). 100% = cover lama; turunkan agar klip 16:9 tidak terlalu digigit di atas blur BG. Ikut Live + bake/export FFmpeg.
+2. **Idle bake** ikut zoom/crop/Lebar/Tinggi (bukan hanya file/mode). Geser X/Y tetap tidak membatalkan bake. Setelah ubah Zoom → tunggu ~9 dtk atau tombol **Bake!**
+3. **Bug export tanpa transcript:** Preview memaksa `with_captions: true`, sedangkan export menghormati `show_captions: false` (sering dari track Caption kosong di timeline) → lockup motion hilang di export. Perbaikan: tipografi lockup tetap memakai halaman transkrip; timeline `show_captions` hanya dari toggle mata track (bukan `segments.isNotEmpty`).
+4. **Daemon harus di-rebuild** setelah pull ini (`.\build.ps1 -Only rust`). Tanpa itu Live/slider jalan, Bake tidak mengikuti Zoom klip.
+
+#### 20 Nov (pagi) — Live ≈ export + concurrency (`e5ecf10`)
 
 1. **`edit_rev` / `motion_rev`** — PUT dengan rev basi → `409` + `error.code = CONFLICT` (+ rev server di body).
 2. **Caption-only** (`PUT /clips/{id}/edit` key `captions`) **tidak** menaikkan `edit_rev` (hindari 409 palsu setelah caption → angle).
@@ -407,6 +416,7 @@ Tab **Media** di Editor menambah track **Media** di timeline (di bawah track vid
 - **Rekomendasi AI**: *Rekomendasikan momen B-roll* membaca transkrip (Gemini, fallback Ollama/rule-based) dan menaruh slot oranye di track Media lengkap dengan visual yang disarankan + kata kunci stok. Isi slot dengan *Cari stok* (Pexels/Pixabay), *Pakai library*, atau *Tempel*.
 - **Tampilan per segmen**: Full (menutupi pembicara), Kartu (di tengah latar hitam/putih/blur), PiP, Stiker, **Grid** (B-roll + klip asli bersebelahan); warna Asli/Hitam-putih/Vintage; transisi Flash/Zoom/Fade; ukuran & posisi.
 - **Mode Belakang**: media di belakang pembicara dengan blend **Screen / Luma / Alpha / Normal / Latar**, opacity, dan clean-plate person-matte (sidecar) agar rambut/tepi lebih rapi.
+- **Zoom klip** (Belakang/AE): slider 50–200% (`content_zoom`). 100% = isi penuh bingkai (cover); turunkan bila sumber 16:9 terlalu digigit di atas blur BG. Default slot baru 85%. Ikut Live + idle bake + export (butuh daemon terbaru).
 - **Template AE (asset slots)**: bilah slot di Editor mengisi momen visual dari gaya `ae_clock_kinetic` / `ae_finance_monitor` / `ae_snipp_punch` (atau saran AI setelah generate motion). Isi slot dari library/stok/generate.
 - **Potong latar → stiker**: hapus latar foto/frame video menjadi PNG transparan (rembg di sidecar).
 - Caption, hook, dan teks tetap tampil di atas B-roll; suara B-roll dibisukan. Berlaku untuk Preview Motion dan export (motion maupun biasa).
@@ -479,6 +489,8 @@ Target: **0 gagal**. Peringatan versi pip yang berbeda biasanya aman, tetapi unt
 | Judul di belakang kepala tidak tertutup kepala | Sidecar mati / model mask gagal diunduh | Cek `logs\sidecar.log`, pastikan drive C: tidak penuh, restart `.\build.ps1 -Only sidecar` |
 | Grid (split-screen) tidak muncul di Podcast Kinetik Grid | Sumber hanya berisi satu wajah | Wajar; split otomatis butuh dua wajah dalam frame. Bisa diatur manual di tab Angle → *Split atas/bawah* |
 | PUT edit / angle dapat `409 CONFLICT` setelah pull | Migrasi `edit_rev`/`motion_rev` belum jalan, atau editor lama vs regenerate motion | `.\build.ps1` / restart daemon; cek kolom di SQL. Bila baru regenerate motion, biarkan editor reload (jangan paksa retry motion) |
+| Zoom klip Live berubah, Bake tetap “zoom penuh” | Daemon Rust belum di-rebuild setelah pull | `.\build.ps1 -Only rust`, lalu Bake! / tunggu idle bake |
+| Export motion tanpa transcript (Preview ada teks) | `show_captions: false` + lockup dikosongkan | Pull terbaru (lockup tetap pakai transkrip); cek toggle track Caption |
 | Watermark lama tetap di bake setelah dihapus | Cache preview / bake belum refresh | Hapus watermark di Editor, tunggu idle bake, atau refresh Preview Motion |
 | Suara dobel Live + Preview | Versi lama mem-bake audio di keduanya | Pull terbaru: audio bake hanya di Preview Motion |
 | Gaya AE / Kinetik tidak muncul di Studio | Belum disalin ke `workspace/styles` | `.\build.ps1`, lalu pilih ulang gaya |

@@ -1005,7 +1005,11 @@ class _ClipTimelineState extends State<ClipTimeline>
           t.name: _segs[t]!.map((e) => e.toJson()).toList(),
       },
       'show_headline': _textVisible && texts.isNotEmpty,
-      'show_captions': _captionVisible && _segs[_Track.caption]!.isNotEmpty,
+      // Hanya toggle mata track — jangan `&& segments.isNotEmpty`.
+      // Segmen caption kosong sering terjadi (lockup motion pakai transkrip Whisper,
+      // bukan blok timeline); kalau digabung, export kehilangan seluruh transcript
+      // sementara Preview Motion tetap menampilkannya (with_captions: true).
+      'show_captions': _captionVisible,
       // Hanya mute track Audio yang men-zero volume — jangan senyapkan dialog
       // hanya karena belum ada segmen SFX.
       'volume': _audioMuted ? 0.0 : 1.0,

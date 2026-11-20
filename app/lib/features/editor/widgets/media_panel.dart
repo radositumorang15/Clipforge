@@ -76,6 +76,8 @@ class MediaActions {
         'y': 0.32,
         'scale': 1.0,
         'scale_y': 0.65,
+        // 85%: 16:9 tidak terlalu digigit cover di atas blur BG (bisa dinaikkan/turunkan).
+        'content_zoom': 0.85,
         'crop': 0.0,
         'luma_cutoff': 0.22,
         'blend': item.alpha ? 'alpha' : 'backdrop',
@@ -674,6 +676,7 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
             boxHFrac: media.scaleY,
             cropFrac: media.crop,
             cropYFrac: media.cropY,
+            contentZoom: media.contentZoom,
             cx: media.x,
             cy: media.y,
           );
@@ -701,7 +704,9 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
           final fullW = media.scale >= 0.95;
           final blend = media.blend;
           final cutoff = media.lumaCutoff * 255.0;
-          Widget blended = (layout.cropZoomX > 1.01 || layout.cropZoomY > 1.01)
+          // Zoom klip / crop: scale dari cover. <1 = zoom out (16:9 lebih utuh).
+          Widget blended = (layout.cropZoomX - 1.0).abs() > 0.01 ||
+                  (layout.cropZoomY - 1.0).abs() > 0.01
               ? ClipRect(
                   child: Transform(
                     alignment: Alignment.center,
@@ -1453,6 +1458,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                 patch['y'] = 0.32;
                 patch['scale'] = 1.0;
                 patch['scale_y'] = 0.65;
+                patch['content_zoom'] = 0.85;
                 patch['crop'] = 0.0;
                 patch['crop_y'] = 0.0;
                 patch['luma_cutoff'] = 0.22;
@@ -1589,6 +1595,20 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                   }
                   set(patch);
                 },
+              ),
+              _slider(
+                'Zoom klip',
+                m.contentZoom.clamp(0.50, 2.00),
+                0.50,
+                2.00,
+                (v) => set({'content_zoom': v}),
+              ),
+              const Padding(
+                padding: EdgeInsets.only(bottom: 4),
+                child: Text(
+                  '100% = isi penuh bingkai (cover). Turunkan bila klip 16:9 terlalu zoom di atas blur BG.',
+                  style: TextStyle(color: CfColors.textTertiary, fontSize: 10),
+                ),
               ),
               _slider(
                 'Crop lebar',

@@ -2283,7 +2283,15 @@ impl PipelineOrchestrator {
             layout.apply_scene(s);
         }
 
-        let caption_pages: &[CaptionPage] = if show_captions { &pages } else { &[] };
+        // Tipografi lockup (Word Stack / Kinetik / dll.) = transcript inti motion plan.
+        // Jangan kosongkan pages hanya karena track caption timeline `show_captions=false`
+        // — Preview memaksa with_captions=true, export harus sama.
+        let has_lockup = clipforge_media::caption_lockup::lockup_style(Some(&fixed_spec)).is_some();
+        let caption_pages: &[CaptionPage] = if show_captions || has_lockup {
+            &pages
+        } else {
+            &[]
+        };
         let has_ass_content = !caption_pages.is_empty()
             || !overlays.is_empty()
             || scene.as_ref().is_some_and(|s| !s.texts.is_empty() || !s.shapes.is_empty() || !s.flashes.is_empty());

@@ -375,6 +375,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _isMotionPreviewRendering = false;
       _angleDirty = false;
       _editorMode = null;
+      _mediaStructureFingerprint = null;
       _mediaBakeFingerprint = null;
       _aeSelectedSlotId = null;
       _aeSlotsAutoForClip = null;
@@ -2344,7 +2345,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   int _idleBakeGen = 0;
   static const int _idleBakeDelayMs = 9000;
 
-  /// Sidik jari media yang memaksa bake ulang (file/mode/blend), bukan hanya X/Y.
+  /// Sidik jari struktur media (file/mode/blend/waktu) — kunci beat + debounce cepat.
+  String? _mediaStructureFingerprint;
+
+  /// Sidik jari bake Preview: struktur + bingkai AE (zoom/crop/ukuran). Bukan X/Y.
   String? _mediaBakeFingerprint;
 
   /// Render ulang Preview Motion di latar (preview lama tetap tampil).
@@ -2661,7 +2665,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (render) {
       // Pastikan antrean autosave terkirim sebelum FFmpeg membaca DB.
       if (!skipHeavyApply) {
-        await _handleApplySettings(showToast: false, refreshMotion: false);
+      await _handleApplySettings(showToast: false, refreshMotion: false);
       } else {
         final editWithoutCaptions =
             Map<String, dynamic>.from(clip.editSpec ?? {})..remove('captions');
@@ -3014,7 +3018,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       final ok = await _editCtl.enqueueAndFlush(
         synced.id,
         {
-          'hook_headline': _headlineController.text,
+        'hook_headline': _headlineController.text,
           'edit_spec': editWithoutCaptions,
           if (synced.motionSpec != null) 'motion_spec': synced.motionSpec,
         },
@@ -3677,18 +3681,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               RepaintBoundary(
                 child: ImageFiltered(
                   imageFilter: ui.ImageFilter.blur(sigmaX: 8, sigmaY: 8),
-                  child: Image.network(
-                    '$_mediaHost/api/v1/clips/$clipId/thumbnail',
-                    fit: BoxFit.cover,
+                child: Image.network(
+                  '$_mediaHost/api/v1/clips/$clipId/thumbnail',
+                  fit: BoxFit.cover,
                     cacheWidth: 320,
-                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
                   ),
                 ),
               ),
             Container(color: Colors.black.withValues(alpha: 0.35)),
             Center(
               child: AspectRatio(aspectRatio: 16 / 9, child: cover()),
-            ),
+              ),
             const Positioned(
               left: 6,
               bottom: 6,
@@ -3718,7 +3722,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             Container(color: Colors.black.withValues(alpha: 0.35)),
             Center(
               child: AspectRatio(aspectRatio: 16 / 9, child: cover()),
-            ),
+              ),
             const Positioned(
               left: 6,
               bottom: 6,
@@ -4187,7 +4191,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           final m = TimelineMedia.activeAt(timelineMedia, ms);
                           if (m == null) return const SizedBox.shrink();
                           return MediaLiveLayer(
-                            key: ValueKey('${m.id}_${m.file}_${m.mode}'),
+                            // Sertakan zoom/bingkai agar Live tidak reuse state lama.
+                            key: ValueKey(
+                              '${m.id}_${m.file}_${m.mode}_'
+                              '${m.contentZoom.toStringAsFixed(2)}_'
+                              '${m.scale.toStringAsFixed(2)}_'
+                              '${m.scaleY.toStringAsFixed(2)}',
+                            ),
                             media: m,
                             mediaHost: _mediaHost,
                             clipId: clip?.id ?? _currentClip?.id,
@@ -4222,8 +4232,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         ],
                       );
                     },
+                    ),
                   ),
-                ),
 
                 // Penanda GRID/Split saat playhead di momen template atau angle split / B-roll grid.
                 Positioned(
@@ -7754,15 +7764,29 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                               '${m['id']}|${m['file']}|${m['sfx_id']}|${m['start_ms']}|${m['end_ms']}|${m['vol']}')
                           .join(';')
                       : '';
-                  final mediaFp = media
+                  // Struktur: file/mode/blend/waktu — kunci beat, bukan geser X/Y.
+                  final structureFp = media
                       .map((m) =>
                           '${m.id}|${m.file}|${m.mode}|${m.blend}|${m.startMs}|${m.endMs}')
                       .join(';');
-                  final bakeFp = '$mediaFp#a:$audioFp';
-                  final structural = bakeFp != _mediaBakeFingerprint;
+                  // Bingkai AE (Zoom klip / crop / Lebar-Tinggi) → idle bake Preview.
+                  // Sengaja tanpa x/y/opacity agar drag posisi tidak membatalkan antrian.
+                  final lookFp = media
+                      .map((m) =>
+                          '${m.id}|cz:${m.contentZoom.toStringAsFixed(2)}'
+                          '|c:${m.crop.toStringAsFixed(2)}'
+                          '|cy:${m.cropY.toStringAsFixed(2)}'
+                          '|s:${m.scale.toStringAsFixed(2)}'
+                          '|sy:${m.scaleY.toStringAsFixed(2)}')
+                      .join(';');
+                  final bakeFp = '$structureFp|$lookFp#a:$audioFp';
+                  final structural =
+                      structureFp != (_mediaStructureFingerprint ?? '');
+                  final bakeChanged = bakeFp != _mediaBakeFingerprint;
+                  _mediaStructureFingerprint = structureFp;
                   _mediaBakeFingerprint = bakeFp;
 
-                  // Kunci beat hanya saat struktur media berubah (file/mode), bukan X/Y.
+                  // Kunci beat hanya saat struktur media berubah (file/mode), bukan X/Y/zoom.
                   if (structural && c.hasMotionPlan) {
                     final rel = _playbackMs.value - c.startMs;
                     final locked = lockBeatAt(c.motionSpec, rel);
@@ -7783,7 +7807,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         invalidate: false,
                         debounceMs: structural ? 200 : 450,
                       );
-                      if (structural) _markBakeStale();
+                      // Zoom/crop/ukuran: ikut antrian idle bake (9 dtk), sama file/mode.
+                      if (bakeChanged) _markBakeStale();
                     },
                   );
                 }

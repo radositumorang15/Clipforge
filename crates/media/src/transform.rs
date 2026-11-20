@@ -918,6 +918,8 @@ pub struct MediaOverlay {
     pub crop: f64,
     /// Crop tinggi (vertikal) 0..0.4; `None` = ikut `crop` (kompat lama).
     pub crop_y: Option<f64>,
+    /// Zoom isi dalam bingkai Belakang: 1.0 = cover, <1 zoom out, >1 zoom in (0.50–2.00).
+    pub content_zoom: f64,
     /// Ambang 0..0.60 (fraksi 0–255): titik hitam untuk `screen`, cutoff alpha untuk `luma`.
     pub luma_cutoff: f64,
     /// Mode Belakang: "screen" | "luma" | "alpha" | "normal" | "backdrop" (ganti latar solid).
@@ -943,6 +945,8 @@ pub struct BehindTransform {
     pub crop_frac: f64,
     /// Slider Crop tinggi 0..0.40 → zoom vertikal.
     pub crop_y_frac: f64,
+    /// Zoom isi klip 0.50–2.00 (1.0 = cover penuh bingkai).
+    pub content_zoom: f64,
     /// Titik tengah aset (bukan pojok kiri-atas).
     pub center_x: f64,
     pub center_y: f64,
@@ -974,21 +978,24 @@ impl BehindTransform {
             box_h_frac: box_h,
             crop_frac: crop,
             crop_y_frac: m.crop_y.unwrap_or(crop).clamp(0.0, 0.40),
+            content_zoom: m.content_zoom.clamp(0.50, 2.00),
             center_x: m.x.clamp(0.0, 1.0),
             center_y: m.y.clamp(0.0, 1.0),
         }
     }
 
-    /// Cover + crop-zoom (lebar/tinggi independen), pivot di pusat.
+    /// Cover × crop-zoom × content_zoom, pivot di pusat.
+    /// `content_zoom` < 1 → cover lebih kecil dari box (zoom out; pad di FFmpeg).
     pub fn resolve(&self, canvas_w: u32, canvas_h: u32) -> ResolvedBehindRect {
         let w_frac = self.box_w_frac.clamp(0.15, 1.0);
         let h_frac = self.box_h_frac.clamp(0.10, 1.0);
         let box_w = even(canvas_w as f64 * w_frac).max(16).min(canvas_w);
         let box_h = even(canvas_h as f64 * h_frac).max(16).min(canvas_h);
-        let zoom_x = 1.0 / (1.0 - self.crop_frac.clamp(0.0, 0.40));
-        let zoom_y = 1.0 / (1.0 - self.crop_y_frac.clamp(0.0, 0.40));
-        let cover_w = even(box_w as f64 * zoom_x).max(box_w);
-        let cover_h = even(box_h as f64 * zoom_y).max(box_h);
+        let z = self.content_zoom.clamp(0.50, 2.00);
+        let zoom_x = (1.0 / (1.0 - self.crop_frac.clamp(0.0, 0.40))) * z;
+        let zoom_y = (1.0 / (1.0 - self.crop_y_frac.clamp(0.0, 0.40))) * z;
+        let cover_w = even(box_w as f64 * zoom_x).max(16);
+        let cover_h = even(box_h as f64 * zoom_y).max(16);
         let half_w = box_w as f64 / 2.0;
         let half_h = box_h as f64 / 2.0;
         let max_cx = (canvas_w as f64 - half_w).max(half_w);
@@ -1199,6 +1206,7 @@ impl MediaOverlay {
                     },
                     crop: num("crop", 0.0, 0.0, 0.40),
                     crop_y: seg.get("crop_y").and_then(|v| v.as_f64()).map(|v| v.clamp(0.0, 0.40)),
+                    content_zoom: num("content_zoom", 1.0, 0.50, 2.00),
                     luma_cutoff: num("luma_cutoff", 0.22, 0.0, 0.60),
                     blend: text(seg, "blend", &["screen", "luma", "alpha", "normal", "backdrop"], "screen"),
                     opacity: num("opacity", 0.92, 0.10, 1.0),
@@ -1436,15 +1444,27 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
                     )
                 }
             };
+            // Zoom out (cover < box): pad ke bingkai; zoom in: crop tengah (perilaku lama).
+            let fit = if rect.cover_w <= rect.box_w && rect.cover_h <= rect.box_h {
+                format!(
+                    "pad={bw}:{bh}:(ow-iw)/2:(oh-ih)/2:black@0",
+                    bw = rect.box_w,
+                    bh = rect.box_h,
+                )
+            } else {
+                format!(
+                    "crop={bw}:{bh}:(iw-{bw})/2:(ih-{bh})/2",
+                    bw = rect.box_w,
+                    bh = rect.box_h,
+                )
+            };
             chains.push(format!(
                 "{head},format=rgba,\
                  scale={cw}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,\
-                 crop={bw}:{bh}:(iw-{bw})/2:(ih-{bh})/2,\
+                 {fit},\
                  scale=trunc(iw/2)*2:trunc(ih/2)*2{prep},setsar=1{fade}[{out}]",
                 cw = rect.cover_w,
                 ch = rect.cover_h,
-                bw = rect.box_w,
-                bh = rect.box_h,
             ));
             let ox = format!("{}+{drift_x}*sin((t-{a:.3})*0.85)", rect.offset_x);
             let oy = format!("{}+{drift_y}*sin((t-{a:.3})*0.70+1.1)", rect.offset_y);
@@ -2373,6 +2393,7 @@ mod tests {
             box_h_frac: 0.30,
             crop_frac: 0.0,
             crop_y_frac: 0.0,
+            content_zoom: 1.0,
             center_x: 0.50,
             center_y: 0.32,
         }
@@ -2382,6 +2403,7 @@ mod tests {
             box_h_frac: 0.50, // masih muat di Y=0.32 tanpa clamp keluar
             crop_frac: 0.0,
             crop_y_frac: 0.0,
+            content_zoom: 1.0,
             center_x: 0.50,
             center_y: 0.32,
         }
@@ -2403,6 +2425,7 @@ mod tests {
             box_h_frac: 0.80,
             crop_frac: 0.0,
             crop_y_frac: 0.0,
+            content_zoom: 1.0,
             center_x: 0.50,
             center_y: 0.20,
         }
@@ -2419,12 +2442,26 @@ mod tests {
             box_h_frac: 0.40,
             crop_frac: 0.20,
             crop_y_frac: 0.20,
+            content_zoom: 1.0,
             center_x: 0.5,
             center_y: 0.5,
         }
         .resolve(1080, 1920);
         let zoom = 1.0 / 0.80;
         assert!((r.cover_w as f64 - r.box_w as f64 * zoom).abs() <= 2.0);
+
+        let out = BehindTransform {
+            box_w_frac: 1.0,
+            box_h_frac: 0.65,
+            crop_frac: 0.0,
+            crop_y_frac: 0.0,
+            content_zoom: 0.70,
+            center_x: 0.5,
+            center_y: 0.5,
+        }
+        .resolve(1080, 1920);
+        assert!(out.cover_w < out.box_w, "zoom out: cover lebih sempit dari bingkai");
+        assert!(out.cover_h < out.box_h);
     }
 
     fn max_paren_depth(e: &str) -> usize {
