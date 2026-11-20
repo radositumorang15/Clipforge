@@ -120,47 +120,96 @@ Sisakan juga beberapa GB kosong di **drive sistem (C:)**. Python, pip, dan file 
 
 ## 🔄 Update untuk PC lain (pull + migrasi)
 
-Setelah `git pull` di PC 1 / laptop, **wajib** jalankan daemon sekali agar migrasi SQL ikut diterapkan. Tanpa ini, PUT edit/motion bisa gagal karena kolom `edit_rev` / `motion_rev` belum ada.
+Setelah `git pull` di PC 1 / laptop, jalankan daemon sekali agar migrasi SQL ikut diterapkan, lalu rebuild Flutter.
 
 ```powershell
 cd D:\flutter_project\Clipforge   # sesuaikan path clone Anda
 git pull
-.\build.ps1                       # atau jalankan daemon saja — migrasi di migrations/ dijalankan otomatis saat start
+.\build.ps1                       # migrasi di migrations/ dijalankan otomatis saat daemon start
 cd app
 flutter pub get
 flutter run -d windows
 ```
 
-### Migrasi baru di rilis ini
+### Migrasi wajib (20 Nov 2026)
 
 | File | Isi |
 |---|---|
-| `migrations/20261120000001_clip_edit_revs.sql` | Kolom `clips.edit_rev` dan `clips.motion_rev` (`bigint NOT NULL DEFAULT 0`) untuk optimistic concurrency |
+| `migrations/20261120000001_clip_edit_revs.sql` | Kolom `clips.edit_rev` dan `clips.motion_rev` (`bigint NOT NULL DEFAULT 0`) |
 
-Cek cepat di `psql` (opsional):
+Tanpa migrasi ini, PUT edit/motion bisa gagal. Cek cepat:
 
 ```sql
 SELECT column_name FROM information_schema.columns
 WHERE table_name = 'clips' AND column_name IN ('edit_rev', 'motion_rev');
 ```
 
-Harus muncul dua baris. Bila kosong, restart daemon / `.\build.ps1` lalu cek lagi.
+Harus muncul dua baris. Bila kosong → restart daemon / `.\build.ps1`.
 
-### Perubahan perilaku penting (Live ≈ export)
+### Changelog ringkas (13–20 Nov 2026)
 
-Ringkasan supaya PC lain tidak kaget saat edit:
+Urutan terbaru dulu. Detail fitur ada di bagian bawah README; ini agar PC lain tahu apa yang berubah sejak pull terakhir.
 
-1. **`edit_rev` / `motion_rev`** — server menolak PUT klip yang membawa rev basi (`409` + `error.code = CONFLICT`). Respons menyertakan rev server.
-2. **Caption-only lewat `PUT /clips/{id}/edit`** — key `captions` saja **tidak** menaikkan `edit_rev` (menghindari 409 palsu setelah ubah caption lalu angle).
-3. **`ClipEditController`** (`app/lib/core/motion/clip_edit_controller.dart`) — antrian patch per klip, `adoptServerEditRev` (rev hanya maju), flush saat tutup layar.
-4. **Retry 409** — hanya untuk payload **tanpa** `motion_spec`. Kalau payload berisi `motion_spec` dan konflik, **tidak** di-retry (supaya regenerate motion tidak tertimpa plan lama); editor memuat ulang dari server.
-5. **Live Edit** — edit angle/gaming tampil segera; bake FFmpeg idle (~9 dtk setelah edit berhenti) / stale-only, bukan auto-bake tiap ketukan. Tutup editor menunggu flush pending.
-6. **Generate / revise motion** (`ai.rs`) menaikkan `motion_rev`. Slot aset AI menaikkan `edit_rev`.
-7. Provider word override / typo / reset overrides / gaming filter / trim / caption mem-publish rev ke editor lewat `clipServerRevProvider`.
+#### 20 Nov — Live ≈ export + concurrency (`e5ecf10`)
 
-Tes unit terkait: `cd app && flutter test test/motion/clip_edit_controller_test.dart` (harus 8 lulus).
+1. **`edit_rev` / `motion_rev`** — PUT dengan rev basi → `409` + `error.code = CONFLICT` (+ rev server di body).
+2. **Caption-only** (`PUT /clips/{id}/edit` key `captions`) **tidak** menaikkan `edit_rev` (hindari 409 palsu setelah caption → angle).
+3. **`ClipEditController`** — antrian patch per klip, `adoptServerEditRev` (rev hanya maju), flush saat tutup layar.
+4. **Retry 409** hanya tanpa `motion_spec`. Payload berisi `motion_spec` → **tidak** di-retry; editor reload dari server (regenerate tidak tertimpa).
+5. **Idle bake** — angle/gaming Live langsung; bake FFmpeg ~9 dtk setelah idle / stale-only (bukan tiap ketukan).
+6. Generate/revise motion menaikkan `motion_rev`; slot aset AI menaikkan `edit_rev`.
+7. Word override / typo / reset overrides / gaming / trim / caption publish rev lewat `clipServerRevProvider`.
 
-> Masih ada map bayangan di Review (`_trimOverrides`, dll.) — belum dihapus total; editor sudah memakai jalur rev di atas.
+Tes: `cd app && flutter test test/motion/clip_edit_controller_test.dart` (8 lulus).
+
+> Review masih punya map bayangan (`_trimOverrides`, dll.); editor sudah jalur rev.
+
+#### 19 Nov — Watermark, close footage, chip progres, sync Live (`cca7fa4`, `184a092`)
+
+- **Floating progress chip** di Studio/Editor (job render/bake terlihat tanpa buka log).
+- **Watermark PNG** (aset `watermark_motionklip.png`) + **close footage** di Live, bake, timeline, dan export. Hapus/ganti watermark ikut bake; close footage **append setelah** video habis (tidak memotong isi).
+- Sync caption override & layout **gaming** ke Live tanpa menimpa bake salah.
+- Koreksi transkrip ikut ke teks motion / `hook_behind` di Preview Motion.
+
+#### 17 Nov — Reset klip, SFX, grid B-roll, audio Preview (`26b07c1`)
+
+- **Reset klip ke asli** (hapus motion + `edit_spec`; rentang start/end tetap). Endpoint `POST /clips/{id}/reset`.
+- **Track SFX** di timeline (aset bawaan + impor file); SFX ikut bake/export.
+- **Mode Grid B-roll** — B-roll dengan klip asli di grid.
+- **Audio bake hanya di Preview Motion** — Live dan Preview tidak kejar-kejaran suara.
+
+#### 16 Nov — Belakang media / AE + niche Studio (`9c72741`, `017c7c0`)
+
+- Mode media **Belakang**: blend Screen / Luma / Alpha / Normal / Latar, opacity, clean-plate person-matte (rambut lebih rapi).
+- **Template AE** asset-slots di Editor (`ae_asset_slots_bar`) + gaya seed: `ae_clock_kinetic`, `ae_finance_monitor`, `ae_snipp_punch`.
+- **Niche picker** di Studio + strategi scoring kalimat/event (klimaks audio, percakapan penting, adaptive fill target klip).
+- Angle Live: drag/zoom lebih halus.
+
+#### 14 Nov — Podcast Kinetik Result & Grid (`496420b`)
+
+- Gaya `podcast_kinetik_result` / `podcast_kinetik_grid`: `push_cut`, `zoom_text`, judul **di belakang kepala** (`hook_behind` + person-matte sidecar). Lihat tabel gaya di bawah.
+
+#### 13 Nov — Word Stack Sinematik + CapCut polish (`27fc063`)
+
+- Gaya `word_stack_cinematic` (layout `build`, palette, `frame_3x4`).
+- Perbaikan motion & Gemini fallback; fondasi editing ala CapCut (sudah dijelaskan di bagian Teks / Mode / Angle / Media).
+
+#### 9–10 Nov (sudah di body README, ringkas)
+
+Angle kamera + split panel, Preview Motion stale/auto-refresh, teks geser ala CapCut, Media/B-roll + rembg, typo AI transkrip, hapus proyek Home, toggle Motion/Tanpa Motion, play Live≠Preview terpisah.
+
+### Aset / seed baru yang ikut `git pull`
+
+| Path | Keterangan |
+|---|---|
+| `migrations/20261120000001_clip_edit_revs.sql` | Migrasi rev |
+| `seed/styles/ae_*.json` | Template AE Clock / Finance / Snipp |
+| `seed/styles/podcast_kinetik_*.json`, `word_stack_cinematic.json` | Gaya motion (disalin ke `workspace/styles/` bila belum ada) |
+| `assets/sfx/`, `app/assets/sfx/` | SFX bawaan (mis. `clockks.mp3`) |
+| `app/assets/images/watermark_motionklip.png` + splash/icon | Watermark & branding app |
+| `assets/asset_manifest.json` | Manifest aset AE/media |
+
+Setelah pull: `.\build.ps1` menyalin `assets\` → `app\assets\` dan `seed\styles\` → `workspace\styles\` (hanya file yang belum ada — gaya yang sudah Anda edit lokal tidak ditimpa).
 
 ---
 
@@ -288,6 +337,9 @@ Gaya ada di `seed/styles/*.json` (disalin ke `workspace/styles/` oleh `build.ps1
 
 | **Podcast Kinetik Result** | `podcast_kinetik_result.json` | Dipelajari dari bagian "Result" video referensi. Caption `build` Montserrat ExtraBold + Crimson Text, kata kunci kuning bercahaya yang muncul per kata dengan blur. Kamera `push_cut` (jump cut + dorongan zoom pelan di tiap potongan). Judul pembuka satu kata raksasa **di belakang kepala** pembicara (`hook_behind`). Momen **zoom ke teks** (`zoom_text`): light leak oranye, zoom ±2,2× ke wajah, frasa di pill merah yang bergeser. Kartu teks hitam ±tiap 14 detik, grade terang |
 | **Podcast Kinetik Grid** | `podcast_kinetik_grid.json` | Semua fitur Kinetik Result + grid sinematik ala Podcast Sorotan: split-screen atas-bawah dua pembicara kira-kira tiap potongan ke-3 (hanya bila sumber berisi dua wajah), grade `dark_moody` + vignette |
+| **AE Clock Kinetic** | `ae_clock_kinetic.json` | Template AE: slot aset jam/kinetic + SFX lebih hemat whoosh |
+| **AE Finance Monitor** | `ae_finance_monitor.json` | Template AE: slot monitor/finance chart |
+| **AE Snipp Punch** | `ae_snipp_punch.json` | Template AE: punch cut + slot aset pendek |
 
 Font yang dipakai (Poppins, Anton, DM Serif Display, Archivo Black, Crimson Text) sudah ada di `assets/fonts/` beserta lisensi OFL.
 
@@ -353,9 +405,26 @@ Tab **Media** di Editor menambah track **Media** di timeline (di bawah track vid
 
 - **Masukkan file**: tombol *Impor file*, tarik & lepas dari Explorer ke editor, atau **Ctrl+V** (screenshot/gambar yang disalin atau file yang di-copy di Explorer). File disalin ke `workspace/media/{clip_id}/`.
 - **Rekomendasi AI**: *Rekomendasikan momen B-roll* membaca transkrip (Gemini, fallback Ollama/rule-based) dan menaruh slot oranye di track Media lengkap dengan visual yang disarankan + kata kunci stok. Isi slot dengan *Cari stok* (Pexels/Pixabay), *Pakai library*, atau *Tempel*.
-- **Tampilan per segmen**: Full (menutupi pembicara), Kartu (di tengah latar hitam/putih/blur), PiP, Stiker; warna Asli/Hitam-putih/Vintage; transisi Flash/Zoom/Fade; ukuran & posisi.
+- **Tampilan per segmen**: Full (menutupi pembicara), Kartu (di tengah latar hitam/putih/blur), PiP, Stiker, **Grid** (B-roll + klip asli bersebelahan); warna Asli/Hitam-putih/Vintage; transisi Flash/Zoom/Fade; ukuran & posisi.
+- **Mode Belakang**: media di belakang pembicara dengan blend **Screen / Luma / Alpha / Normal / Latar**, opacity, dan clean-plate person-matte (sidecar) agar rambut/tepi lebih rapi.
+- **Template AE (asset slots)**: bilah slot di Editor mengisi momen visual dari gaya `ae_clock_kinetic` / `ae_finance_monitor` / `ae_snipp_punch` (atau saran AI setelah generate motion). Isi slot dari library/stok/generate.
 - **Potong latar → stiker**: hapus latar foto/frame video menjadi PNG transparan (rembg di sidecar).
 - Caption, hook, dan teks tetap tampil di atas B-roll; suara B-roll dibisukan. Berlaku untuk Preview Motion dan export (motion maupun biasa).
+
+### SFX, watermark & close footage
+
+- **Track SFX** di timeline: pilih aset bawaan (`assets/sfx/`) atau impor file audio. SFX ikut Preview Motion bake dan export (Live Edit tidak memutar SFX bake agar tidak dobel dengan Preview).
+- **Watermark**: sisipkan PNG (bawaan `watermark_motionklip.png` atau file sendiri). Posisi/ukuran di timeline; hapus atau ganti ikut Live + bake + export.
+- **Close footage**: klip/video penutup yang **ditambahkan setelah** akhir konten (append, tidak memotong isi). Tampil di timeline, bake, dan export.
+
+### Reset klip & chip progres
+
+- **Reset klip ke asli** (Editor / Review): hapus motion plan + seluruh `edit_spec` (caption override, media, SFX, angle, dll.). Rentang `start`/`end` klip **tetap**. Cache preview motion di server ikut dibersihkan. `POST /api/v1/clips/{id}/reset`.
+- **Floating progress chip**: di Studio/Editor menampilkan progres job (render/bake/pipeline) tanpa membuka log.
+
+### Niche Studio & pemilihan klip lebih pintar
+
+Di **Studio**, pilih **niche** proyek (kategori konten). Pipeline memakai strategi jendela kalimat/event yang berbeda: boost klimaks audio, pertahankan percakapan penting di shortlist LLM, isi target jumlah klip dengan gap adaptif + multi-pass (mengurangi under-fill).
 
 ### Transkrip ucapan & perbaikan typo AI
 
@@ -409,6 +478,10 @@ Target: **0 gagal**. Peringatan versi pip yang berbeda biasanya aman, tetapi unt
 | Motion tidak terdeteksi walau API key sudah diganti | Gemini sempat 503 (high demand) dan plan kosong tersimpan di cache respons | Sudah diperbaiki: plan dengan kurang dari 3 beat dibuang dari cache. Tunggu sebentar lalu **Regenerate Motion** |
 | Judul di belakang kepala tidak tertutup kepala | Sidecar mati / model mask gagal diunduh | Cek `logs\sidecar.log`, pastikan drive C: tidak penuh, restart `.\build.ps1 -Only sidecar` |
 | Grid (split-screen) tidak muncul di Podcast Kinetik Grid | Sumber hanya berisi satu wajah | Wajar; split otomatis butuh dua wajah dalam frame. Bisa diatur manual di tab Angle → *Split atas/bawah* |
+| PUT edit / angle dapat `409 CONFLICT` setelah pull | Migrasi `edit_rev`/`motion_rev` belum jalan, atau editor lama vs regenerate motion | `.\build.ps1` / restart daemon; cek kolom di SQL. Bila baru regenerate motion, biarkan editor reload (jangan paksa retry motion) |
+| Watermark lama tetap di bake setelah dihapus | Cache preview / bake belum refresh | Hapus watermark di Editor, tunggu idle bake, atau refresh Preview Motion |
+| Suara dobel Live + Preview | Versi lama mem-bake audio di keduanya | Pull terbaru: audio bake hanya di Preview Motion |
+| Gaya AE / Kinetik tidak muncul di Studio | Belum disalin ke `workspace/styles` | `.\build.ps1`, lalu pilih ulang gaya |
 
 ---
 
