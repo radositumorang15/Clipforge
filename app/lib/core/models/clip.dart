@@ -54,6 +54,8 @@ class Clip {
     this.editSpec,
     this.motionSpec,
     this.motionSchemaVersion,
+    this.editRev = 0,
+    this.motionRev = 0,
     required this.createdAt,
   });
 
@@ -122,6 +124,12 @@ class Clip {
 
   /// Versi skema motion (misal 'motion_plan/2').
   final String? motionSchemaVersion;
+
+  /// Rev `edit_spec` dari server (optimistic concurrency).
+  final int editRev;
+
+  /// Rev `motion_spec` dari server (optimistic concurrency).
+  final int motionRev;
 
   /// Waktu pembuatan record.
   final DateTime createdAt;
@@ -217,6 +225,8 @@ class Clip {
           ? (json['motion_spec'] as Map).cast<String, dynamic>()
           : null,
       motionSchemaVersion: json['motion_schema_version'] as String?,
+      editRev: (json['edit_rev'] as num?)?.toInt() ?? 0,
+      motionRev: (json['motion_rev'] as num?)?.toInt() ?? 0,
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now()
           : DateTime.now(),
@@ -248,6 +258,8 @@ class Clip {
       if (editSpec != null) 'edit_spec': editSpec,
       if (motionSpec != null) 'motion_spec': motionSpec,
       if (motionSchemaVersion != null) 'motion_schema_version': motionSchemaVersion,
+      'edit_rev': editRev,
+      'motion_rev': motionRev,
       'created_at': createdAt.toIso8601String(),
     };
   }
@@ -279,6 +291,8 @@ class Clip {
     Object? editSpec = _unset,
     Object? motionSpec = _unset,
     Object? motionSchemaVersion = _unset,
+    int? editRev,
+    int? motionRev,
     DateTime? createdAt,
   }) {
     return Clip(
@@ -310,6 +324,8 @@ class Clip {
       motionSchemaVersion: identical(motionSchemaVersion, _unset)
           ? this.motionSchemaVersion
           : motionSchemaVersion as String?,
+      editRev: editRev ?? this.editRev,
+      motionRev: motionRev ?? this.motionRev,
       createdAt: createdAt ?? this.createdAt,
     );
   }

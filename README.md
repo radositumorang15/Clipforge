@@ -118,6 +118,52 @@ Sisakan juga beberapa GB kosong di **drive sistem (C:)**. Python, pip, dan file 
 
 ---
 
+## 🔄 Update untuk PC lain (pull + migrasi)
+
+Setelah `git pull` di PC 1 / laptop, **wajib** jalankan daemon sekali agar migrasi SQL ikut diterapkan. Tanpa ini, PUT edit/motion bisa gagal karena kolom `edit_rev` / `motion_rev` belum ada.
+
+```powershell
+cd D:\flutter_project\Clipforge   # sesuaikan path clone Anda
+git pull
+.\build.ps1                       # atau jalankan daemon saja — migrasi di migrations/ dijalankan otomatis saat start
+cd app
+flutter pub get
+flutter run -d windows
+```
+
+### Migrasi baru di rilis ini
+
+| File | Isi |
+|---|---|
+| `migrations/20261120000001_clip_edit_revs.sql` | Kolom `clips.edit_rev` dan `clips.motion_rev` (`bigint NOT NULL DEFAULT 0`) untuk optimistic concurrency |
+
+Cek cepat di `psql` (opsional):
+
+```sql
+SELECT column_name FROM information_schema.columns
+WHERE table_name = 'clips' AND column_name IN ('edit_rev', 'motion_rev');
+```
+
+Harus muncul dua baris. Bila kosong, restart daemon / `.\build.ps1` lalu cek lagi.
+
+### Perubahan perilaku penting (Live ≈ export)
+
+Ringkasan supaya PC lain tidak kaget saat edit:
+
+1. **`edit_rev` / `motion_rev`** — server menolak PUT klip yang membawa rev basi (`409` + `error.code = CONFLICT`). Respons menyertakan rev server.
+2. **Caption-only lewat `PUT /clips/{id}/edit`** — key `captions` saja **tidak** menaikkan `edit_rev` (menghindari 409 palsu setelah ubah caption lalu angle).
+3. **`ClipEditController`** (`app/lib/core/motion/clip_edit_controller.dart`) — antrian patch per klip, `adoptServerEditRev` (rev hanya maju), flush saat tutup layar.
+4. **Retry 409** — hanya untuk payload **tanpa** `motion_spec`. Kalau payload berisi `motion_spec` dan konflik, **tidak** di-retry (supaya regenerate motion tidak tertimpa plan lama); editor memuat ulang dari server.
+5. **Live Edit** — edit angle/gaming tampil segera; bake FFmpeg idle (~9 dtk setelah edit berhenti) / stale-only, bukan auto-bake tiap ketukan. Tutup editor menunggu flush pending.
+6. **Generate / revise motion** (`ai.rs`) menaikkan `motion_rev`. Slot aset AI menaikkan `edit_rev`.
+7. Provider word override / typo / reset overrides / gaming filter / trim / caption mem-publish rev ke editor lewat `clipServerRevProvider`.
+
+Tes unit terkait: `cd app && flutter test test/motion/clip_edit_controller_test.dart` (harus 8 lulus).
+
+> Masih ada map bayangan di Review (`_trimOverrides`, dll.) — belum dihapus total; editor sudah memakai jalur rev di atas.
+
+---
+
 ## 🖥️ Setup di PC Baru (mis. laptop GTX 1650 Ti) agar Hasilnya Sama
 
 Hasil render (caption, gaya motion, ketajaman) bergantung pada **kode + tool + aset**. Repo hanya berisi kode, aset, dan gaya bawaan; data proyek (video, render, database) tetap lokal di tiap PC. Ikuti langkah di bawah berurutan, lalu jalankan `.\scripts\doctor.ps1` untuk memastikan semuanya sama.

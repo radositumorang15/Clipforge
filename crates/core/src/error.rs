@@ -25,4 +25,8 @@ pub enum CoreError {
 
     #[error("Cancelled: {0}")]
     Cancelled(String),
+
+    /// Konflik versi (optimistic concurrency), mis. edit_rev / motion_rev basi.
+    #[error("Conflict: {0}")]
+    Conflict(String),
 }

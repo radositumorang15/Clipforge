@@ -111,6 +111,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         durationMs: trim.durationMs,
         hookHeadline: trim.hookHeadline ?? clip.hookHeadline,
         editSpec: mergedEdit,
+        editRev: trim.editRev,
+        motionRev: trim.motionRev,
       );
     }
     if (_motionPlanOverrides.containsKey(clip.id)) {
@@ -399,18 +401,20 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     if (_isTrimming) return;
     setState(() => _isTrimming = true);
     try {
-      final ok = await trimClipBoundaries(
+      final trim = await trimClipBoundaries(
         ref,
         clip.id,
         startMs: newStart,
         endMs: newEnd,
       );
       if (!mounted) return;
-      if (ok) {
+      if (trim.ok) {
         final updated = clip.copyWith(
           startMs: newStart,
           endMs: newEnd,
           durationMs: newEnd - newStart,
+          editRev: trim.editRev ?? clip.editRev,
+          motionRev: trim.motionRev ?? clip.motionRev,
         );
         _boundsClip = updated;
         setState(() {
@@ -455,10 +459,15 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       _localClipOverrides.remove(clip.id);
       _trimOverrides[clip.id] = updated;
     });
-    final ok = await updateClipData(ref, clip.id, {
+    final put = await updateClipData(ref, clip.id, {
       if (newHook != null) 'hook_headline': newHook,
       'edit_spec': safePatch,
+      'edit_rev': clip.editRev,
     });
+    final ok = put.ok;
+    if (ok && put.editRev != null) {
+      _trimOverrides[clip.id] = updated.copyWith(editRev: put.editRev);
+    }
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -2487,11 +2496,12 @@ class _ClipMetadataEditorCardState
   Future<void> _handleSave() async {
     setState(() => _isSaving = true);
     try {
-      final ok = await updateClipData(ref, widget.clip.id, {
+      final put = await updateClipData(ref, widget.clip.id, {
         'hook_headline': _headlineController.text.trim(),
         'title': _titleController.text.trim(),
         'description': _descController.text.trim(),
       });
+      final ok = put.ok;
       if (mounted) {
         if (ok) {
           setState(() => _isDirty = false);
@@ -3752,7 +3762,8 @@ class _ClipCaptionSettingsCardState
         animation: _animation,
         wordsPerPage: _wordsPerPage,
       );
-      final ok = await updateClipCaptionSettings(ref, widget.clip.id, spec);
+      final cap = await updateClipCaptionSettings(ref, widget.clip.id, spec);
+      final ok = cap.ok;
       if (ok) {
         // Pertahankan spec di provider preview agar UI tidak revert/berkedip ke default
         ref

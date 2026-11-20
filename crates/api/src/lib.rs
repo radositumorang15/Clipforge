@@ -12,7 +12,9 @@ use clipforge_core::{AppConfig, Brief, CoreError, JobKind, SourceOptions};
 use clipforge_db::DbPool;
 use clipforge_llm::{Llm, OllamaLlm};
 use clipforge_media::{FfmpegMedia, caption::{CaptionEditSpec, get_builtin_preset}};
-use clipforge_pipeline::{PipelineOrchestrator, PreviewStage, RenderVariant};
+use clipforge_pipeline::{
+    cancel_preview_render, PipelineOrchestrator, PreviewStage, RenderVariant,
+};
 use clipforge_queue::JobQueue;
 use serde::{Deserialize, Serialize};
 use sqlx::Row;
@@ -73,6 +75,8 @@ impl IntoResponse for ApiError {
             CoreError::BriefValidation(_) => (StatusCode::UNPROCESSABLE_ENTITY, "BRIEF_VALIDATION_ERROR"),
             CoreError::Validation(_) => (StatusCode::BAD_REQUEST, "VALIDATION_ERROR"),
             CoreError::Serialization(_) => (StatusCode::BAD_REQUEST, "BAD_REQUEST"),
+            CoreError::Cancelled(_) => (StatusCode::CONFLICT, "CANCELLED"),
+            CoreError::Conflict(_) => (StatusCode::CONFLICT, "CONFLICT"),
             _ => (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL_ERROR"),
         };
 
@@ -105,6 +109,10 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/clips/{id}/captions.ass", get(get_clip_ass_handler))
         .route("/api/v1/clips/{id}/edit", get(get_clip_edit_handler).put(update_clip_edit_handler))
         .route("/api/v1/clips/{id}/preview-render", post(preview_render_handler))
+        .route(
+            "/api/v1/clips/{id}/preview-render/cancel",
+            post(cancel_preview_render_handler),
+        )
         .route("/api/v1/clips/{id}/render", post(render_clip_handler))
         .route("/api/v1/clips/{id}/render/progress", get(render_progress_handler))
         .route("/api/v1/clips/{id}/download", get(download_clip_handler))
@@ -422,7 +430,8 @@ async fn delete_source(
 async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, ApiError> {
     let rows = sqlx::query(
         r#"
-        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec, motion_spec, motion_schema_version
+        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec, motion_spec, motion_schema_version,
+               COALESCE(edit_rev, 0)::bigint AS edit_rev, COALESCE(motion_rev, 0)::bigint AS motion_rev
         FROM clips
         ORDER BY created_at DESC
         "#,
@@ -449,6 +458,8 @@ async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoR
             let edit_spec: serde_json::Value = r.get("edit_spec");
             let motion_spec: serde_json::Value = r.try_get("motion_spec").unwrap_or(serde_json::Value::Null);
             let motion_schema_version: Option<String> = r.try_get("motion_schema_version").ok();
+            let edit_rev: i64 = r.try_get("edit_rev").unwrap_or(0);
+            let motion_rev: i64 = r.try_get("motion_rev").unwrap_or(0);
 
             serde_json::json!({
                 "id": id,
@@ -466,7 +477,9 @@ async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoR
                 "created_at": created_at,
                 "edit_spec": edit_spec,
                 "motion_spec": motion_spec,
-                "motion_schema_version": motion_schema_version
+                "motion_schema_version": motion_schema_version,
+                "edit_rev": edit_rev,
+                "motion_rev": motion_rev
             })
         })
         .collect();
@@ -509,7 +522,8 @@ async fn get_source_clips(
 ) -> Result<impl IntoResponse, ApiError> {
     let rows = sqlx::query(
         r#"
-        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec, motion_spec, motion_schema_version
+        SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec, motion_spec, motion_schema_version,
+               COALESCE(edit_rev, 0)::bigint AS edit_rev, COALESCE(motion_rev, 0)::bigint AS motion_rev
         FROM clips
         WHERE source_id = $1
         ORDER BY score DESC
@@ -538,6 +552,8 @@ async fn get_source_clips(
             let edit_spec: serde_json::Value = r.get("edit_spec");
             let motion_spec: serde_json::Value = r.try_get("motion_spec").unwrap_or(serde_json::Value::Null);
             let motion_schema_version: Option<String> = r.try_get("motion_schema_version").ok();
+            let edit_rev: i64 = r.try_get("edit_rev").unwrap_or(0);
+            let motion_rev: i64 = r.try_get("motion_rev").unwrap_or(0);
 
             serde_json::json!({
                 "id": id,
@@ -555,7 +571,9 @@ async fn get_source_clips(
                 "created_at": created_at,
                 "edit_spec": edit_spec,
                 "motion_spec": motion_spec,
-                "motion_schema_version": motion_schema_version
+                "motion_schema_version": motion_schema_version,
+                "edit_rev": edit_rev,
+                "motion_rev": motion_rev
             })
         })
         .collect();
@@ -849,6 +867,10 @@ struct UpdateClipRequest {
     edit_spec: Option<serde_json::Value>,
     /// Writeback dari Editor live (locked beats / editor_overlays).
     motion_spec: Option<serde_json::Value>,
+    /// Rev `edit_spec` terakhir yang dilihat klien. Wajib cocok bila mengirim edit_spec.
+    edit_rev: Option<i64>,
+    /// Rev `motion_spec` terakhir yang dilihat klien. Wajib cocok bila mengirim motion_spec.
+    motion_rev: Option<i64>,
 }
 
 async fn update_clip(
@@ -856,54 +878,121 @@ async fn update_clip(
     Path(clip_id): Path<Uuid>,
     Json(payload): Json<UpdateClipRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let mut tx = state
+        .pool
+        .begin()
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("begin tx: {e}")))?;
+
+    let row = sqlx::query(
+        r#"SELECT edit_spec, motion_spec,
+                  COALESCE(edit_rev, 0)::bigint AS edit_rev,
+                  COALESCE(motion_rev, 0)::bigint AS motion_rev
+           FROM clips WHERE id = $1 FOR UPDATE"#,
+    )
+    .bind(clip_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("lock clip: {e}")))?;
+
+    let Some(row) = row else {
+        return Err(CoreError::NotFound(format!("Clip {clip_id} not found")).into());
+    };
+
+    let mut edit_rev: i64 = row.get("edit_rev");
+    let mut motion_rev: i64 = row.get("motion_rev");
+    let existing_edit: serde_json::Value = row.get("edit_spec");
+
+    if payload.edit_spec.is_some() {
+        if let Some(client_rev) = payload.edit_rev {
+            if client_rev != edit_rev {
+                let _ = tx.rollback().await;
+                // Sertakan rev server agar klien bisa seed + retry (bukan rollback buta).
+                return Ok((
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": {
+                            "code": "CONFLICT",
+                            "message": format!(
+                                "edit_rev stale: client={client_rev} server={edit_rev}"
+                            ),
+                        },
+                        "edit_rev": edit_rev,
+                        "motion_rev": motion_rev,
+                    })),
+                ));
+            }
+        }
+    }
+    if payload.motion_spec.is_some() {
+        if let Some(client_rev) = payload.motion_rev {
+            if client_rev != motion_rev {
+                let _ = tx.rollback().await;
+                return Ok((
+                    StatusCode::CONFLICT,
+                    Json(serde_json::json!({
+                        "error": {
+                            "code": "CONFLICT",
+                            "message": format!(
+                                "motion_rev stale: client={client_rev} server={motion_rev}"
+                            ),
+                        },
+                        "edit_rev": edit_rev,
+                        "motion_rev": motion_rev,
+                    })),
+                ));
+            }
+        } else {
+            // Tanpa motion_rev: tolak replace sepihak agar plan server tidak tertimpa.
+            let _ = tx.rollback().await;
+            return Err(CoreError::Validation(
+                "motion_spec requires motion_rev".into(),
+            )
+            .into());
+        }
+    }
+
     if let Some(title) = payload.title {
-        let _ = sqlx::query("UPDATE clips SET title = $1 WHERE id = $2")
+        sqlx::query("UPDATE clips SET title = $1 WHERE id = $2")
             .bind(title)
             .bind(clip_id)
-            .execute(&state.pool)
-            .await;
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("update title: {e}")))?;
     }
     if let Some(desc) = payload.description {
-        let _ = sqlx::query("UPDATE clips SET description = $1 WHERE id = $2")
+        sqlx::query("UPDATE clips SET description = $1 WHERE id = $2")
             .bind(desc)
             .bind(clip_id)
-            .execute(&state.pool)
-            .await;
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("update description: {e}")))?;
     }
     if let Some(tags) = payload.hashtags {
-        let _ = sqlx::query("UPDATE clips SET hashtags = $1 WHERE id = $2")
+        sqlx::query("UPDATE clips SET hashtags = $1 WHERE id = $2")
             .bind(tags)
             .bind(clip_id)
-            .execute(&state.pool)
-            .await;
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("update hashtags: {e}")))?;
     }
     if let Some(s) = payload.start_ms {
-        let _ = sqlx::query("UPDATE clips SET start_s = $1::numeric WHERE id = $2")
+        sqlx::query("UPDATE clips SET start_s = $1::numeric WHERE id = $2")
             .bind(s as f64 / 1000.0)
             .bind(clip_id)
-            .execute(&state.pool)
-            .await;
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("update start_s: {e}")))?;
     }
     if let Some(e) = payload.end_ms {
-        let _ = sqlx::query("UPDATE clips SET end_s = $1::numeric WHERE id = $2")
+        sqlx::query("UPDATE clips SET end_s = $1::numeric WHERE id = $2")
             .bind(e as f64 / 1000.0)
             .bind(clip_id)
-            .execute(&state.pool)
-            .await;
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("update end_s: {e}")))?;
     }
     if let Some(mut spec) = payload.edit_spec {
-        // Jangan biarkan patch top-level `captions` menghapus overrides kata
-        // (client lama sering mengirim gaya caption tanpa overrides).
-        let existing_edit: Option<serde_json::Value> =
-            match sqlx::query("SELECT edit_spec FROM clips WHERE id = $1")
-                .bind(clip_id)
-                .fetch_optional(&state.pool)
-                .await
-            {
-                Ok(Some(row)) => Some(row.get("edit_spec")),
-                _ => None,
-            };
-
         if let Some(caps) = spec.get_mut("captions") {
             let incoming_empty = caps
                 .get("overrides")
@@ -911,44 +1000,66 @@ async fn update_clip(
                 .map(|a| a.is_empty())
                 .unwrap_or(true);
             if incoming_empty {
-                if let Some(existing) = existing_edit.as_ref() {
-                    if let Some(ov) = existing.pointer("/captions/overrides") {
-                        caps["overrides"] = ov.clone();
-                    }
+                if let Some(ov) = existing_edit.pointer("/captions/overrides") {
+                    caps["overrides"] = ov.clone();
                 }
             }
         }
+        sanitize_watermark_edit_patch(&mut spec, Some(&existing_edit));
 
-        // Watermark: shallow `||` bisa meninggalkan segmen `__wm_*` di timeline
-        // bila patch hanya mengirim watermark/watermark_embed. Strip agar bake/export
-        // tidak memakai PNG lama setelah hapus/ganti.
-        sanitize_watermark_edit_patch(&mut spec, existing_edit.as_ref());
-
-        let _ = sqlx::query("UPDATE clips SET edit_spec = COALESCE(edit_spec, '{}'::jsonb) || $1 WHERE id = $2")
-            .bind(spec)
-            .bind(clip_id)
-            .execute(&state.pool)
-            .await;
+        sqlx::query(
+            r#"UPDATE clips SET
+                edit_spec = COALESCE(edit_spec, '{}'::jsonb) || $1,
+                edit_rev = edit_rev + 1
+               WHERE id = $2"#,
+        )
+        .bind(spec)
+        .bind(clip_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("update edit_spec: {e}")))?;
+        edit_rev += 1;
     }
     if let Some(ms) = payload.motion_spec {
-        let _ = sqlx::query("UPDATE clips SET motion_spec = $1 WHERE id = $2")
-            .bind(ms)
-            .bind(clip_id)
-            .execute(&state.pool)
-            .await;
+        sqlx::query(
+            r#"UPDATE clips SET
+                motion_spec = $1,
+                motion_rev = motion_rev + 1
+               WHERE id = $2"#,
+        )
+        .bind(ms)
+        .bind(clip_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("update motion_spec: {e}")))?;
+        motion_rev += 1;
     }
     if let Some(hh) = payload.hook_headline {
-        let _ = sqlx::query("UPDATE clips SET features = jsonb_set(COALESCE(features, '{}'::jsonb), '{hook_headline}', to_jsonb($1::text), true) WHERE id = $2")
-            .bind(hh)
-            .bind(clip_id)
-            .execute(&state.pool)
-            .await;
+        sqlx::query(
+            r#"UPDATE clips SET features = jsonb_set(
+                COALESCE(features, '{}'::jsonb), '{hook_headline}', to_jsonb($1::text), true
+            ) WHERE id = $2"#,
+        )
+        .bind(hh)
+        .bind(clip_id)
+        .execute(&mut *tx)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("update hook_headline: {e}")))?;
     }
 
-    Ok(Json(serde_json::json!({
-        "clip_id": clip_id,
-        "status": "updated"
-    })))
+    tx.commit()
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("commit: {e}")))?;
+
+    Ok((
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "clip_id": clip_id,
+            "status": "updated",
+            "edit_rev": edit_rev,
+            "motion_rev": motion_rev,
+        })),
+    ))
 }
 
 /// Reset satu klip ke kondisi asli: hapus motion plan + edit_spec (media/caption/timeline/angle).
@@ -971,7 +1082,9 @@ async fn reset_clip_handler(
         r#"UPDATE clips SET
             edit_spec = '{}'::jsonb,
             motion_spec = '{}'::jsonb,
-            motion_schema_version = 'motion_plan/1'
+            motion_schema_version = 'motion_plan/1',
+            edit_rev = edit_rev + 1,
+            motion_rev = motion_rev + 1
          WHERE id = $1"#,
     )
     .bind(clip_id)
@@ -1382,49 +1495,87 @@ async fn update_clip_edit_handler(
     Path(clip_id): Path<Uuid>,
     Json(payload): Json<UpdateClipEditPayload>,
 ) -> Result<impl IntoResponse, ApiError> {
-    let row = sqlx::query("SELECT edit_spec FROM clips WHERE id = $1")
-        .bind(clip_id)
-        .fetch_optional(&state.pool)
+    let mut tx = state
+        .pool
+        .begin()
         .await
-        .map_err(|e| CoreError::ExternalService(format!("Failed to fetch edit_spec: {}", e)))?;
+        .map_err(|e| CoreError::ExternalService(format!("begin tx: {e}")))?;
+
+    let row = sqlx::query(
+        r#"SELECT edit_spec, COALESCE(edit_rev, 0)::bigint AS edit_rev
+           FROM clips WHERE id = $1 FOR UPDATE"#,
+    )
+    .bind(clip_id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("Failed to fetch edit_spec: {}", e)))?;
 
     let Some(r) = row else {
         return Err(CoreError::NotFound(format!("Clip {} not found", clip_id)).into());
     };
 
     let mut current_spec: serde_json::Value = r.get("edit_spec");
+    let mut edit_rev: i64 = r.get("edit_rev");
     if !current_spec.is_object() {
         current_spec = serde_json::json!({});
     }
 
+    // Patch JSONB dalam transaksi (FOR UPDATE).
+    // Naikkan edit_rev hanya bila kunci selain `captions` berubah — PUT /clips
+    // sudah strip captions, jadi edit caption saja tidak boleh membuat editor 409.
+    let mut bump_edit_rev = false;
     if let Some(new_spec) = payload.edit_spec
-        && let Some(obj) = new_spec.as_object() {
-            for (k, v) in obj {
-                current_spec[k] = v.clone();
+        && let Some(obj) = new_spec.as_object()
+    {
+        for (k, v) in obj {
+            if k != "captions" {
+                bump_edit_rev = true;
             }
+            current_spec[k] = v.clone();
         }
+    }
 
     if let Some(mut captions) = payload.captions {
         if captions.overrides.is_empty()
             && let Some(existing_cap) = current_spec.get("captions")
             && let Some(existing_ov) = existing_cap.get("overrides")
-            && let Ok(ov_list) = serde_json::from_value::<Vec<clipforge_media::caption::CaptionOverride>>(existing_ov.clone())
+            && let Ok(ov_list) = serde_json::from_value::<
+                Vec<clipforge_media::caption::CaptionOverride>,
+            >(existing_ov.clone())
         {
             captions.overrides = ov_list;
         }
         current_spec["captions"] = serde_json::to_value(captions).unwrap_or_default();
+        // captions-only: bump_edit_rev tetap false
     }
 
-    sqlx::query("UPDATE clips SET edit_spec = $1 WHERE id = $2")
+    if bump_edit_rev {
+        sqlx::query(
+            r#"UPDATE clips SET edit_spec = $1, edit_rev = edit_rev + 1 WHERE id = $2"#,
+        )
         .bind(&current_spec)
         .bind(clip_id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await
         .map_err(|e| CoreError::ExternalService(format!("Failed to update edit_spec: {}", e)))?;
+        edit_rev += 1;
+    } else {
+        sqlx::query(r#"UPDATE clips SET edit_spec = $1 WHERE id = $2"#)
+            .bind(&current_spec)
+            .bind(clip_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to update edit_spec: {}", e)))?;
+    }
+
+    tx.commit()
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("commit: {e}")))?;
 
     Ok(Json(serde_json::json!({
         "clip_id": clip_id,
         "edit_spec": current_spec,
+        "edit_rev": edit_rev,
         "status": "updated"
     })))
 }
@@ -1501,19 +1652,37 @@ async fn preview_render_handler(
             "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
         })));
     }
-    let preview_path = orchestrator
+    match orchestrator
         .process_preview_render(clip_id, payload.range_s, with_captions)
         .await
-        .map_err(ApiError)?;
+    {
+        Ok(preview_path) => Ok(Json(serde_json::json!({
+            "clip_id": clip_id,
+            "preview_path": preview_path.to_string_lossy().to_string(),
+            "preview_url": format!("/media/previews/{}_preview.mp4", clip_id),
+            "preview_version": preview_version(),
+            "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
+            "with_captions": with_captions,
+            "status": "ready"
+        }))),
+        Err(CoreError::Cancelled(msg)) => Ok(Json(serde_json::json!({
+            "clip_id": clip_id,
+            "status": "cancelled",
+            "message": msg,
+            "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
+        }))),
+        Err(e) => Err(ApiError(e)),
+    }
+}
 
+async fn cancel_preview_render_handler(
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let epoch = cancel_preview_render(clip_id);
     Ok(Json(serde_json::json!({
         "clip_id": clip_id,
-        "preview_path": preview_path.to_string_lossy().to_string(),
-        "preview_url": format!("/media/previews/{}_preview.mp4", clip_id),
-        "preview_version": preview_version(),
-        "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
-        "with_captions": with_captions,
-        "status": "ready"
+        "status": "cancelled",
+        "epoch": epoch,
     })))
 }
 

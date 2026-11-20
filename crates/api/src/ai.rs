@@ -631,7 +631,7 @@ pub async fn apply_gaming_transcript_filter(
             }
         }
     }
-    ensure_gaming_edit_spec(&state, &clip_id, mode, &drop_idxs)
+    let edit_rev = ensure_gaming_edit_spec(&state, &clip_id, mode, &drop_idxs)
         .await
         .map_err(|e| {
             (
@@ -645,6 +645,7 @@ pub async fn apply_gaming_transcript_filter(
         "dropped": drop_idxs.len(),
         "engine": engine,
         "partial": engine.starts_with("error:"),
+        "edit_rev": edit_rev,
     })))
 }
 
@@ -1507,7 +1508,9 @@ async fn generate_motion_plan_inner(
         )
     })?;
     sqlx::query(
-        r#"UPDATE clips SET motion_spec = $1, motion_schema_version = $2 WHERE id = $3::uuid"#,
+        r#"UPDATE clips SET motion_spec = $1, motion_schema_version = $2,
+               motion_rev = COALESCE(motion_rev, 0) + 1
+           WHERE id = $3::uuid"#,
     )
     .bind(plan_json)
     .bind(&plan.schema_version)
@@ -1649,7 +1652,10 @@ pub async fn revise_motion_beat_handler(
         }
     }
 
-    sqlx::query("UPDATE clips SET motion_spec = $1 WHERE id = $2::uuid")
+    sqlx::query(
+        r#"UPDATE clips SET motion_spec = $1, motion_rev = COALESCE(motion_rev, 0) + 1
+           WHERE id = $2::uuid"#,
+    )
         .bind(&plan)
         .bind(&clip_id)
         .execute(&state.pool)
@@ -1714,12 +1720,13 @@ pub async fn get_ai_usage_handler(
 }
 
 /// Aktifkan layout Gaming di edit_spec setelah generate motion gaya `gaming`.
+/// Mengembalikan `edit_rev` baru.
 async fn ensure_gaming_edit_spec(
     state: &AppState,
     clip_id: &str,
     transcript_mode: &str,
     drop_word_idxs: &[i64],
-) -> Result<(), String> {
+) -> Result<i64, String> {
     let row = sqlx::query(
         r#"SELECT start_s::float8 AS start_s, end_s::float8 AS end_s, edit_spec
            FROM clips WHERE id = $1::uuid"#,
@@ -1729,7 +1736,7 @@ async fn ensure_gaming_edit_spec(
     .await
     .map_err(|e| e.to_string())?;
     let Some(row) = row else {
-        return Ok(());
+        return Ok(0);
     };
     let start_s: f64 = row.try_get("start_s").unwrap_or(0.0);
     let end_s: f64 = row.try_get("end_s").unwrap_or(start_s + 30.0);
@@ -1811,14 +1818,23 @@ async fn ensure_gaming_edit_spec(
         next.insert(0, seeded);
         obj.insert("reframe".into(), json!(next));
     }
-    sqlx::query("UPDATE clips SET edit_spec = $1 WHERE id = $2::uuid")
-        .bind(&edit_spec)
-        .bind(clip_id)
-        .execute(&state.pool)
-        .await
-        .map_err(|e| e.to_string())?;
-    tracing::info!("Gaming layout diterapkan ke edit_spec klip {}", clip_id);
-    Ok(())
+    let rev_row = sqlx::query(
+        r#"UPDATE clips SET edit_spec = $1, edit_rev = COALESCE(edit_rev, 0) + 1
+           WHERE id = $2::uuid
+           RETURNING edit_rev"#,
+    )
+    .bind(&edit_spec)
+    .bind(clip_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let edit_rev: i64 = rev_row.get("edit_rev");
+    tracing::info!(
+        "Gaming layout diterapkan ke edit_spec klip {} (edit_rev={})",
+        clip_id,
+        edit_rev
+    );
+    Ok(edit_rev)
 }
 
 /// Tulis slot media kosong ke `edit_spec` agar user tinggal generate/isi aset.
@@ -1917,12 +1933,15 @@ async fn merge_asset_slots_into_edit_spec(
     list.sort_by_key(|m| m.get("start_ms").and_then(|x| x.as_u64()).unwrap_or(0));
     *media = json!(list);
 
-    sqlx::query("UPDATE clips SET edit_spec = $1 WHERE id = $2::uuid")
-        .bind(&edit_spec)
-        .bind(clip_id)
-        .execute(&state.pool)
-        .await
-        .map_err(|e| e.to_string())?;
+    sqlx::query(
+        r#"UPDATE clips SET edit_spec = $1, edit_rev = COALESCE(edit_rev, 0) + 1
+           WHERE id = $2::uuid"#,
+    )
+    .bind(&edit_spec)
+    .bind(clip_id)
+    .execute(&state.pool)
+    .await
+    .map_err(|e| e.to_string())?;
 
     tracing::info!(
         "Slot aset kosong klip {}: {} saran ({engine}, style={:?})",

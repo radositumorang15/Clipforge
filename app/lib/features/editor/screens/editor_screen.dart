@@ -42,6 +42,7 @@ import '../widgets/ae_asset_slots_bar.dart';
 import '../widgets/motion_text_layer.dart';
 import '../../../core/models/clip_angle.dart';
 import '../../../core/models/gaming_layout.dart';
+import '../../../core/motion/clip_edit_controller.dart';
 import '../../../core/motion/editor_scene_source.dart';
 import '../../../core/motion/motion_camera_sampler.dart';
 import '../../../core/motion/motion_edit_commands.dart';
@@ -383,6 +384,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     });
     ref.invalidate(clipMediaProvider(cleared.id));
     ref.invalidate(motionTextLayoutProvider(cleared.id));
+    _seedEditConfirmed(cleared);
     _initEditSettingsFromClip(cleared);
     _initCaptionsFromClip(cleared, force: true);
     _syncAnglesLive(cleared);
@@ -693,6 +695,116 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Debounce autosave media/timeline agar tidak race dengan invalidate provider.
   Timer? _mediaPersistTimer;
 
+  /// Satu antrean PUT — confirmed = state terakhir yang sukses / di-seed dari server.
+  late final ClipEditController _editCtl = ClipEditController(
+    (clipId, payload, {required invalidate}) =>
+        updateClipData(ref, clipId, payload, invalidate: invalidate),
+    onMotionStale: (clipId) {
+      unawaited(_reloadClipAfterMotionConflict(clipId));
+    },
+    onFlushFailed: (confirmed, _) {
+      if (!mounted) return;
+      final c = _currentClip;
+      if (c == null || c.id != confirmed.clipId) return;
+      // Rollback ke confirmed — jangan pakai null (sentinel copyWith menghapus field).
+      setState(() {
+        _currentClip = c.copyWith(
+          editSpec: confirmed.editSpec ?? c.editSpec ?? const <String, dynamic>{},
+          motionSpec:
+              confirmed.motionSpec ?? c.motionSpec ?? const <String, dynamic>{},
+          editRev: confirmed.rev,
+          motionRev: confirmed.motionRev,
+        );
+        _syncAnglesLive(_currentClip);
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Simpan gagal — perubahan lokal dibatalkan.'),
+          backgroundColor: CfColors.error,
+        ),
+      );
+    },
+    onFlushSucceeded: (clipId, payload) {
+      if (!mounted) return;
+      final c = _currentClip;
+      if (c != null && c.id == clipId) {
+        final snap = _editCtl.confirmedOf(clipId);
+        final next = c.copyWith(
+          editRev: snap?.rev ?? c.editRev,
+          motionRev: snap?.motionRev ?? c.motionRev,
+        );
+        _currentClip = next;
+        _seedEditConfirmed(next);
+      }
+      final edit = payload['edit_spec'];
+      final touchesText = payload.containsKey('motion_spec') ||
+          payload.containsKey('hook_headline') ||
+          (edit is Map &&
+              (edit.containsKey('text_layout') ||
+                  edit.containsKey('editor_overlays') ||
+                  edit.containsKey('reframe')));
+      if (touchesText) {
+        ref.invalidate(motionTextLayoutProvider(clipId));
+      }
+    },
+  );
+
+  void _seedEditConfirmed(Clip clip) {
+    _editCtl.seedConfirmed(
+      ClipEditSnapshot(
+        clipId: clip.id,
+        rev: clip.editRev,
+        motionRev: clip.motionRev,
+        editSpec: clip.editSpec == null
+            ? null
+            : Map<String, dynamic>.from(clip.editSpec!),
+        motionSpec: clip.motionSpec == null
+            ? null
+            : Map<String, dynamic>.from(clip.motionSpec!),
+      ),
+    );
+  }
+
+  /// Setelah PUT `/edit` (caption/override): jaga `_confirmed.rev` & clip.editRev.
+  void _adoptEditRev(String clipId, int? editRev, {int? motionRev}) {
+    if (editRev == null && motionRev == null) return;
+    _editCtl.adoptServerEditRev(clipId, editRev, motionRev: motionRev);
+    final c = _currentClip;
+    if (c != null && c.id == clipId) {
+      _currentClip = c.copyWith(
+        editRev: editRev ?? c.editRev,
+        motionRev: motionRev ?? c.motionRev,
+      );
+    }
+  }
+
+  /// Konflik motion_rev: muat ulang klip dari server agar plan regenerate tidak tertimpa.
+  Future<void> _reloadClipAfterMotionConflict(String clipId) async {
+    if (!mounted) return;
+    ref.invalidate(clipsProvider);
+    ref.invalidate(allClipsProvider);
+    try {
+      final list = await ref.read(allClipsProvider.future);
+      final fresh = list.where((c) => c.id == clipId).firstOrNull;
+      if (fresh == null || !mounted) return;
+      setState(() {
+        _currentClip = fresh;
+        _syncAnglesLive(fresh);
+      });
+      _seedEditConfirmed(fresh);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Motion plan di server lebih baru — editor dimuat ulang.',
+          ),
+          backgroundColor: CfColors.brand,
+        ),
+      );
+    } catch (e) {
+      debugPrint('reload after motion conflict: $e');
+    }
+  }
+
   static const int _angleTab = 7;
   static const int _mediaTab = 6;
   Timer? _angleSave;
@@ -764,11 +876,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final updated = clip.copyWith(editSpec: spec, motionSpec: adapted);
     _currentClip = updated;
     if (!persist) return;
-    updateClipData(
-      ref,
+    _editCtl.enqueue(
       clip.id,
       {'edit_spec': spec, 'motion_spec': adapted},
       invalidate: false,
+      debounceMs: 400,
     );
   }
 
@@ -889,8 +1001,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (letterbox) _previewBakeMode = false;
     });
 
-    await updateClipData(
-      ref,
+    await _editCtl.enqueueAndFlush(
       clip.id,
       {
         'edit_spec': spec,
@@ -915,7 +1026,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
 
     if (!_isMotionMode(updated)) return;
-    _scheduleMotionRefresh(delayMs: 400);
+    _markBakeStale();
   }
 
   /// Letterbox 16:9: ganti framing saja — beats/zoom/teks/AE tetap.
@@ -1105,6 +1216,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Future<void> _commitWatermarkXform() async {
     _wmXformSave?.cancel();
     await _persistWatermarkXformOnly();
+    await _editCtl.flushNow();
   }
 
   /// Update X/Y/scale ke edit_spec + segmen timeline tanpa bake ulang.
@@ -1128,11 +1240,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _motionPreviewStale = true;
     });
     final patch = Map<String, dynamic>.from(spec)..remove('captions');
-    await updateClipData(
-      ref,
+    _editCtl.enqueue(
       clip.id,
       {'edit_spec': patch},
       invalidate: false,
+      debounceMs: 450,
     );
   }
 
@@ -1147,9 +1259,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _beginWorkChip(
       'Watermark',
       detail: _imageWatermarkActive
-          ? 'Menyisipkan PNG ke Live + Bake…'
+          ? 'Menyisipkan PNG ke Live…'
           : 'Melepas watermark…',
       percent: 10,
+      pollServer: false,
     );
     try {
       final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
@@ -1176,8 +1289,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       });
       final wmPatch = Map<String, dynamic>.from(spec)..remove('captions');
       // invalidate:false — hindari clipsProvider stale yang mengembalikan WM lama.
-      await updateClipData(
-        ref,
+      await _editCtl.enqueueAndFlush(
         clip.id,
         {'edit_spec': wmPatch},
         invalidate: false,
@@ -1202,28 +1314,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       }
 
       _markBakeStale();
-      final willBake = _isMotionMode(_currentClip);
-      if (willBake) {
-        // Jangan end chip di sini — bake mengambil alih chip sampai Preview Motion siap.
-        _showBakeAfterNextRefresh = true;
-        _preferLiveForGamingEdit(); // overlay Live sementara bake jalan
-        _scheduleMotionRefresh(delayMs: 400, angleOnly: false);
-      } else {
-        _endWorkChip(
-          success: true,
-          detail: _imageWatermarkActive
-              ? 'Watermark disisipkan (Live / export)'
-              : 'Watermark dilepas',
-        );
-      }
+      _preferLiveForGamingEdit();
+      _endWorkChip(
+        success: true,
+        detail: _imageWatermarkActive
+            ? 'Watermark di Live (ikut export)'
+            : 'Watermark dilepas',
+      );
       if (toast && mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
               _imageWatermarkActive && file != null
-                  ? (willBake
-                      ? 'Watermark "$file" disisipkan — bake Preview Motion…'
-                      : 'Watermark "$file" disisipkan (Live + export).')
+                  ? 'Watermark "$file" di Live — ikut export.'
                   : 'Watermark gambar dilepas dari timeline.',
             ),
             backgroundColor: CfColors.brand,
@@ -1340,6 +1443,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ? 'Menyisipkan outro setelah video…'
           : 'Melepas close footage…',
       percent: 12,
+      pollServer: false,
     );
     try {
       final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
@@ -1402,7 +1506,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _motionPreviewStale = true;
       });
       final closePatch = Map<String, dynamic>.from(spec)..remove('captions');
-      await updateClipData(ref, clip.id, {'edit_spec': closePatch});
+      await _editCtl.enqueueAndFlush(
+        clip.id,
+        {'edit_spec': closePatch},
+        invalidate: false,
+      );
       // Loncat ke detik terakhir isi klip (sebelum outro) — isi video utuh.
       if (_closeFootageEnabled && _closeFootageFile != null) {
         final peek = (clip.endMs - 200).clamp(clip.startMs, clip.endMs);
@@ -1414,19 +1522,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       }
       _timelineCtl.reloadFromClip();
       _markBakeStale();
-      final willBake = _isMotionMode(_currentClip);
-      if (willBake) {
-        _showBakeAfterNextRefresh = true;
-        _preferLiveForGamingEdit();
-        _scheduleMotionRefresh(delayMs: 400, angleOnly: false);
-      } else {
-        _endWorkChip(
-          success: true,
-          detail: _closeFootageEnabled && _closeFootageFile != null
-              ? 'Close footage disisipkan setelah video'
-              : 'Close footage dilepas',
-        );
-      }
+      _preferLiveForGamingEdit();
+      _endWorkChip(
+        success: true,
+        detail: _closeFootageEnabled && _closeFootageFile != null
+            ? 'Close di Live (ikut export)'
+            : 'Close footage dilepas',
+      );
       if (toast && mounted) {
         final durSec = ((_closeFootageDurationMs > 0
                     ? _closeFootageDurationMs
@@ -1437,7 +1539,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           SnackBar(
             content: Text(
               _closeFootageEnabled && _closeFootageFile != null
-                  ? 'Close footage ${durSec.toStringAsFixed(1)}s disisipkan setelah video habis (tidak memotong isi).${willBake ? ' Bake Preview Motion…' : ''}'
+                  ? 'Close footage ${durSec.toStringAsFixed(1)}s setelah video (Live = export).'
                   : 'Close footage dilepas.',
             ),
             backgroundColor: CfColors.brand,
@@ -1580,11 +1682,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       return;
     }
     setState(() {});
-    updateClipData(ref, clip.id, {'edit_spec': spec});
+    _editCtl.enqueue(
+      clip.id,
+      {'edit_spec': spec},
+      debounceMs: 400,
+    );
     if (modeChanged) {
       unawaited(_applyGamingTranscriptMode(next.transcriptMode));
     } else {
-      _scheduleMotionRefresh(delayMs: 700, angleOnly: true);
+      _markBakeStale();
     }
   }
 
@@ -1607,6 +1713,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
     final res = await applyGamingTranscriptFilter(ref, clip.id, mode);
     if (!mounted) return;
+    _adoptEditRev(clip.id, (res?['edit_rev'] as num?)?.toInt());
     if (res == null) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
@@ -1652,9 +1759,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         backgroundColor: partial ? CfColors.error : CfColors.brand,
       ),
     );
-    // Full bake: ASS/export ikut drop_word_idxs (bukan angleOnly).
+    // Live ikut layout; bake usang sampai tombol Motion (cek final).
     _preferLiveForGamingEdit();
-    _scheduleMotionRefresh(delayMs: 400, angleOnly: false);
+    _markBakeStale();
   }
 
   /// Aktifkan Gaming: layout facecam+game + seed angle split full-klip.
@@ -1713,8 +1820,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _showToolPanel = true;
       _angleEditPanel = 0;
     });
-    updateClipData(ref, clip.id, {'edit_spec': spec});
-    _scheduleMotionRefresh(delayMs: 700, angleOnly: true);
+    _editCtl.enqueue(
+      clip.id,
+      {'edit_spec': spec},
+      debounceMs: 400,
+    );
+    _markBakeStale();
   }
 
   /// [live] true: hanya perbarui preview live (tanpa setState penuh / tanpa bake).
@@ -1748,24 +1859,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _angleSave = Timer(const Duration(milliseconds: 160), () async {
       final c = _currentClip;
       if (c == null) return;
-      // invalidate:false — hindari reload clipsProvider yang menghapus media lokal.
-      await updateClipData(
-        ref,
+      // Antrean tunggal — hindari race PUT yang menimpa JSONB.
+      _editCtl.enqueue(
         c.id,
         EditorSceneSource(
           motionSpec: c.motionSpec,
           editSpec: c.editSpec,
         ).toPersistPayload(),
         invalidate: false,
+        debounceMs: 500,
       );
       if (mounted && _angleDirty) {
         setState(() => _angleDirty = false);
       }
       if (_isGamingMode) _preferLiveForGamingEdit();
-      _scheduleMotionRefresh(
-        delayMs: 500,
-        angleOnly: true,
-      );
+      _markBakeStale();
     });
   }
 
@@ -2008,7 +2116,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     setState(() => _editorMode = mode);
     final synced = _liveSyncedClip;
     if (synced != null) {
-      updateClipData(ref, synced.id, {'edit_spec': synced.editSpec});
+      _editCtl.enqueue(
+        synced.id,
+        {'edit_spec': synced.editSpec},
+        debounceMs: 300,
+      );
       // Aktifkan Motion + format letterbox → terapkan aturan rasio ke semua gaya.
       if (mode == 'motion' && _isLetterboxFormat && synced.hasMotionPlan) {
         _letterboxRulesForClipId = null;
@@ -2121,8 +2233,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _textLayoutSave = Timer(const Duration(milliseconds: 500), () async {
       final synced = _liveSyncedClip;
       if (synced == null) return;
-      await updateClipData(
-        ref,
+      final ok = await _editCtl.enqueueAndFlush(
         synced.id,
         {
           'edit_spec': synced.editSpec,
@@ -2130,8 +2241,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         },
         invalidate: false,
       );
-      if (!mounted) return;
-      ref.invalidate(motionTextLayoutProvider(synced.id));
+      if (!ok || !mounted) return;
+      // onFlushSucceeded sudah invalidate text-layout.
       _markBakeStale();
     });
   }
@@ -2158,10 +2269,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _syncAnglesLive(_currentClip);
     });
     _markBakeStale();
-    updateClipData(ref, clip.id, {
-      'edit_spec': snap.editSpec,
-      if (snap.motionSpec != null) 'motion_spec': snap.motionSpec,
-    });
+    _editCtl.enqueue(
+      clip.id,
+      {
+        'edit_spec': snap.editSpec,
+        if (snap.motionSpec != null) 'motion_spec': snap.motionSpec,
+      },
+      debounceMs: 200,
+    );
   }
 
   void _undoEdit() {
@@ -2198,6 +2313,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _textLayoutSave?.cancel();
     _mediaPersistTimer?.cancel();
     _angleSave?.cancel();
+    // Habiskan antrean dulu — jangan buang pending di dispose controller.
+    unawaited(_editCtl.flushAll().whenComplete(_editCtl.dispose));
     HardwareKeyboard.instance.removeHandler(_onPasteKey);
     _videoController?.removeListener(_onVideoTick);
     _videoController?.dispose();
@@ -2222,7 +2339,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Klip yang preview motion-nya sudah dicek/dimuat (cek cache hanya sekali per klip).
   String? _motionPreviewClipId;
 
+  /// Timer bake idle (bukan auto-bake tiap edit). Reset tiap [_markBakeStale].
   Timer? _motionRefreshTimer;
+  int _idleBakeGen = 0;
+  static const int _idleBakeDelayMs = 9000;
+
   /// Sidik jari media yang memaksa bake ulang (file/mode/blend), bukan hanya X/Y.
   String? _mediaBakeFingerprint;
 
@@ -2348,36 +2469,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     await _loadMotionPreview(clip, render: true, background: false);
   }
 
-  /// Debounce bake ulang Preview Motion di latar. Live (proxy + GamingSplitView)
-  /// tetap ikut setState; pane Motion diperbarui setelah FFmpeg selesai.
-  void _scheduleMotionRefresh({int delayMs = 1200, bool angleOnly = false}) {
-    final clip = _currentClip;
-    if (clip == null || !_isMotionMode(clip)) {
-      _markBakeStale();
-      return;
-    }
-    _markBakeStale();
-    _beginWorkChip(
-      angleOnly ? 'Update Preview Motion' : 'Bake Preview Motion',
-      detail: angleOnly
-          ? 'Menunggu bake angle / layout…'
-          : 'Menunggu bake watermark / footage / teks…',
-      percent: 2,
-    );
-    _motionRefreshTimer?.cancel();
-    _motionRefreshTimer = Timer(Duration(milliseconds: delayMs), () {
-      final c = _currentClip;
-      if (mounted && c != null) {
-        _loadMotionPreview(
-          c,
-          render: true,
-          background: true,
-          skipHeavyApply: angleOnly,
-        );
-      }
-    });
-  }
-
   /// Edit gaming/angle: tampilkan Live segera agar clip ikut berubah, bake di latar.
   void _preferLiveForGamingEdit() {
     if (!_previewBakeMode || !mounted) return;
@@ -2386,16 +2477,61 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   void _markBakeStale() {
-    if (_motionPreviewUrl != null && !_motionPreviewStale && mounted) {
-      setState(() => _motionPreviewStale = true);
-    } else if (!_motionPreviewStale && mounted && _isMotionMode(_currentClip)) {
+    if (mounted &&
+        !_motionPreviewStale &&
+        (_motionPreviewUrl != null || _isMotionMode(_currentClip))) {
       setState(() => _motionPreviewStale = true);
     }
+    // Bake menyusul di latar setelah idle — tidak memblokir Live.
+    _armIdleBake();
+  }
+
+  /// Setelah 9 detik tanpa edit: bake FFmpeg di latar (tetap di Live).
+  /// Edit baru: batalkan FFmpeg server (bukan hanya abaikan hasil di klien).
+  void _armIdleBake() {
+    _motionRefreshTimer?.cancel();
+    _motionRefreshTimer = null;
+    final clip = _currentClip;
+    if (clip != null &&
+        (_motionRefreshing || _isMotionPreviewRendering)) {
+      // Lepas preview_lock + drop future FFmpeg (kill_on_drop).
+      unawaited(cancelMotionPreview(ref, clip.id));
+      _motionRefreshQueued = false;
+    }
+    if (!_isMotionMode(clip)) return;
+    final gen = ++_idleBakeGen;
+    _motionRefreshTimer = Timer(
+      const Duration(milliseconds: _idleBakeDelayMs),
+      () {
+        if (!mounted || gen != _idleBakeGen) return;
+        unawaited(_runIdleBake(gen));
+      },
+    );
+  }
+
+  Future<void> _runIdleBake(int gen) async {
+    if (!mounted || gen != _idleBakeGen) return;
+    final c = _currentClip;
+    if (c == null || !_isMotionMode(c)) return;
+    if (_isMotionPreviewRendering || _motionRefreshing) {
+      // Bake lain masih jalan — setelah selesai, stale akan meng-arm ulang.
+      return;
+    }
+    // Jangan pindah ke pane Bake; Live tetap sumber edit.
+    _preferLiveForGamingEdit();
+    _showBakeAfterNextRefresh = false;
+    await _loadMotionPreview(c, render: true, background: true);
   }
 
   bool get _workChipVisible => _workChipTitle != null;
 
-  void _beginWorkChip(String title, {String? detail, double? percent}) {
+  void _beginWorkChip(
+    String title, {
+    String? detail,
+    double? percent,
+    /// true hanya untuk bake FFmpeg (poll HTTP tiap 450ms).
+    bool pollServer = true,
+  }) {
     _workChipHide?.cancel();
     _workChipPoll?.cancel();
     _workChipWatch
@@ -2408,6 +2544,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _workChipPercent = percent ?? 4;
       _workChipPhase = FloatingProgressPhase.running;
     });
+    if (!pollServer) return;
     _workChipPoll = Timer.periodic(const Duration(milliseconds: 450), (_) {
       unawaited(_pollWorkChip());
     });
@@ -2416,15 +2553,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Future<void> _pollWorkChip() async {
     if (!mounted || _workChipTitle == null) return;
     if (_workChipPhase != FloatingProgressPhase.running) return;
+    // Hanya poll server saat bake FFmpeg benar-benar jalan (bukan tiap edit).
+    final baking = _isMotionPreviewRendering || _motionRefreshing;
     final clipId = _currentClip?.id ?? _motionPreviewClipId;
     double? serverPct;
     String? serverDetail;
-    if (clipId != null &&
-        (_isMotionPreviewRendering ||
-            _motionRefreshing ||
-            (_workChipTitle?.toLowerCase().contains('motion') ?? false) ||
-            (_workChipTitle?.toLowerCase().contains('bake') ?? false) ||
-            (_workChipTitle?.toLowerCase().contains('preview') ?? false))) {
+    if (baking && clipId != null) {
       final res = await fetchMotionProgress(ref, clipId);
       if (res != null && res['done'] != true) {
         serverPct = (res['percent'] as num?)?.toDouble();
@@ -2511,26 +2645,34 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
     if (render) {
       _beginWorkChip(
-        skipHeavyApply ? 'Update Preview Motion' : 'Bake Preview Motion',
-        detail: skipHeavyApply
-            ? 'Angle / layout → FFmpeg…'
-            : 'Watermark, footage, teks → FFmpeg…',
+        background
+            ? 'Bake idle'
+            : (skipHeavyApply ? 'Update Bake' : 'Bake Preview'),
+        detail: background
+            ? 'FFmpeg di latar — edit Live tetap jalan…'
+            : (skipHeavyApply
+                ? 'Angle / layout → FFmpeg…'
+                : 'Watermark, footage, teks → FFmpeg…'),
         percent: 6,
+        pollServer: true,
       );
     }
     _motionPreviewClipId = clip.id;
-    if (render && !skipHeavyApply) {
-      await _handleApplySettings(showToast: false, refreshMotion: false);
-    } else if (render && skipHeavyApply) {
-      // Pastikan server punya edit_spec terbaru tanpa menimpa captions.overrides.
-      final editWithoutCaptions =
-          Map<String, dynamic>.from(clip.editSpec ?? {})..remove('captions');
-      await updateClipData(
-        ref,
-        clip.id,
-        {'edit_spec': editWithoutCaptions},
-        invalidate: false,
-      );
+    if (render) {
+      // Pastikan antrean autosave terkirim sebelum FFmpeg membaca DB.
+      if (!skipHeavyApply) {
+        await _handleApplySettings(showToast: false, refreshMotion: false);
+      } else {
+        final editWithoutCaptions =
+            Map<String, dynamic>.from(clip.editSpec ?? {})..remove('captions');
+        _editCtl.enqueue(
+          clip.id,
+          {'edit_spec': editWithoutCaptions},
+          invalidate: false,
+          debounceMs: 0,
+        );
+      }
+      await _editCtl.flushNow();
     }
     final urls = await fetchMotionPreview(
       ref,
@@ -2545,7 +2687,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
     if (render) ref.invalidate(motionTextLayoutProvider(clip.id));
 
-    final failed = render && urls.preview == null;
+    // Cancel karena edit baru ≠ gagal bake.
+    final failed = render && urls.preview == null && !urls.cancelled;
     setState(() {
       final base = urls.base;
       final baseUrl = base == null ? null : '$_mediaHost$base';
@@ -2613,7 +2756,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 : 'Preview Motion siap'),
       );
     }
-    if (failed && background && mounted) {
+    if (failed && background && mounted && !urls.cancelled) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
           content: Text(
@@ -2623,12 +2766,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ),
       );
     }
+    if (urls.cancelled) {
+      // Bake dibatalkan — tetap stale; idle timer akan mencoba lagi.
+      if (mounted && !_motionPreviewStale) {
+        setState(() => _motionPreviewStale = true);
+      }
+    }
     if (background && _motionRefreshQueued) {
+      // Edit baru saat idle-bake: batalkan hasil lama, arm ulang setelah idle.
       _motionRefreshQueued = false;
-      // Sudah ada edit lebih baru saat render berjalan: segera render lagi.
-      _scheduleMotionRefresh(delayMs: 150, angleOnly: skipHeavyApply);
+      _markBakeStale();
     } else if (!render && urls.stale) {
-      _scheduleMotionRefresh();
+      _markBakeStale();
     }
     if (mounted) _syncLiveProxyVolume();
   }
@@ -2849,20 +2998,32 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Simpan semua perubahan ke backend dan invalidate provider agar ReviewScreen langsung sinkron
   Future<void> _handleApplySettings({
     bool showToast = true,
-    bool refreshMotion = true,
+    /// Default false: simpan tidak memicu FFmpeg. Bake hanya lewat tombol Motion.
+    bool refreshMotion = false,
   }) async {
-    if (refreshMotion) _scheduleMotionRefresh();
+    if (refreshMotion) {
+      _markBakeStale();
+      _preferLiveForGamingEdit();
+    }
     final synced = _liveSyncedClip;
     if (synced != null) {
       // Jangan kirim `captions` lewat PUT /clips (JSONB || menimpa seluruh objek
       // dan bisa menghapus overrides kata). Gaya caption → endpoint /edit.
       final editWithoutCaptions = Map<String, dynamic>.from(synced.editSpec ?? {})
         ..remove('captions');
-      await updateClipData(ref, synced.id, {
-        'hook_headline': _headlineController.text,
-        'edit_spec': editWithoutCaptions,
-        if (synced.motionSpec != null) 'motion_spec': synced.motionSpec,
-      });
+      final ok = await _editCtl.enqueueAndFlush(
+        synced.id,
+        {
+          'hook_headline': _headlineController.text,
+          'edit_spec': editWithoutCaptions,
+          if (synced.motionSpec != null) 'motion_spec': synced.motionSpec,
+        },
+        invalidate: false,
+      );
+      if (!ok && mounted) {
+        // Rollback sudah di onFlushFailed; jangan lanjut caption PUT.
+        return;
+      }
 
       _currentClip = synced;
 
@@ -2878,7 +3039,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         wordsPerPage: 3,
         overrides: latestOverrides,
       );
-      await updateClipCaptionSettings(ref, synced.id, spec);
+      final cap = await updateClipCaptionSettings(ref, synced.id, spec);
+      _adoptEditRev(synced.id, cap.editRev);
 
       // Update live preview provider & invalidate daftar klip agar ReviewScreen langsung sinkron
       ref.read(activeCaptionPreviewProvider.notifier).setSpec(synced.id, spec);
@@ -2916,14 +3078,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (_isTrimming) return;
     setState(() => _isTrimming = true);
     try {
-      final ok = await trimClipBoundaries(
+      final trim = await trimClipBoundaries(
         ref,
         clip.id,
         startMs: startMs,
         endMs: endMs,
       );
       if (!mounted) return;
-      if (ok) {
+      if (trim.ok) {
+        _adoptEditRev(clip.id, trim.editRev, motionRev: trim.motionRev);
         setState(() {
           _pendingTrimStartMs = startMs;
           _pendingTrimEndMs = endMs;
@@ -2931,6 +3094,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             startMs: startMs,
             endMs: endMs,
             durationMs: endMs - startMs,
+            editRev: trim.editRev ?? clip.editRev,
+            motionRev: trim.motionRev ?? clip.motionRev,
           );
         });
         _playbackMs.value = startMs;
@@ -2998,6 +3163,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final clips = clipsAsync.value ?? [];
     final resetTicks = ref.watch(clipResetTicksProvider);
 
+    // Word override / typo / gaming / caption dari provider → sync edit_rev.
+    ref.listen<ClipServerRevTick?>(clipServerRevProvider, (prev, next) {
+      if (next == null) return;
+      if (prev?.seq == next.seq) return;
+      _adoptEditRev(next.clipId, next.editRev, motionRev: next.motionRev);
+    });
+
     Clip? activeClip = _currentClip;
     if (activeClip == null) {
       final wanted = widget.clipId ?? ref.read(selectedClipIdProvider);
@@ -3007,6 +3179,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       activeClip ??= clips.firstOrNull;
       if (activeClip != null && _currentClip == null) {
         _currentClip = activeClip;
+        _seedEditConfirmed(activeClip);
         _headlineController.text =
             activeClip.hookHeadline ?? activeClip.title ?? 'Klip Keren';
         _initEditSettingsFromClip(activeClip);
@@ -3100,8 +3273,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           );
         }
         ref.invalidate(motionTextLayoutProvider(listenClip.id));
+        // Jangan auto-FFmpeg: Live ikut override; bake lewat tombol Motion.
         _markBakeStale();
-        _scheduleMotionRefresh(delayMs: 800, angleOnly: false);
       });
     }
 
@@ -3494,43 +3667,62 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
     switch (_effectiveCropMode) {
       case 'blur_bg' when kIsWeb:
-        // Elemen <video> di web tidak bisa di-blur Flutter, jadi latar pakai thumbnail klip.
+        // Web: <video> tidak bisa di-blur Flutter — thumbnail + lencana perkiraan.
         final clipId = _currentClip?.id;
         return Stack(
           fit: StackFit.expand,
           children: [
             const ColoredBox(color: Colors.black),
             if (clipId != null)
-              ImageFiltered(
-                imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                child: Image.network(
-                  '$_mediaHost/api/v1/clips/$clipId/thumbnail',
-                  fit: BoxFit.cover,
-                  cacheWidth: 540,
-                  errorBuilder: (_, _, _) => const SizedBox.shrink(),
+              RepaintBoundary(
+                child: ImageFiltered(
+                  imageFilter: ui.ImageFilter.blur(sigmaX: 8, sigmaY: 8),
+                  child: Image.network(
+                    '$_mediaHost/api/v1/clips/$clipId/thumbnail',
+                    fit: BoxFit.cover,
+                    cacheWidth: 320,
+                    errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                  ),
                 ),
               ),
             Container(color: Colors.black.withValues(alpha: 0.35)),
             Center(
               child: AspectRatio(aspectRatio: 16 / 9, child: cover()),
             ),
+            const Positioned(
+              left: 6,
+              bottom: 6,
+              child: _ApproxBadge(label: 'blur ≈'),
+            ),
           ],
         );
       case 'blur_bg':
+        // Desktop: MirrorVideo di latar (bukan VideoPlayer kedua), cover = decoder utama.
+        // Sigma kecil + RepaintBoundary. Export FFmpeg lebih tajam → lencana.
         return Stack(
           fit: StackFit.expand,
           children: [
-            // Latar blur: MirrorVideo agar tidak mount VideoPlayer(controller) dua kali.
-            ImageFiltered(
-              imageFilter: ui.ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-              child: cover(key: const ValueKey('blur-bg-fill')),
+            RepaintBoundary(
+              child: ImageFiltered(
+                imageFilter: ui.ImageFilter.blur(sigmaX: 6, sigmaY: 6),
+                child: FittedBox(
+                  fit: BoxFit.cover,
+                  child: SizedBox(
+                    width: controller.value.size.width,
+                    height: controller.value.size.height,
+                    child: MirrorVideo(controller: controller),
+                  ),
+                ),
+              ),
             ),
             Container(color: Colors.black.withValues(alpha: 0.35)),
             Center(
-              child: AspectRatio(
-                aspectRatio: 16 / 9,
-                child: MirrorVideo(controller: controller),
-              ),
+              child: AspectRatio(aspectRatio: 16 / 9, child: cover()),
+            ),
+            const Positioned(
+              left: 6,
+              bottom: 6,
+              child: _ApproxBadge(label: 'blur ≈'),
             ),
           ],
         );
@@ -3569,15 +3761,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Widget _buildPreviewArea(Clip? clip) {
     final motion = _isMotionMode(clip);
     final bake = motion && _previewBakeMode;
+    // Live = edit utama (perkiraan). Bake = draft FFmpeg (jalur sama export).
+    // Jangan klaim "sama dengan export" sebelum tes paritas lulus.
     final label = !motion
         ? 'Preview · Tanpa Motion'
         : bake
             ? (_motionPreviewStale
-                ? 'Preview Motion · versi lama'
-                : 'Preview Motion')
-            : (_templateHasGrid
-                ? 'Live · proxy + layer'
-                : 'Live · proxy + layer');
+                ? 'Bake · versi lama'
+                : 'Bake · draft FFmpeg')
+            : (_motionPreviewStale
+                ? 'Live · bake menyusul…'
+                : 'Live');
     final trailing = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -3600,7 +3794,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           ),
           const SizedBox(width: 4),
           _previewModeChip(
-            label: _motionPreviewStale ? 'Motion!' : 'Motion',
+            label: _motionPreviewStale ? 'Bake!' : 'Bake',
             selected: _previewBakeMode,
             accent: _motionPreviewStale,
             onTap: () => _setPreviewBakeMode(
@@ -3612,8 +3806,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           const SizedBox(width: 2),
           IconButton(
             tooltip: _motionPreviewStale
-                ? 'Refresh Motion (format/edit berubah)'
-                : 'Refresh Motion',
+                ? 'Bake ulang (cek final FFmpeg)'
+                : 'Bake ulang',
             iconSize: 14,
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
@@ -4005,6 +4199,31 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       ),
                     ),
                   ),
+
+                // Lencana elemen yang hanya perkiraan di Live (bukan FFmpeg).
+                Positioned(
+                  top: 8,
+                  right: 8,
+                  child: ValueListenableBuilder<int>(
+                    valueListenable: _playbackMs,
+                    builder: (_, ms, _) {
+                      final m = TimelineMedia.activeAt(timelineMedia, ms);
+                      final behind = m?.mode == 'behind';
+                      final tl = _currentClip?.editSpec?['timeline_segments'];
+                      final audio = tl is Map ? tl['audio'] : null;
+                      final hasSfx = audio is List && audio.isNotEmpty;
+                      if (!behind && !hasSfx) return const SizedBox.shrink();
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          if (behind) const _ApproxBadge(label: 'behind ≈'),
+                          if (behind && hasSfx) const SizedBox(height: 4),
+                          if (hasSfx) const _ApproxBadge(label: 'sfx ≈'),
+                        ],
+                      );
+                    },
+                  ),
+                ),
 
                 // Penanda GRID/Split saat playhead di momen template atau angle split / B-roll grid.
                 Positioned(
@@ -4965,7 +5184,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   setState(() {
                     _currentClip = clip.copyWith(editSpec: spec);
                   });
-                  updateClipData(ref, clip.id, {'edit_spec': spec});
+                  _editCtl.enqueue(
+                    clip.id,
+                    {'edit_spec': spec},
+                    debounceMs: 200,
+                  );
                   unawaited(_applyGamingTranscriptMode(m));
                 },
                 selectedColor: const Color(0xFF1E3A8A),
@@ -5408,9 +5631,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
     if (!mounted) return;
     setState(() => _sfxAddingId = null);
-    // Setelah SFX masuk timeline, pastikan Preview Motion ikut di-render ulang.
     if (id != null) {
-      _scheduleMotionRefresh(delayMs: 700);
+      _markBakeStale();
       // Jangan one-shot saat Preview sudah membawa audio (hindari tabrakan dual play).
       if (!_previewCarriesAudio) {
         unawaited(_liveSfx.playFile(sfx.file, vol: 0.9));
@@ -5421,7 +5643,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         content: Text(
           id == null
               ? 'Gagal menambah SFX — pastikan timeline terbuka'
-              : 'SFX “${sfx.label}” ditambah — tunggu Preview Motion selesai render, lalu putar.',
+              : 'SFX “${sfx.label}” ditambah di Live.',
         ),
         duration: const Duration(seconds: 2),
         backgroundColor: id == null ? CfColors.error : CfColors.brand,
@@ -5533,9 +5755,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         }
       }
       if (!mounted) return;
-      if (added > 0) {
-        _scheduleMotionRefresh(delayMs: 700);
-      }
+      if (added > 0) _markBakeStale();
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
         content: Text(
           added == 0
@@ -5823,8 +6043,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       spec['watermark_type'] = _watermarkType;
       spec['watermark_text'] = _watermarkText;
       setState(() => _currentClip = clip.copyWith(editSpec: spec));
-      await updateClipData(
-        ref,
+      await _editCtl.enqueueAndFlush(
         clip.id,
         {
           'edit_spec': {
@@ -5845,8 +6064,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
     spec['timer_bar'] = false;
     setState(() => _currentClip = clip.copyWith(editSpec: spec));
-    await updateClipData(
-      ref,
+    await _editCtl.enqueueAndFlush(
       clip.id,
       {
         'edit_spec': {'timer_bar': false},
@@ -7559,12 +7777,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     () async {
                       final latest = _currentClip;
                       if (latest == null || !mounted) return;
-                      // Hanya edit_spec; invalidate ditunda agar timeline tidak reload kosong.
-                      await updateClipData(
-                        ref,
+                      _editCtl.enqueue(
                         latest.id,
                         {'edit_spec': latest.editSpec},
                         invalidate: false,
+                        debounceMs: structural ? 200 : 450,
                       );
                       if (structural) _markBakeStale();
                     },
@@ -7915,6 +8132,38 @@ class _LiveSfxMixer {
       p.dispose();
     }
     _active.clear();
+  }
+}
+
+/// Lencana elemen Live yang hanya perkiraan dibanding export FFmpeg (§13.9).
+class _ApproxBadge extends StatelessWidget {
+  const _ApproxBadge({required this.label});
+
+  final String label;
+
+  @override
+  Widget build(BuildContext context) {
+    return IgnorePointer(
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: Colors.black.withValues(alpha: 0.55),
+          borderRadius: BorderRadius.circular(4),
+          border: Border.all(color: const Color(0xFFF59E0B).withValues(alpha: 0.7)),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+          child: Text(
+            label,
+            style: const TextStyle(
+              color: Color(0xFFFBBF24),
+              fontSize: 9,
+              fontWeight: FontWeight.w700,
+              letterSpacing: 0.2,
+            ),
+          ),
+        ),
+      ),
+    );
   }
 }
 

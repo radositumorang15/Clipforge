@@ -529,3 +529,50 @@ Bake:  MP4 bake saja (cek final)
 
 - Preview Flutter adalah pendekatan. Person-matte / blur berat akurat hanya setelah Bake/Export.
 - Chromium headless **tidak** dipakai; production = FFmpeg+libass.
+
+### 13.9 Matriks paritas Live ↔ Bake ↔ Export
+
+Tiga permukaan, kemiripan berbeda:
+
+| | Cara kerja | vs Export |
+| --- | --- | --- |
+| **Live** | Flutter dari `motion_spec + edit_spec` (satu decoder + layer) | Mendekati; elemen perkiraan pakai lencana |
+| **Bake** (Preview Motion) | `prepare_motion_render` + FFmpeg **`draft: true`** (resolusi ~⅔, matte ≤4s) | Paling dekat; bukan 100% |
+| **Export** | **Jalur `prepare_motion_render` yang sama**, `draft: false`, resolusi penuh | Acuan |
+
+Label UI: cukup **"Live"** sampai tes paritas frame lulus — jangan "sama dengan export".
+
+| Elemen | Sumber data | Live (Flutter) | Akurasi |
+| --- | --- | --- | --- |
+| Angle / reframe, split, zoom, geser | `edit_spec.reframe`, `gaming_layout` | `Matrix4` per panel | Bisa persis |
+| Beat kamera (ZOOM dll.) | `motion_spec.beats` | Tabel easing sama dengan export | Bisa persis |
+| Hook / judul, teks motion | `motion_spec`, `text_layout` | Layer teks Flutter (font sama) | Hampir persis |
+| Caption / transcript | `edit_spec.captions` | Layer Flutter | Hampir persis |
+| Media / B-roll / grid | `timeline_segments.media` | Layer gambar/video | Bisa persis |
+| SFX / audio | `timeline_segments.audio` | `audioplayers` | Perkiraan + lencana `sfx ≈` |
+| Judul di belakang orang, media "behind" | Mask sidecar | Tidak bisa persis di Flutter | Perkiraan + lencana `behind ≈` |
+| Efek berat (blur latar, filter) | `effects` | Perkiraan | Perkiraan + lencana `blur ≈` |
+
+**Kebijakan bake idle (wajib)**
+
+1. Live = tampilan utama saat edit; tidak ada `POST …/preview-render` pada tiap edit.
+2. Setelah **idle ~9 detik** tanpa edit: bake draft di latar (`background: true`), tetap di Live, bisa dibatalkan jika ada edit baru (`_idleBakeGen` / `_motionRefreshQueued`).
+3. Tombol Bake = cek final segera (boleh pindah pane Bake).
+4. Export: flush `ClipEditController` dulu; render tanpa draft — hanya kualitas yang beda dari bake.
+
+**Kriteria tes paritas**
+
+1. Edit hook / transcript / angle / media → layar berubah, Network tanpa `preview-render`.
+2. Tutup-buka klip → edit tetap.
+3. Frame Live vs export pada t ≈ 1s, 5s, 10s — baris "bisa persis" ≈ Δ0; "perkiraan" dicatat.
+4. Edit beruntun <1s → keduanya tersimpan (`GET /clips/{id}`).
+5. Baru setelah (3) lulus: label boleh "Live · paritas OK".
+
+**Prasyarat implementasi**
+
+1. ~~Auto-bake mati; Live layer aktif.~~
+2. ~~`ClipEditController` + invalidate `text-layout` setelah flush sukses.~~
+3. ~~Bake idle 9s.~~
+4. Server: patch per sub-kunci + tolak `edit_rev` lama (JSONB `||` masih risiko).
+5. Tes paritas otomatis frame.
+6. Idle bake cancel: `POST /clips/{id}/preview-render/cancel` menaikkan epoch; FFmpeg di-drop (`kill_on_drop`), bukan hanya diabaikan di klien.

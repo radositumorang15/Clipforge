@@ -31,6 +31,47 @@ final clipResetTicksProvider =
       ClipResetTicksNotifier.new,
     );
 
+/// Tick rev setelah PUT `/edit` / jalur server yang mengubah edit_spec —
+/// Editor mengadopsi ke ClipEditController lewat listen.
+class ClipServerRevTick {
+  const ClipServerRevTick({
+    required this.clipId,
+    this.editRev,
+    this.motionRev,
+    required this.seq,
+  });
+  final String clipId;
+  final int? editRev;
+  final int? motionRev;
+  final int seq;
+}
+
+class ClipServerRevNotifier extends Notifier<ClipServerRevTick?> {
+  int _seq = 0;
+  @override
+  ClipServerRevTick? build() => null;
+
+  void publish(String clipId, {int? editRev, int? motionRev}) {
+    if (editRev == null && motionRev == null) return;
+    _seq++;
+    state = ClipServerRevTick(
+      clipId: clipId,
+      editRev: editRev,
+      motionRev: motionRev,
+      seq: _seq,
+    );
+  }
+}
+
+final clipServerRevProvider =
+    NotifierProvider<ClipServerRevNotifier, ClipServerRevTick?>(
+  ClipServerRevNotifier.new,
+);
+
+void _publishEditRev(WidgetRef ref, String clipId, int? editRev) {
+  ref.read(clipServerRevProvider.notifier).publish(clipId, editRev: editRev);
+}
+
 /// Notifier untuk ID sumber video yang sedang aktif diproses di Studio.
 class ActiveSourceIdNotifier extends Notifier<String?> {
   @override
@@ -457,6 +498,7 @@ Future<Map<String, dynamic>?> applyGamingTranscriptFilter(
       '/clips/$clipId/gaming/transcript-filter',
       data: {'transcript_mode': mode.key},
     );
+    _publishEditRev(ref, clipId, (res.data?['edit_rev'] as num?)?.toInt());
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(motionTextLayoutProvider(clipId));
     ref.invalidate(clipsProvider);
@@ -572,8 +614,14 @@ Future<String?> renderMotionPreview(
 /// (latar Live Edit mode Motion). `base` bisa ada walau `preview` sudah basi
 /// karena teks digeser. Dengan [cachedOnly], preview lama yang sudah tidak cocok
 /// tetap dikembalikan dengan `stale: true`. `preview` sudah memuat `?v=` versi file.
-Future<({String? preview, String? base, bool cached, bool stale})>
-fetchMotionPreview(
+Future<
+    ({
+      String? preview,
+      String? base,
+      bool cached,
+      bool stale,
+      bool cancelled,
+    })> fetchMotionPreview(
   WidgetRef ref,
   String clipId, {
   bool force = false,
@@ -591,6 +639,15 @@ fetchMotionPreview(
     );
     final data = res.data;
     final status = data?['status'];
+    if (status == 'cancelled') {
+      return (
+        preview: null,
+        base: data?['base_url'] as String?,
+        cached: false,
+        stale: true,
+        cancelled: true,
+      );
+    }
     final path = data?['preview_url'] as String?;
     final version = data?['preview_version']?.toString();
     final preview = path == null || (status != 'ready' && status != 'stale')
@@ -603,10 +660,27 @@ fetchMotionPreview(
       base: data?['base_url'] as String?,
       cached: data?['cached'] == true,
       stale: status == 'stale',
+      cancelled: false,
     );
   } catch (e) {
     debugPrint('Error rendering motion preview for clip $clipId: $e');
-    return (preview: null, base: null, cached: false, stale: false);
+    return (
+      preview: null,
+      base: null,
+      cached: false,
+      stale: false,
+      cancelled: false,
+    );
+  }
+}
+
+/// Hentikan preview FFmpeg yang menunggu / berjalan (idle bake lama).
+Future<void> cancelMotionPreview(WidgetRef ref, String clipId) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    await api.post('/clips/$clipId/preview-render/cancel');
+  } catch (e) {
+    debugPrint('cancelMotionPreview $clipId: $e');
   }
 }
 
@@ -654,7 +728,56 @@ Future<Map<String, dynamic>?> reviseClipBeat(
 ///
 /// [invalidate] false = autosave frekuensi tinggi (media X/Y): jangan rebuild daftar klip
 /// supaya timeline tidak me-reload dan menghapus segmen lokal.
-Future<bool> updateClipData(
+/// Hasil PUT /clips — [conflict] true bila `error.code == CONFLICT` (bukan CANCELLED).
+typedef ClipPutResult = ({
+  bool ok,
+  int? editRev,
+  int? motionRev,
+  bool conflict,
+});
+
+ClipPutResult _clipPutFail({
+  int? editRev,
+  int? motionRev,
+  bool conflict = false,
+}) =>
+    (ok: false, editRev: editRev, motionRev: motionRev, conflict: conflict);
+
+ClipPutResult _parseClipPutError(Object e) {
+  if (e is DioException) {
+    final data = e.response?.data;
+    if (data is Map) {
+      final err = data['error'];
+      final code = err is Map ? err['code']?.toString() : null;
+      // 409 dipakai Conflict dan Cancelled — bedakan lewat code.
+      if (code == 'CONFLICT') {
+        return _clipPutFail(
+          conflict: true,
+          editRev: (data['edit_rev'] as num?)?.toInt(),
+          motionRev: (data['motion_rev'] as num?)?.toInt(),
+        );
+      }
+    }
+    final wrapped = e.error;
+    if (wrapped is ApiException && wrapped.statusCode == 409) {
+      final data = e.response?.data;
+      if (data is Map) {
+        final err = data['error'];
+        final code = err is Map ? err['code']?.toString() : null;
+        if (code == 'CONFLICT') {
+          return _clipPutFail(
+            conflict: true,
+            editRev: (data['edit_rev'] as num?)?.toInt(),
+            motionRev: (data['motion_rev'] as num?)?.toInt(),
+          );
+        }
+      }
+    }
+  }
+  return _clipPutFail();
+}
+
+Future<ClipPutResult> updateClipData(
   WidgetRef ref,
   String clipId,
   Map<String, dynamic> payload, {
@@ -662,43 +785,65 @@ Future<bool> updateClipData(
 }) async {
   final api = ref.read(apiClientProvider);
   try {
-    await api.put('/clips/$clipId', data: payload);
+    // Lindungi captions.overrides: PUT /clips memakai JSONB || per kunci top-level.
+    final data = Map<String, dynamic>.from(payload);
+    final edit = data['edit_spec'];
+    if (edit is Map) {
+      data['edit_spec'] = Map<String, dynamic>.from(edit)..remove('captions');
+    }
+    final res = await api.put<Map<String, dynamic>>('/clips/$clipId', data: data);
+    final body = res.data;
+    final editRev = (body?['edit_rev'] as num?)?.toInt();
+    final motionRev = (body?['motion_rev'] as num?)?.toInt();
+    ref.read(clipServerRevProvider.notifier).publish(
+          clipId,
+          editRev: editRev,
+          motionRev: motionRev,
+        );
     if (invalidate) {
       ref.invalidate(clipsProvider);
       ref.invalidate(allClipsProvider);
     }
-    return true;
+    return (
+      ok: true,
+      editRev: editRev,
+      motionRev: motionRev,
+      conflict: false,
+    );
   } catch (e) {
     debugPrint('Error updating clip $clipId: $e');
-    return false;
+    return _parseClipPutError(e);
   }
 }
 
-/// Update pengaturan caption klip (preset, warna aktif, posisi Y, huruf besar, animasi) ke backend PostgreSQL.
-Future<bool> updateClipCaptionSettings(
+/// Update pengaturan caption klip. Mengembalikan [editRev] server (biasanya tidak naik
+/// untuk captions-only — lihat handler `/edit`).
+Future<({bool ok, int? editRev})> updateClipCaptionSettings(
   WidgetRef ref,
   String clipId,
   CaptionEditSpec captionsSpec,
 ) async {
   final api = ref.read(apiClientProvider);
   try {
-    await api.put(
+    final res = await api.put<Map<String, dynamic>>(
       '/clips/$clipId/edit',
       data: {'captions': captionsSpec.toJson()},
     );
+    final editRev = (res.data?['edit_rev'] as num?)?.toInt();
+    _publishEditRev(ref, clipId, editRev);
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
-    return true;
+    return (ok: true, editRev: editRev);
   } catch (e) {
     debugPrint('Error updating caption settings for clip $clipId: $e');
-    return false;
+    return (ok: false, editRev: null);
   }
 }
 
 /// Simpan override kata per kata (ubah teks / sembunyikan kata / sisipkan kata) ke `edit_spec.captions.overrides` (PRD FR-65)
-Future<bool> updateClipWordOverride(
+Future<({bool ok, int? editRev})> updateClipWordOverride(
   WidgetRef ref,
   String clipId,
   CaptionOverride newOverride,
@@ -736,17 +881,22 @@ Future<bool> updateClipWordOverride(
     final updatedCaptions = Map<String, dynamic>.from(currentCaptions);
     updatedCaptions['overrides'] = rawOverrides.map((o) => o.toJson()).toList();
 
-    await api.put('/clips/$clipId/edit', data: {'captions': updatedCaptions});
+    final res = await api.put<Map<String, dynamic>>(
+      '/clips/$clipId/edit',
+      data: {'captions': updatedCaptions},
+    );
 
+    final editRev = (res.data?['edit_rev'] as num?)?.toInt();
+    _publishEditRev(ref, clipId, editRev);
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
     ref.invalidate(motionTextLayoutProvider(clipId));
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
-    return true;
+    return (ok: true, editRev: editRev);
   } catch (e) {
     debugPrint('Error updating word override for clip $clipId: $e');
-    return false;
+    return (ok: false, editRev: null);
   }
 }
 
@@ -771,7 +921,10 @@ Future<bool> resetClipToOriginal(WidgetRef ref, String clipId) async {
 }
 
 /// Reset seluruh override kata kembali ke transkrip asli Whisper (PRD FR-65).
-Future<bool> resetClipWordOverrides(WidgetRef ref, String clipId) async {
+Future<({bool ok, int? editRev})> resetClipWordOverrides(
+  WidgetRef ref,
+  String clipId,
+) async {
   final api = ref.read(apiClientProvider);
   try {
     final currentRes = await api.get<Map<String, dynamic>>(
@@ -785,22 +938,27 @@ Future<bool> resetClipWordOverrides(WidgetRef ref, String clipId) async {
     final updatedCaptions = Map<String, dynamic>.from(currentCaptions);
     updatedCaptions['overrides'] = [];
 
-    await api.put('/clips/$clipId/edit', data: {'captions': updatedCaptions});
+    final res = await api.put<Map<String, dynamic>>(
+      '/clips/$clipId/edit',
+      data: {'captions': updatedCaptions},
+    );
 
+    final editRev = (res.data?['edit_rev'] as num?)?.toInt();
+    _publishEditRev(ref, clipId, editRev);
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
     ref.invalidate(motionTextLayoutProvider(clipId));
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
-    return true;
+    return (ok: true, editRev: editRev);
   } catch (e) {
     debugPrint('Error resetting word overrides for clip $clipId: $e');
-    return false;
+    return (ok: false, editRev: null);
   }
 }
 
 /// Terapkan sekumpulan override kata sekaligus (untuk mode Full Text Paragraph Editor).
-Future<bool> applyAllWordOverrides(
+Future<({bool ok, int? editRev})> applyAllWordOverrides(
   WidgetRef ref,
   String clipId,
   List<CaptionOverride> overrides,
@@ -818,17 +976,22 @@ Future<bool> applyAllWordOverrides(
     final updatedCaptions = Map<String, dynamic>.from(currentCaptions);
     updatedCaptions['overrides'] = overrides.map((o) => o.toJson()).toList();
 
-    await api.put('/clips/$clipId/edit', data: {'captions': updatedCaptions});
+    final res = await api.put<Map<String, dynamic>>(
+      '/clips/$clipId/edit',
+      data: {'captions': updatedCaptions},
+    );
 
+    final editRev = (res.data?['edit_rev'] as num?)?.toInt();
+    _publishEditRev(ref, clipId, editRev);
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
     ref.invalidate(motionTextLayoutProvider(clipId));
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
-    return true;
+    return (ok: true, editRev: editRev);
   } catch (e) {
     debugPrint('Error applying word overrides for clip $clipId: $e');
-    return false;
+    return (ok: false, editRev: null);
   }
 }
 
@@ -902,7 +1065,8 @@ Future<bool> applyTypoFixes(
     for (final e in replacements.entries) {
       overrides.add(CaptionOverride(idx: e.key, text: e.value));
     }
-    return applyAllWordOverrides(ref, clipId, overrides);
+    final put = await applyAllWordOverrides(ref, clipId, overrides);
+    return put.ok;
   } catch (e) {
     debugPrint('Error applying typo fixes for clip $clipId: $e');
     return false;
@@ -910,7 +1074,7 @@ Future<bool> applyTypoFixes(
 }
 
 /// Mengatur batas awal (trim in) atau batas akhir (trim out) dari kata tertentu (PRD FR-46).
-Future<bool> trimClipBoundaries(
+Future<({bool ok, int? editRev, int? motionRev})> trimClipBoundaries(
   WidgetRef ref,
   String clipId, {
   int? startMs,
@@ -922,15 +1086,23 @@ Future<bool> trimClipBoundaries(
     if (startMs != null) payload['start_ms'] = startMs;
     if (endMs != null) payload['end_ms'] = endMs;
 
-    await api.put('/clips/$clipId', data: payload);
+    final res =
+        await api.put<Map<String, dynamic>>('/clips/$clipId', data: payload);
+    final editRev = (res.data?['edit_rev'] as num?)?.toInt();
+    final motionRev = (res.data?['motion_rev'] as num?)?.toInt();
+    ref.read(clipServerRevProvider.notifier).publish(
+          clipId,
+          editRev: editRev,
+          motionRev: motionRev,
+        );
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
     ref.invalidate(clipTranscriptProvider(clipId));
     ref.invalidate(clipCaptionsProvider(clipId));
-    return true;
+    return (ok: true, editRev: editRev, motionRev: motionRev);
   } catch (e) {
     debugPrint('Error trimming clip $clipId: $e');
-    return false;
+    return (ok: false, editRev: null, motionRev: null);
   }
 }
 

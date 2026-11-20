@@ -16,6 +16,10 @@
 *.tmp
 *.zip
 
+# Dump referensi lokal (frame/SFX) — media, jangan ikut repo
+.tmp_ref_*/
+/transform.rs
+
 # Python ML Sidecar
 sidecar/__pycache__/
 sidecar/*/__pycache__/

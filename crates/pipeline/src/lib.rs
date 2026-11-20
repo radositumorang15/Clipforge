@@ -148,6 +148,53 @@ fn preview_lock(clip_id: Uuid) -> std::sync::Arc<tokio::sync::Mutex<()>> {
     LOCKS.lock().unwrap().entry(clip_id).or_default().clone()
 }
 
+struct PreviewCancelState {
+    epoch: std::sync::atomic::AtomicU64,
+    notify: tokio::sync::Notify,
+}
+
+fn preview_cancel_state(clip_id: Uuid) -> std::sync::Arc<PreviewCancelState> {
+    static MAP: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<Uuid, std::sync::Arc<PreviewCancelState>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    MAP.lock()
+        .unwrap()
+        .entry(clip_id)
+        .or_insert_with(|| {
+            std::sync::Arc::new(PreviewCancelState {
+                epoch: std::sync::atomic::AtomicU64::new(0),
+                notify: tokio::sync::Notify::new(),
+            })
+        })
+        .clone()
+}
+
+/// Batalkan preview FFmpeg yang menunggu / sedang berjalan untuk klip ini.
+/// Render yang sedang di FFmpeg akan berhenti di titik cek berikutnya (dan pelepasan lock).
+pub fn cancel_preview_render(clip_id: Uuid) -> u64 {
+    let st = preview_cancel_state(clip_id);
+    let v = st
+        .epoch
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    st.notify.notify_waiters();
+    v
+}
+
+fn ensure_preview_not_cancelled(
+    st: &PreviewCancelState,
+    epoch: u64,
+    clip_id: Uuid,
+) -> Result<(), CoreError> {
+    if st.epoch.load(std::sync::atomic::Ordering::SeqCst) != epoch {
+        Err(CoreError::Cancelled(format!(
+            "preview render cancelled for {clip_id}"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
 /// Teks motion buatan AI disalin dari transkrip saat plan dibuat; koreksi kata transkrip
 /// (`(kata asli, kata baru)`) diterapkan ke field teksnya saat render agar ikut terbarui.
 fn apply_word_fixes(v: &mut serde_json::Value, fixes: &[(String, String)]) {
@@ -2315,6 +2362,8 @@ impl PipelineOrchestrator {
         with_captions: bool,
         progress: Option<&(dyn Fn(PreviewStage, f64) + Send + Sync)>,
     ) -> Result<PathBuf, CoreError> {
+        let cancel = preview_cancel_state(clip_id);
+        let epoch = cancel.epoch.load(std::sync::atomic::Ordering::SeqCst);
         let report = |stage: PreviewStage, frac: f64| {
             if let Some(cb) = progress {
                 cb(stage, frac);
@@ -2324,16 +2373,31 @@ impl PipelineOrchestrator {
         let _guard = match lock.try_lock() {
             Ok(g) => g,
             Err(_) => {
-                info!("Preview clip {} sedang dirender, menunggu render tersebut", clip_id);
-                let g = lock.lock().await;
-                if range_s.is_none() {
-                    if let Some(path) = self.cached_preview(clip_id, with_captions).await {
-                        return Ok(path);
+                info!(
+                    "Preview clip {} sedang dirender, menunggu (bisa dibatalkan)",
+                    clip_id
+                );
+                loop {
+                    tokio::select! {
+                        g = lock.lock() => {
+                            ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
+                            if range_s.is_none() {
+                                if let Some(path) =
+                                    self.cached_preview(clip_id, with_captions).await
+                                {
+                                    return Ok(path);
+                                }
+                            }
+                            break g;
+                        }
+                        _ = cancel.notify.notified() => {
+                            ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
+                        }
                     }
                 }
-                g
             }
         };
+        ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
         info!("Starting preview render for clip {}", clip_id);
 
 
@@ -2499,6 +2563,7 @@ impl PipelineOrchestrator {
 
 
         let ass_path = previews_dir.join(format!("{}_preview.ass", clip_id));
+        ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
         report(PreviewStage::Prepare, 0.0);
         let prepared = self
             .prepare_motion_render(
@@ -2516,6 +2581,7 @@ impl PipelineOrchestrator {
             )
             .await?;
 
+        ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
         report(PreviewStage::Render, 0.0);
         let render_cb = |f: f64| report(PreviewStage::Render, f);
         let mut opts = prepared.options_with_edit(preview_start - start_s, &raw_edit_spec);
@@ -2530,20 +2596,35 @@ impl PipelineOrchestrator {
         if edit_has_behind_media(&raw_edit_spec) {
             opts.clean_output = Some(&clean_tmp);
         }
-        FfmpegMedia::render_clip_with_motion(
-            &source_path,
-            &output_tmp,
-            preview_start,
-            preview_end,
-            crop_mode,
-            target_w,
-            target_h,
-            true,
-            prepared.ass_written.then_some(ass_path.as_path()),
-            Some(&prepared.fixed_spec),
-            opts,
-        )
-        .await?;
+        // Batalkan → drop future FFmpeg (kill_on_drop) agar idle bake baru tidak antre di belakang.
+        {
+            let render_fut = FfmpegMedia::render_clip_with_motion(
+                &source_path,
+                &output_tmp,
+                preview_start,
+                preview_end,
+                crop_mode,
+                target_w,
+                target_h,
+                true,
+                prepared.ass_written.then_some(ass_path.as_path()),
+                Some(&prepared.fixed_spec),
+                opts,
+            );
+            tokio::pin!(render_fut);
+            loop {
+                tokio::select! {
+                    res = &mut render_fut => {
+                        res?;
+                        break;
+                    }
+                    _ = cancel.notify.notified() => {
+                        ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
+                    }
+                }
+            }
+        }
+        ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
         // hook_behind membaca hook_title dari spec ini — harus fixed_spec (bukan DB mentah).
         let behind_res = self
             .apply_behind_layers(
