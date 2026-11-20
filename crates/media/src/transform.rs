@@ -1444,20 +1444,13 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
                     )
                 }
             };
-            // Zoom out (cover < box): pad ke bingkai; zoom in: crop tengah (perilaku lama).
-            let fit = if rect.cover_w <= rect.box_w && rect.cover_h <= rect.box_h {
-                format!(
-                    "pad={bw}:{bh}:(ow-iw)/2:(oh-ih)/2:black@0",
-                    bw = rect.box_w,
-                    bh = rect.box_h,
-                )
-            } else {
-                format!(
-                    "crop={bw}:{bh}:(iw-{bw})/2:(ih-{bh})/2",
-                    bw = rect.box_w,
-                    bh = rect.box_h,
-                )
-            };
+            // Pangkas bila salah satu dimensi melebihi bingkai, lalu pad bila lebih kecil.
+            // Aman untuk semua rasio aspek sumber (mis. video 16:9 di zoom out tetap lebih lebar dari box).
+            let fit = format!(
+                "crop='min(iw\\,{bw})':'min(ih\\,{bh})',pad={bw}:{bh}:(ow-iw)/2:(oh-ih)/2:black@0",
+                bw = rect.box_w,
+                bh = rect.box_h,
+            );
             chains.push(format!(
                 "{head},format=rgba,\
                  scale={cw}:{ch}:force_original_aspect_ratio=increase:flags=lanczos,\

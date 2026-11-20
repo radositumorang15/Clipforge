@@ -112,6 +112,7 @@ async fn main() {
             clean_output: None,
             angles: &[],
             draft: false,
+            ..Default::default()
         },
     )
     .await

@@ -2565,8 +2565,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (baking && clipId != null) {
       final res = await fetchMotionProgress(ref, clipId);
       if (res != null && res['done'] != true) {
-        serverPct = (res['percent'] as num?)?.toDouble();
-        serverDetail = res['detail'] as String? ?? res['stage'] as String?;
+        final stage = res['stage'] as String?;
+        // Abaikan 'idle' dari server AI saat sedang me-render FFmpeg,
+        // agar tidak menimpa estimasi persen dengan 0% idle.
+        if (stage != null && stage != 'idle') {
+          serverPct = (res['percent'] as num?)?.toDouble();
+          serverDetail = res['detail'] as String? ?? stage;
+        }
       }
     }
     if (!mounted) return;

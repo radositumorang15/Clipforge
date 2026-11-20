@@ -148,9 +148,24 @@ WHERE table_name = 'clips' AND column_name IN ('edit_rev', 'motion_rev');
 
 Harus muncul dua baris. Bila kosong → restart daemon / `.\build.ps1`.
 
-### Changelog ringkas (13–20 Nov 2026)
+### Changelog ringkas (13–21 Nov 2026)
 
 Urutan terbaru dulu. Detail fitur ada di bagian bawah README; ini agar PC lain tahu apa yang berubah sejak pull terakhir.
+
+#### 21 Nov — Fix FFmpeg pad overflow (Zoom klip 16:9), Realtime Bake Progress & MSVC 2025 Compatibility
+
+1. **Fix Bake Preview Crash (FFmpeg Pad Overflow):** Pada slot Belakang (AE) dengan aset 16:9 yang di-zoom out (`content_zoom` < 100%), FFmpeg sebelumnya gagal dengan error `[Parsed_pad_44] Padded dimensions cannot be smaller than input dimensions (-22)`. Diperbaiki di `crates/media/src/transform.rs` dengan filter auto-crop & pad simetris (`crop='min(iw\,bw)':'min(ih\,bh)',pad=bw:bh:...`), aman untuk semua aspek rasio (16:9, 9:16, 1:1, 4:3) di semua tingkat zoom.
+2. **Realtime Bake Progress & Fix Chip Freeze 0%:**
+   - Backend `crates/api/src/lib.rs`: `preview-render` sekarang melaporkan progres encode FFmpeg secara realtime ke `state.motion_progress`.
+   - Frontend `editor_screen.dart`: Polling chip progres visual menyaring status `stage: idle` milik generator AI, sehingga floating chip tidak lagi membeku di `Bake idle 0% idle` selama FFmpeg merender di latar.
+3. **Kompabilitas MSVC 2025 & Flutter:**
+   - Ditambahkan `-D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS` pada `app/windows/CMakeLists.txt` untuk menonaktifkan error C2338 / STL1011 di MSVC C++ terbaru.
+   - Dependensi `audioplayers` di `app/pubspec.yaml` dibuat kompatibel dengan rentang SDK Flutter tanpa error pub resolve.
+4. **Wajib di PC RTX 3060:**
+   - Setelah `git pull`, wajib build ulang daemon Rust agar perbaikan filter FFmpeg dan pelacakan progres realtime aktif:
+     ```powershell
+     .\build.ps1 -Only rust
+     ```
 
 #### 20 Nov (sore) — Zoom klip AE + fix transcript export
 

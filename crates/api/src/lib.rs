@@ -1652,9 +1652,39 @@ async fn preview_render_handler(
             "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
         })));
     }
-    match orchestrator
-        .process_preview_render(clip_id, payload.range_s, with_captions)
-        .await
+    let progress_state = state.clone();
+    let cid_str = clip_id.to_string();
+    let on_progress = move |stage: PreviewStage, frac: f64| {
+        if let Ok(mut m) = progress_state.motion_progress.lock() {
+            let pct = match stage {
+                PreviewStage::Prepare => 5.0,
+                PreviewStage::Render => 10.0 + 88.0 * frac,
+            };
+            m.insert(
+                cid_str.clone(),
+                serde_json::json!({
+                    "stage": "render",
+                    "percent": pct,
+                    "detail": format!("Bake FFmpeg {:.0}%", pct),
+                    "done": false
+                }),
+            );
+        }
+    };
+    let render_res = orchestrator
+        .process_preview_render_with_progress(clip_id, payload.range_s, with_captions, Some(&on_progress))
+        .await;
+    if let Ok(mut m) = state.motion_progress.lock() {
+        m.insert(
+            clip_id.to_string(),
+            serde_json::json!({
+                "stage": if render_res.is_ok() { "done" } else { "error" },
+                "percent": 100.0,
+                "done": true
+            }),
+        );
+    }
+    match render_res
     {
         Ok(preview_path) => Ok(Json(serde_json::json!({
             "clip_id": clip_id,
