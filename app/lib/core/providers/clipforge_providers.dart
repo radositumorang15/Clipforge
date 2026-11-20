@@ -1119,6 +1119,7 @@ Future<Map<String, dynamic>?> renderClipVideo(
     final res = await api.post<Map<String, dynamic>>(
       '/clips/$clipId/render',
       data: {'variant': variant},
+      options: Options(receiveTimeout: const Duration(minutes: 60)),
     );
     return res.data;
   } catch (e) {

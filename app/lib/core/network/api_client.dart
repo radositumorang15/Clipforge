@@ -42,8 +42,8 @@ final dioProvider = Provider<Dio>((ref) {
     BaseOptions(
       baseUrl: _resolveBaseUrl(),
       connectTimeout: const Duration(seconds: 30),
-      receiveTimeout: const Duration(minutes: 10),
-      sendTimeout: const Duration(minutes: 10),
+      receiveTimeout: const Duration(minutes: 45),
+      sendTimeout: const Duration(minutes: 45),
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
@@ -75,11 +75,13 @@ class ApiClient {
   Future<Response<T>> get<T>(
     String path, {
     Map<String, dynamic>? queryParameters,
+    Options? options,
     CancelToken? cancelToken,
   }) =>
       _dio.get<T>(
         path,
         queryParameters: queryParameters,
+        options: options,
         cancelToken: cancelToken,
       );
 
@@ -88,12 +90,14 @@ class ApiClient {
     String path, {
     Object? data,
     Map<String, dynamic>? queryParameters,
+    Options? options,
     CancelToken? cancelToken,
   }) =>
       _dio.post<T>(
         path,
         data: data,
         queryParameters: queryParameters,
+        options: options,
         cancelToken: cancelToken,
       );
 
