@@ -45,13 +45,72 @@ Future<String?> saveRemoteFile(
   }
 }
 
+/// Cari file render lokal meski API memberi path relatif (`./workspace/...`).
+String? resolveExistingLocalFile(String raw) {
+  final sep = Platform.pathSeparator;
+  final normalized = raw
+      .replaceAll('/', sep)
+      .replaceAll('\\', sep)
+      .replaceFirst(RegExp(r'^\.[/\\]'), '');
+  final candidates = <String>{
+    raw,
+    normalized,
+    if (!File(normalized).isAbsolute) ...[
+      '${Directory.current.path}$sep$normalized',
+      '${Directory.current.parent.path}$sep$normalized',
+      // Flutter desktop sering jalan dari `app/`; workspace ada di parent project.
+      '${Directory.current.parent.path}${sep}workspace${sep}renders'
+          '${sep}${normalized.split(sep).last}',
+      '${Directory.current.path}${sep}workspace${sep}renders'
+          '${sep}${normalized.split(sep).last}',
+    ],
+  };
+  for (final c in candidates) {
+    final f = File(c);
+    if (f.existsSync()) return f.absolute.path;
+  }
+  return null;
+}
+
+/// Simpan bytes (mis. ZIP pack) ke folder Downloads.
+Future<String?> saveBytesFile({
+  required List<int> bytes,
+  required String fileName,
+  ProgressCallback? onProgress,
+}) async {
+  final size = bytes.length;
+  final destDir = await _resolveDestDir(neededBytesHint: size);
+  final target = _uniquePath(destDir, fileName);
+  try {
+    onProgress?.call(0, size);
+    await File(target).writeAsBytes(bytes, flush: true);
+    onProgress?.call(size, size);
+    return target;
+  } on FileSystemException catch (e) {
+    if (_isDiskFull(e)) {
+      final fallback = await _fallbackDir(exclude: destDir, neededBytes: size);
+      if (fallback != null) {
+        final alt = _uniquePath(fallback, fileName);
+        await File(alt).writeAsBytes(bytes, flush: true);
+        onProgress?.call(size, size);
+        return alt;
+      }
+      throw StateError(
+        'Disk penuh di "$destDir". Bebaskan ruang lalu coba lagi.',
+      );
+    }
+    rethrow;
+  }
+}
+
 /// Salin file lokal (hasil render di mesin yang sama) ke folder tujuan.
 Future<String?> saveLocalFile({
   required String sourcePath,
   required String fileName,
   ProgressCallback? onProgress,
 }) async {
-  final src = File(sourcePath);
+  final resolved = resolveExistingLocalFile(sourcePath) ?? sourcePath;
+  final src = File(resolved);
   if (!src.existsSync()) {
     throw StateError('File render tidak ditemukan: $sourcePath');
   }

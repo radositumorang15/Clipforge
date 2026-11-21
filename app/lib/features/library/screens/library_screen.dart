@@ -1,11 +1,14 @@
 // Layar Library / Beranda ClipForge sesuai DESIGN.md §5.1 dan referensi screenshot 1.
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../core/models/clip.dart';
 import '../../../core/models/source.dart';
+import '../../../core/network/api_client.dart';
+import '../../../core/platform/file_saver.dart';
 import '../../../core/providers/clipforge_providers.dart';
 import '../../../core/responsive/adaptive_layout.dart';
 import '../../../core/theme/cf_colors.dart';
@@ -356,6 +359,24 @@ class _ProjectsSection extends ConsumerWidget {
             ),
             Row(
               children: [
+                TextButton.icon(
+                  onPressed: () => _importProjectPack(context, ref),
+                  icon: const Icon(LucideIcons.upload, size: 14, color: CfColors.brand),
+                  label: const Text(
+                    'Upload ZIP',
+                    style: TextStyle(
+                      color: CfColors.brand,
+                      fontSize: 12,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  style: TextButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(horizontal: 8),
+                    minimumSize: Size.zero,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                ),
+                const SizedBox(width: 4),
                 InkWell(
                   onTap: () {
                     ref.read(activeSourceIdProvider.notifier).setSourceId(null);
@@ -465,6 +486,7 @@ class _ProjectsSection extends ConsumerWidget {
                     ref.read(activeSourceIdProvider.notifier).setSourceId(src.id);
                     context.go('/review');
                   },
+                  onExportPack: () => _exportProjectPack(context, ref, src),
                   onDelete: () => _confirmDeleteProject(context, ref, src),
                 );
               }).toList(),
@@ -474,6 +496,130 @@ class _ProjectsSection extends ConsumerWidget {
       ],
     );
   }
+}
+
+Future<void> _exportProjectPack(
+  BuildContext context,
+  WidgetRef ref,
+  Source src,
+) async {
+  final messenger = ScaffoldMessenger.of(context);
+  messenger.showSnackBar(
+    SnackBar(
+      backgroundColor: CfColors.surfaceHigh,
+      content: Text('Menyiapkan ZIP untuk "${src.fileName}"…'),
+      duration: const Duration(seconds: 2),
+    ),
+  );
+  try {
+    final path = await exportSourcePack(ref, src);
+    if (!context.mounted) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        backgroundColor: CfColors.surfaceHigh,
+        content: Text('ZIP tersimpan: $path'),
+        action: canRevealSavedFiles
+            ? SnackBarAction(
+                label: 'Buka folder',
+                textColor: CfColors.brand,
+                onPressed: () => revealSavedFile(path),
+              )
+            : null,
+      ),
+    );
+  } catch (e) {
+    if (!context.mounted) return;
+    messenger.hideCurrentSnackBar();
+    messenger.showSnackBar(
+      SnackBar(
+        backgroundColor: Colors.red.shade800,
+        content: Text(_friendlyError(e)),
+      ),
+    );
+  }
+}
+
+Future<void> _importProjectPack(BuildContext context, WidgetRef ref) async {
+  final messenger = ScaffoldMessenger.of(context);
+
+  final zipPick = await FilePicker.pickFiles(
+    type: FileType.custom,
+    allowedExtensions: const ['zip'],
+    dialogTitle: 'Pilih ClipForge project pack (.zip)',
+  );
+  if (zipPick.isEmpty) return;
+  final zipPath = zipPick.first.path;
+  if (zipPath == null || zipPath.isEmpty) return;
+
+  final videoPick = await FilePicker.pickFiles(
+    type: FileType.custom,
+    allowedExtensions: const ['mp4', 'mov', 'mkv', 'webm', 'm4v'],
+    dialogTitle: 'Pilih video sumber untuk pack ini',
+  );
+  if (videoPick.isEmpty) return;
+  final videoPath = videoPick.first.path;
+  if (videoPath == null || videoPath.isEmpty) return;
+
+  if (!context.mounted) return;
+  showDialog<void>(
+    context: context,
+    barrierDismissible: false,
+    builder: (ctx) => const AlertDialog(
+      backgroundColor: CfColors.surface,
+      content: Row(
+        children: [
+          SizedBox(
+            width: 22,
+            height: 22,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
+          SizedBox(width: 16),
+          Expanded(
+            child: Text(
+              'Mengimpor ZIP + video…',
+              style: TextStyle(color: CfColors.textPrimary, fontSize: 13),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  try {
+    final sourceId = await importProjectPack(
+      ref,
+      zipPath: zipPath,
+      videoPath: videoPath,
+    );
+    if (!context.mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+    ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
+    messenger.showSnackBar(
+      const SnackBar(
+        backgroundColor: CfColors.surfaceHigh,
+        content: Text('Proyek diimpor. Membuka Review…'),
+      ),
+    );
+    context.go('/review');
+  } catch (e) {
+    if (!context.mounted) return;
+    Navigator.of(context, rootNavigator: true).pop();
+    messenger.showSnackBar(
+      SnackBar(
+        backgroundColor: Colors.red.shade800,
+        content: Text(_friendlyError(e)),
+      ),
+    );
+  }
+}
+
+String _friendlyError(Object e) {
+  if (e is ApiException) return e.message;
+  return e.toString().replaceFirst(
+    RegExp(r'^(ApiException( \(\d+\))?: )?(Validation error: )?'),
+    '',
+  );
 }
 
 Future<void> _confirmDeleteProject(

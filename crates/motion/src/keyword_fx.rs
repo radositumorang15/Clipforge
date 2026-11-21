@@ -246,11 +246,11 @@ pub fn polish_ae_punch(plan: &mut SemanticMotionPlan, words: &[WordTimestamp]) -
             continue;
         }
         if (is_cut || beat.enter_transition.is_none()) && beat.enter_transition.is_none() {
-            // Zoom lembut saja. FLASH_BLUR dipasang di `apply_to_plan` (flash_blur_moments).
-            let sfx = (cuts % 3 == 0).then(|| "whoosh_soft".to_string());
+            // Zoom sangat ringan saja; FLASH hanya setelah user acc penanda Flash AI.
+            let sfx = (cuts % 4 == 0).then(|| "whoosh_soft".to_string());
             beat.enter_transition = Some(TransitionSpec {
                 transition_type: "ZOOM_IN_BOUNCE".into(),
-                duration: 0.18,
+                duration: 0.10,
                 sfx,
             });
             cuts += 1;

@@ -4305,25 +4305,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               break;
             }
           }
-          final style = clip.motionSpec?['clip_style'];
-          final graphics = style is Map ? style['graphics'] : null;
-          final isAe = graphics is Map && graphics['asset_slots'] == true;
-          final label = near == null
-              ? null
-              : (near.enabled
-                  ? 'FLASH · ${near.template.label}'
-                  : 'FLASH · off');
-          // Chip generator: dekat momen, atau template AE (slot aset).
-          if (label == null && !isAe && moments.isEmpty) {
-            return const SizedBox.shrink();
-          }
+          // Chip hanya saat playhead dekat momen; saran/aktif dikelola di timeline.
+          final hit = near;
+          if (hit == null) return const SizedBox.shrink();
+          final label = hit.enabled
+              ? 'FLASH · ${hit.template.label}'
+              : 'FLASH AI · saran';
           return Material(
-            color: near?.enabled == true
+            color: hit.enabled
                 ? const Color(0xE6A78BFA)
                 : const Color(0xE64B5563),
             borderRadius: BorderRadius.circular(4),
             child: InkWell(
-              onTap: () => _showFlashBlurGenerator(clip),
+              onTap: () => _showFlashBlurGenerator(clip, atMs: hit.atMs),
               borderRadius: BorderRadius.circular(4),
               child: Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
@@ -4334,7 +4328,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         size: 11, color: Colors.white),
                     const SizedBox(width: 4),
                     Text(
-                      label ?? 'FLASH · +',
+                      label,
                       style: const TextStyle(
                         color: Colors.white,
                         fontSize: 10,
@@ -4351,17 +4345,28 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  Future<void> _showFlashBlurGenerator(Clip clip) async {
-    final rel = (_playbackMs.value - clip.startMs).clamp(0, clip.durationMs);
+  Future<void> _showFlashBlurGenerator(Clip clip, {int? atMs}) async {
+    final rel = (atMs ?? (_playbackMs.value - clip.startMs))
+        .clamp(0, clip.durationMs);
     final moments = FlashBlurMomentView.fromMotionSpec(clip.motionSpec);
     FlashBlurMomentView? near;
     for (final m in moments) {
-      if ((m.atMs - rel).abs() <= 400) {
+      if ((m.atMs - rel).abs() <= 120) {
         near = m;
         break;
       }
     }
+    // Fallback: momen terdekat playhead (chip overlay).
+    if (near == null && atMs == null) {
+      for (final m in moments) {
+        if ((m.atMs - rel).abs() <= 400) {
+          near = m;
+          break;
+        }
+      }
+    }
     if (!mounted) return;
+    final targetMs = near?.atMs ?? rel;
     final choice = await showModalBottomSheet<String>(
       context: context,
       backgroundColor: CfColors.surfaceHigh,
@@ -4374,7 +4379,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               crossAxisAlignment: CrossAxisAlignment.stretch,
               children: [
                 const Text(
-                  'Transisi Flash Blur',
+                  'Jenis Flash',
                   style: TextStyle(
                     color: CfColors.textPrimary,
                     fontWeight: FontWeight.w800,
@@ -4384,8 +4389,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 const SizedBox(height: 4),
                 Text(
                   near == null
-                      ? 'Tambah di playhead (${(rel / 1000).toStringAsFixed(1)}s)'
-                      : 'Momen ${(near.atMs / 1000).toStringAsFixed(1)}s — ${near.enabled ? 'aktif' : 'mati'}',
+                      ? 'Tambah di ${(rel / 1000).toStringAsFixed(1)}s'
+                      : 'Momen ${(near.atMs / 1000).toStringAsFixed(1)}s — '
+                          '${near.enabled ? 'aktif' : 'saran AI'}'
+                          '${near.enabled ? ' · ${near.template.label}' : ''}',
                   style: const TextStyle(
                     color: CfColors.textSecondary,
                     fontSize: 12,
@@ -4395,11 +4402,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 for (final t in FlashBlurTemplate.values)
                   ListTile(
                     dense: true,
+                    selected: near?.template == t,
+                    selectedTileColor: const Color(0x22A78BFA),
                     leading: Icon(
                       t == FlashBlurTemplate.portraitFlash
                           ? Icons.wb_sunny_outlined
                           : Icons.flash_on_rounded,
-                      color: CfColors.brand,
+                      color: const Color(0xFFA78BFA),
                       size: 18,
                     ),
                     title: Text(t.label,
@@ -4407,9 +4416,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     subtitle: Text(t.hint,
                         style: const TextStyle(
                             color: CfColors.textSecondary, fontSize: 11)),
+                    trailing: near?.template == t
+                        ? const Icon(Icons.check_rounded,
+                            size: 18, color: Color(0xFFA78BFA))
+                        : null,
                     onTap: () => Navigator.pop(ctx, t.id),
                   ),
-                if (near != null)
+                if (near != null) ...[
                   ListTile(
                     dense: true,
                     leading: Icon(
@@ -4420,11 +4433,24 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       size: 18,
                     ),
                     title: Text(
-                      near.enabled ? 'Nonaktifkan momen ini' : 'Aktifkan momen ini',
+                      near.enabled
+                          ? 'Nonaktifkan (jadi saran)'
+                          : 'Aktifkan tanpa ganti jenis',
                       style: const TextStyle(color: CfColors.textPrimary),
                     ),
                     onTap: () => Navigator.pop(ctx, 'toggle'),
                   ),
+                  ListTile(
+                    dense: true,
+                    leading: const Icon(Icons.delete_outline,
+                        color: Colors.redAccent, size: 18),
+                    title: const Text(
+                      'Hapus Flash',
+                      style: TextStyle(color: Colors.redAccent),
+                    ),
+                    onTap: () => Navigator.pop(ctx, 'delete'),
+                  ),
+                ],
               ],
             ),
           ),
@@ -4435,11 +4461,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final raw = Map<String, dynamic>.from(clip.motionSpec ?? {});
     Map<String, dynamic> next;
     if (choice == 'toggle') {
-      next = toggleFlashBlurAt(raw, near?.atMs ?? rel);
+      next = toggleFlashBlurAt(raw, targetMs);
+    } else if (choice == 'delete') {
+      next = removeFlashBlurAt(raw, targetMs);
     } else {
       final tpl = FlashBlurTemplateX.tryParse(choice) ??
           FlashBlurTemplate.flashBlur;
-      next = upsertFlashBlurMoment(raw, tpl, near?.atMs ?? rel);
+      // Pilih jenis = acc + ganti template.
+      next = upsertFlashBlurMoment(raw, tpl, targetMs, enabled: true);
     }
     final updated = clip.copyWith(motionSpec: next);
     setState(() => _currentClip = updated);
@@ -4610,12 +4639,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           final m = TimelineMedia.activeAt(timelineMedia, ms);
                           if (m == null) return const SizedBox.shrink();
                           return MediaLiveLayer(
-                            // Sertakan zoom/bingkai agar Live tidak reuse state lama.
+                            // Sertakan zoom/bingkai/posisi agar Live tidak reuse state lama.
                             key: ValueKey(
                               '${m.id}_${m.file}_${m.mode}_'
                               '${m.contentZoom.toStringAsFixed(2)}_'
                               '${m.scale.toStringAsFixed(2)}_'
-                              '${m.scaleY.toStringAsFixed(2)}',
+                              '${m.scaleY.toStringAsFixed(2)}_'
+                              '${m.x.toStringAsFixed(2)}_'
+                              '${m.y.toStringAsFixed(2)}_'
+                              '${m.crop.toStringAsFixed(2)}_'
+                              '${m.cropY.toStringAsFixed(2)}',
                             ),
                             media: m,
                             mediaHost: _mediaHost,
@@ -8063,6 +8096,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             clip: clip,
             existingClips: allClips,
             currentPlaybackMs: _playbackMs.value,
+            playbackListenable: _playbackMs,
             videoController: _videoController,
             onTrackTap: (tabIdx) => setState(() {
               _activeTabIndex = tabIdx;
@@ -8109,6 +8143,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 });
               }
             },
+            onFlashBlurChanged: (nextMotion) async {
+              final c = _currentClip ?? clip;
+              final updated = c.copyWith(motionSpec: nextMotion);
+              setState(() => _currentClip = updated);
+              _markBakeStale();
+              await _editCtl.enqueueAndFlush(
+                c.id,
+                {'motion_spec': nextMotion},
+                invalidate: false,
+              );
+            },
+            onFlashBlurTap: (atMs) {
+              final c = _currentClip ?? clip;
+              _showFlashBlurGenerator(c, atMs: atMs);
+            },
             onEditSpecChanged: (patch) {
               final mediaChanged = patch.containsKey('timeline_segments') ||
                   patch.containsKey('media_enabled');
@@ -8150,15 +8199,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       .map((m) =>
                           '${m.id}|${m.file}|${m.mode}|${m.blend}|${m.startMs}|${m.endMs}')
                       .join(';');
-                  // Bingkai AE (Zoom klip / crop / Lebar-Tinggi) → idle bake Preview.
-                  // Sengaja tanpa x/y/opacity agar drag posisi tidak membatalkan antrian.
+                  // Bingkai AE (Zoom klip / crop / Lebar-Tinggi / X-Y) → idle bake Preview.
                   final lookFp = media
                       .map((m) =>
                           '${m.id}|cz:${m.contentZoom.toStringAsFixed(2)}'
                           '|c:${m.crop.toStringAsFixed(2)}'
                           '|cy:${m.cropY.toStringAsFixed(2)}'
                           '|s:${m.scale.toStringAsFixed(2)}'
-                          '|sy:${m.scaleY.toStringAsFixed(2)}')
+                          '|sy:${m.scaleY.toStringAsFixed(2)}'
+                          '|x:${m.x.toStringAsFixed(2)}'
+                          '|y:${m.y.toStringAsFixed(2)}')
                       .join(';');
                   final bakeFp = '$structureFp|$lookFp#a:$audioFp';
                   final structural =

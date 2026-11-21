@@ -704,21 +704,36 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
           final fullW = media.scale >= 0.95;
           final blend = media.blend;
           final cutoff = media.lumaCutoff * 255.0;
-          // Zoom klip / crop: scale dari cover. <1 = zoom out (16:9 lebih utuh).
-          Widget blended = (layout.cropZoomX - 1.0).abs() > 0.01 ||
-                  (layout.cropZoomY - 1.0).abs() > 0.01
-              ? ClipRect(
-                  child: Transform(
-                    alignment: Alignment.center,
-                    transform: Matrix4.diagonal3Values(
-                      layout.cropZoomX,
-                      layout.cropZoomY,
-                      1,
-                    ),
-                    child: _content(BoxFit.cover),
-                  ),
-                )
-              : _content(BoxFit.cover);
+          // Zoom klip / crop — parity FFmpeg BehindTransform:
+          // cover ke (box × zoom), lalu crop/pad ke bingkai (bukan Transform
+          // setelah cover: itu tidak menambah area 16:9 saat zoom-out).
+          final zx = layout.cropZoomX;
+          final zy = layout.cropZoomY;
+          final focus = Alignment(
+            (media.x * 2 - 1).clamp(-1.0, 1.0),
+            (media.y * 2 - 1).clamp(-1.0, 1.0),
+          );
+          Widget blended;
+          if ((zx - 1.0).abs() < 0.001 && (zy - 1.0).abs() < 0.001) {
+            blended = _content(BoxFit.cover);
+          } else {
+            final coverW = bw * zx;
+            final coverH = bh * zy;
+            blended = ClipRect(
+              child: OverflowBox(
+                alignment: focus,
+                minWidth: coverW,
+                maxWidth: coverW,
+                minHeight: coverH,
+                maxHeight: coverH,
+                child: SizedBox(
+                  width: coverW,
+                  height: coverH,
+                  child: _content(BoxFit.cover),
+                ),
+              ),
+            );
+          }
           final matrix = _behindMatrix(blend, cutoff);
           if (matrix != null) {
             blended = ColorFiltered(colorFilter: ColorFilter.matrix(matrix), child: blended);
@@ -1651,7 +1666,20 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
               _slider('Posisi X', m.x, 0, 1, (v) => set({'x': v})),
               _slider('Posisi Y', m.y, 0, 1, (v) => set({'y': v})),
             ],
-            if (m.mode == 'behind')
+            if (m.mode == 'behind') ...[
+              if (m.scale >= 0.95 || m.contentZoom != 1.0)
+                Padding(
+                  padding: const EdgeInsets.only(bottom: 4),
+                  child: Text(
+                    m.scale >= 0.95 && (m.contentZoom - 1.0).abs() < 0.01
+                        ? 'Lebar 100% + Zoom 100%: X hampir tidak menggeser. '
+                            'Turunkan Zoom klip (mis. 70–85%) agar 16:9 lebih utuh, '
+                            'atau kecilkan Lebar agar Posisi X menggerakkan bingkai.'
+                        : 'X/Y menggeser bingkai di kanvas dan fokus isi dalam Zoom klip.',
+                    style: const TextStyle(
+                        color: CfColors.textTertiary, fontSize: 10),
+                  ),
+                ),
               const Padding(
                 padding: EdgeInsets.only(top: 4),
                 child: Text(
@@ -1660,6 +1688,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                   style: TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
                 ),
               ),
+            ],
             if (m.mode == 'grid')
               const Padding(
                 padding: EdgeInsets.only(top: 4),

@@ -675,7 +675,8 @@ fn flash_blur_ranges(motion_spec: &serde_json::Value) -> Vec<FlashBlurRange> {
     };
     list.iter()
         .filter_map(|m| {
-            if m.get("enabled") == Some(&serde_json::Value::Bool(false)) {
+            // Hanya momen yang di-acc user (enabled=true). Saran AI = false / hilang → skip.
+            if m.get("enabled") != Some(&serde_json::Value::Bool(true)) {
                 return None;
             }
             let at = m.get("at_ms")?.as_f64()? / 1000.0;
@@ -1517,12 +1518,18 @@ fn media_chains(m: &MediaOverlay, input_idx: usize, base: &str, out: &str, a: f6
                     )
                 }
             };
-            // Pangkas bila salah satu dimensi melebihi bingkai, lalu pad bila lebih kecil.
-            // Aman untuk semua rasio aspek sumber (mis. video 16:9 di zoom out tetap lebih lebar dari box).
+            // Pangkas bila melebihi bingkai, pad bila lebih kecil — fokus isi mengikuti x/y
+            // (sama Live OverflowBox alignment), bukan selalu pusat.
+            let fx = bt.center_x.clamp(0.0, 1.0);
+            let fy = bt.center_y.clamp(0.0, 1.0);
             let fit = format!(
-                "crop='min(iw\\,{bw})':'min(ih\\,{bh})',pad={bw}:{bh}:(ow-iw)/2:(oh-ih)/2:black@0",
+                "crop='min(iw\\,{bw})':'min(ih\\,{bh})':\
+                 '(iw-min(iw\\,{bw}))*{fx}':'(ih-min(ih\\,{bh}))*{fy}',\
+                 pad={bw}:{bh}:(ow-iw)*{fx}:(oh-ih)*{fy}:black@0",
                 bw = rect.box_w,
                 bh = rect.box_h,
+                fx = fx,
+                fy = fy,
             );
             chains.push(format!(
                 "{head},format=rgba,\

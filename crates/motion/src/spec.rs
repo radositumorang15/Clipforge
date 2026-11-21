@@ -672,7 +672,7 @@ fn default_fb_tail() -> u32 {
     120
 }
 fn default_fb_zoom() -> f32 {
-    0.12
+    0.08
 }
 fn default_fb_blur() -> f32 {
     14.0
@@ -708,13 +708,25 @@ impl FlashBlurMoment {
         }
     }
 
+    /// Saran AI (seperti Grid AI): tampil di timeline, belum aktif sampai user acc.
+    pub fn suggested_flash_blur(at_ms: u32) -> Self {
+        Self {
+            at_ms,
+            zoom: 0.08,
+            blur: 12.0,
+            kind: "flash_blur".into(),
+            enabled: false,
+            ..Default::default()
+        }
+    }
+
     pub fn portrait_flash(at_ms: u32) -> Self {
         Self {
             at_ms,
             lead_ms: 80,
             hold_ms: 50,
             tail_ms: 100,
-            zoom: 0.08,
+            zoom: 0.06,
             blur: 10.0,
             kind: "portrait_flash".into(),
             enabled: true,

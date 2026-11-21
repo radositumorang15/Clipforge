@@ -27,6 +27,7 @@ use uuid::Uuid;
 pub mod ai;
 pub mod media;
 pub mod motion_templates;
+pub mod pack;
 pub mod styles;
 
 #[derive(Clone)]
@@ -101,6 +102,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/clips/{id}/thumbnail", get(get_clip_thumbnail_handler))
         .route("/api/v1/sources/{id}/options", put(update_source_options))
         .route("/api/v1/sources/{id}", axum::routing::delete(delete_source))
+        .route("/api/v1/sources/{id}/pack", get(pack::export_source_pack_handler))
+        .route("/api/v1/packs/import", post(pack::import_pack_handler))
         .route("/api/v1/clips", get(list_all_clips))
         .route("/api/v1/clips/{id}", put(update_clip))
         .route("/api/v1/clips/{id}/reset", post(reset_clip_handler))
@@ -1790,6 +1793,18 @@ async fn render_clip_handler(
         .await;
     set(if result.is_ok() { "done" } else { "error" }, 100.0);
     let output_clip_path = result.map_err(ApiError)?;
+    // Path absolut agar klien desktop (cwd ≠ daemon) bisa salin lokal tanpa gagal.
+    let render_path_abs = tokio::fs::canonicalize(&output_clip_path)
+        .await
+        .unwrap_or_else(|_| {
+            if output_clip_path.is_absolute() {
+                output_clip_path.clone()
+            } else {
+                std::env::current_dir()
+                    .map(|cwd| cwd.join(&output_clip_path))
+                    .unwrap_or_else(|_| output_clip_path.clone())
+            }
+        });
 
     let file_name = render_file_name(&state, clip_id, variant).await?;
 
@@ -1797,7 +1812,7 @@ async fn render_clip_handler(
         "clip_id": clip_id,
         "status": "rendered",
         "variant": variant.as_str(),
-        "render_path": output_clip_path.to_string_lossy().to_string(),
+        "render_path": render_path_abs.to_string_lossy().to_string(),
         "download_url": format!("/media/renders/{}", variant.file_name(clip_id)),
         "api_download_url": format!("/api/v1/clips/{}/download?variant={}", clip_id, variant.as_str()),
         "file_name": file_name,

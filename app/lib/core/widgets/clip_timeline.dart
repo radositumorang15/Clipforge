@@ -12,6 +12,7 @@ import 'package:video_player/video_player.dart';
 import '../models/clip.dart';
 import '../models/clip_angle.dart';
 import '../models/timeline_effects.dart';
+import '../motion/flash_blur.dart';
 import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
 import '../theme/cf_track_colors.dart';
@@ -206,11 +207,14 @@ class ClipTimeline extends StatefulWidget {
     required this.onSeek,
     required this.onTrim,
     this.videoController,
+    this.playbackListenable,
     this.showTracks = true,
     this.existingClips = const [],
     this.onTrackTap,
     this.onAngleTap,
     this.onAnglesChanged,
+    this.onFlashBlurChanged,
+    this.onFlashBlurTap,
     this.onEditSpecChanged,
     this.controller,
     this.fitHeight = false,
@@ -225,6 +229,10 @@ class ClipTimeline extends StatefulWidget {
   final ValueChanged<int> onSeek;
   final Future<void> Function(int startMs, int endMs) onTrim;
   final VideoPlayerController? videoController;
+
+  /// Playhead eksternal (mis. Preview Bake) — jarum ikut tanpa rebuild penuh.
+  /// Saat [videoController] sedang play (Live), listener ini diabaikan.
+  final ValueListenable<int>? playbackListenable;
   final bool showTracks;
   final List<Clip> existingClips;
 
@@ -242,6 +250,14 @@ class ClipTimeline extends StatefulWidget {
     required bool live,
     List<(int, int)> suppressSplitRanges,
   })? onAnglesChanged;
+
+  /// Flash blur diubah di timeline (aktifkan saran / hapus momen).
+  /// Argumen = `motion_spec` lengkap setelah patch.
+  final ValueChanged<Map<String, dynamic>>? onFlashBlurChanged;
+
+  /// Klik penanda Flash → buka dialog ganti jenis (at_ms relatif klip).
+  final ValueChanged<int>? onFlashBlurTap;
+
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
 
   @override
@@ -312,6 +328,8 @@ class _ClipTimelineState extends State<ClipTimeline>
   List<ClipAngle>? _anglePreview;
   String? _angleDragId;
   String? _selectedAngleId;
+  /// Flash AI / Flash aktif yang dipilih (at_ms relatif klip).
+  int? _selectedFlashAtMs;
   _DragMode? _angleDragMode;
   int _angleDragOrigStart = 0;
   int _angleDragOrigEnd = 0;
@@ -430,6 +448,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     _ticker = createTicker(_onFrame);
     widget.controller?._state = this;
     widget.videoController?.addListener(_onTick);
+    widget.playbackListenable?.addListener(_onExternalPlayback);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _jumpTo(_xOf(_playhead.value) - _viewportW * 0.25);
     });
@@ -449,6 +468,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     _ticker.dispose();
     if (widget.controller?._state == this) widget.controller?._state = null;
     widget.videoController?.removeListener(_onTick);
+    widget.playbackListenable?.removeListener(_onExternalPlayback);
     _scroll.dispose();
     _focus.dispose();
     _playhead.dispose();
@@ -468,6 +488,10 @@ class _ClipTimelineState extends State<ClipTimeline>
     if (old.videoController != widget.videoController) {
       old.videoController?.removeListener(_onTick);
       widget.videoController?.addListener(_onTick);
+    }
+    if (old.playbackListenable != widget.playbackListenable) {
+      old.playbackListenable?.removeListener(_onExternalPlayback);
+      widget.playbackListenable?.addListener(_onExternalPlayback);
     }
 
     if (old.clip.id != widget.clip.id) {
@@ -885,7 +909,10 @@ class _ClipTimelineState extends State<ClipTimeline>
   void _selectOnly(String? id) {
     _multi.clear();
     _selectedId = id;
-    if (id != null) _selectedAngleId = null; // media vs Grid: satu fokus Hapus
+    if (id != null) {
+      _selectedAngleId = null; // media vs Grid: satu fokus Hapus
+      _selectedFlashAtMs = null;
+    }
   }
 
   /// Ctrl/Shift+klik: tambah atau lepas [id] dari seleksi.
@@ -1085,6 +1112,22 @@ class _ClipTimelineState extends State<ClipTimeline>
   // ---------------------------------------------------------------------------
   // Playhead, seek, scroll, zoom
   // ---------------------------------------------------------------------------
+
+  /// Preview Bake / sumber eksternal: gerakkan jarum saat proxy Live tidak play.
+  void _onExternalPlayback() {
+    if (!mounted || _scrubbing || _dragging) return;
+    if (DateTime.now().millisecondsSinceEpoch < _ignoreTickUntil) return;
+    final c = widget.videoController;
+    // Live: jarum dari videoController + ticker — jangan dobel.
+    if (c != null && c.value.isInitialized && c.value.isPlaying) return;
+    final src = widget.playbackListenable;
+    if (src == null) return;
+    final ms = src.value;
+    final cur = _playhead.value;
+    if ((ms - cur).abs() < 12) return;
+    _playhead.value = ms;
+    _follow(ms, smooth: true);
+  }
 
   void _onTick() {
     final c = widget.videoController;
@@ -1613,7 +1656,12 @@ class _ClipTimelineState extends State<ClipTimeline>
   }
 
   void _deleteSelected() {
-    // Prioritas: hapus Grid/Angle yang dipilih (label hilang hanya untuk yang ini).
+    // Prioritas: hapus Flash yang dipilih (saran / aktif).
+    if (_selectedFlashAtMs != null && widget.onFlashBlurChanged != null) {
+      _deleteSelectedFlash();
+      return;
+    }
+    // Lalu Grid/Angle yang dipilih (label hilang hanya untuk yang ini).
     if (_selectedAngleId != null && widget.onAnglesChanged != null) {
       _deleteSelectedAngle();
       return;
@@ -1641,8 +1689,91 @@ class _ClipTimelineState extends State<ClipTimeline>
   void _selectAngle(String? id) {
     setState(() {
       _selectedAngleId = id;
-      if (id != null) _selectOnly(null); // jangan campur dengan seleksi media
+      if (id != null) {
+        _selectedFlashAtMs = null;
+        _selectOnly(null); // jangan campur dengan seleksi media
+      }
     });
+  }
+
+  void _selectFlash(int? atMs) {
+    setState(() {
+      _selectedFlashAtMs = atMs;
+      if (atMs != null) {
+        _selectedAngleId = null;
+        _selectOnly(null);
+      }
+    });
+  }
+
+  void _deleteSelectedFlash() {
+    final at = _selectedFlashAtMs;
+    if (at == null || widget.onFlashBlurChanged == null) return;
+    final raw = Map<String, dynamic>.from(widget.clip.motionSpec ?? {});
+    final next = removeFlashBlurAt(raw, at);
+    setState(() => _selectedFlashAtMs = null);
+    widget.onFlashBlurChanged!(next);
+  }
+
+  void _activateSelectedFlash() {
+    final at = _selectedFlashAtMs;
+    if (at == null || widget.onFlashBlurChanged == null) return;
+    final raw = Map<String, dynamic>.from(widget.clip.motionSpec ?? {});
+    final next = enableFlashBlurAt(raw, at);
+    widget.onFlashBlurChanged!(next);
+  }
+
+  Future<void> _showFlashMenu(FlashBlurMomentView m, Offset global) async {
+    _selectFlash(m.atMs);
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(global.dx, global.dy, global.dx, global.dy),
+      color: CfColors.surfaceHigh,
+      items: [
+        if (!m.enabled)
+          const PopupMenuItem(
+            value: 'enable',
+            child: Row(
+              children: [
+                Icon(Icons.flash_on_rounded, size: 16, color: CfColors.textSecondary),
+                SizedBox(width: 8),
+                Text('Aktifkan Flash', style: TextStyle(color: CfColors.textPrimary)),
+              ],
+            ),
+          ),
+        if (m.enabled)
+          const PopupMenuItem(
+            value: 'disable',
+            child: Row(
+              children: [
+                Icon(Icons.flash_off_rounded, size: 16, color: CfColors.textSecondary),
+                SizedBox(width: 8),
+                Text('Nonaktifkan (jadi saran)', style: TextStyle(color: CfColors.textPrimary)),
+              ],
+            ),
+          ),
+        const PopupMenuItem(
+          value: 'delete',
+          child: Row(
+            children: [
+              Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
+              SizedBox(width: 8),
+              Text('Hapus Flash', style: TextStyle(color: Colors.redAccent)),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (choice == null || widget.onFlashBlurChanged == null) return;
+    final raw = Map<String, dynamic>.from(widget.clip.motionSpec ?? {});
+    if (choice == 'enable') {
+      widget.onFlashBlurChanged!(enableFlashBlurAt(raw, m.atMs));
+    } else if (choice == 'disable') {
+      widget.onFlashBlurChanged!(toggleFlashBlurAt(raw, m.atMs));
+    } else if (choice == 'delete') {
+      setState(() => _selectedFlashAtMs = null);
+      widget.onFlashBlurChanged!(removeFlashBlurAt(raw, m.atMs));
+    }
   }
 
   void _deleteSelectedAngle() {
@@ -2607,14 +2738,33 @@ class _ClipTimelineState extends State<ClipTimeline>
               Icons.delete_forever_rounded,
               selCount > 1
                   ? 'Hapus $selCount'
-                  : (_selectedAngleId != null ? 'Hapus Grid' : 'Hapus'),
+                  : (_selectedFlashAtMs != null
+                      ? 'Hapus Flash'
+                      : (_selectedAngleId != null ? 'Hapus Grid' : 'Hapus')),
               Colors.redAccent,
-              (_selectedId != null || _selectedAngleId != null)
+              (_selectedId != null ||
+                      _selectedAngleId != null ||
+                      _selectedFlashAtMs != null)
                   ? _deleteSelected
                   : null,
               bg: Colors.red.withValues(alpha: 0.16),
               border: Colors.redAccent.withValues(alpha: 0.5),
             ),
+            if (_selectedFlashAtMs != null &&
+                widget.onFlashBlurChanged != null &&
+                FlashBlurMomentView.fromMotionSpec(widget.clip.motionSpec)
+                    .any((m) =>
+                        m.atMs == _selectedFlashAtMs && !m.enabled)) ...[
+              const SizedBox(width: 6),
+              _chip(
+                Icons.flash_on_rounded,
+                'Aktifkan Flash',
+                const Color(0xFFA78BFA),
+                _activateSelectedFlash,
+                bg: const Color(0xFFA78BFA).withValues(alpha: 0.16),
+                border: const Color(0xFFA78BFA).withValues(alpha: 0.5),
+              ),
+            ],
             const SizedBox(width: 6),
             _chip(
               Icons.copy_rounded,
@@ -2931,6 +3081,7 @@ class _ClipTimelineState extends State<ClipTimeline>
                         ..._orderedSegs(t).map((s) => _segWidget(t, s)),
                     ],
                     ..._angleMarkers(),
+                    ..._flashBlurMarkers(),
                     if (_visibleTracks.contains(_Track.video)) ..._gapMarkers(),
 
                     // Ruler: tap / drag untuk scrub
@@ -3366,6 +3517,95 @@ class _ClipTimelineState extends State<ClipTimeline>
       ));
     }
     return markers;
+  }
+
+  /// Penanda Flash di atas track video — outline = saran AI, solid = aktif.
+  List<Widget> _flashBlurMarkers() {
+    if (widget.onFlashBlurChanged == null) return const [];
+    final moments = FlashBlurMomentView.fromMotionSpec(widget.clip.motionSpec);
+    if (moments.isEmpty) return const [];
+    final h = math.min(16.0, _heightOf(_Track.video) * 0.35);
+    final top = _topOf(_Track.video) + 2;
+    const color = Color(0xFFA78BFA);
+    final out = <Widget>[];
+    for (var i = 0; i < moments.length; i++) {
+      final m = moments[i];
+      final absStart = widget.clip.startMs + m.atMs - (m.leadMs ~/ 2);
+      final absEnd = widget.clip.startMs + m.atMs + m.holdMs + m.tailMs;
+      final w = math.max((absEnd - absStart) / 1000.0 * _pps, 16.0);
+      final selected = _selectedFlashAtMs == m.atMs;
+      final label = m.enabled ? 'Flash' : 'Flash AI';
+      out.add(Positioned(
+        key: ValueKey('flash_${m.atMs}_$i'),
+        left: _xOf(absStart),
+        top: top,
+        width: w,
+        height: h,
+        child: Tooltip(
+          message: m.enabled
+              ? 'FLASH aktif · ${_fmt(m.atMs)}\nKlik = ganti jenis · kanan = nonaktif/hapus'
+              : 'FLASH saran AI · ${_fmt(m.atMs)}\nKlik = pilih jenis & aktifkan · Hapus = buang saran',
+          child: MouseRegion(
+            cursor: SystemMouseCursors.click,
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                _selectFlash(m.atMs);
+                final abs = widget.clip.startMs + m.atMs;
+                widget.onSeek(abs);
+                if (widget.onFlashBlurTap != null) {
+                  widget.onFlashBlurTap!(m.atMs);
+                } else if (!m.enabled) {
+                  _activateSelectedFlash();
+                }
+              },
+              onSecondaryTapDown: (d) => _showFlashMenu(m, d.globalPosition),
+              child: Container(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                decoration: BoxDecoration(
+                  color: m.enabled
+                      ? color.withValues(alpha: selected ? 1.0 : 0.88)
+                      : (selected ? const Color(0x66A78BFA) : const Color(0x33A78BFA)),
+                  borderRadius: BorderRadius.circular(3),
+                  border: Border.all(
+                    color: m.enabled
+                        ? (selected ? Colors.white : Colors.black45)
+                        : color,
+                    width: selected ? 1.5 : (m.enabled ? 1 : 1.2),
+                  ),
+                ),
+                child: w < 36
+                    ? null
+                    : Row(
+                        children: [
+                          Icon(
+                            Icons.flash_on_rounded,
+                            size: h - 4,
+                            color: m.enabled ? Colors.black87 : color,
+                          ),
+                          const SizedBox(width: 2),
+                          Flexible(
+                            child: Text(
+                              label,
+                              maxLines: 1,
+                              overflow: TextOverflow.clip,
+                              style: TextStyle(
+                                color: m.enabled ? Colors.black87 : color,
+                                fontSize: h - 5,
+                                fontWeight: FontWeight.w700,
+                                height: 1,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+              ),
+            ),
+          ),
+        ),
+      ));
+    }
+    return out;
   }
 
   Widget _angleResizeHandle(

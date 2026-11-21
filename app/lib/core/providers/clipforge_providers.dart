@@ -156,6 +156,67 @@ Future<void> deleteSource(WidgetRef ref, String sourceId) async {
   ref.invalidate(clipsProvider);
 }
 
+/// Unduh project pack ZIP (config + media + transkrip) ke Downloads.
+/// Mengembalikan path file lokal (desktop) atau nama file (web).
+Future<String> exportSourcePack(WidgetRef ref, Source src) async {
+  final api = ref.read(apiClientProvider);
+  final res = await api.get<List<int>>(
+    '/sources/${src.id}/pack',
+    options: Options(
+      responseType: ResponseType.bytes,
+      headers: {'Accept': 'application/zip'},
+    ),
+  );
+  final data = res.data;
+  if (data == null || data.isEmpty) {
+    throw ApiException(message: 'ZIP kosong dari server');
+  }
+  final stem = src.fileName
+      .replaceAll(RegExp(r'[^A-Za-z0-9_\-]'), '_')
+      .replaceAll(RegExp(r'_+'), '_')
+      .replaceAll(RegExp(r'^_+|_+$'), '');
+  final safe = stem.isEmpty
+      ? src.id
+      : (stem.length > 48 ? stem.substring(0, 48) : stem);
+  final name = 'clipforge_$safe.zip';
+  final saved = await saveBytesFile(bytes: data, fileName: name);
+  if (saved == null || saved.isEmpty) {
+    throw ApiException(message: 'Gagal menyimpan ZIP');
+  }
+  return saved;
+}
+
+/// Impor proyek dari video lokal + ZIP pack. Mengembalikan `source_id` baru.
+Future<String> importProjectPack(
+  WidgetRef ref, {
+  required String zipPath,
+  required String videoPath,
+}) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>(
+      '/packs/import',
+      data: {
+        'zip_path': zipPath,
+        'video_path': videoPath,
+      },
+    );
+    final id = res.data?['source_id']?.toString();
+    if (id == null || id.isEmpty) {
+      throw ApiException(message: 'Import berhasil tetapi source_id kosong');
+    }
+    ref.invalidate(sourcesProvider);
+    ref.invalidate(allClipsProvider);
+    ref.invalidate(clipsProvider);
+    return id;
+  } on DioException catch (e) {
+    final err = e.error;
+    throw err is ApiException
+        ? err
+        : ApiException(message: e.message ?? e.toString(), originalError: e);
+  }
+}
+
 final clipsProvider = FutureProvider.autoDispose.family<List<Clip>, String?>((
   ref,
   sourceId,
@@ -1160,16 +1221,26 @@ Future<({String? path, String? error})> downloadRenderedClip(
     var safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
     if (!safeName.toLowerCase().endsWith('.mp4')) safeName += '.mp4';
 
-    // Desktop + path lokal: salin file (cepat, dan bisa fallback ke drive yang muat).
+    // Desktop + path lokal: salin file (cepat). Path relatif dari daemon
+    // di-resolve; bila tidak ketemu → unduh HTTP (bukan gagal keras).
+    String? preferNear = localRenderPath;
     if (!kIsWeb &&
         localRenderPath != null &&
         localRenderPath.isNotEmpty) {
-      final saved = await saveLocalFile(
-        sourcePath: localRenderPath,
-        fileName: safeName,
-        onProgress: onProgress,
-      );
-      if (saved != null) return (path: saved, error: null);
+      try {
+        final saved = await saveLocalFile(
+          sourcePath: localRenderPath,
+          fileName: safeName,
+          onProgress: onProgress,
+        );
+        if (saved != null) return (path: saved, error: null);
+      } catch (e) {
+        final diskFull = e is StateError &&
+            (e.message.contains('Disk penuh') || e.message.contains('penuh'));
+        if (diskFull) rethrow;
+        debugPrint('Local render copy skipped, fallback HTTP: $e');
+        preferNear = null;
+      }
     }
 
     final dio = ref.read(dioProvider);
@@ -1185,7 +1256,7 @@ Future<({String? path, String? error})> downloadRenderedClip(
       url: url,
       fileName: safeName,
       onProgress: onProgress,
-      preferNearPath: localRenderPath,
+      preferNearPath: preferNear,
     );
     return (path: saved, error: null);
   } catch (e) {

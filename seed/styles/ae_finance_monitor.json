@@ -13,7 +13,7 @@
   },
   "camera": {
     "mode": "push_cut",
-    "punch_zoom": 1.2,
+    "punch_zoom": 1.08,
     "cut_min_ms": 2400,
     "cut_max_ms": 3600,
     "framing": "crop",
@@ -53,9 +53,9 @@
     "grain": 0.14
   },
   "effects": {
-    "hit_frames": 4,
+    "hit_frames": 2,
     "hit_style": "zoom_text",
     "text_card_every_s": 10
   },
-  "director_notes": "REFERENSI Timothy/Raymond depth: pembicara di depan, aset 3D mode behind. Caption serif build + hook_behind. Zoom lebih tenang (punch 1.2, cut 2.4–3.6s). Slot Media kosong — user generate. SFX SILUET: whoosh_soft di cut, ding/tick jarang, volume rendah — dialog tetap jelas."
+  "director_notes": "REFERENSI Timothy/Raymond depth: pembicara di depan, aset 3D mode behind. Caption serif build + hook_behind. Zoom sangat tenang (punch 1.08, cut 2.4–3.6s). Flash hanya saran di timeline. Slot Media kosong — user generate. SFX SILUET: whoosh_soft jarang, ding/tick jarang, volume rendah — dialog tetap jelas."
 }

@@ -47,6 +47,31 @@ Future<String?> saveRemoteFile(
   return fileName;
 }
 
+/// Simpan bytes sebagai unduhan browser.
+Future<String?> saveBytesFile({
+  required List<int> bytes,
+  required String fileName,
+  ProgressCallback? onProgress,
+}) async {
+  final data = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
+  onProgress?.call(0, data.length);
+  final blob = web.Blob(
+    <JSAny>[data.toJS].toJS,
+    web.BlobPropertyBag(type: _mimeOf(fileName)),
+  );
+  final objectUrl = web.URL.createObjectURL(blob);
+  final anchor = web.HTMLAnchorElement()
+    ..href = objectUrl
+    ..download = fileName
+    ..style.display = 'none';
+  web.document.body?.append(anchor);
+  anchor.click();
+  anchor.remove();
+  Timer(const Duration(minutes: 1), () => web.URL.revokeObjectURL(objectUrl));
+  onProgress?.call(data.length, data.length);
+  return fileName;
+}
+
 /// Web tidak bisa menyalin file lokal dari path render server.
 Future<String?> saveLocalFile({
   required String sourcePath,
@@ -69,5 +94,6 @@ String _mimeOf(String name) {
   if (n.endsWith('.mp4') || n.endsWith('.m4v')) return 'video/mp4';
   if (n.endsWith('.webm')) return 'video/webm';
   if (n.endsWith('.mov')) return 'video/quicktime';
+  if (n.endsWith('.zip')) return 'application/zip';
   return 'application/octet-stream';
 }

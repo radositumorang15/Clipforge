@@ -18,6 +18,7 @@ class ProjectListTile extends StatelessWidget {
     this.thumbnailUrl,
     this.onTap,
     this.onMenuTap,
+    this.onExportPack,
     this.onDelete,
   });
 
@@ -28,6 +29,9 @@ class ProjectListTile extends StatelessWidget {
   final String? thumbnailUrl;
   final VoidCallback? onTap;
   final VoidCallback? onMenuTap;
+
+  /// Unduh ZIP config proyek (edit + media + transkrip, tanpa video).
+  final VoidCallback? onExportPack;
 
   /// Bila diisi, menu titik tiga menampilkan "Hapus proyek".
   final VoidCallback? onDelete;
@@ -107,7 +111,7 @@ class ProjectListTile extends StatelessWidget {
                 ),
               ),
               // Menu titik tiga (more vertical)
-              if (onDelete != null)
+              if (onExportPack != null || onDelete != null)
                 PopupMenuButton<String>(
                   tooltip: 'Opsi proyek',
                   color: CfColors.surfaceHigh,
@@ -117,23 +121,40 @@ class ProjectListTile extends StatelessWidget {
                     color: CfColors.textSecondary,
                   ),
                   onSelected: (v) {
-                    if (v == 'delete') onDelete!();
+                    if (v == 'export') onExportPack?.call();
+                    if (v == 'delete') onDelete?.call();
                   },
-                  itemBuilder: (_) => const [
-                    PopupMenuItem(
-                      value: 'delete',
-                      height: 36,
-                      child: Row(
-                        children: [
-                          Icon(LucideIcons.trash2, size: 15, color: Colors.redAccent),
-                          SizedBox(width: 10),
-                          Text(
-                            'Hapus proyek',
-                            style: TextStyle(fontSize: 13, color: Colors.redAccent),
-                          ),
-                        ],
+                  itemBuilder: (_) => [
+                    if (onExportPack != null)
+                      const PopupMenuItem(
+                        value: 'export',
+                        height: 36,
+                        child: Row(
+                          children: [
+                            Icon(LucideIcons.download, size: 15, color: CfColors.brand),
+                            SizedBox(width: 10),
+                            Text(
+                              'Download sebagai ZIP',
+                              style: TextStyle(fontSize: 13, color: CfColors.textPrimary),
+                            ),
+                          ],
+                        ),
                       ),
-                    ),
+                    if (onDelete != null)
+                      const PopupMenuItem(
+                        value: 'delete',
+                        height: 36,
+                        child: Row(
+                          children: [
+                            Icon(LucideIcons.trash2, size: 15, color: Colors.redAccent),
+                            SizedBox(width: 10),
+                            Text(
+                              'Hapus proyek',
+                              style: TextStyle(fontSize: 13, color: Colors.redAccent),
+                            ),
+                          ],
+                        ),
+                      ),
                   ],
                 )
               else
