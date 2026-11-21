@@ -469,7 +469,11 @@ pub fn build_camera_path(
 
         for tr in [&beat.enter_transition].into_iter().flatten() {
             let kind = tr.transition_type.to_uppercase();
-            if kind.contains("ZOOM") || kind.contains("BOUNCE") || kind.contains("PUNCH") {
+            if kind.contains("FLASH_BLUR") {
+                zoom_bumps.push((bs, (tr.duration as f64).clamp(0.12, 0.4), 0.12));
+            } else if kind.contains("PORTRAIT_FLASH") {
+                zoom_bumps.push((bs, (tr.duration as f64).clamp(0.1, 0.35), 0.08));
+            } else if kind.contains("ZOOM") || kind.contains("BOUNCE") || kind.contains("PUNCH") {
                 zoom_bumps.push((bs, (tr.duration as f64).clamp(0.15, 0.6), 0.08));
             }
         }
@@ -657,6 +661,41 @@ pub fn card_ranges(motion_spec: &serde_json::Value) -> Vec<(f64, f64)> {
     ms_ranges(motion_spec, "card_moments")
 }
 
+struct FlashBlurRange {
+    start_s: f64,
+    end_s: f64,
+    intensity: f64,
+    portrait: bool,
+}
+
+/// Momen `flash_blur_moments` (at_ms + lead/hold/tail) → rentang efek relatif klip.
+fn flash_blur_ranges(motion_spec: &serde_json::Value) -> Vec<FlashBlurRange> {
+    let Some(list) = motion_spec.get("flash_blur_moments").and_then(|v| v.as_array()) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|m| {
+            if m.get("enabled") == Some(&serde_json::Value::Bool(false)) {
+                return None;
+            }
+            let at = m.get("at_ms")?.as_f64()? / 1000.0;
+            let lead = m.get("lead_ms").and_then(|v| v.as_f64()).unwrap_or(100.0) / 1000.0;
+            let hold = m.get("hold_ms").and_then(|v| v.as_f64()).unwrap_or(60.0) / 1000.0;
+            let tail = m.get("tail_ms").and_then(|v| v.as_f64()).unwrap_or(120.0) / 1000.0;
+            let blur = m.get("blur").and_then(|v| v.as_f64()).unwrap_or(14.0);
+            let kind = m.get("kind").and_then(|v| v.as_str()).unwrap_or("flash_blur");
+            let start_s = (at - lead * 0.5).max(0.0);
+            let end_s = at + hold + tail;
+            (end_s > start_s).then_some(FlashBlurRange {
+                start_s,
+                end_s,
+                intensity: (blur / 14.0).clamp(0.4, 1.2),
+                portrait: kind.eq_ignore_ascii_case("portrait_flash"),
+            })
+        })
+        .collect()
+}
+
 /// Efek warna/blur dari track Efek di timeline editor; waktu relatif awal klip (detik).
 #[derive(Debug, Clone, PartialEq)]
 pub struct TimedEffect {
@@ -816,6 +855,24 @@ impl TimedEffect {
         for c in card_ranges(motion_spec) {
             out.push(Self { preset: "card_black".into(), intensity: 1.0, start_s: c.0, end_s: c.1.min(clip_dur_s) });
         }
+        // Flash-blur cuts (plan-level): blur + kilatan singkat di bake/export.
+        for fb in flash_blur_ranges(motion_spec) {
+            let end = fb.end_s.min(clip_dur_s);
+            if end - fb.start_s < 0.05 {
+                continue;
+            }
+            let preset = if fb.portrait {
+                "flash_blur_portrait"
+            } else {
+                "flash_blur"
+            };
+            out.push(Self {
+                preset: preset.into(),
+                intensity: fb.intensity,
+                start_s: fb.start_s,
+                end_s: end,
+            });
+        }
         out.retain(|e| clip_dur_s > 0.05 && !e.filter_chain().is_empty());
         out
     }
@@ -888,6 +945,22 @@ impl TimedEffect {
                 format!("gblur=sigma={:.1}", 1.0 + 7.0 * i),
             ],
             "card_black" => vec!["drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill".into()],
+            // Flash-blur cut: blur singkat + kilatan putih.
+            "flash_blur" => vec![
+                format!("gblur=sigma={:.1}", 4.0 + 12.0 * i),
+                format!("eq=brightness={:.3}:contrast={:.3}", 0.35 * i, 1.0 + 0.08 * i),
+            ],
+            // Kilatan potret: blur lebih ringan + warmth.
+            "flash_blur_portrait" => vec![
+                format!("gblur=sigma={:.1}", 3.0 + 8.0 * i),
+                format!(
+                    "colorbalance=rs={:.3}:rm={:.3}:rh={:.3}",
+                    0.18 * i,
+                    0.12 * i,
+                    0.08 * i
+                ),
+                format!("eq=brightness={:.3}", 0.22 * i),
+            ],
             _ => Vec::new(),
         };
         parts.iter().map(|p| format!(",{p}:{en}")).collect()

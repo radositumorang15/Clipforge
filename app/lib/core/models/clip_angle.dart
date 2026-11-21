@@ -254,10 +254,25 @@ class ClipAngle {
 
   /// True bila gaya/template klip mengaktifkan split-screen / grid AI.
   static bool templateHasGrid(Map<String, dynamic>? motionSpec) {
+    if (motionSpec == null) return false;
     if (splitMoments(motionSpec, 0).isNotEmpty) return true;
-    final style = motionSpec?['clip_style'];
+    // Letterbox menyimpan grid sementara di _saved_* (jangan hilangkan penanda).
+    final saved = motionSpec['_saved_split_moments'];
+    if (saved is List && saved.isNotEmpty) return true;
+    if (motionSpec['_saved_split_screen'] == true) return true;
+    final style = motionSpec['clip_style'];
     final camera = style is Map ? style['camera'] : null;
-    return camera is Map && camera['split_screen'] == true;
+    if (camera is Map && camera['split_screen'] == true) return true;
+    // Cadangan: id/nama gaya grid (jika split_screen pernah terhapus salah).
+    final id = (style is Map ? style['id'] : null)?.toString().toLowerCase() ?? '';
+    final name =
+        (style is Map ? style['name'] : null)?.toString().toLowerCase() ?? '';
+    return id.contains('grid') ||
+        name.contains('grid') ||
+        id.contains('sorotan') ||
+        id.startsWith('social_visuals') ||
+        id == 'clipper_hook_oranye' ||
+        id == 'premium_podcast';
   }
 
   /// Gabungkan momen split AI ke daftar angle: buat/upgrade jadi [split]=true

@@ -29,8 +29,8 @@ pub use spec::{
     Anchor, AnimIn, AnimOut, AudioSFXLayer, BeatContent, BeatMode, CURRENT_PROMPT_VERSION,
     CURRENT_SCHEMA_VERSION, CameraAndLayout, CameraKeyframe, CanvasTheme, ChoreographyItem,
     ColorToken, CompositionFamily, ConstraintCard, CustomComposition, Ease, EmphasisAnnotation,
-    FontToken, FrameShape, Layer, LayerKind, MotionAxes, MotionBeat, MotionPrimitive, NumberSpec,
-    SemanticIntent, SfxCue, ShapeKind, TemplateRef, TransitionSpec, TypographyChoreography,
-    VideoTransform,
+    FlashBlurMoment, FontToken, FrameShape, HitMoment, Layer, LayerKind, MotionAxes, MotionBeat,
+    MotionPrimitive, NumberSpec, SemanticIntent, SfxCue, ShapeKind, TemplateRef, TimeRange,
+    TransitionSpec, TypographyChoreography, VideoTransform,
 };
 pub use validator::{MotionValidator, SCREEN_HEIGHT, SCREEN_WIDTH, ValidationResult};

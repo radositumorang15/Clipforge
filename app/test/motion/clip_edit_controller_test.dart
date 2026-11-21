@@ -55,7 +55,7 @@ void main() {
     expect(ctl.confirmedOf('a')?.editSpec?['reframe'], 'y');
   });
 
-  test('409 CONFLICT motion_spec → tidak retry, onMotionStale', () async {
+  test('409 CONFLICT motion_rev basi → tidak retry, onMotionStale', () async {
     var calls = 0;
     var stale = false;
     ClipEditSnapshot? rolled;
@@ -84,6 +84,43 @@ void main() {
     expect(stale, isTrue);
     expect(rolled?.motionSpec?['beats'], 'old');
     expect(ctl.motionRevOf('a'), 9);
+  });
+
+  test('409 CONFLICT edit_rev basi + motion_rev cocok → retry sekali', () async {
+    var calls = 0;
+    var stale = false;
+    final ctl = ClipEditController(
+      (id, payload, {required invalidate}) async {
+        calls++;
+        if (calls == 1) {
+          expect(payload['edit_rev'], 1);
+          expect(payload['motion_rev'], 3);
+          // Server: hanya edit_rev naik (autosave media); motion_rev sama.
+          return (ok: false, editRev: 5, motionRev: 3, conflict: true);
+        }
+        expect(payload['edit_rev'], 5);
+        expect(payload['motion_rev'], 3);
+        return (ok: true, editRev: 6, motionRev: 4, conflict: false);
+      },
+      onMotionStale: (_) => stale = true,
+    );
+    ctl.seedConfirmed(
+      const ClipEditSnapshot(
+        clipId: 'a',
+        rev: 1,
+        motionRev: 3,
+        motionSpec: {'beats': 'local'},
+      ),
+    );
+    final ok = await ctl.enqueueAndFlush('a', {
+      'motion_spec': {'beats': 'local', 'framing': 'letterbox_16x9'},
+      'edit_spec': {'crop_mode': 'blur_bg'},
+    });
+    expect(ok, isTrue);
+    expect(calls, 2);
+    expect(stale, isFalse);
+    expect(ctl.confirmedOf('a')?.rev, 6);
+    expect(ctl.confirmedOf('a')?.motionRev, 4);
   });
 
   test('adoptServerEditRev setelah caption tidak membuat angle 409', () async {

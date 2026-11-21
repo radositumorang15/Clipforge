@@ -13,9 +13,9 @@
   },
   "camera": {
     "mode": "push_cut",
-    "punch_zoom": 1.45,
-    "cut_min_ms": 1100,
-    "cut_max_ms": 2800,
+    "punch_zoom": 1.2,
+    "cut_min_ms": 2400,
+    "cut_max_ms": 3600,
     "framing": "crop",
     "split_screen": false,
     "split_every": 3
@@ -52,9 +52,9 @@
     "grain": 0.08
   },
   "effects": {
-    "hit_frames": 5,
+    "hit_frames": 4,
     "hit_style": "zoom_text",
     "text_card_every_s": 0
   },
-  "director_notes": "REFERENSI transisi jam: tempo cepat 1.1–2.8s, caption kapital build. Tiap cut = ZOOM_IN_BOUNCE + whoosh_soft (siluet). Kata waktu/jam = clock_tick_fast pelan. Slot Media kind=clock mode behind. Jangan render clock bawaan. SFX jangan menenggelamkan suara."
+  "director_notes": "REFERENSI transisi jam: tempo 2.4–3.6s, caption kapital build. Zoom lebih tenang (punch 1.2). Tiap cut = dorongan kecil + whoosh_soft. Kata waktu/jam = clock_tick_fast pelan. Slot Media kind=clock mode behind. Jangan render clock bawaan. SFX jangan menenggelamkan suara."
 }

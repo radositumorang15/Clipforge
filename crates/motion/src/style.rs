@@ -7,7 +7,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::resolve::WordTimestamp;
-use crate::spec::{BeatMode, CompositionFamily, CustomComposition, Ease, FrameShape, HitMoment, MotionBeat, SemanticMotionPlan, TimeRange, VideoTransform};
+use crate::spec::{
+    BeatMode, CompositionFamily, CustomComposition, Ease, FrameShape, HitMoment, MotionBeat,
+    SemanticMotionPlan, TimeRange, TransitionSpec, VideoTransform,
+};
 
 const BUILTIN_JSON: &[&str] = &[
     include_str!("../styles/explainer.json"),
@@ -324,7 +327,7 @@ impl ClipStyle {
         if c.mode != "jump_cut" && c.mode != "push_cut" {
             c.mode = "smooth".into();
         }
-        c.punch_zoom = finite_or(c.punch_zoom, 1.25).clamp(1.0, 1.6);
+        c.punch_zoom = finite_or(c.punch_zoom, 1.25).clamp(1.0, 1.35);
         c.cut_min_ms = c.cut_min_ms.clamp(1200, 6000);
         c.cut_max_ms = c.cut_max_ms.clamp(c.cut_min_ms + 500, 9000);
         c.framing = c.framing.take().filter(|f| FRAMINGS.contains(&f.as_str()));
@@ -807,8 +810,54 @@ pub fn apply_to_plan(plan: &mut SemanticMotionPlan, style: &ClipStyle, words: &[
     plan.card_moments = pick_card_moments(words, style.effects.text_card_every_s, total, &busy);
     let cards = &plan.card_moments;
     plan.split_moments.retain(|s| cards.iter().all(|c| c.end_ms <= s.start_ms || c.start_ms >= s.end_ms));
+    // AE asset-slots: flash_blur tiap cut ke-3 (zoom lebih tenang + kilatan).
+    if style.graphics.asset_slots {
+        plan.flash_blur_moments = pick_flash_blur_moments(&plan.beats, 3);
+        attach_flash_blur_transitions(plan);
+    }
     plan.emphasis_words = emphasis;
     plan.clip_style = Some(style.clone());
+}
+
+/// Momen flash_blur di awal cut kamera (setiap `every`-th cut).
+fn pick_flash_blur_moments(beats: &[MotionBeat], every: usize) -> Vec<crate::spec::FlashBlurMoment> {
+    let every = every.max(2);
+    let mut n = 0usize;
+    let mut out = Vec::new();
+    for b in beats {
+        if !b.repairs_applied.iter().any(|r| r == "style_camera_cut") {
+            continue;
+        }
+        n += 1;
+        if n % every != 0 {
+            continue;
+        }
+        out.push(crate::spec::FlashBlurMoment::flash_blur(b.start_ms));
+    }
+    out
+}
+
+/// Pasang `enter_transition=FLASH_BLUR` pada beat yang cocok dengan momen (aktif).
+fn attach_flash_blur_transitions(plan: &mut SemanticMotionPlan) {
+    for m in plan.flash_blur_moments.iter().filter(|m| m.enabled) {
+        let kind = if m.kind.eq_ignore_ascii_case("portrait_flash") {
+            "PORTRAIT_FLASH"
+        } else {
+            "FLASH_BLUR"
+        };
+        let dur = (m.total_ms() as f32 / 1000.0).clamp(0.12, 0.45);
+        if let Some(beat) = plan
+            .beats
+            .iter_mut()
+            .find(|b| b.start_ms == m.at_ms || (b.start_ms as i64 - m.at_ms as i64).abs() < 80)
+        {
+            beat.enter_transition = Some(TransitionSpec {
+                transition_type: kind.into(),
+                duration: dur,
+                sfx: Some("whoosh_soft".into()),
+            });
+        }
+    }
 }
 
 const CARD_MIN_MS: u32 = 1500;
@@ -852,7 +901,7 @@ pub fn pick_card_moments(words: &[WordTimestamp], every_s: u32, total_ms: u32, b
     out
 }
 
-const ZOOM_TEXT_SNAP_MS: u32 = 280;
+const ZOOM_TEXT_SNAP_MS: u32 = 180;
 const ZOOM_TEXT_MAX_MS: u32 = 2000;
 const ZOOM_TEXT_MAX_CHARS: usize = 22;
 
@@ -991,8 +1040,9 @@ fn pick_graphic_accents(beats: &[MotionBeat], style: &ClipStyle, total_ms: u32) 
 fn hit_beats(hits: &[HitMoment], style: &ClipStyle) -> Vec<MotionBeat> {
     let zoom_text = style.zoom_text_hits();
     let (z_from, z_to, ease_ms) = if zoom_text {
-        let z = (style.camera.punch_zoom + 0.9).clamp(2.0, 2.4);
-        (z * 0.82, z, Some(ZOOM_TEXT_SNAP_MS))
+        // Hindari punch+0.9 (zoom 2.0–2.4) — terlalu agresif untuk AE/lockup.
+        let z = (style.camera.punch_zoom + 0.25).clamp(1.3, 1.5);
+        (z * 0.9, z, Some(ZOOM_TEXT_SNAP_MS))
     } else {
         let z = (style.camera.punch_zoom.max(1.15) + 0.2).min(1.8);
         (z, z + 0.06, None)
@@ -1168,8 +1218,14 @@ fn camera_cut_beats(words: &[WordTimestamp], total_ms: u32, style: &ClipStyle) -
         let pause = b.start_ms.saturating_sub(a.end_ms);
         let sentence = a.word.trim_end().ends_with(['.', '!', '?']);
         if len >= max || (len >= target && (sentence || pause > 250 || a.word.ends_with(','))) || (len >= min && (sentence || pause > 500)) {
-            cuts.push(a.end_ms);
-            last = a.end_ms;
+            // Cut di awal frasa berikutnya (bukan di akhir kata) agar potongan lebih bersih.
+            let at = if pause >= 120 {
+                b.start_ms.saturating_sub(60)
+            } else {
+                a.end_ms
+            };
+            cuts.push(at);
+            last = at;
         }
     }
     if words.is_empty() {
@@ -1200,22 +1256,17 @@ fn camera_cut_beats(words: &[WordTimestamp], total_ms: u32, style: &ClipStyle) -
         .collect()
 }
 
-/// Framing per potongan (jump cut): lebar, punch-in, lebih dekat, kembali lebar.
-/// `push_cut` menambah dorongan zoom pelan sepanjang potongan.
+/// Framing per potongan (jump cut): dua level saja — lebar ↔ punch kecil.
+/// `push_cut` menambah dorongan zoom sangat ringan sepanjang potongan.
 fn cut_composition(k: usize, style: &ClipStyle, dur_ms: u32) -> CustomComposition {
-    let p = style.camera.punch_zoom.max(1.0);
-    let z = match k % 4 {
-        0 => 1.0,
-        1 => p,
-        2 => 1.0 + (p - 1.0) * 0.45,
-        _ => (p + 0.08).min(1.7),
-    };
+    let p = style.camera.punch_zoom.clamp(1.0, 1.3);
+    let z = if k % 2 == 0 { 1.0 } else { p };
     let push = style.camera.mode == "push_cut";
     CustomComposition {
         video: VideoTransform {
             frame: FrameShape::Full,
             scale_from: z,
-            scale_to: if push { z + 0.1 } else { z },
+            scale_to: if push { z + 0.04 } else { z },
             dur_ms: if push { dur_ms.max(100) } else { 100 },
             ease: if push { Ease::InOutSine } else { Ease::Linear },
             ..Default::default()
@@ -1279,7 +1330,7 @@ mod tests {
         s.sanitize();
         assert_eq!(s.id, "gaya_podcast_gelap");
         assert_eq!(s.camera.mode, "smooth");
-        assert_eq!(s.camera.punch_zoom, 1.6);
+        assert_eq!(s.camera.punch_zoom, 1.35);
         assert_eq!(s.camera.framing, None);
         assert_eq!(s.typography.emphasis_font, "Montserrat Black");
         assert_eq!(s.typography.emphasis_size, 200.0);

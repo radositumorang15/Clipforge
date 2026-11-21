@@ -15,7 +15,9 @@ Future<String?> saveRemoteFile(
   required String url,
   required String fileName,
   ProgressCallback? onProgress,
+  String? preferNearPath,
 }) async {
+  // preferNearPath diabaikan di web (tidak ada akses filesystem lokal).
   final res = await dio.get<List<int>>(
     url,
     options: Options(
@@ -44,6 +46,14 @@ Future<String?> saveRemoteFile(
   Timer(const Duration(minutes: 1), () => web.URL.revokeObjectURL(objectUrl));
   return fileName;
 }
+
+/// Web tidak bisa menyalin file lokal dari path render server.
+Future<String?> saveLocalFile({
+  required String sourcePath,
+  required String fileName,
+  ProgressCallback? onProgress,
+}) async =>
+    null;
 
 void revealSavedFile(String path) {}
 

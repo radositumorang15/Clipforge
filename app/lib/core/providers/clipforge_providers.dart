@@ -1146,17 +1146,32 @@ Future<Map<String, dynamic>?> fetchRenderProgress(
   }
 }
 
-/// Mengunduh video hasil render: ke folder Downloads (desktop) atau sebagai
-/// download browser (web). Mengembalikan path / nama file tersimpan.
-Future<String?> downloadRenderedClip(
+/// Mengunduh / menyalin video hasil render ke Downloads (desktop) atau browser
+/// (web). [localRenderPath] dipakai di desktop bila file sudah ada di mesin yang
+/// sama (hindari unduh HTTP ~ratusan MB). Mengembalikan path + pesan error.
+Future<({String? path, String? error})> downloadRenderedClip(
   WidgetRef ref, {
   required String downloadUrl,
   required String fileName,
+  String? localRenderPath,
   void Function(int received, int total)? onProgress,
 }) async {
   try {
     var safeName = fileName.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
     if (!safeName.toLowerCase().endsWith('.mp4')) safeName += '.mp4';
+
+    // Desktop + path lokal: salin file (cepat, dan bisa fallback ke drive yang muat).
+    if (!kIsWeb &&
+        localRenderPath != null &&
+        localRenderPath.isNotEmpty) {
+      final saved = await saveLocalFile(
+        sourcePath: localRenderPath,
+        fileName: safeName,
+        onProgress: onProgress,
+      );
+      if (saved != null) return (path: saved, error: null);
+    }
+
     final dio = ref.read(dioProvider);
     var url = resolveMediaUrl(dio.options.baseUrl, downloadUrl);
     // Bust cache browser (web) agar unduhan tidak mendapat file lama.
@@ -1165,15 +1180,20 @@ Future<String?> downloadRenderedClip(
     } else if (!url.contains('v=')) {
       url = '$url&v=${DateTime.now().millisecondsSinceEpoch}';
     }
-    return await saveRemoteFile(
+    final saved = await saveRemoteFile(
       dio,
       url: url,
       fileName: safeName,
       onProgress: onProgress,
+      preferNearPath: localRenderPath,
     );
+    return (path: saved, error: null);
   } catch (e) {
     debugPrint('Error downloading rendered clip: $e');
-    return null;
+    final msg = e is StateError
+        ? e.message
+        : e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+    return (path: null, error: msg);
   }
 }
 

@@ -294,33 +294,46 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
 
       final url = res['download_url'] as String? ?? '/media/renders/${widget.clip.id}.mp4';
       job.fileName = res['file_name'] as String? ?? '${widget.clip.title ?? "clip"}_${job.variant.key}.mp4';
+      final localPath = res['render_path'] as String?;
       job.playUrl = resolveMediaUrl(ref.read(dioProvider).options.baseUrl, url);
       setState(() {
         job.renderPct = 100;
         job.state = _JobState.downloading;
       });
-      final saved = await downloadRenderedClip(
+      final result = await downloadRenderedClip(
         ref,
         downloadUrl: url,
         fileName: job.fileName!,
+        localRenderPath: localPath,
         onProgress: (r, t) {
           if (t > 0 && mounted) setState(() => job.downloadFrac = (r / t).clamp(0.0, 1.0));
         },
       );
       if (!mounted) return;
       setState(() {
-        job.savedPath = saved;
-        job.state = saved != null ? _JobState.done : _JobState.failed;
-        if (saved == null) {
-          job.error = kIsWeb
-              ? 'Render selesai tetapi browser gagal mengunduh. Coba lagi atau buka lewat Putar.'
-              : 'Render selesai tetapi gagal menyimpan ke folder Downloads.';
+        job.savedPath = result.path;
+        job.state = result.path != null ? _JobState.done : _JobState.failed;
+        if (result.path == null) {
+          job.error = result.error?.isNotEmpty == true
+              ? result.error!
+              : (kIsWeb
+                  ? 'Render selesai tetapi browser gagal mengunduh. Coba lagi atau buka lewat Putar.'
+                  : 'Render selesai tetapi gagal menyimpan ke folder Downloads.');
         }
       });
     }
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
     if (mounted) setState(() => _finished = true);
+    // Desktop: langsung buka Explorer di file yang baru tersimpan.
+    if (canRevealSavedFiles) {
+      for (final j in _jobs) {
+        if (j.savedPath != null) {
+          revealSavedFile(j.savedPath!);
+          break;
+        }
+      }
+    }
   }
 
   String _elapsed() {

@@ -44,6 +44,7 @@ import '../../../core/models/clip_angle.dart';
 import '../../../core/models/gaming_layout.dart';
 import '../../../core/motion/clip_edit_controller.dart';
 import '../../../core/motion/editor_scene_source.dart';
+import '../../../core/motion/flash_blur.dart';
 import '../../../core/motion/motion_camera_sampler.dart';
 import '../../../core/motion/motion_edit_commands.dart';
 import '../../../core/widgets/angle_framed_video.dart';
@@ -858,6 +859,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final adapted = _adaptMotionForLetterbox16x9(
       Map<String, dynamic>.from(raw),
       framing: framing,
+      clearSplit: true,
     );
     final curAngles = _angles;
     final cleaned = curAngles.any((a) => a.split)
@@ -877,6 +879,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final updated = clip.copyWith(editSpec: spec, motionSpec: adapted);
     _currentClip = updated;
     if (!persist) return;
+    // CONFLICT edit_rev saja → ClipEditController retry (motion_rev cocok).
     _editCtl.enqueue(
       clip.id,
       {'edit_spec': spec, 'motion_spec': adapted},
@@ -974,12 +977,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     Map<String, dynamic>? nextMotion;
     final rawMotion = clip.motionSpec;
     if (rawMotion != null && (framing != null || letterbox)) {
-      // Rasio → letterbox 16:9 + blur; beats/zoom/teks/AE tetap (semua gaya motion).
-      nextMotion = _adaptMotionForLetterbox16x9(
-        Map<String, dynamic>.from(rawMotion),
-        framing: framing,
-      );
-      if (letterbox) _letterboxRulesForClipId = clip.id;
+      // Letterbox: nonaktifkan split (simpan dulu). Auto-Frame/dll: HANYA framing —
+      // jangan hapus split_moments (itu yang membuat penanda GRID hilang).
+      nextMotion = letterbox
+          ? _adaptMotionForLetterbox16x9(
+              Map<String, dynamic>.from(rawMotion),
+              framing: framing,
+              clearSplit: true,
+            )
+          : _restoreMotionGridAfterLetterbox(
+              Map<String, dynamic>.from(rawMotion),
+              framing: framing,
+            );
+      if (letterbox) {
+        _letterboxRulesForClipId = clip.id;
+      } else {
+        _letterboxRulesForClipId = null;
+        // Izinkan seed ulang angle split setelah kembali dari letterbox.
+        _seededGridForClipId = null;
+      }
     } else if (!letterbox) {
       _letterboxRulesForClipId = null;
     }
@@ -993,6 +1009,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     };
     final updated = clip.copyWith(editSpec: spec, motionSpec: nextMotion);
     _currentClip = updated;
+    if (!letterbox && nextMotion != null) {
+      _ensureTemplateGridAngles(updated);
+    }
     _markBakeStale();
     setState(() {
       _motionPreviewUrl = null;
@@ -1002,14 +1021,22 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (letterbox) _previewBakeMode = false;
     });
 
-    await _editCtl.enqueueAndFlush(
+    // Drain autosave (zoom/media) dulu — lalu edit_spec (retryable), baru framing
+    // motion. Bundel keduanya + edit_rev basi = "Simpan gagal" tanpa retry.
+    await _editCtl.flushNow();
+    final okEdit = await _editCtl.enqueueAndFlush(
       clip.id,
-      {
-        'edit_spec': spec,
-        if (nextMotion != null) 'motion_spec': nextMotion,
-      },
+      {'edit_spec': spec},
       invalidate: false,
     );
+    if (!okEdit || !mounted) return;
+    if (nextMotion != null) {
+      await _editCtl.enqueueAndFlush(
+        clip.id,
+        {'motion_spec': nextMotion},
+        invalidate: false,
+      );
+    }
     if (!mounted) return;
 
     if (letterbox && mounted) {
@@ -1030,13 +1057,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _markBakeStale();
   }
 
-  /// Letterbox 16:9: ganti framing saja — beats/zoom/teks/AE tetap.
+  /// Letterbox 16:9: ganti framing; opsional nonaktifkan split (disimpan di `_saved_*`).
   Map<String, dynamic> _adaptMotionForLetterbox16x9(
     Map<String, dynamic> motion, {
     String? framing,
+    bool clearSplit = true,
   }) {
     final out = Map<String, dynamic>.from(motion);
-    out['split_moments'] = <dynamic>[];
 
     final styleRaw = out['clip_style'];
     final style = styleRaw is Map
@@ -1047,10 +1074,51 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ? Map<String, dynamic>.from(cameraRaw)
         : <String, dynamic>{};
     if (framing != null) camera['framing'] = framing;
-    camera['split_screen'] = false;
+
+    if (clearSplit) {
+      final curMoments = out['split_moments'];
+      if (curMoments is List && curMoments.isNotEmpty) {
+        out['_saved_split_moments'] = curMoments;
+      }
+      if (camera['split_screen'] == true) {
+        out['_saved_split_screen'] = true;
+      }
+      out['split_moments'] = <dynamic>[];
+      camera['split_screen'] = false;
+    }
+
     style['camera'] = camera;
     out['clip_style'] = style;
     // Jangan ubah beats[].camera / keyframes — zoom motion tetap jalan di atas letterbox.
+    return out;
+  }
+
+  /// Kembali ke Auto-Frame/Gaming crop: pulihkan grid yang disimpan saat letterbox.
+  Map<String, dynamic> _restoreMotionGridAfterLetterbox(
+    Map<String, dynamic> motion, {
+    String? framing,
+  }) {
+    final out = Map<String, dynamic>.from(motion);
+    final savedMoments = out.remove('_saved_split_moments');
+    if (savedMoments is List && savedMoments.isNotEmpty) {
+      out['split_moments'] = savedMoments;
+    }
+    final savedSplit = out.remove('_saved_split_screen');
+
+    final styleRaw = out['clip_style'];
+    final style = styleRaw is Map
+        ? Map<String, dynamic>.from(styleRaw)
+        : <String, dynamic>{};
+    final cameraRaw = style['camera'];
+    final camera = cameraRaw is Map
+        ? Map<String, dynamic>.from(cameraRaw)
+        : <String, dynamic>{};
+    if (framing != null) camera['framing'] = framing;
+    if (savedSplit == true || ClipAngle.templateHasGrid(out)) {
+      camera['split_screen'] = true;
+    }
+    style['camera'] = camera;
+    out['clip_style'] = style;
     return out;
   }
 
@@ -1829,9 +1897,42 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _markBakeStale();
   }
 
+  /// Buang `split_moments` yang overlap rentang absolut [ranges] (agar label Grid AI hilang).
+  static Map<String, dynamic> _stripOverlappingSplitMoments(
+    Map<String, dynamic> motion,
+    List<(int, int)> ranges,
+    int clipStartMs,
+  ) {
+    final raw = motion['split_moments'];
+    if (raw is! List || ranges.isEmpty) return motion;
+    bool overlaps(int s, int e) {
+      for (final (rs, re) in ranges) {
+        final o = math.min(e, re) - math.max(s, rs);
+        if (o > (e - s) * 0.3) return true;
+      }
+      return false;
+    }
+
+    motion['split_moments'] = [
+      for (final m in raw)
+        if (m is Map && m['start_ms'] is num && m['end_ms'] is num)
+          if (!overlaps(
+            clipStartMs + (m['start_ms'] as num).toInt(),
+            clipStartMs + (m['end_ms'] as num).toInt(),
+          ))
+            m,
+    ];
+    return motion;
+  }
+
   /// [live] true: hanya perbarui preview live (tanpa setState penuh / tanpa bake).
   /// [live] false: commit edit_spec.reframe + kunci beat + debounce simpan.
-  void _setAngles(List<ClipAngle> angles, {bool live = false}) {
+  /// [suppressSplitRanges] rentang absolut yang dihapus → buang split_moments agar label Grid AI tidak muncul lagi.
+  void _setAngles(
+    List<ClipAngle> angles, {
+    bool live = false,
+    List<(int, int)> suppressSplitRanges = const [],
+  }) {
     final clip = _currentClip;
     if (clip == null) return;
     if (!live) {
@@ -1839,9 +1940,25 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
     final spec = {...?clip.editSpec, 'reframe': ClipAngle.toEditSpec(angles)};
     // Angle → edit_spec.reframe + kunci beat (waktu relatif klip).
-    final motion = live
+    Map<String, dynamic>? motion = live
         ? clip.motionSpec
         : lockBeatAt(clip.motionSpec, _playbackMs.value - clip.startMs);
+    if (!live) {
+      final prev = ClipAngle.fromEditSpec(clip.editSpec);
+      final removed = <(int, int)>[
+        for (final p in prev)
+          if (p.split && !angles.any((a) => a.id == p.id))
+            (p.startMs, p.endMs),
+        ...suppressSplitRanges,
+      ];
+      if (removed.isNotEmpty && motion != null) {
+        motion = _stripOverlappingSplitMoments(
+          Map<String, dynamic>.from(motion),
+          removed,
+          clip.startMs,
+        );
+      }
+    }
     _currentClip = clip.copyWith(editSpec: spec, motionSpec: motion);
     _anglesLive.value = List<ClipAngle>.from(angles);
     if (_isGamingMode) _preferLiveForGamingEdit();
@@ -2491,14 +2608,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   /// Setelah 9 detik tanpa edit: bake FFmpeg di latar (tetap di Live).
-  /// Edit baru: batalkan FFmpeg server (bukan hanya abaikan hasil di klien).
+  /// Edit baru: batalkan FFmpeg idle (bukan bake tombol — itu sering "Bake gagal").
   void _armIdleBake() {
     _motionRefreshTimer?.cancel();
     _motionRefreshTimer = null;
     final clip = _currentClip;
-    if (clip != null &&
-        (_motionRefreshing || _isMotionPreviewRendering)) {
-      // Lepas preview_lock + drop future FFmpeg (kill_on_drop).
+    // Hanya batalkan idle bake. Bake foreground (tombol Bake) jangan di-cancel
+    // oleh edit kecil / markBakeStale — itu yang memunculkan "Bake gagal".
+    if (clip != null && _motionRefreshing && !_isMotionPreviewRendering) {
       unawaited(cancelMotionPreview(ref, clip.id));
       _motionRefreshQueued = false;
     }
@@ -2630,7 +2747,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// ditampilkan lalu diperbarui otomatis di latar.
   /// [render] true: simpan pengaturan editor dulu, lalu render bila preview tidak cocok lagi.
   /// [background] true: preview lama tetap diputar selama render (otomatis bila sudah ada preview).
-  Future<void> _loadMotionPreview(
+  /// Returns `true` bila server membatalkan render (bukan gagal FFmpeg).
+  Future<bool> _loadMotionPreview(
     Clip clip, {
     bool render = false,
     bool background = false,
@@ -2642,7 +2760,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (background) {
       if (_motionRefreshing) {
         _motionRefreshQueued = true;
-        return;
+        return false;
       }
       setState(() => _motionRefreshing = true);
     } else {
@@ -2689,10 +2807,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       cachedOnly: !render,
       force: render && !skipHeavyApply,
     );
-    if (!mounted) return;
+    if (!mounted) return urls.cancelled;
     if (_motionPreviewClipId != clip.id) {
       _motionRefreshing = false;
-      return;
+      return urls.cancelled;
     }
     if (render) ref.invalidate(motionTextLayoutProvider(clip.id));
 
@@ -2789,6 +2907,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _markBakeStale();
     }
     if (mounted) _syncLiveProxyVolume();
+    return urls.cancelled;
   }
 
   Future<void> _generateTextFromSpokenWords(Clip? clip) async {
@@ -3016,16 +3135,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
     final synced = _liveSyncedClip;
     if (synced != null) {
+      // Kosongkan antrean dulu (zoom/media/letterbox) agar edit_rev tidak basi.
+      final drained = await _editCtl.flushNow();
+      if (!drained && mounted) return;
+
       // Jangan kirim `captions` lewat PUT /clips (JSONB || menimpa seluruh objek
       // dan bisa menghapus overrides kata). Gaya caption → endpoint /edit.
+      // Jangan bundel motion_spec di sini: path khusus (teks/lock/format) yang
+      // menulis motion; bundel → 409 tanpa retry saat edit_rev race (Simpan gagal).
       final editWithoutCaptions = Map<String, dynamic>.from(synced.editSpec ?? {})
         ..remove('captions');
       final ok = await _editCtl.enqueueAndFlush(
         synced.id,
         {
-        'hook_headline': _headlineController.text,
+          'hook_headline': _headlineController.text,
           'edit_spec': editWithoutCaptions,
-          if (synced.motionSpec != null) 'motion_spec': synced.motionSpec,
         },
         invalidate: false,
       );
@@ -3940,9 +4064,27 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final needRender = _motionPreviewUrl == null ||
         (_motionPreviewStale && !allowStale);
     if (needRender) {
-      await _loadMotionPreview(c, render: true, background: false);
+      // Idle bake sedang jalan → batalkan dulu agar tidak race epoch/lock.
+      if (_motionRefreshing) {
+        await cancelMotionPreview(ref, c.id);
+        _motionRefreshing = false;
+        _motionRefreshQueued = false;
+      }
+      var cancelled = await _loadMotionPreview(
+        c,
+        render: true,
+        background: false,
+      );
+      // Cancel (bukan error FFmpeg): coba sekali lagi.
+      if (mounted && _motionPreviewUrl == null && cancelled) {
+        cancelled = await _loadMotionPreview(
+          c,
+          render: true,
+          background: false,
+        );
+      }
       if (!mounted) return;
-      if (_motionPreviewUrl == null) {
+      if (_motionPreviewUrl == null && !cancelled) {
         setState(() => _previewBakeMode = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -3950,6 +4092,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             backgroundColor: CfColors.error,
           ),
         );
+      } else if (_motionPreviewUrl == null && cancelled) {
+        // Masih cancel setelah retry — kembali Live; idle akan coba lagi.
+        setState(() => _previewBakeMode = false);
       }
     }
   }
@@ -4039,7 +4184,270 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               child: _buildWatermarkOverlayLayer(clip),
             ),
           ),
+        // Penanda GRID juga di Bake (Live punya overlay yang sama).
+        _buildGridMarkerOverlay(clip),
+        _buildFlashBlurMarkerOverlay(clip),
       ],
+    );
+  }
+
+  /// Badge GRID di pojok preview (Live & Bake) — tap → tab Angle.
+  Widget _buildGridMarkerOverlay(Clip? clip) {
+    final timelineMedia = TimelineMedia.fromEditSpec(clip?.editSpec);
+    return Positioned(
+      top: 8,
+      left: 8,
+      child: ValueListenableBuilder<int>(
+        valueListenable: _playbackMs,
+        builder: (_, ms, _) {
+          final angle = ClipAngle.activeAt(_angles, ms);
+          final gridMedia = TimelineMedia.activeAt(timelineMedia, ms);
+          final aiSplit = ClipAngle.splitMoments(
+            clip?.motionSpec,
+            clip?.startMs ?? 0,
+          ).any((m) => ms >= m.$1 && ms < m.$2);
+          final label = gridMedia?.mode == 'grid'
+              ? 'GRID · B-roll'
+              : (angle?.split == true
+                  ? 'GRID · Split angle'
+                  : (aiSplit || _templateHasGrid
+                      ? 'GRID · Template'
+                      : null));
+          if (label == null) return const SizedBox.shrink();
+          return Material(
+            color: const Color(0xE6F59E0B),
+            borderRadius: BorderRadius.circular(4),
+            child: InkWell(
+              onTap: () => setState(() {
+                _activeTabIndex = _angleTab;
+                _showToolPanel = true;
+                _angleEditPanel = 0;
+              }),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.grid_view_rounded,
+                        size: 11, color: Colors.black87),
+                    const SizedBox(width: 4),
+                    Text(
+                      label,
+                      style: const TextStyle(
+                        color: Colors.black87,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  /// Kilatan + blur Live (≈ flash_blur bake). IgnorePointer agar drag teks tetap.
+  Widget _buildFlashBlurLiveOverlay(Clip? clip) {
+    if (clip == null || !_isMotionMode(clip)) {
+      return const SizedBox.shrink();
+    }
+    final sampler = FlashBlurSampler(clip.motionSpec);
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: ValueListenableBuilder<int>(
+          valueListenable: _playbackMs,
+          builder: (_, ms, _) {
+            final s = sampler.sampleAt(ms - clip.startMs);
+            if (!s.isActive) return const SizedBox.shrink();
+            final color = s.portrait
+                ? const Color(0xFFFFE8D0)
+                : Colors.white;
+            Widget layer = ColoredBox(
+              color: color.withValues(alpha: s.flash.clamp(0.0, 0.85)),
+            );
+            if (s.blurSigma > 0.5) {
+              layer = ImageFiltered(
+                imageFilter: ui.ImageFilter.blur(
+                  sigmaX: s.blurSigma * 0.35,
+                  sigmaY: s.blurSigma * 0.35,
+                ),
+                child: layer,
+              );
+            }
+            return layer;
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Badge FLASH seperti GRID — tap = pilih template / toggle di playhead.
+  Widget _buildFlashBlurMarkerOverlay(Clip? clip) {
+    if (clip == null || !_isMotionMode(clip)) {
+      return const SizedBox.shrink();
+    }
+    return Positioned(
+      top: 8,
+      right: 8,
+      child: ValueListenableBuilder<int>(
+        valueListenable: _playbackMs,
+        builder: (_, ms, _) {
+          final rel = ms - clip.startMs;
+          final moments = FlashBlurMomentView.fromMotionSpec(clip.motionSpec);
+          FlashBlurMomentView? near;
+          for (final m in moments) {
+            if ((rel - m.atMs).abs() <= 400) {
+              near = m;
+              break;
+            }
+          }
+          final style = clip.motionSpec?['clip_style'];
+          final graphics = style is Map ? style['graphics'] : null;
+          final isAe = graphics is Map && graphics['asset_slots'] == true;
+          final label = near == null
+              ? null
+              : (near.enabled
+                  ? 'FLASH · ${near.template.label}'
+                  : 'FLASH · off');
+          // Chip generator: dekat momen, atau template AE (slot aset).
+          if (label == null && !isAe && moments.isEmpty) {
+            return const SizedBox.shrink();
+          }
+          return Material(
+            color: near?.enabled == true
+                ? const Color(0xE6A78BFA)
+                : const Color(0xE64B5563),
+            borderRadius: BorderRadius.circular(4),
+            child: InkWell(
+              onTap: () => _showFlashBlurGenerator(clip),
+              borderRadius: BorderRadius.circular(4),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const Icon(Icons.flash_on_rounded,
+                        size: 11, color: Colors.white),
+                    const SizedBox(width: 4),
+                    Text(
+                      label ?? 'FLASH · +',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 10,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _showFlashBlurGenerator(Clip clip) async {
+    final rel = (_playbackMs.value - clip.startMs).clamp(0, clip.durationMs);
+    final moments = FlashBlurMomentView.fromMotionSpec(clip.motionSpec);
+    FlashBlurMomentView? near;
+    for (final m in moments) {
+      if ((m.atMs - rel).abs() <= 400) {
+        near = m;
+        break;
+      }
+    }
+    if (!mounted) return;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      backgroundColor: CfColors.surfaceHigh,
+      builder: (ctx) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                const Text(
+                  'Transisi Flash Blur',
+                  style: TextStyle(
+                    color: CfColors.textPrimary,
+                    fontWeight: FontWeight.w800,
+                    fontSize: 15,
+                  ),
+                ),
+                const SizedBox(height: 4),
+                Text(
+                  near == null
+                      ? 'Tambah di playhead (${(rel / 1000).toStringAsFixed(1)}s)'
+                      : 'Momen ${(near.atMs / 1000).toStringAsFixed(1)}s — ${near.enabled ? 'aktif' : 'mati'}',
+                  style: const TextStyle(
+                    color: CfColors.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                for (final t in FlashBlurTemplate.values)
+                  ListTile(
+                    dense: true,
+                    leading: Icon(
+                      t == FlashBlurTemplate.portraitFlash
+                          ? Icons.wb_sunny_outlined
+                          : Icons.flash_on_rounded,
+                      color: CfColors.brand,
+                      size: 18,
+                    ),
+                    title: Text(t.label,
+                        style: const TextStyle(color: CfColors.textPrimary)),
+                    subtitle: Text(t.hint,
+                        style: const TextStyle(
+                            color: CfColors.textSecondary, fontSize: 11)),
+                    onTap: () => Navigator.pop(ctx, t.id),
+                  ),
+                if (near != null)
+                  ListTile(
+                    dense: true,
+                    leading: Icon(
+                      near.enabled
+                          ? Icons.visibility_off_outlined
+                          : Icons.visibility_outlined,
+                      color: CfColors.textSecondary,
+                      size: 18,
+                    ),
+                    title: Text(
+                      near.enabled ? 'Nonaktifkan momen ini' : 'Aktifkan momen ini',
+                      style: const TextStyle(color: CfColors.textPrimary),
+                    ),
+                    onTap: () => Navigator.pop(ctx, 'toggle'),
+                  ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    if (choice == null || !mounted) return;
+    final raw = Map<String, dynamic>.from(clip.motionSpec ?? {});
+    Map<String, dynamic> next;
+    if (choice == 'toggle') {
+      next = toggleFlashBlurAt(raw, near?.atMs ?? rel);
+    } else {
+      final tpl = FlashBlurTemplateX.tryParse(choice) ??
+          FlashBlurTemplate.flashBlur;
+      next = upsertFlashBlurMoment(raw, tpl, near?.atMs ?? rel);
+    }
+    final updated = clip.copyWith(motionSpec: next);
+    setState(() => _currentClip = updated);
+    _markBakeStale();
+    await _editCtl.enqueueAndFlush(
+      clip.id,
+      {'motion_spec': next},
+      invalidate: false,
     );
   }
 
@@ -4116,6 +4524,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       );
     }
 
+    final flashSampler = _isMotionMode(clip)
+        ? FlashBlurSampler(clip?.motionSpec)
+        : null;
+
     Widget wrapCamera(Widget video) {
       if (cameraSampler == null) return video;
       final clipStart = clip?.startMs ?? 0;
@@ -4129,15 +4541,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           }
           // Beat times di motion_spec = relatif awal klip (sama strip Beats Motion).
           final cam = cameraSampler.sampleAt(ms - clipStart);
+          final fb = flashSampler?.sampleAt(ms - clipStart);
+          final zoom = (cam.zoom + (fb?.zoomDelta ?? 0)).clamp(1.0, 2.5);
           Widget out = child!;
           if (cam.tiltRad.abs() > 0.001) {
             out = Transform.rotate(angle: cam.tiltRad, child: out);
           }
-          if (cam.zoom <= 1.001 && cam.focusX == 0.5 && cam.focusY == 0.5) {
+          if (zoom <= 1.001 && cam.focusX == 0.5 && cam.focusY == 0.5) {
             return out;
           }
           return CanvasZoomPan(
-            zoom: cam.zoom,
+            zoom: zoom,
             focus: cam.focus,
             child: out,
           );
@@ -4241,66 +4655,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   ),
 
                 // Penanda GRID/Split saat playhead di momen template atau angle split / B-roll grid.
-                Positioned(
-                  top: 8,
-                  left: 8,
-                  child: ValueListenableBuilder<int>(
-                    valueListenable: _playbackMs,
-                    builder: (_, ms, _) {
-                      final angle = ClipAngle.activeAt(_angles, ms);
-                      final gridMedia = TimelineMedia.activeAt(timelineMedia, ms);
-                      final aiSplit = ClipAngle.splitMoments(
-                            clip?.motionSpec,
-                            clip?.startMs ?? 0,
-                          ).any((m) => ms >= m.$1 && ms < m.$2);
-                      final label = gridMedia?.mode == 'grid'
-                          ? 'GRID · B-roll'
-                          : (angle?.split == true
-                              ? 'GRID · Split angle'
-                              : (aiSplit || _templateHasGrid
-                                  ? 'GRID · Template'
-                                  : null));
-                      if (label == null && !_templateHasGrid) {
-                        return const SizedBox.shrink();
-                      }
-                      if (label == null) {
-                        return const SizedBox.shrink();
-                      }
-                      return Material(
-                        color: const Color(0xE6F59E0B),
-                        borderRadius: BorderRadius.circular(4),
-                        child: InkWell(
-                          onTap: () => setState(() {
-                            _activeTabIndex = _angleTab;
-                            _showToolPanel = true;
-                            _angleEditPanel = 0;
-                          }),
-                          borderRadius: BorderRadius.circular(4),
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(
-                                horizontal: 7, vertical: 3),
-                            child: Row(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                const Icon(Icons.grid_view_rounded,
-                                    size: 11, color: Colors.black87),
-                                const SizedBox(width: 4),
-                                Text(
-                                  label,
-                                  style: const TextStyle(
-                                    color: Colors.black87,
-                                    fontSize: 10,
-                                    fontWeight: FontWeight.w800,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                      );
-                    },
-                  ),
-                ),
+                _buildGridMarkerOverlay(clip),
+                // Flash-blur Live ≈ bake (kilatan + blur singkat).
+                _buildFlashBlurLiveOverlay(clip),
+                _buildFlashBlurMarkerOverlay(clip),
 
                 // Watermark teks (sudut) dan/atau embed PNG MotionKlip (timeline).
                 if (_showWatermark &&
@@ -7732,6 +8090,24 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               });
               _videoController?.seekTo(Duration(milliseconds: a.startMs));
               _playbackMs.value = a.startMs;
+            },
+            onAnglesChanged: (angles, {
+              required live,
+              suppressSplitRanges = const [],
+            }) {
+              // Seret/panjang/hapus Grid di timeline → path simpan angle yang sama.
+              _setAngles(
+                angles,
+                live: live,
+                suppressSplitRanges: suppressSplitRanges,
+              );
+              if (!live && mounted && suppressSplitRanges.isEmpty) {
+                setState(() {
+                  _activeTabIndex = _angleTab;
+                  _showToolPanel = true;
+                  _angleEditPanel = 0;
+                });
+              }
             },
             onEditSpecChanged: (patch) {
               final mediaChanged = patch.containsKey('timeline_segments') ||

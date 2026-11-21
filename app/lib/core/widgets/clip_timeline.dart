@@ -210,6 +210,7 @@ class ClipTimeline extends StatefulWidget {
     this.existingClips = const [],
     this.onTrackTap,
     this.onAngleTap,
+    this.onAnglesChanged,
     this.onEditSpecChanged,
     this.controller,
     this.fitHeight = false,
@@ -232,6 +233,15 @@ class ClipTimeline extends StatefulWidget {
 
   /// Penanda segmen angle di track video diklik.
   final ValueChanged<ClipAngle>? onAngleTap;
+
+  /// Grid/Angle digeser/dipanjangkan/dihapus di timeline.
+  /// [live]=true saat drag; false saat lepas/hapus (commit).
+  /// [suppressSplitRanges] = rentang absolut (ms) yang dihapus agar Grid AI tidak muncul lagi.
+  final void Function(
+    List<ClipAngle> angles, {
+    required bool live,
+    List<(int, int)> suppressSplitRanges,
+  })? onAnglesChanged;
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
 
   @override
@@ -297,6 +307,16 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   bool _scrubbing = false;
   bool _dragging = false;
+
+  /// Preview lokal saat seret marker Grid/Angle (agar 60fps tanpa menunggu parent).
+  List<ClipAngle>? _anglePreview;
+  String? _angleDragId;
+  String? _selectedAngleId;
+  _DragMode? _angleDragMode;
+  int _angleDragOrigStart = 0;
+  int _angleDragOrigEnd = 0;
+  double _angleDragAccum = 0;
+  bool _angleDragMoved = false;
   bool _committing = false;
   int _ignoreTickUntil = 0;
   int _lastSeekEmit = 0;
@@ -454,6 +474,9 @@ class _ClipTimelineState extends State<ClipTimeline>
       _undoStack.clear();
       _redoStack.clear();
       _commitTimer?.cancel();
+      _anglePreview = null;
+      _angleDragId = null;
+      _angleDragMode = null;
       _syncFlags();
       _loadSegments();
       _playhead.value = _initialPlayhead();
@@ -461,6 +484,17 @@ class _ClipTimelineState extends State<ClipTimeline>
         if (mounted) _jumpTo(_xOf(_playhead.value) - _viewportW * 0.25);
       });
       return;
+    }
+
+    // Reframe dari luar (Angle panel) — jangan timpa saat sedang seret Grid di timeline.
+    if (_angleDragId == null) {
+      final oldFp = ClipAngle.fromEditSpec(old.clip.editSpec)
+          .map((a) => '${a.id}:${a.startMs}:${a.endMs}')
+          .join('|');
+      final newFp = ClipAngle.fromEditSpec(widget.clip.editSpec)
+          .map((a) => '${a.id}:${a.startMs}:${a.endMs}')
+          .join('|');
+      if (oldFp != newFp) _anglePreview = null;
     }
 
     // Reset / sync eksternal: edit_spec timeline berubah dari luar (bukan commit lokal).
@@ -851,6 +885,7 @@ class _ClipTimelineState extends State<ClipTimeline>
   void _selectOnly(String? id) {
     _multi.clear();
     _selectedId = id;
+    if (id != null) _selectedAngleId = null; // media vs Grid: satu fokus Hapus
   }
 
   /// Ctrl/Shift+klik: tambah atau lepas [id] dari seleksi.
@@ -1578,6 +1613,11 @@ class _ClipTimelineState extends State<ClipTimeline>
   }
 
   void _deleteSelected() {
+    // Prioritas: hapus Grid/Angle yang dipilih (label hilang hanya untuk yang ini).
+    if (_selectedAngleId != null && widget.onAnglesChanged != null) {
+      _deleteSelectedAngle();
+      return;
+    }
     final sel = _selected();
     final hits = _selectedHits();
     if (sel == null || hits.isEmpty) return;
@@ -1596,6 +1636,86 @@ class _ClipTimelineState extends State<ClipTimeline>
       _selectOnly(list.isEmpty ? null : list[_ci(idx, 0, list.length - 1)].id);
     });
     _afterChange(video: removedVideo.isNotEmpty);
+  }
+
+  void _selectAngle(String? id) {
+    setState(() {
+      _selectedAngleId = id;
+      if (id != null) _selectOnly(null); // jangan campur dengan seleksi media
+    });
+  }
+
+  void _deleteSelectedAngle() {
+    final id = _selectedAngleId;
+    if (id == null || widget.onAnglesChanged == null) return;
+    final list = _anglesDisplayed();
+    final target = list.where((a) => a.id == id).firstOrNull;
+    // Grid AI outline (belum di edit_spec) tetap bisa dihapus via id seed.
+    ClipAngle? seed;
+    if (target == null && id.startsWith('ai_split_')) {
+      final parts = id.replaceFirst('ai_split_', '').split('_');
+      if (parts.length >= 2) {
+        final s = int.tryParse(parts[0]);
+        final e = int.tryParse(parts[1]);
+        if (s != null && e != null && e > s) {
+          seed = ClipAngle(id: id, startMs: s, endMs: e, split: true);
+        }
+      }
+    }
+    final hit = target ?? seed;
+    if (hit == null) {
+      setState(() => _selectedAngleId = null);
+      return;
+    }
+    final next = [for (final a in list) if (a.id != hit.id) a];
+    setState(() {
+      _selectedAngleId = null;
+      _anglePreview = next;
+    });
+    widget.onAnglesChanged!(
+      next,
+      live: false,
+      suppressSplitRanges: [(hit.startMs, hit.endMs)],
+    );
+  }
+
+  Future<void> _showAngleMenu(ClipAngle a, Offset global) async {
+    _selectAngle(a.id);
+    final choice = await showMenu<String>(
+      context: context,
+      position: RelativeRect.fromLTRB(global.dx, global.dy, global.dx, global.dy),
+      color: CfColors.surfaceHigh,
+      items: [
+        PopupMenuItem(
+          value: 'edit',
+          child: Row(
+            children: [
+              const Icon(Icons.edit_outlined, size: 16, color: CfColors.textSecondary),
+              const SizedBox(width: 8),
+              Text(a.split ? 'Edit Grid' : 'Edit Angle',
+                  style: const TextStyle(color: CfColors.textPrimary)),
+            ],
+          ),
+        ),
+        const PopupMenuItem(
+          value: 'delete',
+          child: Row(
+            children: [
+              Icon(Icons.delete_outline, size: 16, color: Colors.redAccent),
+              SizedBox(width: 8),
+              Text('Hapus', style: TextStyle(color: Colors.redAccent)),
+            ],
+          ),
+        ),
+      ],
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'edit') {
+      widget.onAngleTap?.call(a);
+    } else if (choice == 'delete') {
+      _selectedAngleId = a.id;
+      _deleteSelectedAngle();
+    }
   }
 
   /// Q / W ala CapCut: buang bagian segmen di kiri / kanan playhead.
@@ -2485,9 +2605,13 @@ class _ClipTimelineState extends State<ClipTimeline>
             const SizedBox(width: 6),
             _chip(
               Icons.delete_forever_rounded,
-              selCount > 1 ? 'Hapus $selCount' : 'Hapus',
+              selCount > 1
+                  ? 'Hapus $selCount'
+                  : (_selectedAngleId != null ? 'Hapus Grid' : 'Hapus'),
               Colors.redAccent,
-              _selectedId != null ? _deleteSelected : null,
+              (_selectedId != null || _selectedAngleId != null)
+                  ? _deleteSelected
+                  : null,
               bg: Colors.red.withValues(alpha: 0.16),
               border: Colors.redAccent.withValues(alpha: 0.5),
             ),
@@ -2922,21 +3046,108 @@ class _ClipTimelineState extends State<ClipTimeline>
     return l;
   }
 
-  /// Blok kecil di dasar track video untuk tiap segmen angle manual; klik = buka & edit.
-  /// Juga tampilkan momen grid/split AI yang belum punya angle (outline).
+  List<ClipAngle> _anglesDisplayed() =>
+      _anglePreview ?? ClipAngle.fromEditSpec(widget.clip.editSpec);
+
+  /// Pastikan [seed] ada di daftar (Grid AI outline → angle nyata).
+  (List<ClipAngle>, ClipAngle) _ensureAngleInList(ClipAngle seed) {
+    var list = List<ClipAngle>.from(_anglesDisplayed());
+    final hit = list.where((a) => a.id == seed.id).firstOrNull;
+    if (hit != null) return (list, hit);
+    list = ClipAngle.mergeSplitMoments(
+      list,
+      widget.clip.motionSpec,
+      widget.clip.startMs,
+    );
+    final merged = ClipAngle.activeAt(list, seed.startMs) ??
+        list.where((a) => a.split && a.startMs == seed.startMs).firstOrNull;
+    if (merged != null) return (list, merged);
+    list = [...list, seed];
+    return (list, seed);
+  }
+
+  void _angleDragStart(ClipAngle seed, _DragMode mode) {
+    final (list, a) = _ensureAngleInList(seed);
+    _anglePreview = list;
+    _angleDragId = a.id;
+    _angleDragMode = mode;
+    _angleDragOrigStart = a.startMs;
+    _angleDragOrigEnd = a.endMs;
+    _angleDragAccum = 0;
+    _angleDragMoved = false;
+    final c = widget.videoController;
+    if (c != null && c.value.isInitialized && c.value.isPlaying) c.pause();
+    setState(() {});
+  }
+
+  void _angleDragUpdate(double dx) {
+    final id = _angleDragId;
+    final mode = _angleDragMode;
+    final base = _anglePreview;
+    if (id == null || mode == null || base == null) return;
+    _angleDragAccum += dx;
+    final deltaMs = (_angleDragAccum / _pps * 1000).round();
+    final lo = _activeStart;
+    final hi = _activeEnd;
+    var s = _angleDragOrigStart;
+    var e = _angleDragOrigEnd;
+    final dur = e - s;
+    switch (mode) {
+      case _DragMode.move:
+        s = _ci(_angleDragOrigStart + deltaMs, lo, math.max(lo, hi - dur));
+        e = s + dur;
+      case _DragMode.left:
+        s = _ci(_angleDragOrigStart + deltaMs, lo, e - ClipAngle.minLengthMs);
+      case _DragMode.right:
+        e = _ci(_angleDragOrigEnd + deltaMs, s + ClipAngle.minLengthMs, hi);
+    }
+    final next = ClipAngle.withRange(base, id, s, e, lo, hi);
+    _angleDragMoved = true;
+    setState(() => _anglePreview = next);
+    widget.onAnglesChanged?.call(
+      next,
+      live: true,
+      suppressSplitRanges: const [],
+    );
+  }
+
+  void _angleDragEnd() {
+    final list = _anglePreview;
+    final moved = _angleDragMoved;
+    _angleDragId = null;
+    _angleDragMode = null;
+    _angleDragAccum = 0;
+    _angleDragMoved = false;
+    if (list == null) return;
+    if (moved) {
+      widget.onAnglesChanged?.call(
+        list,
+        live: false,
+        suppressSplitRanges: const [],
+      );
+    }
+    // Biarkan preview sampai parent sync edit_spec (hindari flicker).
+    setState(() {});
+  }
+
+  /// Blok Grid/Angle di dasar track video: klik = edit; seret / handle = geser & panjangkan.
   List<Widget> _angleMarkers() {
-    if (widget.onAngleTap == null) return const [];
-    final angles = ClipAngle.fromEditSpec(widget.clip.editSpec);
-    final h = math.min(16.0, _heightOf(_Track.video) * 0.36);
+    if (widget.onAngleTap == null && widget.onAnglesChanged == null) {
+      return const [];
+    }
+    final angles = _anglesDisplayed();
+    final h = math.min(18.0, _heightOf(_Track.video) * 0.4);
     final top = _topOf(_Track.video) + _heightOf(_Track.video) - h - 2;
+    final hw = math.min(8.0, h * 0.55);
     final seenAngleKeys = <String>{};
     final markers = <Widget>[
       for (var ai = 0; ai < angles.length; ai++)
         () {
           final a = angles[ai];
-          final w = math.max((a.endMs - a.startMs) / 1000.0 * _pps, 10.0);
+          final w = math.max((a.endMs - a.startMs) / 1000.0 * _pps, 14.0);
           final color = a.split ? const Color(0xFFF59E0B) : CfColors.brand;
-          // Hindari ValueKey ganda bila edit_spec punya id angle duplikat.
+          final selected =
+              _angleDragId == a.id || _selectedAngleId == a.id;
           var key = 'angle_${a.id}';
           if (!seenAngleKeys.add(key)) key = 'angle_${a.id}_$ai';
           return Positioned(
@@ -2947,55 +3158,91 @@ class _ClipTimelineState extends State<ClipTimeline>
             height: h,
             child: Tooltip(
               message:
-                  '${a.split ? 'GRID · Angle split' : 'Angle manual'} · '
-                  '${_fmt(a.startMs - _activeStart)} – ${_fmt(a.endMs - _activeStart)} · klik untuk edit',
-              child: MouseRegion(
-                cursor: SystemMouseCursors.click,
-                child: GestureDetector(
-                  behavior: HitTestBehavior.opaque,
-                  onTap: () => widget.onAngleTap!(a),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    decoration: BoxDecoration(
-                      color: color.withValues(alpha: 0.85),
-                      borderRadius: BorderRadius.circular(3),
-                      border: Border.all(color: Colors.black45),
-                    ),
-                    child: w < 40
-                        ? null
-                        : Row(
-                            children: [
-                              Icon(
-                                a.split
-                                    ? Icons.grid_view_rounded
-                                    : Icons.videocam_outlined,
-                                size: h - 5,
-                                color: Colors.black87,
-                              ),
-                              const SizedBox(width: 3),
-                              Flexible(
-                                child: Text(
-                                  a.split ? 'Grid' : 'Angle',
-                                  maxLines: 1,
-                                  overflow: TextOverflow.clip,
-                                  style: TextStyle(
-                                    color: Colors.black87,
-                                    fontSize: h - 6,
-                                    fontWeight: FontWeight.w700,
-                                    height: 1,
-                                  ),
-                                ),
-                              ),
-                            ],
+                  '${a.split ? 'GRID' : 'Angle'} · '
+                  '${_fmt(a.startMs - _activeStart)} – ${_fmt(a.endMs - _activeStart)}\n'
+                  'Seret = geser · tepi = panjangkan · klik = pilih · kanan = Hapus',
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: MouseRegion(
+                      cursor: SystemMouseCursors.grab,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTap: () {
+                          _selectAngle(a.id);
+                          widget.onAngleTap?.call(a);
+                        },
+                        onSecondaryTapDown: (d) =>
+                            _showAngleMenu(a, d.globalPosition),
+                        onHorizontalDragStart: widget.onAnglesChanged == null
+                            ? null
+                            : (_) {
+                                _selectAngle(a.id);
+                                _angleDragStart(a, _DragMode.move);
+                              },
+                        onHorizontalDragUpdate: widget.onAnglesChanged == null
+                            ? null
+                            : (d) => _angleDragUpdate(d.delta.dx),
+                        onHorizontalDragEnd: widget.onAnglesChanged == null
+                            ? null
+                            : (_) => _angleDragEnd(),
+                        onHorizontalDragCancel: widget.onAnglesChanged == null
+                            ? null
+                            : _angleDragEnd,
+                        child: Container(
+                          padding: EdgeInsets.symmetric(horizontal: hw + 2),
+                          decoration: BoxDecoration(
+                            color: color.withValues(alpha: selected ? 1.0 : 0.88),
+                            borderRadius: BorderRadius.circular(3),
+                            border: Border.all(
+                              color: selected
+                                  ? Colors.white
+                                  : Colors.black45,
+                              width: selected ? 1.5 : 1,
+                            ),
                           ),
+                          child: w < 44
+                              ? null
+                              : Row(
+                                  children: [
+                                    Icon(
+                                      a.split
+                                          ? Icons.grid_view_rounded
+                                          : Icons.videocam_outlined,
+                                      size: h - 5,
+                                      color: Colors.black87,
+                                    ),
+                                    const SizedBox(width: 3),
+                                    Flexible(
+                                      child: Text(
+                                        a.split ? 'Grid' : 'Angle',
+                                        maxLines: 1,
+                                        overflow: TextOverflow.clip,
+                                        style: TextStyle(
+                                          color: Colors.black87,
+                                          fontSize: h - 6,
+                                          fontWeight: FontWeight.w700,
+                                          height: 1,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                        ),
+                      ),
+                    ),
                   ),
-                ),
+                  if (widget.onAnglesChanged != null) ...[
+                    _angleResizeHandle(a, left: true, w: hw, h: h),
+                    _angleResizeHandle(a, left: false, w: hw, h: h),
+                  ],
+                ],
               ),
             ),
           );
         }(),
     ];
-    // Outline untuk momen AI yang belum punya angle split overlapping.
+    // Outline Grid AI yang belum punya angle — drag pertama men-seed angle.
     final ai = ClipAngle.splitMoments(
       widget.clip.motionSpec,
       widget.clip.startMs,
@@ -3004,12 +3251,27 @@ class _ClipTimelineState extends State<ClipTimeline>
     for (var i = 0; i < ai.length; i++) {
       final (s, e) = ai[i];
       final covered = angles.any((a) =>
-          a.split && a.startMs < e && a.endMs > s &&
+          a.split &&
+          a.startMs < e &&
+          a.endMs > s &&
           (math.min(a.endMs, e) - math.max(a.startMs, s)) > (e - s) * 0.4);
       if (covered) continue;
-      final w = math.max((e - s) / 1000.0 * _pps, 10.0);
+      final w = math.max((e - s) / 1000.0 * _pps, 14.0);
       var aiKey = 'ai_split_${s}_$e';
       if (!seenAi.add(aiKey)) aiKey = 'ai_split_${s}_${e}_$i';
+      // Id stabil dari rentang AI agar drag tidak membuat id baru tiap rebuild.
+      final seed = ClipAngle(
+        id: 'ai_split_${s}_$e',
+        startMs: s,
+        endMs: e,
+        split: true,
+        x: 0.30,
+        y: 0.42,
+        zoom: 1.6,
+        x2: 0.70,
+        y2: 0.45,
+        zoom2: 1.6,
+      );
       markers.add(Positioned(
         key: ValueKey(aiKey),
         left: _xOf(s),
@@ -3018,60 +3280,137 @@ class _ClipTimelineState extends State<ClipTimeline>
         height: h,
         child: Tooltip(
           message:
-              'GRID template AI · ${_fmt(s - _activeStart)} – ${_fmt(e - _activeStart)} · klik untuk edit angle',
-          child: MouseRegion(
-            cursor: SystemMouseCursors.click,
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: () {
-                final seeded = ClipAngle.mergeSplitMoments(
-                  angles,
-                  widget.clip.motionSpec,
-                  widget.clip.startMs,
-                );
-                final hit = ClipAngle.activeAt(seeded, s) ??
-                    (seeded.isNotEmpty ? seeded.first : null);
-                if (hit != null) widget.onAngleTap!(hit);
-              },
-              child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 4),
-                decoration: BoxDecoration(
-                  color: const Color(0x33F59E0B),
-                  borderRadius: BorderRadius.circular(3),
-                  border: Border.all(
-                    color: const Color(0xFFF59E0B),
-                    width: 1.2,
+              'GRID template AI · ${_fmt(s - _activeStart)} – ${_fmt(e - _activeStart)}\n'
+              'Seret untuk mengaktifkan & atur rentang',
+          child: Stack(
+            children: [
+              Positioned.fill(
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.grab,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onTap: () {
+                      _selectAngle(seed.id);
+                      final seeded = ClipAngle.mergeSplitMoments(
+                        angles,
+                        widget.clip.motionSpec,
+                        widget.clip.startMs,
+                      );
+                      final hit = ClipAngle.activeAt(seeded, s) ??
+                          (seeded.isNotEmpty ? seeded.first : null);
+                      if (hit != null) widget.onAngleTap?.call(hit);
+                    },
+                    onSecondaryTapDown: (d) =>
+                        _showAngleMenu(seed, d.globalPosition),
+                    onHorizontalDragStart: widget.onAnglesChanged == null
+                        ? null
+                        : (_) {
+                            _selectAngle(seed.id);
+                            _angleDragStart(seed, _DragMode.move);
+                          },
+                    onHorizontalDragUpdate: widget.onAnglesChanged == null
+                        ? null
+                        : (d) => _angleDragUpdate(d.delta.dx),
+                    onHorizontalDragEnd: widget.onAnglesChanged == null
+                        ? null
+                        : (_) => _angleDragEnd(),
+                    onHorizontalDragCancel: widget.onAnglesChanged == null
+                        ? null
+                        : _angleDragEnd,
+                    child: Container(
+                      padding: EdgeInsets.symmetric(horizontal: hw + 2),
+                      decoration: BoxDecoration(
+                        color: _selectedAngleId == seed.id
+                            ? const Color(0x66F59E0B)
+                            : const Color(0x33F59E0B),
+                        borderRadius: BorderRadius.circular(3),
+                        border: Border.all(
+                          color: const Color(0xFFF59E0B),
+                          width: _selectedAngleId == seed.id ? 2 : 1.2,
+                        ),
+                      ),
+                      child: w < 40
+                          ? null
+                          : Row(
+                              children: [
+                                Icon(Icons.grid_view_rounded,
+                                    size: h - 5,
+                                    color: const Color(0xFFF59E0B)),
+                                const SizedBox(width: 3),
+                                Flexible(
+                                  child: Text(
+                                    'Grid AI',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.clip,
+                                    style: TextStyle(
+                                      color: const Color(0xFFF59E0B),
+                                      fontSize: h - 6,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                    ),
                   ),
                 ),
-                child: w < 36
-                    ? null
-                    : Row(
-                        children: [
-                          Icon(Icons.grid_view_rounded,
-                              size: h - 5, color: const Color(0xFFF59E0B)),
-                          const SizedBox(width: 3),
-                          Flexible(
-                            child: Text(
-                              'Grid AI',
-                              maxLines: 1,
-                              overflow: TextOverflow.clip,
-                              style: TextStyle(
-                                color: const Color(0xFFF59E0B),
-                                fontSize: h - 6,
-                                fontWeight: FontWeight.w700,
-                                height: 1,
-                              ),
-                            ),
-                          ),
-                        ],
-                      ),
               ),
-            ),
+              if (widget.onAnglesChanged != null) ...[
+                _angleResizeHandle(seed, left: true, w: hw, h: h),
+                _angleResizeHandle(seed, left: false, w: hw, h: h),
+              ],
+            ],
           ),
         ),
       ));
     }
     return markers;
+  }
+
+  Widget _angleResizeHandle(
+    ClipAngle a, {
+    required bool left,
+    required double w,
+    required double h,
+  }) {
+    return Positioned(
+      left: left ? 0 : null,
+      right: left ? null : 0,
+      top: 0,
+      bottom: 0,
+      width: w,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.resizeLeftRight,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onHorizontalDragStart: (_) =>
+              _angleDragStart(a, left ? _DragMode.left : _DragMode.right),
+          onHorizontalDragUpdate: (d) => _angleDragUpdate(d.delta.dx),
+          onHorizontalDragEnd: (_) => _angleDragEnd(),
+          onHorizontalDragCancel: _angleDragEnd,
+          child: Container(
+            decoration: BoxDecoration(
+              color: Colors.black.withValues(alpha: 0.35),
+              borderRadius: BorderRadius.horizontal(
+                left: left ? const Radius.circular(3) : Radius.zero,
+                right: left ? Radius.zero : const Radius.circular(3),
+              ),
+            ),
+            child: Center(
+              child: Container(
+                width: 2,
+                height: math.max(8.0, h - 6),
+                decoration: BoxDecoration(
+                  color: Colors.white70,
+                  borderRadius: BorderRadius.circular(1),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
   }
 
   /// Bagian video yang dibuang (celah antar segmen): dilewati saat play & export; klik = pulihkan.

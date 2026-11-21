@@ -13,9 +13,9 @@
   },
   "camera": {
     "mode": "push_cut",
-    "punch_zoom": 1.35,
-    "cut_min_ms": 1200,
-    "cut_max_ms": 3000,
+    "punch_zoom": 1.2,
+    "cut_min_ms": 2400,
+    "cut_max_ms": 3600,
     "framing": "crop",
     "split_screen": false,
     "split_every": 3
@@ -56,5 +56,5 @@
     "hit_style": "zoom_text",
     "text_card_every_s": 14
   },
-  "director_notes": "REFERENSI snipp.co: satu kata kunci jauh lebih besar, build baris demi baris, aksen kotak hijau (accent_style=box) tiap 2 caption. Pop/click SFX pada kata konten, whoosh tiap cut, bass pada hit. Crop ketat + push zoom. Slot Media untuk UI app / badge angka / dokumen — user generate sendiri."
+  "director_notes": "REFERENSI snipp.co: satu kata kunci lebih besar, build baris demi baris, aksen kotak hijau tiap 2 caption. Zoom lebih tenang (punch 1.2, cut 2.4–3.6s). Pop/click SFX pada kata konten, whoosh tiap cut. Slot Media untuk UI app / badge angka — user generate sendiri."
 }

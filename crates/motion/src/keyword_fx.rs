@@ -246,11 +246,11 @@ pub fn polish_ae_punch(plan: &mut SemanticMotionPlan, words: &[WordTimestamp]) -
             continue;
         }
         if (is_cut || beat.enter_transition.is_none()) && beat.enter_transition.is_none() {
-            // Transisi visual di tiap cut; suara hanya tiap cut ke-3 (sisanya hening).
+            // Zoom lembut saja. FLASH_BLUR dipasang di `apply_to_plan` (flash_blur_moments).
             let sfx = (cuts % 3 == 0).then(|| "whoosh_soft".to_string());
             beat.enter_transition = Some(TransitionSpec {
                 transition_type: "ZOOM_IN_BOUNCE".into(),
-                duration: 0.22,
+                duration: 0.18,
                 sfx,
             });
             cuts += 1;

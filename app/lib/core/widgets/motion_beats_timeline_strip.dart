@@ -6,6 +6,12 @@ import '../theme/cf_radius.dart';
 
 /// Label singkat beat: family grafis, framing kamera dari gaya (zoom), atau preset kamera.
 String motionBeatLabel(Map<String, dynamic> beat) {
+  final tr = beat['enter_transition'];
+  final trType = tr is Map ? tr['type']?.toString().toUpperCase() : null;
+  if (trType != null &&
+      (trType.contains('FLASH_BLUR') || trType.contains('PORTRAIT_FLASH'))) {
+    return trType.contains('PORTRAIT') ? 'FLASH · potret' : 'FLASH';
+  }
   final family = beat['family']?.toString();
   if (family != null && family.isNotEmpty) {
     return family.replaceAll('_', ' ').toUpperCase();

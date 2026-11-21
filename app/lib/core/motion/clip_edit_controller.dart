@@ -211,17 +211,26 @@ class ClipEditController {
       var result = await _put(clipId, payload, invalidate: invalidate);
       final hasMotion = payload.containsKey('motion_spec');
       var handled = false;
-      // 409 + motion_spec: JANGAN retry (bisa menimpa plan regenerate).
-      // 409 + edit_spec saja: seed rev server, kirim ulang sekali.
+      // 409: seed rev server. Retry aman bila motion_rev klien masih cocok
+      // (hanya edit_rev basi — mis. autosave media). motion_rev basi → no retry
+      // (hindari menimpa plan regenerate).
       if (!result.ok && result.conflict) {
+        final clientMotionRev = hasMotion
+            ? (payload['motion_rev'] as int? ??
+                confirmed?.motionRev ??
+                motionRevOf(clipId))
+            : null;
         adoptServerEditRev(
           clipId,
           result.editRev,
           motionRev: result.motionRev,
         );
-        if (hasMotion) {
+        final motionRevOk = !hasMotion ||
+            result.motionRev == null ||
+            result.motionRev == clientMotionRev;
+        if (hasMotion && !motionRevOk) {
           debugPrint(
-            'ClipEditController: CONFLICT motion clip=$clipId — no retry',
+            'ClipEditController: CONFLICT motion_rev clip=$clipId — no retry',
           );
           final snap = _confirmed[clipId] ??
               confirmed ??
@@ -232,9 +241,13 @@ class ClipEditController {
           ok = false;
         } else {
           debugPrint(
-            'ClipEditController: CONFLICT edit clip=$clipId — seed rev & retry',
+            'ClipEditController: CONFLICT clip=$clipId — seed rev & retry'
+            '${hasMotion ? ' (motion_rev ok)' : ''}',
           );
           payload['edit_rev'] = revOf(clipId);
+          if (hasMotion) {
+            payload['motion_rev'] = motionRevOf(clipId);
+          }
           result = await _put(clipId, payload, invalidate: invalidate);
         }
       }

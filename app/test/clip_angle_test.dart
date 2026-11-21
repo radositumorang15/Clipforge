@@ -66,4 +66,43 @@ void main() {
     expect(win.height, closeTo(0.5, 1e-6));
     expect(win.width * 1920, closeTo(607.5, 0.5));
   });
+
+  test('templateHasGrid: split_moments, split_screen, _saved_*, nama gaya', () {
+    expect(ClipAngle.templateHasGrid(null), isFalse);
+    expect(
+      ClipAngle.templateHasGrid({
+        'split_moments': [
+          {'start_ms': 0, 'end_ms': 1000},
+        ],
+      }),
+      isTrue,
+    );
+    expect(
+      ClipAngle.templateHasGrid({
+        'clip_style': {
+          'camera': {'split_screen': true},
+        },
+      }),
+      isTrue,
+    );
+    expect(
+      ClipAngle.templateHasGrid({
+        '_saved_split_screen': true,
+        'clip_style': {
+          'camera': {'split_screen': false},
+        },
+      }),
+      isTrue,
+    );
+    expect(
+      ClipAngle.templateHasGrid({
+        'clip_style': {
+          'id': 'podcast_kinetik_grid',
+          'name': 'Podcast Kinetik Grid',
+          'camera': {'split_screen': false},
+        },
+      }),
+      isTrue,
+    );
+  });
 }

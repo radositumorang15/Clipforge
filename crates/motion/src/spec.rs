@@ -634,6 +634,96 @@ pub struct SemanticMotionPlan {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(skip)]
     pub hook_title: Option<HookTitle>,
+    /// Transisi flash+blur di cut (AE / editor). `enabled=false` = penanda tetap, efek mati.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[schemars(skip)]
+    pub flash_blur_moments: Vec<FlashBlurMoment>,
+}
+
+/// Kilatan singkat di cut: lead → hold → tail (zoom bump + blur + flash).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct FlashBlurMoment {
+    pub at_ms: u32,
+    #[serde(default = "default_fb_lead")]
+    pub lead_ms: u32,
+    #[serde(default = "default_fb_hold")]
+    pub hold_ms: u32,
+    #[serde(default = "default_fb_tail")]
+    pub tail_ms: u32,
+    /// Delta zoom (0.08–0.18), bukan absolut.
+    #[serde(default = "default_fb_zoom")]
+    pub zoom: f32,
+    #[serde(default = "default_fb_blur")]
+    pub blur: f32,
+    /// `flash_blur` (putih) | `portrait_flash` (kilatan potret hangat).
+    #[serde(default = "default_fb_kind")]
+    pub kind: String,
+    #[serde(default = "default_true_bool")]
+    pub enabled: bool,
+}
+
+fn default_fb_lead() -> u32 {
+    100
+}
+fn default_fb_hold() -> u32 {
+    60
+}
+fn default_fb_tail() -> u32 {
+    120
+}
+fn default_fb_zoom() -> f32 {
+    0.12
+}
+fn default_fb_blur() -> f32 {
+    14.0
+}
+fn default_fb_kind() -> String {
+    "flash_blur".into()
+}
+fn default_true_bool() -> bool {
+    true
+}
+
+impl Default for FlashBlurMoment {
+    fn default() -> Self {
+        Self {
+            at_ms: 0,
+            lead_ms: default_fb_lead(),
+            hold_ms: default_fb_hold(),
+            tail_ms: default_fb_tail(),
+            zoom: default_fb_zoom(),
+            blur: default_fb_blur(),
+            kind: default_fb_kind(),
+            enabled: true,
+        }
+    }
+}
+
+impl FlashBlurMoment {
+    pub fn flash_blur(at_ms: u32) -> Self {
+        Self {
+            at_ms,
+            kind: "flash_blur".into(),
+            ..Default::default()
+        }
+    }
+
+    pub fn portrait_flash(at_ms: u32) -> Self {
+        Self {
+            at_ms,
+            lead_ms: 80,
+            hold_ms: 50,
+            tail_ms: 100,
+            zoom: 0.08,
+            blur: 10.0,
+            kind: "portrait_flash".into(),
+            enabled: true,
+        }
+    }
+
+    pub fn total_ms(&self) -> u32 {
+        self.lead_ms.saturating_add(self.hold_ms).saturating_add(self.tail_ms)
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
