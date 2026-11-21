@@ -509,9 +509,9 @@ Future<void> _exportProjectPack(
       backgroundColor: CfColors.surfaceHigh,
       content: Text(
         'Menyiapkan ZIP plug-and-play untuk "${src.fileName}" '
-        '(video + potongan + edit)…',
+        '(video + file MP4 tiap klip + edit). Bisa agak lama…',
       ),
-      duration: const Duration(seconds: 4),
+      duration: const Duration(seconds: 6),
     ),
   );
   try {

@@ -157,13 +157,13 @@ Urutan terbaru dulu. Detail fitur ada di bagian bawah README; ini agar PC lain t
 Pindahkan proyek yang sudah diedit ke PC lain **tanpa** dump Postgres / salin `workspace` utuh — **satu file ZIP**.
 
 1. **Home → Projects → menu titik tiga → Download sebagai ZIP**  
-   Pack **v2** berisi: **video sumber** + potongan klip (`start_s`/`end_s`) + `edit_spec`/`motion_spec` + media B-roll + transkrip + gaya custom.
+   Pack **v3** berisi: **video sumber** + **file MP4 tiap potongan klip** (`clips/{id}.mp4`) + metadata edit/motion + media B-roll + transkrip + gaya custom.
 2. **Di PC tujuan:** Home → Projects → **Upload ZIP** → pilih `.zip` saja → proyek `ready` + Review terbuka (plug-and-play).
-3. **API:** `GET /api/v1/sources/{id}/pack` (stream ZIP), `POST /api/v1/packs/import` `{ "zip_path" }` (`video_path` opsional, hanya untuk pack v1 lama tanpa video).
-4. **Format:** `clipforge-project-pack` v2 — `manifest.json` + `source/video.*` + `media/{clip_id}/…` + opsional `styles/*.json`.
+3. **API:** `GET /api/v1/sources/{id}/pack` (stream ZIP), `POST /api/v1/packs/import` `{ "zip_path" }` (`video_path` opsional, pack v1 lama).
+4. **Format:** `clipforge-project-pack` v3 — `manifest.json` + `source/video.*` + `clips/*.mp4` + `media/{clip_id}/…` + opsional `styles/*.json`.
 5. **Setelah `git pull`:** `.\build.ps1` / `.\build.ps1 -Only rust` (wajib; hot reload Flutter tidak cukup).
 
-> ZIP bisa besar (ukuran ≈ video sumber). Preview/render bake tidak ikut — di PC baru bake ulang bila perlu.
+> ZIP lebih besar (video penuh + jumlah durasi semua potongan). Export memotong tiap klip lewat ffmpeg — bisa memakan waktu. Preview Motion bake tidak wajib ikut.
 
 #### 21 Nov (pagi) — Fix FFmpeg pad overflow (Zoom klip 16:9), Realtime Bake Progress & MSVC 2025 Compatibility
 
@@ -479,15 +479,15 @@ Satu ZIP berisi **video + potongan klip + semua edit** — di PC lain cukup Uplo
 
 | Langkah | Di mana | Apa |
 |---|---|---|
-| 1. Export | Home → Projects → **⋮** → **Download sebagai ZIP** | ZIP v2: video sumber + trim klip + edit/motion + B-roll + transkrip (+ gaya). |
-| 2. Salin | USB / cloud | Bawa file `.zip` saja (bisa sebesar video aslinya). |
-| 3. Import | Home → Projects → **Upload ZIP** | Pilih ZIP → proyek `ready`, langsung Review / Editor. |
+| 1. Export | Home → Projects → **⋮** → **Download sebagai ZIP** | ZIP v3: video sumber + **`clips/*.mp4` (potongan asli)** + edit/motion + B-roll + transkrip. |
+| 2. Salin | USB / cloud | Bawa file `.zip` saja. |
+| 3. Import | Home → Projects → **Upload ZIP** | Pilih ZIP → proyek `ready`, langsung Review / Editor. Potongan MP4 ikut ke `workspace/clip_cuts/`. |
 
-- Endpoint export: `GET /api/v1/sources/{id}/pack` → `application/zip` (di-stream; video ikut)
-- Endpoint import: `POST /api/v1/packs/import` `{ "zip_path": "…" }` — `video_path` opsional (pack v1 lama)
+- Endpoint export: `GET /api/v1/sources/{id}/pack` → `application/zip`
+- Endpoint import: `POST /api/v1/packs/import` `{ "zip_path": "…" }`
 - Kode: `crates/api/src/pack.rs`; UI: `library_screen.dart` + `project_list_tile.dart`
 - Setelah pull: `.\build.ps1 -Only rust` (atau full `.\build.ps1`)
-- Catatan: file preview/render bake tidak ikut ZIP (regenerasi di PC tujuan).
+- Di Explorer: buka ZIP → folder **`clips/`** = file MP4 tiap potongan.
 
 ### Hapus proyek
 

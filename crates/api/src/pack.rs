@@ -1,11 +1,12 @@
 //! Export / import project pack (ZIP) — plug-and-play antar PC.
-//! ZIP berisi: video sumber + potongan klip (edit/motion) + media + transkrip + gaya.
-//! PC tujuan: Upload ZIP saja (video ikut di dalam pack).
+//! ZIP berisi: video sumber + **file MP4 tiap potongan klip** + edit/motion + media + transkrip + gaya.
+//! PC tujuan: Upload ZIP saja.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::Arc;
 
 use axum::{
@@ -28,8 +29,70 @@ use zip::write::SimpleFileOptions;
 use crate::{ApiError, AppState};
 
 const PACK_FORMAT: &str = "clipforge-project-pack";
-/// v1 = config saja; v2 = + video sumber di dalam ZIP (plug-and-play).
-const PACK_VERSION: u32 = 2;
+/// v1 = config saja; v2 = + video sumber; v3 = + file MP4 tiap potongan klip (`clips/*.mp4`).
+const PACK_VERSION: u32 = 3;
+
+/// Potong rentang klip dari video sumber (stream copy, cepat, kualitas asli).
+fn cut_clip_segment(source: &Path, start_s: f64, end_s: f64, out: &Path) -> Result<(), String> {
+    let dur = (end_s - start_s).max(0.1);
+    let status = Command::new("ffmpeg")
+        .args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            &format!("{start_s:.3}"),
+            "-i",
+        ])
+        .arg(source)
+        .args(["-t", &format!("{dur:.3}"), "-c", "copy", "-avoid_negative_ts", "make_zero"])
+        .arg(out)
+        .status()
+        .map_err(|e| format!("ffmpeg gagal dijalankan: {e}"))?;
+    if !status.success() || !out.is_file() {
+        // Fallback re-encode bila copy gagal (keyframe / codec aneh).
+        let status2 = Command::new("ffmpeg")
+            .args([
+                "-nostdin",
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-ss",
+                &format!("{start_s:.3}"),
+                "-i",
+            ])
+            .arg(source)
+            .args([
+                "-t",
+                &format!("{dur:.3}"),
+                "-c:v",
+                "libx264",
+                "-preset",
+                "veryfast",
+                "-crf",
+                "18",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "192k",
+                "-movflags",
+                "+faststart",
+            ])
+            .arg(out)
+            .status()
+            .map_err(|e| format!("ffmpeg re-encode gagal: {e}"))?;
+        if !status2.success() || !out.is_file() {
+            return Err(format!(
+                "Gagal memotong klip {start_s:.1}-{end_s:.1}s dari {}",
+                source.display()
+            ));
+        }
+    }
+    Ok(())
+}
 
 fn core(e: impl std::fmt::Display) -> ApiError {
     ApiError(CoreError::ExternalService(e.to_string()))
@@ -358,10 +421,12 @@ pub async fn export_source_pack_handler(
         }
 
         let hashtags: Option<Vec<String>> = r.try_get("hashtags").ok();
+        let start_s: f64 = r.get("start_s");
+        let end_s: f64 = r.get("end_s");
         clips_json.push(json!({
             "original_id": clip_id,
-            "start_s": r.get::<f64, _>("start_s"),
-            "end_s": r.get::<f64, _>("end_s"),
+            "start_s": start_s,
+            "end_s": end_s,
             "score": r.get::<f32, _>("score"),
             "features": r.get::<Value, _>("features"),
             "reason": r.get::<Option<String>, _>("reason"),
@@ -373,6 +438,8 @@ pub async fn export_source_pack_handler(
             "edit_spec": clean_edit,
             "motion_spec": motion,
             "motion_schema_version": r.get::<String, _>("motion_schema_version"),
+            "includes_cut": true,
+            "cut_entry": format!("clips/{clip_id}.mp4"),
         }));
     }
 
@@ -418,6 +485,7 @@ pub async fn export_source_pack_handler(
             "options": options,
             "status": status,
             "includes_video": true,
+            "includes_clip_cuts": true,
             "video_entry": video_entry_name,
         },
         "clips": clips_json,
@@ -436,11 +504,18 @@ pub async fn export_source_pack_handler(
     );
     let out_zip = packs_dir.join(format!("{}_{download_name}", Uuid::new_v4()));
     let clip_ids: Vec<Uuid> = clip_rows.iter().map(|r| r.get("id")).collect();
+    let clip_ranges: Vec<(Uuid, f64, f64)> = clip_rows
+        .iter()
+        .map(|r| (r.get("id"), r.get::<f64, _>("start_s"), r.get::<f64, _>("end_s")))
+        .collect();
     let video_file_clone = video_file.clone();
     let video_entry = video_entry_name.clone();
     let out_zip_clone = out_zip.clone();
 
     tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let cuts_tmp = packs_dir.join(format!("cuts_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&cuts_tmp).map_err(|e| e.to_string())?;
+
         let file = File::create(&out_zip_clone).map_err(|e| e.to_string())?;
         let mut zip = zip::ZipWriter::new(file);
         let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -457,6 +532,30 @@ pub async fn export_source_pack_handler(
         {
             let mut vf = File::open(&video_file_clone).map_err(|e| e.to_string())?;
             std::io::copy(&mut vf, &mut zip).map_err(|e| e.to_string())?;
+        }
+
+        // Potongan video asli per klip → clips/{id}.mp4
+        let mut cut_ok = 0usize;
+        for (clip_id, start_s, end_s) in &clip_ranges {
+            let cut_path = cuts_tmp.join(format!("{clip_id}.mp4"));
+            match cut_clip_segment(&video_file_clone, *start_s, *end_s, &cut_path) {
+                Ok(()) => {
+                    let entry = format!("clips/{clip_id}.mp4");
+                    zip.start_file(&entry, stored).map_err(|e| e.to_string())?;
+                    let mut f = File::open(&cut_path).map_err(|e| e.to_string())?;
+                    std::io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+                    cut_ok += 1;
+                }
+                Err(e) => {
+                    tracing::warn!("pack export: skip cut {clip_id}: {e}");
+                }
+            }
+        }
+        if cut_ok == 0 {
+            let _ = std::fs::remove_dir_all(&cuts_tmp);
+            return Err(
+                "Gagal memotong semua klip ke MP4. Pastikan ffmpeg ada di PATH.".into(),
+            );
         }
 
         for (name, path) in style_files {
@@ -482,6 +581,7 @@ pub async fn export_source_pack_handler(
         }
 
         zip.finish().map_err(|e| e.to_string())?;
+        let _ = std::fs::remove_dir_all(&cuts_tmp);
         Ok(())
     })
     .await
@@ -546,8 +646,8 @@ pub async fn import_pack_handler(
     let zip_path_clone = zip_path.clone();
     let extract_root_clone = extract_root.clone();
 
-    let (manifest, video_from_zip, media_copies, style_copies) =
-        tokio::task::spawn_blocking(move || -> Result<(Value, Option<PathBuf>, Vec<(String, String, PathBuf)>, Vec<(String, PathBuf)>), String> {
+    let (manifest, video_from_zip, media_copies, style_copies, cut_copies) =
+        tokio::task::spawn_blocking(move || -> Result<(Value, Option<PathBuf>, Vec<(String, String, PathBuf)>, Vec<(String, PathBuf)>, Vec<(String, PathBuf)>), String> {
             let file = File::open(&zip_path_clone).map_err(|e| e.to_string())?;
             let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
 
@@ -555,6 +655,7 @@ pub async fn import_pack_handler(
             let mut video_out: Option<PathBuf> = None;
             let mut media_out: Vec<(String, String, PathBuf)> = Vec::new(); // old_clip, file_name, path
             let mut style_out: Vec<(String, PathBuf)> = Vec::new();
+            let mut cut_out: Vec<(String, PathBuf)> = Vec::new(); // old_clip_id, path
 
             for i in 0..archive.len() {
                 let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
@@ -589,6 +690,24 @@ pub async fn import_pack_handler(
                     let mut out = File::create(&dest).map_err(|e| e.to_string())?;
                     std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
                     video_out = Some(dest);
+                    continue;
+                }
+
+                if let Some(rest) = name.strip_prefix("clips/") {
+                    if rest.is_empty()
+                        || rest.contains("..")
+                        || rest.contains('/')
+                        || rest.contains('\\')
+                        || !rest.to_ascii_lowercase().ends_with(".mp4")
+                    {
+                        continue;
+                    }
+                    let old_id = rest.trim_end_matches(".mp4").trim_end_matches(".MP4");
+                    let dest = extract_root_clone.join("clips").join(rest);
+                    std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+                    let mut out = File::create(&dest).map_err(|e| e.to_string())?;
+                    std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+                    cut_out.push((old_id.to_string(), dest));
                     continue;
                 }
 
@@ -635,7 +754,7 @@ pub async fn import_pack_handler(
             }
 
             let manifest = manifest.ok_or_else(|| "manifest.json tidak ada di ZIP".to_string())?;
-            Ok((manifest, video_out, media_out, style_out))
+            Ok((manifest, video_out, media_out, style_out, cut_out))
         })
         .await
         .map_err(|e| core(e))?
@@ -648,9 +767,9 @@ pub async fn import_pack_handler(
             "Bukan ClipForge project pack (format={format})"
         )));
     }
-    if version != 1 && version != PACK_VERSION as u64 {
+    if !(1..=PACK_VERSION as u64).contains(&version) {
         return Err(validation(format!(
-            "Versi pack tidak didukung: {version} (butuh 1 atau {PACK_VERSION})"
+            "Versi pack tidak didukung: {version} (butuh 1–{PACK_VERSION})"
         )));
     }
 
@@ -890,6 +1009,29 @@ pub async fn import_pack_handler(
             .map_err(core)?;
     }
 
+    // Potongan MP4 asli → workspace/clip_cuts/{new_id}.mp4 (+ render_path)
+    let cuts_root = state.config.work_dir.join("clip_cuts");
+    tokio::fs::create_dir_all(&cuts_root).await.map_err(core)?;
+    let mut cuts_restored = 0usize;
+    for (old_clip, path) in cut_copies {
+        let Some(new_id) = id_map.get(&old_clip) else {
+            continue;
+        };
+        let dest = cuts_root.join(format!("{new_id}.mp4"));
+        tokio::fs::copy(&path, &dest).await.map_err(core)?;
+        let dest_str = dest
+            .canonicalize()
+            .unwrap_or(dest)
+            .to_string_lossy()
+            .to_string();
+        let _ = sqlx::query("UPDATE clips SET render_path = $1 WHERE id = $2::uuid")
+            .bind(&dest_str)
+            .bind(new_id)
+            .execute(&state.pool)
+            .await;
+        cuts_restored += 1;
+    }
+
     // Proxy preview di latar agar thumbnail/Review langsung bisa dipakai.
     let proxy_out = state
         .config
@@ -921,8 +1063,9 @@ pub async fn import_pack_handler(
     });
 
     tracing::info!(
-        "Imported project pack → source {source_id} ({} clips, video={})",
+        "Imported project pack → source {source_id} ({} clips, {} cuts, video={})",
         imported_clips.len(),
+        cuts_restored,
         video_path_str
     );
 
@@ -932,9 +1075,11 @@ pub async fn import_pack_handler(
             "source_id": source_id,
             "clips": imported_clips,
             "clip_count": imported_clips.len(),
+            "cut_count": cuts_restored,
             "status": "ready",
             "video_path": video_path_str,
             "includes_video": true,
+            "includes_clip_cuts": cuts_restored > 0,
         })),
     ))
 }
