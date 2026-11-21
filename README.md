@@ -152,19 +152,18 @@ Harus muncul dua baris. Bila kosong → restart daemon / `.\build.ps1`.
 
 Urutan terbaru dulu. Detail fitur ada di bagian bawah README; ini agar PC lain tahu apa yang berubah sejak pull terakhir.
 
-#### 21 Nov (sore) — Transfer proyek antar PC (ZIP pack)
+#### 21 Nov (sore) — Transfer proyek antar PC (ZIP pack plug-and-play)
 
-Pindahkan **semua edit** (edit_spec, motion, caption/timeline, B-roll/media, transkrip, gaya custom) ke PC lain **tanpa** menyalin database/`workspace` utuh.
+Pindahkan proyek yang sudah diedit ke PC lain **tanpa** dump Postgres / salin `workspace` utuh — **satu file ZIP**.
 
 1. **Home → Projects → menu titik tiga → Download sebagai ZIP**  
-   Mengunduh `clipforge_*.zip` ke folder Downloads. **Video sumber tidak ikut** di dalam ZIP.
-2. **Di PC tujuan:** salin video sumber yang sama + file ZIP.  
-   Home → Projects → **Upload ZIP** → pilih `.zip` lalu pilih video → proyek baru dibuat (`status: ready`) dan Review terbuka.
-3. **API:** `GET /api/v1/sources/{id}/pack` (unduh ZIP), `POST /api/v1/packs/import` body `{ "zip_path", "video_path" }` (path lokal di mesin daemon).
-4. **Format pack:** `clipforge-project-pack` v1 — `manifest.json` + `media/{clip_id}/…` + opsional `styles/*.json`.
-5. **Setelah `git pull` di PC lain:** wajib rebuild daemon (`.\build.ps1` atau `.\build.ps1 -Only rust`) agar endpoint pack aktif; hot reload Flutter saja tidak cukup.
+   Pack **v2** berisi: **video sumber** + potongan klip (`start_s`/`end_s`) + `edit_spec`/`motion_spec` + media B-roll + transkrip + gaya custom.
+2. **Di PC tujuan:** Home → Projects → **Upload ZIP** → pilih `.zip` saja → proyek `ready` + Review terbuka (plug-and-play).
+3. **API:** `GET /api/v1/sources/{id}/pack` (stream ZIP), `POST /api/v1/packs/import` `{ "zip_path" }` (`video_path` opsional, hanya untuk pack v1 lama tanpa video).
+4. **Format:** `clipforge-project-pack` v2 — `manifest.json` + `source/video.*` + `media/{clip_id}/…` + opsional `styles/*.json`.
+5. **Setelah `git pull`:** `.\build.ps1` / `.\build.ps1 -Only rust` (wajib; hot reload Flutter tidak cukup).
 
-> Pakai **video yang sama** (durasi/isi cocok) agar trim, caption, dan timing motion tetap pas.
+> ZIP bisa besar (ukuran ≈ video sumber). Preview/render bake tidak ikut — di PC baru bake ulang bila perlu.
 
 #### 21 Nov (pagi) — Fix FFmpeg pad overflow (Zoom klip 16:9), Realtime Bake Progress & MSVC 2025 Compatibility
 
@@ -264,7 +263,7 @@ Hasil render (caption, gaya motion, ketajaman) bergantung pada **kode + tool + a
 | Gaya bawaan `seed/styles/` | Ya | disalin ke `workspace/styles/` oleh `build.ps1` |
 | `workspace/` (video unduhan, proxy, preview, render, thumbnail, media, gaya) | **Tidak** | data lokal; dibuat ulang saat proyek diproses di PC itu |
 | Database (sumber, klip, transkrip, motion plan) | **Tidak** | lokal di PostgreSQL masing-masing PC |
-| Project pack `.zip` (export dari Home) | **Tidak** (file unduhan) | cara transfer edit antar PC: lihat **Transfer proyek antar PC** di bawah; bawa video sumber + ZIP |
+| Project pack `.zip` (export dari Home) | **Tidak** (file unduhan) | transfer plug-and-play: video + potongan + edit dalam satu ZIP — lihat **Transfer proyek antar PC** |
 | Gemini API key | **Tidak** (secret) | isi lagi: menu **Settings** → panel **AI Creative Director** (tersimpan di Windows Credential Manager per PC) |
 | API key stok Pexels / Pixabay | **Tidak** (secret) | isi lagi di Editor → tab **Media** → bagian *API key stok* (Windows Credential Manager) |
 | `.env` | Tidak | hanya URL tunnel dari `start-tunnel.ps1`, berbeda per PC |
@@ -474,20 +473,21 @@ Panel **Transkrip Ucapan** di layar Review menampilkan kata Whisper sebagai teks
 - **Perbaiki Typo AI** → pilih **Gemini (cloud)** (paling akurat, otomatis fallback ke Qwen bila gagal) atau **Qwen lokal (Ollama)** (offline/privat; model 1.5b kurang akurat). AI hanya *mengusulkan*: dialog tinjauan menampilkan `salah → benar` + alasan; centang yang mau dipakai, teks pengganti bisa diubah, lalu **Terapkan**. Hasilnya disimpan sebagai override caption (bisa dibatalkan dengan *Pulihkan Asli*).
 - Endpoint: `POST /api/v1/clips/{id}/transcript/fix-typos` body `{ "engine": "gemini"|"qwen", "words": [{ "idx", "word" }] }` → `{ fixes: [{ idx, from, to, reason }], engine }`. Untuk Gemini, kata yang terdeteksi PII (email/nomor panjang) tidak dikirim bila *redact PII* aktif.
 
-### Transfer proyek antar PC (ZIP pack)
+### Transfer proyek antar PC (ZIP pack plug-and-play)
 
-Cara memindahkan proyek yang sudah diedit ke PC lain **tanpa** dump Postgres / salin seluruh `workspace/`:
+Satu ZIP berisi **video + potongan klip + semua edit** — di PC lain cukup Upload ZIP.
 
 | Langkah | Di mana | Apa |
 |---|---|---|
-| 1. Export | Home → Projects → **⋮** → **Download sebagai ZIP** | ZIP config + media klip + transkrip (+ gaya custom bila ada). Video sumber **tidak** masuk ZIP. |
-| 2. Salin file | USB / cloud / jaringan | Bawa **video sumber yang sama** + file `.zip`. |
-| 3. Import | Home → Projects → **Upload ZIP** | Pilih ZIP, lalu pilih video → source baru `ready` + semua klip/edit terpasang. |
+| 1. Export | Home → Projects → **⋮** → **Download sebagai ZIP** | ZIP v2: video sumber + trim klip + edit/motion + B-roll + transkrip (+ gaya). |
+| 2. Salin | USB / cloud | Bawa file `.zip` saja (bisa sebesar video aslinya). |
+| 3. Import | Home → Projects → **Upload ZIP** | Pilih ZIP → proyek `ready`, langsung Review / Editor. |
 
-- Endpoint export: `GET /api/v1/sources/{id}/pack` → `application/zip`
-- Endpoint import: `POST /api/v1/packs/import` `{ "zip_path": "…", "video_path": "…" }` (path di disk mesin yang menjalankan daemon)
-- Kode: `crates/api/src/pack.rs`; UI: `library_screen.dart` + menu `project_list_tile.dart`
-- Setelah pull fitur ini: `.\build.ps1 -Only rust` (atau full `.\build.ps1`)
+- Endpoint export: `GET /api/v1/sources/{id}/pack` → `application/zip` (di-stream; video ikut)
+- Endpoint import: `POST /api/v1/packs/import` `{ "zip_path": "…" }` — `video_path` opsional (pack v1 lama)
+- Kode: `crates/api/src/pack.rs`; UI: `library_screen.dart` + `project_list_tile.dart`
+- Setelah pull: `.\build.ps1 -Only rust` (atau full `.\build.ps1`)
+- Catatan: file preview/render bake tidak ikut ZIP (regenerasi di PC tujuan).
 
 ### Hapus proyek
 

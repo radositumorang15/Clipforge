@@ -30,6 +30,38 @@ pub mod motion_templates;
 pub mod pack;
 pub mod styles;
 
+/// Resolve path video sumber (absolut, relatif `./workspace/...`, atau basename di downloads).
+fn resolve_media_path(work_dir: &std::path::Path, raw: &str) -> std::path::PathBuf {
+    let p = std::path::PathBuf::from(raw);
+    if p.is_file() {
+        return p;
+    }
+    let trimmed = raw
+        .trim_start_matches("./")
+        .trim_start_matches(".\\")
+        .replace('/', std::path::MAIN_SEPARATOR_STR)
+        .replace('\\', std::path::MAIN_SEPARATOR_STR);
+    let candidates = [
+        work_dir.join(&trimmed),
+        std::path::PathBuf::from(&trimmed),
+        work_dir.join("downloads").join(
+            std::path::Path::new(raw)
+                .file_name()
+                .unwrap_or_default(),
+        ),
+        work_dir
+            .parent()
+            .unwrap_or(work_dir)
+            .join(&trimmed),
+    ];
+    for c in candidates {
+        if c.is_file() {
+            return c;
+        }
+    }
+    p
+}
+
 #[derive(Clone)]
 pub struct AppState {
     pub pool: DbPool,
@@ -1968,7 +2000,7 @@ async fn get_clip_thumbnail_handler(
             return Err(CoreError::NotFound(format!("Source not found: {}", source_id)).into());
         };
         let p: String = s.get("path");
-        std::path::PathBuf::from(p)
+        resolve_media_path(&state.config.work_dir, &p)
     };
 
     if !video_input.exists() {
@@ -2016,7 +2048,7 @@ async fn get_source_thumbnail_handler(
         proxy_path
     } else {
         let p: String = s.get("path");
-        std::path::PathBuf::from(p)
+        resolve_media_path(&state.config.work_dir, &p)
     };
 
     if !video_input.exists() {

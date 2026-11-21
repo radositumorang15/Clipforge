@@ -1,22 +1,26 @@
-//! Export / import project pack (ZIP): config klip + media + transkrip, tanpa video sumber.
-//! Alur: di PC A unduh ZIP dari menu proyek → di PC B impor video + ZIP.
+//! Export / import project pack (ZIP) — plug-and-play antar PC.
+//! ZIP berisi: video sumber + potongan klip (edit/motion) + media + transkrip + gaya.
+//! PC tujuan: Upload ZIP saja (video ikut di dalam pack).
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Cursor, Read, Write};
+use std::fs::File;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use axum::{
     Json,
+    body::Body,
     extract::{Path as AxumPath, State},
-    http::StatusCode,
-    response::IntoResponse,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
 };
 use clipforge_core::CoreError;
 use clipforge_media::FfmpegMedia;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::Row;
+use tokio_util::io::ReaderStream;
 use uuid::Uuid;
 use zip::ZipArchive;
 use zip::write::SimpleFileOptions;
@@ -24,7 +28,8 @@ use zip::write::SimpleFileOptions;
 use crate::{ApiError, AppState};
 
 const PACK_FORMAT: &str = "clipforge-project-pack";
-const PACK_VERSION: u32 = 1;
+/// v1 = config saja; v2 = + video sumber di dalam ZIP (plug-and-play).
+const PACK_VERSION: u32 = 2;
 
 fn core(e: impl std::fmt::Display) -> ApiError {
     ApiError(CoreError::ExternalService(e.to_string()))
@@ -42,12 +47,46 @@ fn file_name_of(path: &str) -> String {
         .to_string()
 }
 
+fn safe_zip_stem(name: &str) -> String {
+    let s = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect::<String>()
+        .trim_matches('_')
+        .chars()
+        .take(48)
+        .collect::<String>();
+    if s.is_empty() {
+        "project".into()
+    } else {
+        s
+    }
+}
+
 fn is_safe_entry_name(name: &str) -> bool {
     !name.is_empty()
         && !name.contains("..")
         && !name.starts_with('/')
         && !name.starts_with('\\')
         && !Path::new(name).is_absolute()
+}
+
+fn video_ext_ok(name: &str) -> bool {
+    matches!(
+        Path::new(name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase()
+            .as_str(),
+        "mp4" | "mov" | "mkv" | "webm" | "m4v"
+    )
 }
 
 fn collect_style_ids(edit: &Value, motion: &Value) -> HashSet<String> {
@@ -62,10 +101,7 @@ fn collect_style_ids(edit: &Value, motion: &Value) -> HashSet<String> {
             ids.insert(s.to_string());
         }
     }
-    if let Some(s) = motion
-        .pointer("/clip_style/id")
-        .and_then(|v| v.as_str())
-    {
+    if let Some(s) = motion.pointer("/clip_style/id").and_then(|v| v.as_str()) {
         if !s.is_empty() {
             ids.insert(s.to_string());
         }
@@ -73,7 +109,6 @@ fn collect_style_ids(edit: &Value, motion: &Value) -> HashSet<String> {
     ids
 }
 
-/// Ubah path absolut di edit_spec jadi basename; salin file eksternal ke `extra_files`.
 fn sanitize_edit_spec_for_pack(
     mut edit: Value,
     clip_id: Uuid,
@@ -103,7 +138,6 @@ fn sanitize_edit_spec_for_pack(
             extras.entry(name.clone()).or_insert_with(|| p.to_path_buf());
             return name;
         }
-        // Basename / relatif assets/sfx tetap.
         s.to_string()
     };
 
@@ -154,7 +188,6 @@ fn remap_edit_spec(mut edit: Value, id_map: &HashMap<String, String>) -> Value {
         edit = v;
     }
 
-    // Pastikan field file/url yang masih absolut di-normalisasi ke basename.
     fn strip_abs(v: &mut Value) {
         match v {
             Value::Object(map) => {
@@ -204,7 +237,7 @@ fn add_dir_to_zip<W: Write + std::io::Seek>(
             if path.is_dir() {
                 let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 if name.starts_with('_') {
-                    continue; // skip _thumbs / _meta
+                    continue;
                 }
                 stack.push(path);
                 continue;
@@ -214,19 +247,33 @@ fn add_dir_to_zip<W: Write + std::io::Seek>(
             if !is_safe_entry_name(&name) {
                 continue;
             }
-            let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-            zip.start_file(name, opts).map_err(|e| e.to_string())?;
-            zip.write_all(&bytes).map_err(|e| e.to_string())?;
+            zip.start_file(&name, opts).map_err(|e| e.to_string())?;
+            let mut f = File::open(&path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut f, zip).map_err(|e| e.to_string())?;
         }
     }
     Ok(())
 }
 
-/// GET /api/v1/sources/{id}/pack — unduh ZIP config proyek.
+fn resolve_local_video(path: &str, work_dir: &Path) -> Option<PathBuf> {
+    let p = PathBuf::from(path);
+    if p.is_file() {
+        return Some(p);
+    }
+    // Unduhan YouTube sering relatif ke workspace.
+    let candidates = [
+        work_dir.join(path),
+        work_dir.join("downloads").join(file_name_of(path)),
+        PathBuf::from(path.trim_start_matches("./")),
+    ];
+    candidates.into_iter().find(|c| c.is_file())
+}
+
+/// GET /api/v1/sources/{id}/pack — unduh ZIP plug-and-play (video + config + media).
 pub async fn export_source_pack_handler(
     State(state): State<Arc<AppState>>,
     AxumPath(source_id): AxumPath<Uuid>,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<Response, ApiError> {
     let source = sqlx::query(
         r#"
         SELECT id, path, duration_s::float8 AS duration_s, options, status
@@ -243,6 +290,13 @@ pub async fn export_source_pack_handler(
     let duration_s: Option<f64> = source.get("duration_s");
     let options: Value = source.get("options");
     let status: String = source.get("status");
+
+    let video_file = resolve_local_video(&src_path, &state.config.work_dir).ok_or_else(|| {
+        validation(format!(
+            "File video sumber tidak ditemukan di disk: {src_path}. \
+             Pastikan video masih ada sebelum Download ZIP."
+        ))
+    })?;
 
     let clip_rows = sqlx::query(
         r#"
@@ -324,17 +378,34 @@ pub async fn export_source_pack_handler(
 
     let styles_dir = state.config.work_dir.join("styles");
     let mut styles_json = Vec::new();
-    let mut style_files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut style_files: Vec<(String, PathBuf)> = Vec::new();
     for id in &style_ids {
         let path = styles_dir.join(format!("{id}.json"));
         if path.is_file() {
-            let bytes = std::fs::read(&path).map_err(core)?;
-            if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
-                styles_json.push(v);
+            if let Ok(bytes) = std::fs::read(&path) {
+                if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
+                    styles_json.push(v);
+                }
             }
-            style_files.push((format!("styles/{id}.json"), bytes));
+            style_files.push((format!("styles/{id}.json"), path));
         }
     }
+
+    let video_entry_name = {
+        let raw = file_name_of(&video_file.to_string_lossy());
+        let safe = safe_zip_stem(
+            Path::new(&raw)
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("video"),
+        );
+        let ext = Path::new(&raw)
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("mp4")
+            .to_ascii_lowercase();
+        format!("source/{safe}.{ext}")
+    };
 
     let manifest = json!({
         "format": PACK_FORMAT,
@@ -346,6 +417,8 @@ pub async fn export_source_pack_handler(
             "duration_s": duration_s,
             "options": options,
             "status": status,
+            "includes_video": true,
+            "video_entry": video_entry_name,
         },
         "clips": clips_json,
         "transcript": transcript,
@@ -354,140 +427,220 @@ pub async fn export_source_pack_handler(
 
     let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(core)?;
     let work_dir = state.config.work_dir.clone();
+    let packs_dir = work_dir.join("packs");
+    tokio::fs::create_dir_all(&packs_dir).await.map_err(core)?;
+
+    let download_name = format!(
+        "clipforge_{}.zip",
+        safe_zip_stem(&file_name_of(&src_path))
+    );
+    let out_zip = packs_dir.join(format!("{}_{download_name}", Uuid::new_v4()));
     let clip_ids: Vec<Uuid> = clip_rows.iter().map(|r| r.get("id")).collect();
+    let video_file_clone = video_file.clone();
+    let video_entry = video_entry_name.clone();
+    let out_zip_clone = out_zip.clone();
 
-    let zip_bytes = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, String> {
-        let mut cursor = Cursor::new(Vec::new());
+    tokio::task::spawn_blocking(move || -> Result<(), String> {
+        let file = File::create(&out_zip_clone).map_err(|e| e.to_string())?;
+        let mut zip = zip::ZipWriter::new(file);
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        // MP4 sudah terkompresi — Stored jauh lebih cepat & hemat RAM/CPU.
+        let stored =
+            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+
+        zip.start_file("manifest.json", opts)
+            .map_err(|e| e.to_string())?;
+        zip.write_all(&manifest_bytes).map_err(|e| e.to_string())?;
+
+        zip.start_file(&video_entry, stored)
+            .map_err(|e| e.to_string())?;
         {
-            let mut zip = zip::ZipWriter::new(&mut cursor);
-            let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("manifest.json", opts)
-                .map_err(|e| e.to_string())?;
-            zip.write_all(&manifest_bytes).map_err(|e| e.to_string())?;
-
-            for (name, bytes) in style_files {
-                zip.start_file(&name, opts).map_err(|e| e.to_string())?;
-                zip.write_all(&bytes).map_err(|e| e.to_string())?;
-            }
-
-            for clip_id in clip_ids {
-                let media_dir = work_dir.join("media").join(clip_id.to_string());
-                let prefix = format!("media/{clip_id}");
-                add_dir_to_zip(&mut zip, opts, &media_dir, &prefix)?;
-            }
-
-            for ((clip_id, name), path) in extra_media {
-                if !path.is_file() {
-                    continue;
-                }
-                let entry = format!("media/{clip_id}/{name}");
-                let bytes = std::fs::read(&path).map_err(|e| e.to_string())?;
-                zip.start_file(&entry, opts).map_err(|e| e.to_string())?;
-                zip.write_all(&bytes).map_err(|e| e.to_string())?;
-            }
-
-            zip.finish().map_err(|e| e.to_string())?;
+            let mut vf = File::open(&video_file_clone).map_err(|e| e.to_string())?;
+            std::io::copy(&mut vf, &mut zip).map_err(|e| e.to_string())?;
         }
-        Ok(cursor.into_inner())
+
+        for (name, path) in style_files {
+            zip.start_file(&name, opts).map_err(|e| e.to_string())?;
+            let mut f = File::open(&path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+        }
+
+        for clip_id in clip_ids {
+            let media_dir = work_dir.join("media").join(clip_id.to_string());
+            let prefix = format!("media/{clip_id}");
+            add_dir_to_zip(&mut zip, opts, &media_dir, &prefix)?;
+        }
+
+        for ((clip_id, name), path) in extra_media {
+            if !path.is_file() {
+                continue;
+            }
+            let entry = format!("media/{clip_id}/{name}");
+            zip.start_file(&entry, opts).map_err(|e| e.to_string())?;
+            let mut f = File::open(&path).map_err(|e| e.to_string())?;
+            std::io::copy(&mut f, &mut zip).map_err(|e| e.to_string())?;
+        }
+
+        zip.finish().map_err(|e| e.to_string())?;
+        Ok(())
     })
     .await
     .map_err(|e| core(e))?
     .map_err(core)?;
 
-    let safe_name = file_name_of(&src_path)
-        .chars()
-        .map(|c| {
-            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>()
-        .trim_matches('_')
-        .chars()
-        .take(48)
-        .collect::<String>();
-    let download_name = format!(
-        "clipforge_{}.zip",
-        if safe_name.is_empty() {
-            source_id.to_string()
-        } else {
-            safe_name
-        }
-    );
+    let meta = tokio::fs::metadata(&out_zip).await.map_err(core)?;
+    let file = tokio::fs::File::open(&out_zip).await.map_err(core)?;
+    let stream = ReaderStream::new(file);
+    let body = Body::from_stream(stream);
 
-    Ok((
-        [
-            (axum::http::header::CONTENT_TYPE, "application/zip".to_string()),
-            (
-                axum::http::header::CONTENT_DISPOSITION,
-                format!("attachment; filename=\"{download_name}\""),
-            ),
-        ],
-        zip_bytes,
-    ))
+    // Hapus file temp setelah beberapa jam lewat monitor lokal — untuk sekarang biarkan di packs/
+    // (nama unik). Opsional: spawn cleanup.
+    let _ = out_zip;
+
+    Ok(Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{download_name}\""),
+        )
+        .header(header::CONTENT_LENGTH, meta.len())
+        .body(body)
+        .map_err(|e| core(e))?)
 }
 
 #[derive(Deserialize)]
 pub struct ImportPackRequest {
     /// Path ZIP pack di disk lokal.
     pub zip_path: String,
-    /// Path video sumber di disk lokal (bukan URL).
-    pub video_path: String,
+    /// Opsional: override video. Kosongkan bila ZIP v2 sudah berisi video.
+    #[serde(default)]
+    pub video_path: Option<String>,
 }
 
-/// POST /api/v1/packs/import — buat proyek baru dari video + ZIP config.
+/// POST /api/v1/packs/import — buat proyek baru dari ZIP (video ikut bila v2).
 pub async fn import_pack_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ImportPackRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
     let zip_path = PathBuf::from(req.zip_path.trim().trim_matches('"'));
-    let video_path = PathBuf::from(req.video_path.trim().trim_matches('"'));
-
     if !zip_path.is_file() {
         return Err(validation(format!(
             "File ZIP tidak ditemukan: {}",
             zip_path.display()
         )));
     }
-    if !video_path.is_file() {
-        return Err(validation(format!(
-            "File video tidak ditemukan: {}",
-            video_path.display()
-        )));
-    }
 
-    let zip_bytes = tokio::fs::read(&zip_path).await.map_err(core)?;
-    let manifest = tokio::task::spawn_blocking(move || -> Result<(Value, Vec<(String, Vec<u8>)>), String> {
-        let cursor = Cursor::new(zip_bytes);
-        let mut archive = ZipArchive::new(cursor).map_err(|e| e.to_string())?;
-        let mut files = Vec::new();
-        let mut manifest_raw = None;
-        for i in 0..archive.len() {
-            let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
-            let name = file.name().to_string();
-            if !is_safe_entry_name(&name) || name.ends_with('/') {
-                continue;
-            }
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf).map_err(|e| e.to_string())?;
-            if name == "manifest.json" {
-                manifest_raw = Some(buf);
-            } else {
-                files.push((name, buf));
-            }
-        }
-        let raw = manifest_raw.ok_or_else(|| "manifest.json tidak ada di ZIP".to_string())?;
-        let manifest: Value =
-            serde_json::from_slice(&raw).map_err(|e| format!("manifest.json rusak: {e}"))?;
-        Ok((manifest, files))
-    })
-    .await
-    .map_err(|e| core(e))?
-    .map_err(validation)?;
+    let override_video = req
+        .video_path
+        .as_deref()
+        .map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
 
-    let (manifest, files) = manifest;
+    let work_dir = state.config.work_dir.clone();
+    let import_id = Uuid::new_v4();
+    let extract_root = work_dir.join("imports").join(import_id.to_string());
+    tokio::fs::create_dir_all(&extract_root).await.map_err(core)?;
+
+    let zip_path_clone = zip_path.clone();
+    let extract_root_clone = extract_root.clone();
+
+    let (manifest, video_from_zip, media_copies, style_copies) =
+        tokio::task::spawn_blocking(move || -> Result<(Value, Option<PathBuf>, Vec<(String, String, PathBuf)>, Vec<(String, PathBuf)>), String> {
+            let file = File::open(&zip_path_clone).map_err(|e| e.to_string())?;
+            let mut archive = ZipArchive::new(file).map_err(|e| e.to_string())?;
+
+            let mut manifest: Option<Value> = None;
+            let mut video_out: Option<PathBuf> = None;
+            let mut media_out: Vec<(String, String, PathBuf)> = Vec::new(); // old_clip, file_name, path
+            let mut style_out: Vec<(String, PathBuf)> = Vec::new();
+
+            for i in 0..archive.len() {
+                let mut entry = archive.by_index(i).map_err(|e| e.to_string())?;
+                let name = entry.name().to_string();
+                if !is_safe_entry_name(&name) || name.ends_with('/') {
+                    continue;
+                }
+
+                if name == "manifest.json" {
+                    let mut buf = Vec::new();
+                    entry.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+                    manifest = Some(
+                        serde_json::from_slice(&buf)
+                            .map_err(|e| format!("manifest.json rusak: {e}"))?,
+                    );
+                    continue;
+                }
+
+                if let Some(rest) = name.strip_prefix("source/") {
+                    if rest.is_empty()
+                        || rest.contains("..")
+                        || rest.contains('/')
+                        || rest.contains('\\')
+                        || !video_ext_ok(rest)
+                    {
+                        continue;
+                    }
+                    let dest = extract_root_clone.join(rest);
+                    if let Some(parent) = dest.parent() {
+                        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+                    }
+                    let mut out = File::create(&dest).map_err(|e| e.to_string())?;
+                    std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+                    video_out = Some(dest);
+                    continue;
+                }
+
+                if let Some(rest) = name.strip_prefix("styles/") {
+                    if rest.is_empty()
+                        || rest.contains("..")
+                        || rest.contains('/')
+                        || rest.contains('\\')
+                    {
+                        continue;
+                    }
+                    let dest = extract_root_clone.join("styles").join(rest);
+                    std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+                    let mut out = File::create(&dest).map_err(|e| e.to_string())?;
+                    std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+                    style_out.push((rest.to_string(), dest));
+                    continue;
+                }
+
+                if let Some(rest) = name.strip_prefix("media/") {
+                    let parts: Vec<&str> = rest.splitn(2, '/').collect();
+                    if parts.len() != 2 {
+                        continue;
+                    }
+                    let old_clip = parts[0];
+                    let file_name = parts[1];
+                    if file_name.is_empty()
+                        || file_name.contains("..")
+                        || file_name.contains('/')
+                        || file_name.contains('\\')
+                        || file_name.starts_with('_')
+                    {
+                        continue;
+                    }
+                    let dest = extract_root_clone
+                        .join("media")
+                        .join(old_clip)
+                        .join(file_name);
+                    std::fs::create_dir_all(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+                    let mut out = File::create(&dest).map_err(|e| e.to_string())?;
+                    std::io::copy(&mut entry, &mut out).map_err(|e| e.to_string())?;
+                    media_out.push((old_clip.to_string(), file_name.to_string(), dest));
+                }
+            }
+
+            let manifest = manifest.ok_or_else(|| "manifest.json tidak ada di ZIP".to_string())?;
+            Ok((manifest, video_out, media_out, style_out))
+        })
+        .await
+        .map_err(|e| core(e))?
+        .map_err(validation)?;
+
     let format = manifest.get("format").and_then(|v| v.as_str()).unwrap_or("");
     let version = manifest.get("version").and_then(|v| v.as_u64()).unwrap_or(0);
     if format != PACK_FORMAT {
@@ -495,13 +648,30 @@ pub async fn import_pack_handler(
             "Bukan ClipForge project pack (format={format})"
         )));
     }
-    if version != PACK_VERSION as u64 {
+    if version != 1 && version != PACK_VERSION as u64 {
         return Err(validation(format!(
-            "Versi pack tidak didukung: {version} (butuh {PACK_VERSION})"
+            "Versi pack tidak didukung: {version} (butuh 1 atau {PACK_VERSION})"
         )));
     }
 
-    let duration_s = FfmpegMedia::probe_duration(&video_path)
+    let extracted_or_override = if let Some(p) = override_video {
+        if !p.is_file() {
+            return Err(validation(format!(
+                "File video tidak ditemukan: {}",
+                p.display()
+            )));
+        }
+        p
+    } else if let Some(p) = video_from_zip {
+        p
+    } else {
+        return Err(validation(
+            "ZIP ini tidak berisi video sumber (pack lama). \
+             Pilih video secara manual, atau export ulang ZIP dari app terbaru.",
+        ));
+    };
+
+    let duration_s = FfmpegMedia::probe_duration(&extracted_or_override)
         .await
         .map_err(|e| validation(format!("Gagal membaca video: {e}")))?;
     if duration_s <= 0.0 {
@@ -512,29 +682,58 @@ pub async fn import_pack_handler(
         .pointer("/source/options")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let video_path_str = video_path.to_string_lossy().to_string();
 
-    // SHA unik agar tidak bentrok dengan sumber lama yang sama path-nya.
+    // Simpan seperti ingest normal: downloads/{source_id}.ext + path absolut
+    // agar thumbnail/proxy/player di Review tidak "kosong".
+    let source_id = Uuid::new_v4();
+    let ext = extracted_or_override
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("mp4")
+        .to_ascii_lowercase();
+    let downloads = work_dir.join("downloads");
+    tokio::fs::create_dir_all(&downloads).await.map_err(core)?;
+    let dest_video = downloads.join(format!("{source_id}.{ext}"));
+    tokio::fs::copy(&extracted_or_override, &dest_video)
+        .await
+        .map_err(core)?;
+    let video_path_str = dest_video
+        .canonicalize()
+        .unwrap_or(dest_video.clone())
+        .to_string_lossy()
+        .to_string();
+
     let mut hash_bytes = Uuid::new_v4().as_bytes().to_vec();
     hash_bytes.resize(32, 0);
     for (i, b) in video_path_str.as_bytes().iter().enumerate() {
         hash_bytes[i % 32] ^= b;
     }
 
+    let clips_in_manifest = manifest
+        .get("clips")
+        .and_then(|v| v.as_array())
+        .map(|a| a.len())
+        .unwrap_or(0);
+    if clips_in_manifest == 0 {
+        return Err(validation(
+            "ZIP tidak berisi potongan klip (clips[] kosong). Export ulang dari Home → Download ZIP.",
+        ));
+    }
+
     let mut tx = state.pool.begin().await.map_err(core)?;
 
-    let source_id: Uuid = sqlx::query_scalar(
+    sqlx::query(
         r#"
-        INSERT INTO sources (path, sha256, options, status, duration_s, rights_confirmed_at, created_at)
-        VALUES ($1, $2, $3, 'ready', $4::numeric, now(), now())
-        RETURNING id
+        INSERT INTO sources (id, path, sha256, options, status, duration_s, rights_confirmed_at, created_at)
+        VALUES ($1, $2, $3, $4, 'ready', $5::numeric, now(), now())
         "#,
     )
+    .bind(source_id)
     .bind(&video_path_str)
     .bind(&hash_bytes)
     .bind(&options)
     .bind(duration_s)
-    .fetch_one(&mut *tx)
+    .execute(&mut *tx)
     .await
     .map_err(core)?;
 
@@ -573,7 +772,7 @@ pub async fn import_pack_handler(
         .unwrap_or_default();
 
     let mut id_map: HashMap<String, String> = HashMap::new();
-    let mut clip_payloads: Vec<(Uuid, Uuid, Value)> = Vec::new(); // (old, new, clip_json)
+    let mut clip_payloads: Vec<(Uuid, Uuid, Value)> = Vec::new();
 
     for clip in &clips {
         let old_id = clip
@@ -587,6 +786,10 @@ pub async fn import_pack_handler(
         }
         let old_uuid = Uuid::parse_str(&old_id).unwrap_or_else(|_| Uuid::nil());
         clip_payloads.push((old_uuid, new_id, clip.clone()));
+    }
+
+    if clip_payloads.is_empty() {
+        return Err(validation("Tidak ada klip yang bisa diimpor dari ZIP."));
     }
 
     let mut imported_clips = Vec::new();
@@ -617,7 +820,6 @@ pub async fn import_pack_handler(
         let mut edit = clip.get("edit_spec").cloned().unwrap_or_else(|| json!({}));
         let mut motion = clip.get("motion_spec").cloned().unwrap_or_else(|| json!({}));
         edit = remap_edit_spec(edit, &id_map);
-        // motion_spec juga bisa memuat path/url dengan clip id lama
         let motion_raw = motion.to_string();
         let mut motion_fixed = motion_raw;
         for (old, new) in &id_map {
@@ -661,53 +863,68 @@ pub async fn import_pack_handler(
             "original_id": old_id,
             "id": new_id,
             "title": title,
+            "start_s": start_s,
+            "end_s": end_s,
         }));
     }
 
     tx.commit().await.map_err(core)?;
 
-    // Tulis media + styles ke disk (setelah commit agar UUID klip pasti ada).
     let media_root = state.config.work_dir.join("media");
     let styles_root = state.config.work_dir.join("styles");
     tokio::fs::create_dir_all(&styles_root).await.map_err(core)?;
 
-    for (name, bytes) in &files {
-        if let Some(rest) = name.strip_prefix("styles/") {
-            if rest.is_empty() || rest.contains("..") || rest.contains('/') || rest.contains('\\')
-            {
-                continue;
-            }
-            let dest = styles_root.join(rest);
-            tokio::fs::write(&dest, bytes).await.map_err(core)?;
-            continue;
-        }
-        if let Some(rest) = name.strip_prefix("media/") {
-            let parts: Vec<&str> = rest.splitn(2, '/').collect();
-            if parts.len() != 2 {
-                continue;
-            }
-            let old_clip = parts[0];
-            let file_name = parts[1];
-            if file_name.is_empty()
-                || file_name.contains("..")
-                || file_name.contains('/')
-                || file_name.contains('\\')
-                || file_name.starts_with('_')
-            {
-                continue;
-            }
-            let Some(new_id) = id_map.get(old_clip) else {
-                continue;
-            };
-            let dir = media_root.join(new_id);
-            tokio::fs::create_dir_all(&dir).await.map_err(core)?;
-            tokio::fs::write(dir.join(file_name), bytes)
-                .await
-                .map_err(core)?;
-        }
+    for (name, path) in style_copies {
+        let dest = styles_root.join(&name);
+        tokio::fs::copy(&path, &dest).await.map_err(core)?;
     }
 
-    info_imported(source_id, imported_clips.len());
+    for (old_clip, file_name, path) in media_copies {
+        let Some(new_id) = id_map.get(&old_clip) else {
+            continue;
+        };
+        let dir = media_root.join(new_id);
+        tokio::fs::create_dir_all(&dir).await.map_err(core)?;
+        tokio::fs::copy(&path, dir.join(&file_name))
+            .await
+            .map_err(core)?;
+    }
+
+    // Proxy preview di latar agar thumbnail/Review langsung bisa dipakai.
+    let proxy_out = state
+        .config
+        .work_dir
+        .join("proxies")
+        .join(format!("{source_id}_preview.mp4"));
+    let pool = state.pool.clone();
+    let dest_for_proxy = dest_video.clone();
+    tokio::spawn(async move {
+        if let Err(e) = tokio::fs::create_dir_all(proxy_out.parent().unwrap_or(Path::new("."))).await
+        {
+            tracing::warn!("pack import: gagal buat folder proxy: {e}");
+            return;
+        }
+        match FfmpegMedia::generate_proxy_video(&dest_for_proxy, &proxy_out).await {
+            Ok(()) => {
+                let path_str = proxy_out.to_string_lossy().to_string();
+                let _ = sqlx::query(
+                    "UPDATE sources SET proxy_video_path = $1 WHERE id = $2",
+                )
+                .bind(&path_str)
+                .bind(source_id)
+                .execute(&pool)
+                .await;
+                tracing::info!("pack import: proxy siap untuk source {source_id}");
+            }
+            Err(e) => tracing::warn!("pack import: proxy gagal untuk {source_id}: {e}"),
+        }
+    });
+
+    tracing::info!(
+        "Imported project pack → source {source_id} ({} clips, video={})",
+        imported_clips.len(),
+        video_path_str
+    );
 
     Ok((
         StatusCode::CREATED,
@@ -716,10 +933,8 @@ pub async fn import_pack_handler(
             "clips": imported_clips,
             "clip_count": imported_clips.len(),
             "status": "ready",
+            "video_path": video_path_str,
+            "includes_video": true,
         })),
     ))
-}
-
-fn info_imported(source_id: Uuid, n: usize) {
-    tracing::info!("Imported project pack → source {source_id} ({n} clips)");
 }

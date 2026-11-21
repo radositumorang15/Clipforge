@@ -156,21 +156,10 @@ Future<void> deleteSource(WidgetRef ref, String sourceId) async {
   ref.invalidate(clipsProvider);
 }
 
-/// Unduh project pack ZIP (config + media + transkrip) ke Downloads.
-/// Mengembalikan path file lokal (desktop) atau nama file (web).
+/// Unduh project pack ZIP plug-and-play (video + potongan + edit + media) ke Downloads.
+/// Stream ke disk (video bisa besar) — jangan muat seluruh ZIP di RAM.
 Future<String> exportSourcePack(WidgetRef ref, Source src) async {
-  final api = ref.read(apiClientProvider);
-  final res = await api.get<List<int>>(
-    '/sources/${src.id}/pack',
-    options: Options(
-      responseType: ResponseType.bytes,
-      headers: {'Accept': 'application/zip'},
-    ),
-  );
-  final data = res.data;
-  if (data == null || data.isEmpty) {
-    throw ApiException(message: 'ZIP kosong dari server');
-  }
+  final dio = ref.read(dioProvider);
   final stem = src.fileName
       .replaceAll(RegExp(r'[^A-Za-z0-9_\-]'), '_')
       .replaceAll(RegExp(r'_+'), '_')
@@ -179,36 +168,79 @@ Future<String> exportSourcePack(WidgetRef ref, Source src) async {
       ? src.id
       : (stem.length > 48 ? stem.substring(0, 48) : stem);
   final name = 'clipforge_$safe.zip';
-  final saved = await saveBytesFile(bytes: data, fileName: name);
-  if (saved == null || saved.isEmpty) {
-    throw ApiException(message: 'Gagal menyimpan ZIP');
+  try {
+    final saved = await saveRemoteFile(
+      dio,
+      url: '/sources/${src.id}/pack',
+      fileName: name,
+    );
+    if (saved == null || saved.isEmpty) {
+      throw ApiException(message: 'Gagal menyimpan ZIP');
+    }
+    return saved;
+  } on DioException catch (e) {
+    final err = e.error;
+    throw err is ApiException
+        ? err
+        : ApiException(message: e.message ?? e.toString(), originalError: e);
   }
-  return saved;
 }
 
-/// Impor proyek dari video lokal + ZIP pack. Mengembalikan `source_id` baru.
-Future<String> importProjectPack(
+/// Hasil impor project pack.
+class ProjectPackImportResult {
+  const ProjectPackImportResult({
+    required this.sourceId,
+    required this.clipCount,
+  });
+  final String sourceId;
+  final int clipCount;
+}
+
+/// Impor proyek dari ZIP pack (v2: video + potongan klip sudah di dalam ZIP).
+/// [videoPath] opsional — hanya untuk pack lama (v1) tanpa video.
+Future<ProjectPackImportResult> importProjectPack(
   WidgetRef ref, {
   required String zipPath,
-  required String videoPath,
+  String? videoPath,
 }) async {
   final api = ref.read(apiClientProvider);
   try {
+    final body = <String, dynamic>{'zip_path': zipPath};
+    if (videoPath != null && videoPath.isNotEmpty) {
+      body['video_path'] = videoPath;
+    }
     final res = await api.post<Map<String, dynamic>>(
       '/packs/import',
-      data: {
-        'zip_path': zipPath,
-        'video_path': videoPath,
-      },
+      data: body,
+      options: Options(
+        receiveTimeout: const Duration(hours: 2),
+        sendTimeout: const Duration(minutes: 5),
+      ),
     );
     final id = res.data?['source_id']?.toString();
     if (id == null || id.isEmpty) {
       throw ApiException(message: 'Import berhasil tetapi source_id kosong');
     }
+    final clipCount = (res.data?['clip_count'] as num?)?.toInt() ?? 0;
+    if (clipCount <= 0) {
+      throw ApiException(
+        message:
+            'ZIP terimpor tanpa potongan klip. Export ulang dari Home → Download sebagai ZIP.',
+      );
+    }
     ref.invalidate(sourcesProvider);
     ref.invalidate(allClipsProvider);
     ref.invalidate(clipsProvider);
-    return id;
+    ref.invalidate(clipsProvider(id));
+    // Pastikan provider klip sudah terisi sebelum buka Review.
+    final loaded = await ref.read(clipsProvider(id).future);
+    if (loaded.isEmpty) {
+      throw ApiException(
+        message:
+            'Klip belum muncul di database setelah impor ($clipCount di ZIP). Coba Upload ZIP lagi.',
+      );
+    }
+    return ProjectPackImportResult(sourceId: id, clipCount: loaded.length);
   } on DioException catch (e) {
     final err = e.error;
     throw err is ApiException

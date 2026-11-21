@@ -507,8 +507,11 @@ Future<void> _exportProjectPack(
   messenger.showSnackBar(
     SnackBar(
       backgroundColor: CfColors.surfaceHigh,
-      content: Text('Menyiapkan ZIP untuk "${src.fileName}"…'),
-      duration: const Duration(seconds: 2),
+      content: Text(
+        'Menyiapkan ZIP plug-and-play untuk "${src.fileName}" '
+        '(video + potongan + edit)…',
+      ),
+      duration: const Duration(seconds: 4),
     ),
   );
   try {
@@ -546,20 +549,11 @@ Future<void> _importProjectPack(BuildContext context, WidgetRef ref) async {
   final zipPick = await FilePicker.pickFiles(
     type: FileType.custom,
     allowedExtensions: const ['zip'],
-    dialogTitle: 'Pilih ClipForge project pack (.zip)',
+    dialogTitle: 'Pilih ClipForge project pack (.zip) — video sudah termasuk',
   );
   if (zipPick.isEmpty) return;
   final zipPath = zipPick.first.path;
   if (zipPath == null || zipPath.isEmpty) return;
-
-  final videoPick = await FilePicker.pickFiles(
-    type: FileType.custom,
-    allowedExtensions: const ['mp4', 'mov', 'mkv', 'webm', 'm4v'],
-    dialogTitle: 'Pilih video sumber untuk pack ini',
-  );
-  if (videoPick.isEmpty) return;
-  final videoPath = videoPick.first.path;
-  if (videoPath == null || videoPath.isEmpty) return;
 
   if (!context.mounted) return;
   showDialog<void>(
@@ -577,7 +571,7 @@ Future<void> _importProjectPack(BuildContext context, WidgetRef ref) async {
           SizedBox(width: 16),
           Expanded(
             child: Text(
-              'Mengimpor ZIP + video…',
+              'Mengimpor ZIP (video + potongan + edit)…',
               style: TextStyle(color: CfColors.textPrimary, fontSize: 13),
             ),
           ),
@@ -587,18 +581,16 @@ Future<void> _importProjectPack(BuildContext context, WidgetRef ref) async {
   );
 
   try {
-    final sourceId = await importProjectPack(
-      ref,
-      zipPath: zipPath,
-      videoPath: videoPath,
-    );
+    final result = await importProjectPack(ref, zipPath: zipPath);
     if (!context.mounted) return;
     Navigator.of(context, rootNavigator: true).pop();
-    ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
+    ref.read(activeSourceIdProvider.notifier).setSourceId(result.sourceId);
     messenger.showSnackBar(
-      const SnackBar(
+      SnackBar(
         backgroundColor: CfColors.surfaceHigh,
-        content: Text('Proyek diimpor. Membuka Review…'),
+        content: Text(
+          'Proyek diimpor: ${result.clipCount} klip. Membuka Review…',
+        ),
       ),
     );
     context.go('/review');
