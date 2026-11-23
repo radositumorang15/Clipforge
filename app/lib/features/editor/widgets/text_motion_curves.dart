@@ -98,11 +98,12 @@ class MotionText extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     Widget w = child;
-    if (sigma > 0.15) {
+    final s = sigma.isFinite ? sigma.clamp(0.0, 64.0) : 0.0;
+    if (s > 0.15) {
       w = ImageFiltered(
         imageFilter: ui.ImageFilter.blur(
-          sigmaX: sigma,
-          sigmaY: sigma,
+          sigmaX: s,
+          sigmaY: s,
           tileMode: TileMode.decal,
         ),
         child: w,

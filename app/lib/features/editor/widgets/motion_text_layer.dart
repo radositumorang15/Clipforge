@@ -388,10 +388,15 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
     final enter = TextEnterRise.at(local, lineH);
 
     // Exit: mulai ~1s sebelum end (atau page berikutnya).
+    // clamp(lo, hi) melempar bila lo > hi (halaman caption sangat pendek).
     final next = e.pages.where((o) => o.startMs > p.startMs).firstOrNull;
-    final exitAt = next != null
-        ? (next.startMs - TextExit.totalMs).clamp(p.startMs + TextEnterRise.durationMs, p.endMs)
-        : p.endMs;
+    final exitAt = () {
+      if (next == null) return p.endMs;
+      final lo = p.startMs + TextEnterRise.durationMs;
+      final hi = p.endMs;
+      if (lo >= hi) return hi;
+      return (next.startMs - TextExit.totalMs).clamp(lo, hi);
+    }();
     double dx = enter.dx;
     double dy = enter.dy;
     double sigma = enter.sigma;
