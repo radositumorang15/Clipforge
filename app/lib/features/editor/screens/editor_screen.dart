@@ -4810,8 +4810,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             final fade = fadeMs <= 0
                 ? 1.0
                 : (local / fadeMs).clamp(0.0, 1.0);
-            // Samakan bake geq Poins: mulai ~65% lebar, pow≈0.8, tanpa invert.
-            final s = (strength * fade).clamp(0.0, 1.0);
+            // Samakan bake geq: mulai ~68% lebar, soft ramp (hindari banding).
+            final s = (strength * 0.85 * fade).clamp(0.0, 0.92);
             if (s < 0.01) return const SizedBox.shrink();
             return LayoutBuilder(
               builder: (context, box) {
@@ -4820,7 +4820,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 if (!w.isFinite || !h.isFinite || w <= 0 || h <= 0) {
                   return const SizedBox.shrink();
                 }
-                final band = w * 0.35;
+                final band = w * 0.32;
                 final gradient = DecoratedBox(
                   decoration: BoxDecoration(
                     gradient: LinearGradient(
@@ -4828,12 +4828,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       end: Alignment.centerRight,
                       colors: [
                         Colors.black.withValues(alpha: 0.0),
-                        Colors.black.withValues(alpha: (0.35 * s).clamp(0.0, 1.0)),
+                        Colors.black.withValues(alpha: (0.22 * s).clamp(0.0, 1.0)),
+                        Colors.black.withValues(alpha: (0.42 * s).clamp(0.0, 1.0)),
                         Colors.black.withValues(alpha: (0.62 * s).clamp(0.0, 1.0)),
-                        Colors.black.withValues(alpha: (0.85 * s).clamp(0.0, 1.0)),
-                        Colors.black.withValues(alpha: (0.97 * s).clamp(0.0, 1.0)),
+                        Colors.black.withValues(alpha: (0.78 * s).clamp(0.0, 1.0)),
                       ],
-                      stops: const [0.0, 0.22, 0.48, 0.75, 1.0],
+                      stops: const [0.0, 0.25, 0.50, 0.75, 1.0],
                     ),
                   ),
                 );
@@ -4928,8 +4928,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  /// Panel gelap sisi caption — pulse selaras rise teks (lead 100ms, wipe 500ms).
-  /// Sisi mengikuti wajah (`face_cx`) agar teks tidak menutupi muka. Skip bila bake ada.
+  /// Panel gelap sisi caption — timing asymmetric (ukur ref):
+  /// kiri: teks dulu → shadow lag 220ms + wipe 650ms; kanan: shadow lead 320ms + wipe 500ms.
   Widget _buildTextSideShadowOverlay(Clip? clip, MotionTextLayout? textLayout) {
     if (_motionBaseUrl != null && _motionBaseUrl!.isNotEmpty) {
       return const SizedBox.shrink();
@@ -4945,16 +4945,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final align =
         ((ty is Map ? ty['align'] : null) as String?)?.toLowerCase() ?? 'auto';
     final faceCx = textLayout?.faceCx;
-    final side = switch (align) {
-      'left' => 'left',
-      'right' => 'right',
-      'auto' when faceCx != null && faceCx >= 0.52 => 'left',
-      'auto' when faceCx != null && faceCx <= 0.48 => 'right',
-      'auto' => 'left',
-      _ => 'center',
+    final defaultRight = switch (align) {
+      'right' => true,
+      'left' => false,
+      'auto' when faceCx != null && faceCx <= 0.48 => true,
+      'auto' when faceCx != null && faceCx >= 0.52 => false,
+      'center' => null,
+      _ => false,
     };
-    if (side == 'center') return const SizedBox.shrink();
-    final onRight = side == 'right';
+    if (defaultRight == null && align == 'center') {
+      return const SizedBox.shrink();
+    }
     final clipStart = clip?.startMs ?? 0;
     final pages = textLayout?.elements
             .where((e) => e.kind == 'caption')
@@ -4962,27 +4963,73 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             .where((p) => p.startMs >= 4500) // opening pakai top_shadow
             .toList() ??
         const <CaptionPageLayout>[];
+
+    Widget panel(bool onRight, double amp, double w, double h) {
+      if (amp < 0.01) return const SizedBox.shrink();
+      final band = w * 0.42 * amp;
+      final a = strength * amp;
+      return Align(
+        alignment: onRight ? Alignment.centerRight : Alignment.centerLeft,
+        child: SizedBox(
+          width: band,
+          height: h,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: onRight ? Alignment.centerRight : Alignment.centerLeft,
+                end: onRight ? Alignment.centerLeft : Alignment.centerRight,
+                colors: [
+                  Colors.black.withValues(alpha: (0.92 * a).clamp(0.0, 1.0)),
+                  Colors.black.withValues(alpha: (0.58 * a).clamp(0.0, 1.0)),
+                  Colors.black.withValues(alpha: (0.22 * a).clamp(0.0, 1.0)),
+                  Colors.black.withValues(alpha: 0.0),
+                ],
+                stops: const [0.0, 0.35, 0.7, 1.0],
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
     return Positioned.fill(
       child: IgnorePointer(
         child: ValueListenableBuilder<int>(
           valueListenable: _playbackMs,
           builder: (context, ms, _) {
             final rel = ms - clipStart;
-            // Lead 100ms + wipe 500ms (= TextEnterRise) + fade-out 280ms.
-            var amp = 0.0;
+            var ampL = 0.0;
+            var ampR = 0.0;
             for (final p in pages) {
-              final start = p.startMs - 100;
+              final onRight = p.x >= 0.5
+                  ? true
+                  : p.x <= 0.4
+                      ? false
+                      : (defaultRight ?? false);
+              // Kiri: teks dulu (+220). Kanan: shadow dulu (-320).
+              final start = onRight ? p.startMs - 320 : p.startMs + 220;
+              final wipe = onRight ? 500.0 : 650.0;
               final end = p.endMs;
               if (rel < start || rel > end) continue;
-              final into = ((rel - start) / 500.0).clamp(0.0, 1.0);
+              final into = ((rel - start) / wipe).clamp(0.0, 1.0);
               final out = rel > end - 280
                   ? ((end - rel) / 280.0).clamp(0.0, 1.0)
                   : 1.0;
-              amp = math.max(amp, into * out);
+              final a = into * out;
+              if (onRight) {
+                ampR = math.max(ampR, a);
+              } else {
+                ampL = math.max(ampL, a);
+              }
             }
-            // Tanpa page timing: panel soft penuh (preview style tanpa caption layout).
-            if (pages.isEmpty) amp = 1.0;
-            if (amp < 0.01) return const SizedBox.shrink();
+            if (pages.isEmpty) {
+              if (defaultRight == true) {
+                ampR = 1.0;
+              } else {
+                ampL = 1.0;
+              }
+            }
+            if (ampL < 0.01 && ampR < 0.01) return const SizedBox.shrink();
             return LayoutBuilder(
               builder: (context, box) {
                 final w = box.maxWidth;
@@ -4990,31 +5037,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 if (!w.isFinite || !h.isFinite || w <= 0 || h <= 0) {
                   return const SizedBox.shrink();
                 }
-                final band = w * 0.42 * amp; // wipe lebar mengikuti amp
-                final a = strength * amp;
-                final gradient = DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: onRight
-                          ? Alignment.centerRight
-                          : Alignment.centerLeft,
-                      end: onRight
-                          ? Alignment.centerLeft
-                          : Alignment.centerRight,
-                      colors: [
-                        Colors.black.withValues(alpha: (0.92 * a).clamp(0.0, 1.0)),
-                        Colors.black.withValues(alpha: (0.58 * a).clamp(0.0, 1.0)),
-                        Colors.black.withValues(alpha: (0.22 * a).clamp(0.0, 1.0)),
-                        Colors.black.withValues(alpha: 0.0),
-                      ],
-                      stops: const [0.0, 0.35, 0.7, 1.0],
-                    ),
-                  ),
-                );
-                return Align(
-                  alignment:
-                      onRight ? Alignment.centerRight : Alignment.centerLeft,
-                  child: SizedBox(width: band, height: h, child: gradient),
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    panel(false, ampL, w, h),
+                    panel(true, ampR, w, h),
+                  ],
                 );
               },
             );

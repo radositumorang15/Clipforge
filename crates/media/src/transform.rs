@@ -553,7 +553,7 @@ pub fn build_camera_path(
                 .map(|(t, c)| (*t, to_base((*c + 0.05).min(1.0), ch, 0.5)))
                 .collect();
             // Jump cut + bias penuh: framing medium sudah menggeser wajah ke sisi lawan teks
-            // (panel text_side_shadow + ruang negatif), teks ASS menyusul di timestamp kata.
+            // (panel text_side_shadow: kanan lead / kiri lag), teks ASS di timestamp kata.
             base_x = track_from_keyframes(&bx, if bx.is_empty() { bias } else { bx[0].1 }, 0.7);
             base_y = track_from_keyframes(&by, 0.5, 0.7);
 
@@ -1040,7 +1040,7 @@ impl TimedEffect {
     }
 
     /// Ganti `text_side_shadow_*` whole-clip dengan pulse per transisi caption.
-    /// `windows`: (start_s, end_s, is_right) — shadow wipe-in sebelum teks.
+    /// `windows`: (start_s, end_s, is_right) — kiri lag setelah teks; kanan lead sebelum teks.
     pub fn with_text_side_shadow_pulses(mut effects: Vec<Self>, windows: &[(f64, f64, bool)], intensity: f64) -> Vec<Self> {
         if intensity < 0.01 || windows.is_empty() {
             return effects;
@@ -1104,15 +1104,21 @@ impl TimedEffect {
                 format!("colorbalance=rs={:.3}:rm={:.3}:bm={:.3}:rh={:.3}:bh={:.3}", 0.06 * i, 0.08 * i, -0.08 * i, 0.05 * i, -0.06 * i),
                 format!("eq=contrast={:.3}:saturation={:.3}", 1.0 + 0.08 * i, 1.0 - 0.1 * i),
             ],
+            // Lebih halus: contrast/desat dikurangi agar bayangan tidak posterize ("pecah").
             "dark_moody" => vec![
-                format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3}", -0.05 * i, 1.0 + 0.12 * i, 1.0 - 0.25 * i),
-                format!("colorbalance=bs={:.3}:rh={:.3}", 0.06 * i, 0.04 * i),
+                format!(
+                    "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
+                    -0.03 * i,
+                    1.0 + 0.06 * i,
+                    1.0 - 0.12 * i
+                ),
+                format!("colorbalance=bs={:.3}:rh={:.3}", 0.04 * i, 0.03 * i),
             ],
             "clean_bright" => vec![format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3}", 0.04 * i, 1.0 + 0.05 * i, 1.0 + 0.12 * i)],
             "vignette" => vec![format!("vignette=angle={:.3}", 0.35 + 0.5 * i)],
             "grain" => vec![format!("noise=alls={:.0}:allf=t", 4.0 + 14.0 * i)],
-            // Gradasi gelap sisi kanan (ref Poins terukur): cerah sampai ~65% lebar, lalu turun
-            // pow 0.8 → tepi ≈ pedestal. WAJIB `max(0,…)` agar tidak invert luma.
+            // Gradasi gelap kanan: mulai ~68% lebar, pow 1.15 (lebih lembut dari 0.8)
+            // agar tidak banding/pecah di mid-tone. WAJIB `max(0,…)` — jangan invert luma.
             // Opsional `right_shadow_band_TOP_BOTTOM` → hanya di pita letterbox 16:9 (Blur BG).
             p if p == "right_shadow"
                 || p.starts_with("right_shadow_fade_")
@@ -1123,9 +1129,9 @@ impl TimedEffect {
                     Some(s) => format!("min(1\\,T/{s:.3})"),
                     None => "1".into(),
                 };
-                let i_eff = i.clamp(0.0, 1.0);
+                let i_eff = (i * 0.85).clamp(0.0, 0.92);
                 let shade = format!(
-                    "16+(lum(X\\,Y)-16)*max(0\\,1-{i_eff:.3}*{fade}*pow(clip((X/W-0.65)/0.35\\,0\\,1)\\,0.8))",
+                    "16+(lum(X\\,Y)-16)*max(0\\,1-{i_eff:.3}*{fade}*pow(clip((X/W-0.68)/0.32\\,0\\,1)\\,1.15))",
                     i_eff = i_eff,
                     fade = fade_expr
                 );
@@ -1168,13 +1174,14 @@ impl TimedEffect {
                 )]
             }
             // Panel gelap sisi caption: wipe fade-in dari tepi (L/R) + fade-out di akhir pulse.
-            // fin/fout relatif start_s/end_s TimedEffect — tiap transisi teks punya pulse sendiri.
+            // Kiri: teks dulu → wipe soft 650ms. Kanan: shadow dulu → wipe 500ms = rise teks.
             p if p == "text_side_shadow_left" || p == "text_side_shadow_right" => {
                 let left = p.ends_with("left");
-                // Wipe ~500ms selaras rise teks; fade-out ~280ms di ujung pulse.
+                let wipe = if left { 0.650 } else { 0.500 };
                 let fin = format!(
-                    "min(1\\,max(0\\,(T-{s:.3})/0.500))",
-                    s = self.start_s
+                    "min(1\\,max(0\\,(T-{s:.3})/{w:.3}))",
+                    s = self.start_s,
+                    w = wipe
                 );
                 let fout = format!(
                     "min(1\\,max(0\\,({e:.3}-T)/0.280))",
@@ -3765,7 +3772,7 @@ mod tests {
         assert_eq!(e.preset, "right_shadow_fade_800");
         let chain = e.filter_chain();
         assert!(chain.contains("min(1\\,T/0.800)"), "{chain}");
-        assert!(chain.contains("pow(clip((X/W-0.65)/0.35"), "{chain}");
+        assert!(chain.contains("pow(clip((X/W-0.68)/0.32"), "{chain}");
         assert!(
             chain.contains("max(0\\,1-"),
             "luma multiplier harus di-clamp agar tidak invert: {chain}"

@@ -100,7 +100,7 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
 }
 
 /// Naikkan bila logika bake teks berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
-const PREVIEW_TEXT_FIX_REV: &str = "podcast-calm-face-pulse-v4";
+const PREVIEW_TEXT_FIX_REV: &str = "podcast-calm-shadow-order-v5";
 
 /// Sidik jari input preview penuh. Versi crate ikut agar preview lama tidak dipakai setelah kode render berubah.
 fn preview_cache_key(

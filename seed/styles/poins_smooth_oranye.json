@@ -56,10 +56,10 @@
   },
   "grade": {
     "preset": "dark_moody",
-    "intensity": 0.4,
+    "intensity": 0.22,
     "vignette": 0.0,
     "grain": 0.0,
-    "right_shadow": 0.97,
+    "right_shadow": 0.7,
     "right_shadow_fade_ms": 1000
   },
   "effects": {
@@ -67,6 +67,6 @@
     "hit_style": "none",
     "text_card_every_s": 0
   },
-  "director_notes": "Varian TENANG (bukan hook agresif). Opening zoom 1.12× 0.9s + right_shadow fade (x≥0.65 pow0.8). Caption stacked oranye blur-slide dari shadow kanan, person-matte. Soft push setelah opening. TANPA flash oranye / glitch / SFX — untuk itu pakai poins_hook_flash_glitch.",
+  "director_notes": "Varian TENANG (bukan hook agresif). Opening zoom 1.12× 0.9s + right_shadow soft (x≥0.68). Grade ringan agar tidak pecah. Caption stacked oranye blur-slide dari shadow kanan, person-matte soft. Soft push setelah opening. TANPA flash oranye / glitch / SFX — untuk itu pakai poins_hook_flash_glitch.",
   "reference": "c:\\Users\\tamu\\Downloads\\ssstik.io_1795400449269.mp4"
 }

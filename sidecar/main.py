@@ -685,12 +685,14 @@ def _rvm_alpha_to_mask(
     if w != out_w:
         a = cv2.resize(a, (out_w, max(2, int(round(h * out_w / w)))), interpolation=cv2.INTER_LINEAR)
         h, w = a.shape[:2]
-    # Siluet kepala: blur menghilangkan gumpalan helai (sumber gelombang).
-    sigma = max(2.0, w * (0.007 if soft else 0.004))
+    # Siluet: blur menghilangkan gumpalan helai (sumber gelombang).
+    sigma = max(2.0, w * (0.009 if soft else 0.004))
     a = cv2.GaussianBlur(a, (0, 0), sigmaX=sigma)
-    # Ambang lebih tinggi = buang kabut alpha rendah di sisi bayangan (kanan).
-    core = (a > 0.52).astype(np.uint8)
-    core = _fill_small_holes(core * 255, 0.004)
+    # Soft: ambang lebih rendah + hole-fill lebih agresif → baju putih tidak "pecah".
+    # Hard/export: ambang tinggi buang kabut alpha di sisi bayangan (kanan).
+    thr = 0.42 if soft else 0.52
+    core = (a > thr).astype(np.uint8)
+    core = _fill_small_holes(core * 255, 0.012 if soft else 0.004)
     # Morph close: kontur kanan/kiri lebih rata sebelum choke.
     ck = max(3, int(round(w * 0.004)) | 1)
     core = cv2.morphologyEx(core, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
@@ -805,9 +807,10 @@ def person_matte(req: PersonMatteRequest):
 
     def emit_rvm(j: int, alpha: "np.ndarray", guide: "np.ndarray | None") -> None:
         nonlocal written, mask_h, key_masks, prev_mask
-        # Preview: tanpa guided filter (mahal); Export: guided agar kiri/kanan rapi.
+        # Soft feather selalu — draft tanpa soft = alpha bolong → baju/latar "pecah-pecah".
+        # Guided filter tetap export-only (mahal); preview cukup soft+EMA.
         m = _rvm_alpha_to_mask(
-            alpha, out_w, soft=not req.draft, guide_bgr=None if req.draft else guide
+            alpha, out_w, soft=True, guide_bgr=None if req.draft else guide
         )
         if prev_mask is not None and prev_mask.shape == m.shape:
             m = cv2.addWeighted(m, ema, prev_mask, 1.0 - ema, 0)

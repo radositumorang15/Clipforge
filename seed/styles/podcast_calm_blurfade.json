@@ -67,6 +67,6 @@
     "hit_style": "none",
     "text_card_every_s": 0
   },
-  "director_notes": "Tenang. Kamera terkunci + face_bias lawan teks. OPENING: top_shadow fade 0->0.55 ~900ms, teks atas-tengah. MEDIUM: tiap transisi — text_side_shadow wipe L/R lead ~100ms + wipe 500ms selaras rise teks (dorong natural); sisi mengikuti wajah (teks tidak menutupi muka). Vignette 0.4. Teks: dy=1.6*lineH*(1-p)^2. Hindari zoom/kilatan/glitch/SFX.",
+  "director_notes": "Tenang. Kamera terkunci + face_bias lawan teks. OPENING: top_shadow fade 0->0.55 ~900ms. MEDIUM: KIRI teks dulu lalu shadow lag ~220ms wipe soft 650ms; KANAN shadow lead ~320ms lalu teks wipe 500ms. Sisi mengikuti wajah. Vignette 0.4. Teks: dy=1.6*lineH*(1-p)^2. Hindari zoom/kilatan/glitch/SFX.",
   "reference": "d:\\flutter_project\\Clipforge\\workspace\\references\\podcast_cut_teks.mp4"
 }

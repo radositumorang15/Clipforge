@@ -1365,7 +1365,7 @@ impl FfmpegMedia {
                 format!(
                     "{head}trim=start={start_s:.4}:end={end_s:.4},setpts=PTS-STARTPTS,format=rgba[fgt];\
                      [{matte_idx}:v][fgt]scale2ref=flags=bicubic[m0][fgt2];\
-                     [m0]format=gray,gblur=sigma=1.4,format=gray,setpts=PTS-STARTPTS[m];\
+                     [m0]format=gray,gblur=sigma=2.2,format=gray,setpts=PTS-STARTPTS[m];\
                      [fgt2][m]alphamerge,setpts=PTS+{start_s:.4}/TB[fgm];\
                      [bgt][fgm]overlay=0:0:eof_action=pass:format=auto,format=yuv420p[vout]"
                 )

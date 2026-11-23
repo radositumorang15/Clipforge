@@ -490,11 +490,16 @@ pub fn stanza_side(s: &Stanza, align: &str, custom: bool, face_cx: Option<f64>) 
     }
 }
 
-/// Jendela shadow selaras teks: mulai sedikit sebelum rise, wipe 500ms = durasi masuk teks.
-/// (start_s, end_s, is_right) — teks terasa “didorong” oleh panel gelap.
+/// Timing shadow vs teks (ukur ref ssstik):
+/// - **Kiri:** teks dulu, shadow menyusul (~220ms lag), wipe soft ~650ms.
+/// - **Kanan:** shadow dulu, teks menyusul (~320ms lead), wipe ~500ms.
+pub const SHADOW_LEFT_LAG_S: f64 = 0.22;
+pub const SHADOW_RIGHT_LEAD_S: f64 = 0.32;
+pub const SHADOW_LEFT_WIPE_S: f64 = 0.65;
+pub const SHADOW_RIGHT_WIPE_S: f64 = 0.50;
+
+/// Jendela shadow per stanza. `(start_s, end_s, is_right)`.
 pub fn shadow_windows(stanzas: &[Stanza], align: &str, face_cx: Option<f64>) -> Vec<(f64, f64, bool)> {
-    /// Shadow mulai ~100ms sebelum teks agar wipe mendahului rise (dorong natural).
-    const LEAD_S: f64 = 0.10;
     stanzas
         .iter()
         .filter_map(|s| {
@@ -502,10 +507,20 @@ pub fn shadow_windows(stanzas: &[Stanza], align: &str, face_cx: Option<f64>) -> 
             if side == "center" {
                 return None; // opening pakai top_shadow
             }
-            let start = (s.start_s - LEAD_S).max(0.0);
+            let right = side == "right";
+            let start = if right {
+                (s.start_s - SHADOW_RIGHT_LEAD_S).max(0.0)
+            } else {
+                s.start_s + SHADOW_LEFT_LAG_S
+            };
+            let wipe = if right {
+                SHADOW_RIGHT_WIPE_S
+            } else {
+                SHADOW_LEFT_WIPE_S
+            };
             // Bertahan sepanjang blok; fade-out geq di 280ms terakhir.
-            let end = s.end_s.max(start + 0.55);
-            Some((start, end, side == "right"))
+            let end = s.end_s.max(start + wipe);
+            Some((start, end, right))
         })
         .collect()
 }
@@ -881,13 +896,22 @@ mod tests {
         assert!(ev.contains("\\alpha&HFF&") || ev.contains("\\alpha&H"), "alpha enter: {ev}");
         assert!(ev.contains("Dialogue: 12,") || ev.contains("Dialogue: 13,"), "layer stacking: {ev}");
 
-        // Shadow lead ~100ms sebelum start stanza, sisi berlawanan wajah (cx 0.62 → left).
-        let win = shadow_windows(&st, "auto", Some(0.62));
-        assert_eq!(win.len(), 2);
-        assert!((win[0].0 - (st[0].start_s - 0.10)).abs() < 1e-9, "lead {}", win[0].0);
-        assert!(!win[0].2, "wajah kanan → shadow kiri");
+        // Kiri: teks dulu → shadow lag; kanan: shadow lead dulu.
+        let win_l = shadow_windows(&st, "auto", Some(0.62));
+        assert_eq!(win_l.len(), 2);
+        assert!(!win_l[0].2, "wajah kanan → shadow kiri");
+        assert!(
+            (win_l[0].0 - (st[0].start_s + SHADOW_LEFT_LAG_S)).abs() < 1e-9,
+            "left lag {}",
+            win_l[0].0
+        );
         let win_r = shadow_windows(&st, "auto", Some(0.35));
         assert!(win_r[0].2, "wajah kiri → shadow kanan");
+        assert!(
+            (win_r[0].0 - (st[0].start_s - SHADOW_RIGHT_LEAD_S).max(0.0)).abs() < 1e-9,
+            "right lead {}",
+            win_r[0].0
+        );
         assert_eq!(text_side_for_align("auto", Some(0.62)), "left");
         assert_eq!(text_side_for_align("auto", Some(0.35)), "right");
     }

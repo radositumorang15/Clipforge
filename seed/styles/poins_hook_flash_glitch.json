@@ -56,10 +56,10 @@
   },
   "grade": {
     "preset": "dark_moody",
-    "intensity": 0.4,
+    "intensity": 0.22,
     "vignette": 0.0,
     "grain": 0.0,
-    "right_shadow": 0.97,
+    "right_shadow": 0.7,
     "right_shadow_fade_ms": 0
   },
   "effects": {

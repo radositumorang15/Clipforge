@@ -223,7 +223,7 @@ pub struct GradeRules {
     #[serde(default)]
     pub grain: f32,
     /// Gradasi gelap sisi kanan (0–1). Poins terukur: cerah sampai x≈0.65, lalu
-    /// `1-pow(clip((x-0.65)/0.35),0.8)` → tepi ~pedestal (edge ≈0.97). Teks di atasnya.
+    /// Soft ramp dari ~68% lebar (pow 1.15); intensity di-cap agar tidak banding.
     #[serde(default)]
     pub right_shadow: f32,
     /// Fade-in `right_shadow` dari 0 → penuh selama N ms di awal klip (0 = langsung penuh).
@@ -1692,7 +1692,8 @@ mod tests {
         assert!((s.typography.position_y - 0.48).abs() < 1e-4);
         assert!((s.typography.reveal_scale - 0.35).abs() < 1e-4);
         assert_eq!(s.grade.right_shadow_fade_ms, 1000);
-        assert!((s.grade.right_shadow - 0.97).abs() < 1e-4);
+        assert!((s.grade.right_shadow - 0.7).abs() < 1e-4);
+        assert!(s.grade.intensity <= 0.25, "grade ringan agar tidak pecah");
         assert!(s.grade.grain < 0.01, "grain off — noise+shadow invert bikin berbintik");
         assert_eq!(s.effects.hit_frames, 0);
         assert_eq!(s.effects.hit_style, "none");
@@ -1734,7 +1735,7 @@ mod tests {
         assert!(s.typography.reveal_scale < 0.05);
         assert_eq!(s.typography.align, "right");
         assert!((s.typography.position_y - 0.46).abs() < 1e-4);
-        assert!((s.grade.right_shadow - 0.97).abs() < 1e-4);
+        assert!((s.grade.right_shadow - 0.7).abs() < 1e-4);
 
         let mut plan = SemanticMotionPlan::default();
         apply_to_plan(&mut plan, &s, &words(80));
