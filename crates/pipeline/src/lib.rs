@@ -40,6 +40,8 @@ struct PreparedMotion {
     behind_captions_ass: Option<PathBuf>,
     /// `motion_spec` setelah koreksi kata transkrip — wajib untuk hook_behind & text-layout.
     fixed_spec: serde_json::Value,
+    /// Reframe kamera L/R mengikuti selang-seling teks (t_s, bias).
+    face_bias_schedule: Vec<(f64, f64)>,
 }
 
 impl PreparedMotion {
@@ -60,6 +62,7 @@ impl PreparedMotion {
             split_face_frac: None,
             split_horizontal: false,
             split_face_first: true,
+            face_bias_schedule: &self.face_bias_schedule,
         }
     }
 
@@ -100,7 +103,7 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
 }
 
 /// Naikkan bila logika bake teks berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
-const PREVIEW_TEXT_FIX_REV: &str = "podcast-calm-shadow-order-v5";
+const PREVIEW_TEXT_FIX_REV: &str = "podcast-calm-alt-reframe-v6";
 
 /// Sidik jari input preview penuh. Versi crate ikut agar preview lama tidak dipakai setelah kode render berubah.
 fn preview_cache_key(
@@ -2464,10 +2467,11 @@ impl PipelineOrchestrator {
         };
 
         let mut effects = TimedEffect::from_style_grade(motion_spec, end_s - start_s);
-        // Cut Teks: shadow panel pulse sebelum tiap blok teks (wipe L/R), bukan gelap statis.
+        let mut face_bias_schedule = Vec::new();
+        // Cut Teks: shadow panel pulse + jadwal reframe kamera mengikuti sisi teks.
         if let Some(style) = clipforge_media::caption_lockup::lockup_style(Some(&fixed_spec)) {
             let strength = style.grade.text_side_shadow as f64;
-            if strength > 0.01 && style.typography.layout == "build" && !caption_pages.is_empty() {
+            if style.typography.layout == "build" && !caption_pages.is_empty() {
                 let hits = clipforge_media::transform::hit_ranges(&fixed_spec);
                 let cards = clipforge_media::transform::card_ranges(&fixed_spec);
                 let muted = |mid_s: f64| scene.as_ref().is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
@@ -2486,12 +2490,22 @@ impl PipelineOrchestrator {
                 );
                 let face_cx = face.as_ref().and_then(clipforge_media::transform::face_cx_median)
                     .or(layout.face_cx);
-                let windows = clipforge_media::caption_build::shadow_windows(
+                let sides = clipforge_media::caption_build::assign_stanza_sides(
                     &stanzas,
                     style.typography.align.as_str(),
+                    false,
                     face_cx,
                 );
-                effects = TimedEffect::with_text_side_shadow_pulses(effects, &windows, strength);
+                face_bias_schedule =
+                    clipforge_media::caption_build::face_bias_schedule(&stanzas, &sides);
+                if strength > 0.01 {
+                    let windows = clipforge_media::caption_build::shadow_windows(
+                        &stanzas,
+                        style.typography.align.as_str(),
+                        face_cx,
+                    );
+                    effects = TimedEffect::with_text_side_shadow_pulses(effects, &windows, strength);
+                }
             }
         }
         effects.extend(TimedEffect::from_edit_spec(raw_edit_spec, start_s, end_s - start_s));
@@ -2527,6 +2541,7 @@ impl PipelineOrchestrator {
             angles,
             ass_written,
             behind_captions_ass,
+            face_bias_schedule,
             fixed_spec,
         })
     }

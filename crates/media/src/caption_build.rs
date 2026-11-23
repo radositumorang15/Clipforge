@@ -464,50 +464,110 @@ fn reveal(
         .join(" ")
 }
 
-/// Sisi teks vs wajah: wajah kanan → teks kiri (dan sebaliknya) agar caption tidak menutupi muka.
+/// Preferensi sisi pertama untuk `align: auto` (lalu selang-seling).
+/// Wajah kiri sumber → teks mulai kanan; selain itu mulai kiri.
+pub fn auto_start_left(face_cx: Option<f64>) -> bool {
+    !matches!(face_cx, Some(cx) if cx <= 0.48)
+}
+
+/// Sisi teks vs wajah (tanpa selang-seling). Dipakai align left/right tetap.
 pub fn text_side_for_align(align: &str, face_cx: Option<f64>) -> &'static str {
     match align.trim().to_ascii_lowercase().as_str() {
         "left" => "left",
         "right" => "right",
-        "auto" => match face_cx {
-            Some(cx) if cx >= 0.52 => "left",
-            Some(cx) if cx <= 0.48 => "right",
-            _ => "left", // default Podcast Calm
-        },
+        "auto" => {
+            if auto_start_left(face_cx) {
+                "left"
+            } else {
+                "right"
+            }
+        }
         _ => "center",
     }
 }
 
-/// Sisi caption per stanza (untuk shadow panel L/R). `"left"` / `"right"` / `"center"`.
-/// `face_cx`: median wajah sumber — teks di sisi lawan agar tidak menutupi muka.
-pub fn stanza_side(s: &Stanza, align: &str, custom: bool, face_cx: Option<f64>) -> &'static str {
+/// Sisi caption per stanza. `align: auto` → selang-seling L/R (`alt_i` = indeks medium).
+pub fn stanza_side(
+    s: &Stanza,
+    align: &str,
+    custom: bool,
+    face_cx: Option<f64>,
+    alt_i: Option<usize>,
+) -> &'static str {
     match (custom, s.card, align) {
         (true, _, _) | (_, true, _) => "center",
         // Opening wide (0–4.5s): teks di ruang negatif atas-tengah (top_shadow).
         (_, _, "left" | "auto") if s.start_s < 4.5 => "center",
-        (_, _, "left" | "right" | "auto") => text_side_for_align(align, face_cx),
+        (_, _, "auto") => {
+            let start_left = auto_start_left(face_cx);
+            let i = alt_i.unwrap_or(0);
+            let left = if start_left { i % 2 == 0 } else { i % 2 == 1 };
+            if left {
+                "left"
+            } else {
+                "right"
+            }
+        }
+        (_, _, "left") => "left",
+        (_, _, "right") => "right",
         _ => "center",
     }
 }
 
-/// Timing shadow vs teks (ukur ref ssstik):
-/// - **Kiri:** teks dulu, shadow menyusul (~220ms lag), wipe soft ~650ms.
-/// - **Kanan:** shadow dulu, teks menyusul (~320ms lead), wipe ~500ms.
-pub const SHADOW_LEFT_LAG_S: f64 = 0.22;
-pub const SHADOW_RIGHT_LEAD_S: f64 = 0.32;
-pub const SHADOW_LEFT_WIPE_S: f64 = 0.65;
-pub const SHADOW_RIGHT_WIPE_S: f64 = 0.50;
+/// Sisi tiap stanza (selang-seling untuk `auto`).
+pub fn assign_stanza_sides(
+    stanzas: &[Stanza],
+    align: &str,
+    custom: bool,
+    face_cx: Option<f64>,
+) -> Vec<&'static str> {
+    let mut alt = 0usize;
+    stanzas
+        .iter()
+        .map(|s| {
+            let side = stanza_side(s, align, custom, face_cx, Some(alt));
+            if side == "left" || side == "right" {
+                alt += 1;
+            }
+            side
+        })
+        .collect()
+}
+
+/// Jadwal face-bias kamera: lompat hard ke sisi lawan teks di tiap stanza medium.
+pub fn face_bias_schedule(stanzas: &[Stanza], sides: &[&str]) -> Vec<(f64, f64)> {
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (s, side) in stanzas.iter().zip(sides.iter()) {
+        if *side != "left" && *side != "right" {
+            continue;
+        }
+        let b = crate::transform::face_bias_x_for_text_side(side);
+        if out.last().map(|&(_, pb)| (pb - b).abs() > 0.01).unwrap_or(true) {
+            out.push((s.start_s, b));
+        }
+    }
+    out
+}
+
+/// Timing shadow vs teks (ref ssstik, diperlambat agar smooth):
+/// - **Kiri:** teks dulu, shadow menyusul (~380ms lag), wipe soft ~1.0s.
+/// - **Kanan:** shadow dulu (~220ms lead), wipe soft ~0.90s.
+pub const SHADOW_LEFT_LAG_S: f64 = 0.38;
+pub const SHADOW_RIGHT_LEAD_S: f64 = 0.22;
+pub const SHADOW_LEFT_WIPE_S: f64 = 1.00;
+pub const SHADOW_RIGHT_WIPE_S: f64 = 0.90;
 
 /// Jendela shadow per stanza. `(start_s, end_s, is_right)`.
 pub fn shadow_windows(stanzas: &[Stanza], align: &str, face_cx: Option<f64>) -> Vec<(f64, f64, bool)> {
+    let sides = assign_stanza_sides(stanzas, align, false, face_cx);
     stanzas
         .iter()
-        .filter_map(|s| {
-            let side = stanza_side(s, align, false, face_cx);
-            if side == "center" {
+        .zip(sides.iter())
+        .filter_map(|(s, side)| {
+            if *side == "center" {
                 return None; // opening pakai top_shadow
             }
-            let right = side == "right";
+            let right = *side == "right";
             let start = if right {
                 (s.start_s - SHADOW_RIGHT_LEAD_S).max(0.0)
             } else {
@@ -518,7 +578,7 @@ pub fn shadow_windows(stanzas: &[Stanza], align: &str, face_cx: Option<f64>) -> 
             } else {
                 SHADOW_LEFT_WIPE_S
             };
-            // Bertahan sepanjang blok; fade-out geq di 280ms terakhir.
+            // Bertahan sepanjang blok; fade-out geq di 400ms terakhir.
             let end = s.end_s.max(start + wipe);
             Some((start, end, right))
         })
@@ -579,13 +639,14 @@ pub fn events(
     let calm = t.reveal_scale <= 0.05;
     let mut out = String::new();
     let mut next_color = 0usize;
+    let sides = assign_stanza_sides(stanzas, t.align.as_str(), custom.is_some(), face_cx);
     for (si, s) in stanzas.iter().enumerate() {
         let colors: Vec<String> = if t.palette.is_empty() {
             vec![t.emphasis_color.clone(); 2]
         } else {
             (0..2).map(|j| t.palette[(next_color + j) % t.palette.len()].clone()).collect()
         };
-        let side = stanza_side(s, t.align.as_str(), custom.is_some(), face_cx);
+        let side = sides.get(si).copied().unwrap_or("center");
         let b = layout(s, t, k, w, chosen, &colors, side);
         next_color += b.colors_used;
         let max_h = frame_h * 0.78;
@@ -896,23 +957,29 @@ mod tests {
         assert!(ev.contains("\\alpha&HFF&") || ev.contains("\\alpha&H"), "alpha enter: {ev}");
         assert!(ev.contains("Dialogue: 12,") || ev.contains("Dialogue: 13,"), "layer stacking: {ev}");
 
-        // Kiri: teks dulu → shadow lag; kanan: shadow lead dulu.
-        let win_l = shadow_windows(&st, "auto", Some(0.62));
-        assert_eq!(win_l.len(), 2);
-        assert!(!win_l[0].2, "wajah kanan → shadow kiri");
+        // Selang-seling: mulai kiri (wajah kanan), lalu kanan.
+        let sides = assign_stanza_sides(&st, "auto", false, Some(0.62));
+        assert_eq!(sides, vec!["left", "right"]);
+        let win = shadow_windows(&st, "auto", Some(0.62));
+        assert_eq!(win.len(), 2);
+        assert!(!win[0].2 && win[1].2, "L lalu R");
         assert!(
-            (win_l[0].0 - (st[0].start_s + SHADOW_LEFT_LAG_S)).abs() < 1e-9,
+            (win[0].0 - (st[0].start_s + SHADOW_LEFT_LAG_S)).abs() < 1e-9,
             "left lag {}",
-            win_l[0].0
+            win[0].0
         );
-        let win_r = shadow_windows(&st, "auto", Some(0.35));
-        assert!(win_r[0].2, "wajah kiri → shadow kanan");
         assert!(
-            (win_r[0].0 - (st[0].start_s - SHADOW_RIGHT_LEAD_S).max(0.0)).abs() < 1e-9,
+            (win[1].0 - (st[1].start_s - SHADOW_RIGHT_LEAD_S).max(0.0)).abs() < 1e-9,
             "right lead {}",
-            win_r[0].0
+            win[1].0
         );
-        assert_eq!(text_side_for_align("auto", Some(0.62)), "left");
-        assert_eq!(text_side_for_align("auto", Some(0.35)), "right");
+        // Wajah kiri → mulai kanan lalu kiri.
+        assert_eq!(
+            assign_stanza_sides(&st, "auto", false, Some(0.35)),
+            vec!["right", "left"]
+        );
+        let bias = face_bias_schedule(&st, &sides);
+        assert!((bias[0].1 - 0.68).abs() < 1e-6);
+        assert!((bias[1].1 - 0.32).abs() < 1e-6);
     }
 }

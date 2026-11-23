@@ -1,7 +1,7 @@
 {
   "id": "podcast_calm_blurfade",
   "name": "Podcast Calm Blur-Fade",
-  "description": "Podcast tenang: kamera terkunci track muka, cut keras, teks naik+blur didorong shadow panel (lead 100ms/wipe 500ms), top-shadow pembuka, vignette simetris, grade gelap hangat.",
+  "description": "Podcast tenang: jump-cut reframe L/R selang-seling teks, shadow panel soft, top-shadow pembuka, vignette simetris, grade gelap hangat.",
   "source": "learned",
   "graphics": {
     "enabled": false,
@@ -12,9 +12,9 @@
   },
   "camera": {
     "mode": "jump_cut",
-    "punch_zoom": 1.0,
-    "cut_min_ms": 3600,
-    "cut_max_ms": 5600,
+    "punch_zoom": 1.08,
+    "cut_min_ms": 3200,
+    "cut_max_ms": 5200,
     "framing": "crop",
     "split_screen": false,
     "split_every": 4
@@ -67,6 +67,6 @@
     "hit_style": "none",
     "text_card_every_s": 0
   },
-  "director_notes": "Tenang. Kamera terkunci + face_bias lawan teks. OPENING: top_shadow fade 0->0.55 ~900ms. MEDIUM: KIRI teks dulu lalu shadow lag ~220ms wipe soft 650ms; KANAN shadow lead ~320ms lalu teks wipe 500ms. Sisi mengikuti wajah. Vignette 0.4. Teks: dy=1.6*lineH*(1-p)^2. Hindari zoom/kilatan/glitch/SFX.",
+  "director_notes": "Tenang. Jump-cut reframe (punch~1.08) + face_bias lawan teks. Teks auto selang-seling L/R. OPENING: top_shadow. MEDIUM: KIRI teks dulu shadow lag ~380ms wipe ~1s; KANAN shadow lead ~220ms wipe ~0.9s. Vignette 0.4. Hindari glitch/SFX.",
   "reference": "d:\\flutter_project\\Clipforge\\workspace\\references\\podcast_cut_teks.mp4"
 }

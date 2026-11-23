@@ -295,10 +295,27 @@ pub fn describe(
                 })
                 .collect()
         };
+        // Build + auto: selang-seling L/R (Live ikut bake).
+        let alternate = t.layout == "build" && t.align == "auto" && !layout.items.contains_key("caption");
+        let start_left = crate::caption_build::auto_start_left(layout.face_cx);
+        let mut alt = 0usize;
         let page_json: Vec<Value> = plans
             .iter()
             .map(|p| {
                 let at = layout.caption_placement(&style, res_x, res_y, (p.start_s + p.end_s) / 2.0);
+                let x = if alternate && p.start_s >= 4.5 {
+                    let left = if start_left { alt % 2 == 0 } else { alt % 2 == 1 };
+                    alt += 1;
+                    if left {
+                        rx * 0.28
+                    } else if t.caption_behind {
+                        rx * 0.58
+                    } else {
+                        rx * 0.70
+                    }
+                } else {
+                    at.x
+                };
                 json!({
                     "start_ms": ms(p.start_s),
                     "end_ms": ms(p.end_s),
@@ -310,7 +327,7 @@ pub fn describe(
                     "emph_ms": ms(p.emph.start_s),
                     "accent": p.accent,
                     "variant": p.variant,
-                    "x": at.x / rx,
+                    "x": x / rx,
                     "y": at.y / ry,
                 })
             })

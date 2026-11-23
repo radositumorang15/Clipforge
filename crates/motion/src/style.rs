@@ -1778,8 +1778,9 @@ mod tests {
         s.sanitize();
         assert_eq!(s, before, "podcast_calm_blurfade harus sudah valid");
         assert_eq!(s.camera.mode, "jump_cut");
-        assert!((s.camera.punch_zoom - 1.0).abs() < 1e-4, "kamera terkunci, tanpa zoom");
-        assert_eq!((s.camera.cut_min_ms, s.camera.cut_max_ms), (3600, 5600));
+        // Punch ringan 1.08 → reframe wide↔punch di tiap cut (gerak kamera seperti ref).
+        assert!((s.camera.punch_zoom - 1.08).abs() < 1e-4, "reframe ring, got {}", s.camera.punch_zoom);
+        assert_eq!((s.camera.cut_min_ms, s.camera.cut_max_ms), (3200, 5200));
         assert_eq!(s.typography.layout, "build");
         assert!(s.typography.reveal_scale < 0.05, "naik+blur-fade, tanpa pop scale");
         assert_eq!(s.camera.framing.as_deref(), Some("crop"));
@@ -1794,7 +1795,9 @@ mod tests {
         assert_eq!(s.effects.hit_frames, 0);
         assert_eq!(s.effects.hit_style, "none");
         let punch = cut_composition(1, &s, 4000, 1.0).video.scale_from;
-        assert!((punch - 1.0).abs() < 1e-4, "locked cut: scale tetap 1.0, got {punch}");
+        assert!((punch - 1.08).abs() < 1e-4, "odd cut: punch ring, got {punch}");
+        let wide = cut_composition(0, &s, 4000, 1.0).video.scale_from;
+        assert!((wide - 1.0).abs() < 1e-4, "even cut: wide, got {wide}");
     }
 
     #[test]

@@ -413,8 +413,21 @@ pub fn face_cx_median(face: &FaceTrack) -> Option<f64> {
     Some(xs[xs.len() / 2])
 }
 
+fn bias_at(t: f64, schedule: &[(f64, f64)], default: f64) -> f64 {
+    let mut b = default;
+    for &(ts, bv) in schedule {
+        if t + 1e-9 >= ts {
+            b = bv;
+        } else {
+            break;
+        }
+    }
+    b
+}
+
 /// Bangun jalur kamera dari plan + face track. `src_aspect` = lebar/tinggi video sumber.
 /// `face_bias_x`: posisi target wajah di frame (0.5 = tengah; >0.5 = geser ke kanan).
+/// `face_bias_schedule`: lompatan hard bias per ganti sisi teks (reframe L/R).
 pub fn build_camera_path(
     plan: &ResolvedMotionPlan,
     face: Option<&FaceTrack>,
@@ -422,6 +435,7 @@ pub fn build_camera_path(
     target_w: u32,
     target_h: u32,
     face_bias_x: f64,
+    face_bias_schedule: &[(f64, f64)],
 ) -> CameraPath {
     let target_aspect = target_w as f64 / target_h as f64;
     let mut zoom = Track::new(1.0);
@@ -534,7 +548,7 @@ pub fn build_camera_path(
             } else {
                 (1.0, src_aspect / target_aspect)
             };
-            let bias = face_bias_x.clamp(0.28, 0.72);
+            let bias0 = face_bias_x.clamp(0.28, 0.72);
             // Deadzone ±10% (x) / ±12% (y) dari frame hasil reframe
             let kx = face_keyframes(face, true, 0.10 * cw);
             let ky = face_keyframes(face, false, 0.12 * ch);
@@ -546,21 +560,45 @@ pub fn build_camera_path(
                     ((c - target * win) / (1.0 - win)).clamp(0.0, 1.0)
                 }
             };
-            let bx: Vec<(f64, f64)> = kx.iter().map(|(t, c)| (*t, to_base(*c, cw, bias))).collect();
+            let face_c_at = |t: f64| -> f64 {
+                if kx.is_empty() {
+                    return 0.5;
+                }
+                let mut best = kx[0].1;
+                for &(tt, c) in &kx {
+                    if tt <= t + 1e-6 {
+                        best = c;
+                    } else {
+                        break;
+                    }
+                }
+                best
+            };
+            let mut bx: Vec<(f64, f64)> = kx
+                .iter()
+                .map(|(t, c)| (*t, to_base(*c, cw, bias_at(*t, face_bias_schedule, bias0))))
+                .collect();
+            // Sisipkan lompatan reframe saat sisi teks berganti (meski wajah sumber diam).
+            for &(ts, _) in face_bias_schedule {
+                let b = bias_at(ts, face_bias_schedule, bias0);
+                bx.push((ts, to_base(face_c_at(ts), cw, b)));
+            }
+            bx.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            bx.dedup_by(|a, b| (a.0 - b.0).abs() < 0.02 && (a.1 - b.1).abs() < 0.01);
             // Vertikal: arahkan sedikit di atas wajah agar headroom wajar
             let by: Vec<(f64, f64)> = ky
                 .iter()
                 .map(|(t, c)| (*t, to_base((*c + 0.05).min(1.0), ch, 0.5)))
                 .collect();
-            // Jump cut + bias penuh: framing medium sudah menggeser wajah ke sisi lawan teks
-            // (panel text_side_shadow: kanan lead / kiri lag), teks ASS di timestamp kata.
-            base_x = track_from_keyframes(&bx, if bx.is_empty() { bias } else { bx[0].1 }, 0.7);
+            // Jump cut + bias berganti: hard reframe L/R mengikuti selang-seling teks.
+            let init_b = bias_at(0.0, face_bias_schedule, bias0);
+            base_x = track_from_keyframes(&bx, if bx.is_empty() { init_b } else { bx[0].1 }, 0.45);
             base_y = track_from_keyframes(&by, 0.5, 0.7);
 
-            // Face diam di tengah sumber: face_keyframes hanya 1 titik — paksa base ke bias penuh.
-            if (bias - 0.5).abs() > 0.02 && bx.len() <= 1 {
+            // Face diam + tanpa jadwal: paksa base ke bias penuh.
+            if face_bias_schedule.is_empty() && (bias0 - 0.5).abs() > 0.02 && bx.len() <= 1 {
                 let c = kx.first().map(|(_, c)| *c).unwrap_or(0.5);
-                base_x = Track::new(to_base(c, cw, bias));
+                base_x = Track::new(to_base(c, cw, bias0));
             }
 
             // Fokus zoom mengikuti posisi wajah aktual di dalam jendela crop yang stabil,
@@ -575,13 +613,16 @@ pub fn build_camera_path(
             };
             let fx: Vec<(f64, f64)> = face_keyframes(face, true, 0.03 * cw)
                 .into_iter()
-                .map(|(t, c)| (t, to_focus(t, c, cw, &base_x, bias)))
+                .map(|(t, c)| {
+                    let rest = bias_at(t, face_bias_schedule, bias0);
+                    (t, to_focus(t, c, cw, &base_x, rest))
+                })
                 .collect();
             let fy: Vec<(f64, f64)> = face_keyframes(face, false, 0.04 * ch)
                 .into_iter()
                 .map(|(t, c)| (t, to_focus(t, c, ch, &base_y, 0.5)))
                 .collect();
-            face_fx = track_from_keyframes(&fx, bias, 0.5);
+            face_fx = track_from_keyframes(&fx, init_b, 0.5);
             face_fy = track_from_keyframes(&fy, 0.5, 0.5);
         }
     }
@@ -1177,14 +1218,15 @@ impl TimedEffect {
             // Kiri: teks dulu → wipe soft 650ms. Kanan: shadow dulu → wipe 500ms = rise teks.
             p if p == "text_side_shadow_left" || p == "text_side_shadow_right" => {
                 let left = p.ends_with("left");
-                let wipe = if left { 0.650 } else { 0.500 };
+                // Wipe lebih lambat agar shadow terasa soft (kiri ~1s, kanan ~0.9s).
+                let wipe = if left { 1.000 } else { 0.900 };
                 let fin = format!(
                     "min(1\\,max(0\\,(T-{s:.3})/{w:.3}))",
                     s = self.start_s,
                     w = wipe
                 );
                 let fout = format!(
-                    "min(1\\,max(0\\,({e:.3}-T)/0.280))",
+                    "min(1\\,max(0\\,({e:.3}-T)/0.400))",
                     e = self.end_s
                 );
                 let i_eff = i.clamp(0.0, 1.0);
@@ -2045,6 +2087,8 @@ pub struct GraphParams<'a> {
     pub split_face_first: bool,
     /// Posisi target wajah horizontal (0.5 = tengah; 0.68 = kanan untuk teks kiri).
     pub face_bias_x: f64,
+    /// Jadwal lompatan bias (t_s, bias) — selang-seling teks L/R. Kosong = pakai `face_bias_x` tetap.
+    pub face_bias_schedule: &'a [(f64, f64)],
 }
 
 fn even(v: f64) -> u32 {
@@ -2115,7 +2159,15 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let w = p.target_w;
     let h = p.target_h;
     let src_aspect = p.src_size.map(|(sw, sh)| sw as f64 / sh.max(1) as f64);
-    let cam = build_camera_path(p.plan, p.face, src_aspect, w, h, p.face_bias_x);
+    let cam = build_camera_path(
+        p.plan,
+        p.face,
+        src_aspect,
+        w,
+        h,
+        p.face_bias_x,
+        p.face_bias_schedule,
+    );
     let mut chains: Vec<String> = Vec::new();
 
     // Angle manual: posisi jendela crop sumber (bx, by) + fokus zoom di frame target (fx, fy).
@@ -2855,6 +2907,7 @@ pub fn build_ffmpeg_motion_filter(
             split_horizontal: false,
             split_face_first: true,
     face_bias_x: 0.5,
+    face_bias_schedule: &[],
     });
     g.filter_complex
         .split(";\n")
@@ -3108,7 +3161,7 @@ mod tests {
     #[test]
     fn zoom_track_animates_per_beat() {
         let p = plan(vec![beat(0, 3000), beat(3000, 6000)]);
-        let cam = build_camera_path(&p, None, None, 1080, 1920, 0.5);
+        let cam = build_camera_path(&p, None, None, 1080, 1920, 0.5, &[]);
         assert!((cam.zoom_at(0.0) - 1.0).abs() < 1e-3);
         assert!((cam.zoom_at(0.4) - 1.25).abs() < 1e-2);
         assert!(cam.zoom_at(2.9) > 1.25, "ken burns drift");
@@ -3122,7 +3175,7 @@ mod tests {
             CameraKeyframe { t: 2.1, zoom: 1.0, ..Default::default() },
             CameraKeyframe { t: 5.0, zoom: 1.8, ..Default::default() },
         ];
-        let cam = build_camera_path(&plan(vec![b]), None, None, 1080, 1920, 0.5);
+        let cam = build_camera_path(&plan(vec![b]), None, None, 1080, 1920, 0.5, &[]);
         assert!((cam.zoom_at(3.0) - 1.0).abs() < 1e-3);
         assert!((cam.zoom_at(5.0) - 1.8).abs() < 1e-2);
         assert!((cam.zoom_at(7.0) - 1.8).abs() < 1e-2);
@@ -3133,7 +3186,7 @@ mod tests {
         let mut b = beat(1000, 4000);
         b.video_transform.scale_to = 1.0;
         b.enter_transition = Some(TransitionSpec { transition_type: "ZOOM_IN_BOUNCE".into(), duration: 0.3, sfx: None });
-        let cam = build_camera_path(&plan(vec![b]), None, None, 1080, 1920, 0.5);
+        let cam = build_camera_path(&plan(vec![b]), None, None, 1080, 1920, 0.5, &[]);
         assert!(cam.zoom_at(1.15) > 1.05);
         assert!((cam.zoom_at(2.0) - 1.0).abs() < 0.05);
     }
@@ -3167,6 +3220,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         assert!(g.filter_complex.contains("[0:v]split[src0][srcS]"));
         assert!(g.filter_complex.contains("vstack"));
@@ -3222,6 +3276,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         assert!(g.filter_complex.contains("enable='between(t\\,5.500\\,9.000)'"));
         assert!(!g.filter_complex.contains("between(t\\,0.500\\,4.000)"));
@@ -3260,6 +3315,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         let f = &g.filter_complex;
         // x=0.9 di sumber 16:9 -> jendela crop di kanan (base_x dibatasi 1.0)
@@ -3303,6 +3359,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         let f = &g.filter_complex;
         // Sumber 16:9 di-crop ke 0.77 (832x1080), diperkecil ke 1080x1402 lalu diberi pita hitam
@@ -3342,6 +3399,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         let f = &g.filter_complex;
         // Panel 1080x960 (rasio 1.125) dari sumber 1080p, zoom 2: 608x540; kiri di x=0.25*1920-304=176
@@ -3358,7 +3416,7 @@ mod tests {
                 .collect(),
             ..Default::default()
         };
-        let cam = build_camera_path(&plan(vec![beat(0, 10000)]), Some(&face), Some(16.0 / 9.0), 1080, 1920, 0.5);
+        let cam = build_camera_path(&plan(vec![beat(0, 10000)]), Some(&face), Some(16.0 / 9.0), 1080, 1920, 0.5, &[]);
         let early = cam.base_x.value_at(1.0);
         let late = cam.base_x.value_at(9.5);
         assert!(early < 0.4, "awal mengikuti wajah kiri: {early}");
@@ -3373,7 +3431,7 @@ mod tests {
             .collect();
         samples.extend((0..15).map(|i| FaceSample { t: 39.7 + i as f64 / 3.0, cx: 0.46, cy: 0.28, w: 0.13 }));
         let face = FaceTrack { samples, ..Default::default() };
-        let cam = build_camera_path(&plan(vec![beat(0, 45000)]), Some(&face), Some(16.0 / 9.0), 1080, 1920, 0.5);
+        let cam = build_camera_path(&plan(vec![beat(0, 45000)]), Some(&face), Some(16.0 / 9.0), 1080, 1920, 0.5, &[]);
         let cw = (1080.0 / 1920.0) / (16.0 / 9.0);
         let want = (0.46 - cw / 2.0) / (1.0 - cw);
         let got = cam.base_x.value_at(41.5);
@@ -3408,6 +3466,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         assert!(g.filter_complex.contains("eval=frame"));
         assert!(g.filter_complex.contains("rotate=a="));
@@ -3455,6 +3514,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         assert!(g.filter_complex.contains("eq=saturation=1.300:contrast=1.040:enable='between(t\\,1.000\\,3.000)'"));
         assert!(g.filter_complex.contains("hue=s=0.200:enable='between(t\\,0.000\\,0.500)'"));
@@ -3501,6 +3561,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         assert_eq!(g.media_inputs.len(), 3);
         assert_eq!(g.media_inputs[0].args[..2], ["-stream_loop".to_string(), "-1".to_string()]);
@@ -3552,6 +3613,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         let fb = &gb.filter_complex;
         assert_eq!(behind[0].blend, "screen", "default blend Belakang = screen");
@@ -3597,6 +3659,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         let fg = &gg.filter_complex;
         assert!(fg.contains("hstack=inputs=2"), "grid kanan-kiri: {fg}");
@@ -3627,6 +3690,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         let gc = build_motion_graph(&GraphParams {
             angles: &[],
@@ -3650,6 +3714,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         let fc = &gc.filter_complex;
         assert!(gc.has_clean);
@@ -3689,6 +3754,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         let fd = &gd.filter_complex;
         assert!(fd.contains("gblur=sigma=1.60"), "latar blur DOF: {fd}");
@@ -3723,6 +3789,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         assert_eq!(g.media_inputs.len(), 1);
         assert_eq!(g.media_inputs[0].args[3], "1.000");
@@ -3753,6 +3820,7 @@ mod tests {
             split_horizontal: false,
             split_face_first: true,
         face_bias_x: 0.5,
+        face_bias_schedule: &[],
         });
         let fc = &g.filter_complex;
         assert!(fc.contains("split=2[vpre][vbsrc]"), "{fc}");
@@ -3920,6 +3988,7 @@ mod tests {
             1080,
             1920,
             0.5,
+            &[],
         );
         let cam_l = build_camera_path(
             &plan(vec![beat(0, 10000)]),
@@ -3928,6 +3997,7 @@ mod tests {
             1080,
             1920,
             0.68,
+            &[],
         );
         // Bias kanan → base_x lebih kecil (jendela crop geser kiri → wajah di kanan frame).
         assert!(

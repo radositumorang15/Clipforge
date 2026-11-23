@@ -56,6 +56,8 @@ pub struct MotionRenderOptions<'a> {
     pub split_horizontal: bool,
     /// Mode Gaming: true = face di slot pertama (atas/kiri).
     pub split_face_first: bool,
+    /// Jadwal reframe wajah L/R (t_s, bias) mengikuti selang-seling teks.
+    pub face_bias_schedule: &'a [(f64, f64)],
 }
 
 impl Default for MotionRenderOptions<'_> {
@@ -76,6 +78,7 @@ impl Default for MotionRenderOptions<'_> {
             split_face_frac: None,
             split_horizontal: false,
             split_face_first: true,
+            face_bias_schedule: &[],
         }
     }
 }
@@ -1201,6 +1204,7 @@ impl FfmpegMedia {
             split_horizontal: opts.split_horizontal,
             split_face_first: opts.split_face_first,
             face_bias_x,
+            face_bias_schedule: opts.face_bias_schedule,
         });
 
         // Filter ditulis ke file: ekspresi kamera bisa melebihi batas panjang command line Windows

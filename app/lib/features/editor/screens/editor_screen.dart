@@ -4929,7 +4929,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   /// Panel gelap sisi caption — timing asymmetric (ukur ref):
-  /// kiri: teks dulu → shadow lag 220ms + wipe 650ms; kanan: shadow lead 320ms + wipe 500ms.
+  /// kiri: teks dulu → shadow lag 380ms + wipe 1000ms; kanan: shadow lead 220ms + wipe 900ms.
   Widget _buildTextSideShadowOverlay(Clip? clip, MotionTextLayout? textLayout) {
     if (_motionBaseUrl != null && _motionBaseUrl!.isNotEmpty) {
       return const SizedBox.shrink();
@@ -5007,13 +5007,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       ? false
                       : (defaultRight ?? false);
               // Kiri: teks dulu (+220). Kanan: shadow dulu (-320).
-              final start = onRight ? p.startMs - 320 : p.startMs + 220;
-              final wipe = onRight ? 500.0 : 650.0;
+              final start = onRight ? p.startMs - 220 : p.startMs + 380;
+              final wipe = onRight ? 900.0 : 1000.0;
               final end = p.endMs;
               if (rel < start || rel > end) continue;
               final into = ((rel - start) / wipe).clamp(0.0, 1.0);
-              final out = rel > end - 280
-                  ? ((end - rel) / 280.0).clamp(0.0, 1.0)
+              final out = rel > end - 400
+                  ? ((end - rel) / 400.0).clamp(0.0, 1.0)
                   : 1.0;
               final a = into * out;
               if (onRight) {
