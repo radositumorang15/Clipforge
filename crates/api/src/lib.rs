@@ -25,6 +25,7 @@ use tracing::info;
 use uuid::Uuid;
 
 pub mod ai;
+pub mod hook;
 pub mod media;
 pub mod motion_templates;
 pub mod pack;
@@ -159,6 +160,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/ai/models", get(ai::get_ai_models))
         .route("/api/v1/ai/usage", get(ai::get_ai_usage_handler))
         .route("/api/v1/clips/{id}/text/generate", post(ai::generate_clip_text_v3))
+        .route("/api/v1/clips/{id}/hook/suggest", post(hook::suggest_hook_handler).get(hook::suggest_hook_handler))
         .route("/api/v1/clips/{id}/transcript/fix-typos", post(ai::fix_transcript_typos))
         .route(
             "/api/v1/clips/{id}/gaming/transcript-filter",
@@ -402,8 +404,132 @@ async fn update_source_options(
     Ok(Json(serde_json::json!({ "source_id": id, "options": value })))
 }
 
-/// Hapus proyek (source) beserta klip, transkrip, keputusan review, upload, dan job-nya dari database.
-/// File video & hasil render di disk tidak disentuh.
+/// Hapus path hanya jika berada di dalam `work_dir` (aman dari path di luar workspace).
+fn path_under_work(work_dir: &std::path::Path, path: &std::path::Path) -> bool {
+    let Ok(work) = work_dir.canonicalize() else {
+        return false;
+    };
+    let candidate = path
+        .canonicalize()
+        .unwrap_or_else(|_| path.to_path_buf());
+    candidate.starts_with(&work)
+}
+
+async fn remove_fs_quiet(path: &std::path::Path) {
+    if !path.exists() {
+        return;
+    }
+    if path.is_dir() {
+        if let Err(e) = tokio::fs::remove_dir_all(path).await {
+            tracing::warn!("Gagal hapus folder {:?}: {}", path, e);
+        }
+    } else if let Err(e) = tokio::fs::remove_file(path).await {
+        tracing::warn!("Gagal hapus file {:?}: {}", path, e);
+    }
+}
+
+/// Hapus semua file/folder di `dir` yang namanya diawali `prefix` (hanya di dalam dir itu).
+async fn remove_prefixed_in_dir(dir: &std::path::Path, prefix: &str) {
+    let Ok(mut rd) = tokio::fs::read_dir(dir).await else {
+        return;
+    };
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !name.starts_with(prefix) {
+            continue;
+        }
+        let path = entry.path();
+        // Parent sudah di workspace; tetap tolak traversal aneh.
+        if path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with(prefix))
+        {
+            remove_fs_quiet(&path).await;
+        }
+    }
+}
+
+async fn purge_if_under_work(work_dir: &std::path::Path, path: &std::path::Path) -> bool {
+    if path.as_os_str().is_empty() || !path.exists() {
+        return false;
+    }
+    if !path_under_work(work_dir, path) {
+        return false;
+    }
+    remove_fs_quiet(path).await;
+    true
+}
+
+/// Bersihkan artefak workspace lokal untuk satu source + klipnya.
+async fn purge_source_workspace(
+    work_dir: &std::path::Path,
+    source_id: Uuid,
+    source_path: &str,
+    proxy_audio: Option<&str>,
+    proxy_video: Option<&str>,
+    clip_ids: &[Uuid],
+    render_paths: &[Option<String>],
+) -> usize {
+    let mut removed = 0usize;
+
+    // Video sumber (hanya salinan di workspace, bukan file asli di luar app).
+    if purge_if_under_work(work_dir, &resolve_media_path(work_dir, source_path)).await {
+        removed += 1;
+    }
+    for raw in [proxy_audio, proxy_video].into_iter().flatten() {
+        if purge_if_under_work(work_dir, &resolve_media_path(work_dir, raw)).await {
+            removed += 1;
+        }
+    }
+
+    let sid = source_id.to_string();
+    for rel in [
+        format!("proxies/{sid}_audio.wav"),
+        format!("proxies/{sid}_preview.mp4"),
+        format!("thumbnails/source_{sid}.jpg"),
+    ] {
+        if purge_if_under_work(work_dir, &work_dir.join(rel)).await {
+            removed += 1;
+        }
+    }
+    // Unduhan: `{source_id}.ext` atau nama lain yang diawali id.
+    remove_prefixed_in_dir(&work_dir.join("downloads"), &sid).await;
+
+    for clip_id in clip_ids {
+        let cid = clip_id.to_string();
+        // Folder media B-roll / watermark / hook / close per klip.
+        if purge_if_under_work(work_dir, &work_dir.join("media").join(&cid)).await {
+            removed += 1;
+        }
+        remove_prefixed_in_dir(&work_dir.join("previews"), &cid).await;
+        remove_prefixed_in_dir(&work_dir.join("renders"), &cid).await;
+        remove_prefixed_in_dir(&work_dir.join("clip_cuts"), &cid).await;
+        remove_prefixed_in_dir(&work_dir.join("faces"), &cid).await;
+        if purge_if_under_work(
+            work_dir,
+            &work_dir.join("thumbnails").join(format!("{cid}.jpg")),
+        )
+        .await
+        {
+            removed += 1;
+        }
+        removed += 1; // hitungan kasar untuk prefix sweeps per klip
+    }
+
+    for rp in render_paths.iter().flatten() {
+        if purge_if_under_work(work_dir, &resolve_media_path(work_dir, rp)).await {
+            removed += 1;
+        }
+    }
+
+    removed
+}
+
+/// Hapus proyek (source) dari database + seluruh artefak footage di workspace lokal
+/// (downloads, proxies, media/, previews, renders, clip_cuts, thumbnails, faces).
+/// File di luar `work_dir` (video asli user) tidak disentuh.
 async fn delete_source(
     State(state): State<Arc<AppState>>,
     Path(id): Path<Uuid>,
@@ -414,14 +540,20 @@ async fn delete_source(
                      (SELECT id::text FROM clips WHERE source_id::text = $1))";
 
     let mut tx = state.pool.begin().await.map_err(db_err)?;
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sources WHERE id = $1)")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
-    if !exists {
+    let src_row = sqlx::query(
+        "SELECT path, proxy_audio_path, proxy_video_path FROM sources WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_optional(&mut *tx)
+    .await
+    .map_err(db_err)?;
+    let Some(src_row) = src_row else {
         return Err(CoreError::NotFound(format!("Source {} not found", id)).into());
-    }
+    };
+    let source_path: String = src_row.get("path");
+    let proxy_audio: Option<String> = src_row.get("proxy_audio_path");
+    let proxy_video: Option<String> = src_row.get("proxy_video_path");
+
     let busy: bool = sqlx::query_scalar(&format!(
         "SELECT EXISTS (SELECT 1 FROM jobs WHERE state IN ('queued', 'running') AND {job_match})"
     ))
@@ -436,6 +568,15 @@ async fn delete_source(
         .into());
     }
 
+    let clip_rows = sqlx::query("SELECT id, render_path FROM clips WHERE source_id = $1")
+        .bind(id)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(db_err)?;
+    let clip_ids: Vec<Uuid> = clip_rows.iter().map(|r| r.get("id")).collect();
+    let render_paths: Vec<Option<String>> = clip_rows.iter().map(|r| r.get("render_path")).collect();
+    let clips = clip_ids.len() as i64;
+
     sqlx::query("DELETE FROM uploads WHERE clip_id IN (SELECT id FROM clips WHERE source_id = $1)")
         .bind(id)
         .execute(&mut *tx)
@@ -446,11 +587,6 @@ async fn delete_source(
         .execute(&mut *tx)
         .await
         .map_err(db_err)?;
-    let clips: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM clips WHERE source_id = $1")
-        .bind(id)
-        .fetch_one(&mut *tx)
-        .await
-        .map_err(db_err)?;
     sqlx::query("DELETE FROM sources WHERE id = $1")
         .bind(id)
         .execute(&mut *tx)
@@ -458,8 +594,27 @@ async fn delete_source(
         .map_err(db_err)?;
     tx.commit().await.map_err(db_err)?;
 
-    info!("Source {} deleted ({} clips)", id, clips);
-    Ok(Json(serde_json::json!({ "source_id": id, "deleted": true, "clips": clips })))
+    let purged = purge_source_workspace(
+        &state.config.work_dir,
+        id,
+        &source_path,
+        proxy_audio.as_deref(),
+        proxy_video.as_deref(),
+        &clip_ids,
+        &render_paths,
+    )
+    .await;
+
+    info!(
+        "Source {} deleted ({} clips, ~{} workspace paths purged)",
+        id, clips, purged
+    );
+    Ok(Json(serde_json::json!({
+        "source_id": id,
+        "deleted": true,
+        "clips": clips,
+        "workspace_purged": purged,
+    })))
 }
 
 async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, ApiError> {
@@ -616,6 +771,47 @@ async fn get_source_clips(
     Ok(Json(items))
 }
 
+/// Options source untuk UI Studio: alias `clip_count` / `target_duration` agar hydrate konsisten.
+fn normalize_source_options_json(mut opts: serde_json::Value) -> serde_json::Value {
+    if let Some(obj) = opts.as_object_mut() {
+        if !obj.contains_key("clip_count") {
+            if let Some(v) = obj.get("target_clip_count").cloned() {
+                obj.insert("clip_count".into(), v);
+            }
+        }
+        if !obj.contains_key("target_clip_count") {
+            if let Some(v) = obj.get("clip_count").cloned() {
+                obj.insert("target_clip_count".into(), v);
+            }
+        }
+        if !obj.contains_key("target_duration") {
+            if let Some(v) = obj.get("duration_preset").cloned() {
+                obj.insert("target_duration".into(), v);
+            }
+        }
+        if !obj.contains_key("duration_preset") {
+            if let Some(v) = obj.get("target_duration").cloned() {
+                obj.insert("duration_preset".into(), v);
+            }
+        }
+    }
+    opts
+}
+
+async fn fetch_source_options_json(
+    pool: &DbPool,
+    source_id: Option<&str>,
+) -> Option<serde_json::Value> {
+    let sid = Uuid::parse_str(source_id?).ok()?;
+    let opts: serde_json::Value = sqlx::query_scalar("SELECT options FROM sources WHERE id = $1")
+        .bind(sid)
+        .fetch_optional(pool)
+        .await
+        .ok()
+        .flatten()?;
+    Some(normalize_source_options_json(opts))
+}
+
 async fn get_active_job(
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, ApiError> {
@@ -659,6 +855,7 @@ async fn get_active_job(
             let last_error: Option<String> = r.get("last_error");
             let payload: serde_json::Value = r.get("payload");
             let source_id = payload.get("source_id").and_then(|v| v.as_str());
+            let options = fetch_source_options_json(&state.pool, source_id).await;
 
             Ok(Json(serde_json::json!({
                 "has_active": true,
@@ -671,6 +868,7 @@ async fn get_active_job(
                 "stage_label": stage_label.unwrap_or_else(|| "Memproses...".to_string()),
                 "logs": logs.unwrap_or_else(|| serde_json::json!([])),
                 "source_id": source_id,
+                "options": options,
                 "attempts": attempts,
                 "last_error": last_error,
             })))
@@ -741,6 +939,8 @@ async fn get_job_status(
                     }
             }
 
+            let options = fetch_source_options_json(&state.pool, source_id).await;
+
             Ok(Json(serde_json::json!({
                 "id": id,
                 "job_id": id,
@@ -753,6 +953,7 @@ async fn get_job_status(
                 "attempts": attempts,
                 "last_error": last_error,
                 "source_id": source_id,
+                "options": options,
             })))
         }
         None => Err(CoreError::NotFound(format!("Job {} not found", job_id)).into()),
@@ -1691,16 +1892,23 @@ async fn preview_render_handler(
     let cid_str = clip_id.to_string();
     let on_progress = move |stage: PreviewStage, frac: f64| {
         if let Ok(mut m) = progress_state.motion_progress.lock() {
-            let pct = match stage {
-                PreviewStage::Prepare => 5.0,
-                PreviewStage::Render => 10.0 + 88.0 * frac,
+            let (pct, detail) = match stage {
+                PreviewStage::Prepare => (5.0, "Siapkan render".into()),
+                PreviewStage::Render => (
+                    10.0 + 70.0 * frac,
+                    format!("Bake FFmpeg {:.0}%", frac * 100.0),
+                ),
+                PreviewStage::Behind => (
+                    80.0 + 18.0 * frac,
+                    format!("Person-matte {:.0}%", frac * 100.0),
+                ),
             };
             m.insert(
                 cid_str.clone(),
                 serde_json::json!({
                     "stage": "render",
                     "percent": pct,
-                    "detail": format!("Bake FFmpeg {:.0}%", pct),
+                    "detail": detail,
                     "done": false
                 }),
             );
@@ -1817,7 +2025,8 @@ async fn render_clip_handler(
     set("prepare", 2.0);
     let on_progress = |stage: PreviewStage, frac: f64| match stage {
         PreviewStage::Prepare => set("prepare", 5.0),
-        PreviewStage::Render => set("render", 10.0 + 89.0 * frac),
+        PreviewStage::Render => set("render", 10.0 + 70.0 * frac),
+        PreviewStage::Behind => set("render", 80.0 + 18.0 * frac),
     };
     let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
     let result = orchestrator

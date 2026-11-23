@@ -40,6 +40,7 @@ import '../../../core/providers/motion_text_providers.dart';
 import '../widgets/media_panel.dart';
 import '../widgets/ae_asset_slots_bar.dart';
 import '../widgets/motion_text_layer.dart';
+import '../widgets/text_motion_curves.dart';
 import '../../../core/models/clip_angle.dart';
 import '../../../core/models/gaming_layout.dart';
 import '../../../core/motion/clip_edit_controller.dart';
@@ -150,6 +151,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   String? _closeFootageLabel;
   int _closeFootageDurationMs = 0;
   bool _closeFootageSyncing = false;
+
+  /// Hook depan (intro) — footage manual di depan, atau cold-open dari potongan sumber.
+  static const String _kHookSegId = '__hook_footage';
+  bool _hookFootageEnabled = false;
+  String? _hookFootageFile;
+  String? _hookFootageLabel;
+  int _hookFootageDurationMs = 0;
+  bool _hookFootageSyncing = false;
+  bool _coldOpenEnabled = false;
+  int _coldOpenStartMs = 0;
+  int _coldOpenEndMs = 0;
+  String? _coldOpenText;
+  bool _suggestingHook = false;
 
   /// Chip progres mengambang (bake / watermark / close / angle / motion).
   String? _workChipTitle;
@@ -345,13 +359,39 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _closeFootageFile = close['file'] as String?;
       _closeFootageLabel = close['label'] as String?;
       _closeFootageDurationMs = (close['duration_ms'] as num?)?.toInt() ?? 0;
-      _showIntroOutro = _closeFootageEnabled;
     } else {
       _closeFootageEnabled = false;
       _closeFootageFile = null;
       _closeFootageLabel = null;
       _closeFootageDurationMs = 0;
     }
+    final hook = spec['hook_footage'];
+    if (hook is Map) {
+      _hookFootageEnabled = hook['enabled'] == true;
+      _hookFootageFile = hook['file'] as String?;
+      _hookFootageLabel = hook['label'] as String?;
+      _hookFootageDurationMs = (hook['duration_ms'] as num?)?.toInt() ?? 0;
+    } else {
+      _hookFootageEnabled = false;
+      _hookFootageFile = null;
+      _hookFootageLabel = null;
+      _hookFootageDurationMs = 0;
+    }
+    final cold = spec['cold_open'];
+    if (cold is Map) {
+      _coldOpenEnabled = cold['enabled'] == true;
+      _coldOpenStartMs = (cold['start_ms'] as num?)?.toInt() ?? 0;
+      _coldOpenEndMs = (cold['end_ms'] as num?)?.toInt() ?? 0;
+      _coldOpenText = cold['text'] as String?;
+    } else {
+      _coldOpenEnabled = false;
+      _coldOpenStartMs = 0;
+      _coldOpenEndMs = 0;
+      _coldOpenText = null;
+    }
+    _showIntroOutro = _closeFootageEnabled ||
+        _hookFootageEnabled ||
+        _coldOpenEnabled;
     _showCaptions = spec['show_captions'] as bool? ?? true;
     _exportResolution = spec['resolution'] as String? ?? '1080p';
     _editorMode = spec['editor_mode'] as String?;
@@ -586,6 +626,18 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       'timeline_segments': syncedTl,
       if (_imageWatermarkActive) 'media_enabled': true,
       'timer_bar': _showTimerBar,
+      'hook_footage': {
+        'enabled': _hookFootageEnabled,
+        if (_hookFootageFile != null) 'file': _hookFootageFile,
+        if (_hookFootageLabel != null) 'label': _hookFootageLabel,
+        'duration_ms': _hookFootageDurationMs,
+      },
+      'cold_open': {
+        'enabled': _coldOpenEnabled,
+        'start_ms': _coldOpenStartMs,
+        'end_ms': _coldOpenEndMs,
+        if (_coldOpenText != null) 'text': _coldOpenText,
+      },
       'close_footage': {
         'enabled': _closeFootageEnabled,
         if (_closeFootageFile != null) 'file': _closeFootageFile,
@@ -1501,6 +1553,20 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         'duration_ms': _closeFootageDurationMs,
       };
 
+  Map<String, dynamic> _hookFootageJson() => {
+        'enabled': _hookFootageEnabled,
+        if (_hookFootageFile != null) 'file': _hookFootageFile,
+        if (_hookFootageLabel != null) 'label': _hookFootageLabel,
+        'duration_ms': _hookFootageDurationMs,
+      };
+
+  Map<String, dynamic> _coldOpenJson() => {
+        'enabled': _coldOpenEnabled,
+        'start_ms': _coldOpenStartMs,
+        'end_ms': _coldOpenEndMs,
+        if (_coldOpenText != null) 'text': _coldOpenText,
+      };
+
   /// Pasang / lepas close footage setelah video habis (append di bake/export).
   Future<void> _syncCloseFootage({bool toast = false}) async {
     final clip = _currentClip;
@@ -1571,7 +1637,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (!mounted) return;
       setState(() {
         _currentClip = clip.copyWith(editSpec: spec);
-        _showIntroOutro = _closeFootageEnabled;
+        _showIntroOutro = _closeFootageEnabled ||
+            _hookFootageEnabled ||
+            _coldOpenEnabled;
         _motionPreviewStale = true;
       });
       final closePatch = Map<String, dynamic>.from(spec)..remove('captions');
@@ -1732,6 +1800,519 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       return;
     }
     await _importCloseFootagePaths([_kCloseExamplePath]);
+  }
+
+  /// Pasang / lepas hook footage di depan video (prepend di bake/export).
+  Future<void> _syncHookFootage({bool toast = false}) async {
+    final clip = _currentClip;
+    if (clip == null || _hookFootageSyncing) return;
+    _hookFootageSyncing = true;
+    _beginWorkChip(
+      'Hook depan',
+      detail: _hookFootageEnabled
+          ? 'Menyisipkan footage di depan…'
+          : 'Melepas hook footage…',
+      percent: 12,
+      pollServer: false,
+    );
+    try {
+      final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
+      final tl = Map<String, dynamic>.from(
+        spec['timeline_segments'] as Map? ?? {},
+      );
+      final media = List<Map<String, dynamic>>.from(
+        ((tl['media'] as List?) ?? const [])
+            .whereType<Map>()
+            .map((m) => Map<String, dynamic>.from(m)),
+      );
+      media.removeWhere((m) => (m['id'] as String?) == _kHookSegId);
+
+      if (_hookFootageEnabled &&
+          _hookFootageFile != null &&
+          _hookFootageFile!.isNotEmpty) {
+        final dur = (_hookFootageDurationMs > 0 ? _hookFootageDurationMs : 3000)
+            .clamp(500, 12000);
+        // Segmen marker di timeline (tidak di-overlay di dalam klip — brand hook_footage).
+        final startAbs = clip.startMs - dur;
+        final endAbs = clip.startMs;
+        final hookFile = _hookFootageFile!;
+        final hookUrl = '$_mediaHost/workspace/media/${clip.id}/$hookFile';
+        media.add({
+          'id': _kHookSegId,
+          'label': _hookFootageLabel ?? 'Hook depan',
+          'start_ms': startAbs,
+          'end_ms': endAbs,
+          'file': hookFile,
+          'kind': 'video',
+          'mode': 'full',
+          'look': 'none',
+          'transition': 'flash_blur',
+          'bg': 'black',
+          'src_in_ms': 0,
+          'x': 0.5,
+          'y': 0.5,
+          'scale': 1.0,
+          'brand': 'hook_footage',
+          'url': hookUrl,
+          'thumb_url': hookUrl,
+        });
+        spec['media_enabled'] = true;
+      }
+
+      tl['media'] = media;
+      spec['timeline_segments'] = tl;
+      spec['hook_footage'] = _hookFootageJson();
+      spec['cold_open'] = _coldOpenJson();
+
+      if (!mounted) return;
+      setState(() {
+        _currentClip = clip.copyWith(editSpec: spec);
+        _showIntroOutro =
+            _hookFootageEnabled || _closeFootageEnabled || _coldOpenEnabled;
+        _motionPreviewStale = true;
+      });
+      final patch = Map<String, dynamic>.from(spec)..remove('captions');
+      await _editCtl.enqueueAndFlush(
+        clip.id,
+        {'edit_spec': patch},
+        invalidate: false,
+      );
+      if (_hookFootageEnabled && _hookFootageFile != null) {
+        _playbackMs.value = clip.startMs;
+        final vc = _videoController;
+        if (vc != null && vc.value.isInitialized) {
+          unawaited(vc.seekTo(Duration(milliseconds: clip.startMs)));
+        }
+      }
+      _timelineCtl.reloadFromClip();
+      _markBakeStale();
+      _preferLiveForGamingEdit();
+      _endWorkChip(
+        success: true,
+        detail: _hookFootageEnabled && _hookFootageFile != null
+            ? 'Hook di Live (ikut export)'
+            : 'Hook footage dilepas',
+      );
+      if (toast && mounted) {
+        final durSec = ((_hookFootageDurationMs > 0
+                    ? _hookFootageDurationMs
+                    : 3000)
+                .clamp(500, 12000) /
+            1000);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              _hookFootageEnabled && _hookFootageFile != null
+                  ? 'Hook depan ${durSec.toStringAsFixed(1)}s sebelum isi (Live = export).'
+                  : 'Hook footage dilepas.',
+            ),
+            backgroundColor: CfColors.brand,
+          ),
+        );
+      }
+    } catch (e) {
+      _endWorkChip(success: false, detail: 'Gagal sync hook depan');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Gagal sync hook depan: $e'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    } finally {
+      _hookFootageSyncing = false;
+    }
+  }
+
+  Future<void> _importHookFootagePaths(List<String> paths) async {
+    final clip = _currentClip;
+    if (clip == null || paths.isEmpty) return;
+    try {
+      final items = await importClipMedia(ref, clip.id, paths);
+      if (!mounted) return;
+      if (items.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Gagal impor video hook depan.'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+        return;
+      }
+      final it = items.first;
+      setState(() {
+        _hookFootageEnabled = true;
+        _hookFootageFile = it.name;
+        _hookFootageLabel = it.name;
+        _hookFootageDurationMs = it.durationMs > 0 ? it.durationMs : 3000;
+        // Footage eksternal menang; cold-open sumber dimatikan.
+        _coldOpenEnabled = false;
+        _showIntroOutro = true;
+      });
+      await _syncHookFootage(toast: true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              e.toString().replaceFirst(
+                RegExp(r'^ApiException( \(\d+\))?: '),
+                '',
+              ),
+            ),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    }
+  }
+
+  Future<void> _pickHookFootage() async {
+    final files = await FilePicker.pickFiles(
+      dialogTitle: 'Pilih video hook depan / cold open visual',
+      type: FileType.custom,
+      allowedExtensions: const ['mp4', 'mov', 'm4v', 'webm', 'mkv'],
+    );
+    if (files.isEmpty) return;
+    final paths = files
+        .map((f) => f.path)
+        .whereType<String>()
+        .where((p) => p.isNotEmpty)
+        .toList();
+    if (paths.isEmpty) {
+      for (final f in files) {
+        final bytes = await f.xFile.readAsBytes();
+        if (bytes.isEmpty) continue;
+        final clip = _currentClip;
+        if (clip == null) return;
+        final item = await uploadClipMedia(ref, clip.id, bytes, f.name);
+        setState(() {
+          _hookFootageEnabled = true;
+          _hookFootageFile = item.name;
+          _hookFootageLabel = item.name;
+          _hookFootageDurationMs =
+              item.durationMs > 0 ? item.durationMs : 3000;
+          _coldOpenEnabled = false;
+          _showIntroOutro = true;
+        });
+        await _syncHookFootage(toast: true);
+        return;
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Tidak ada file video yang dipilih.')),
+        );
+      }
+      return;
+    }
+    await _importHookFootagePaths(paths);
+  }
+
+  Future<void> _removeActiveHookFootage() async {
+    setState(() {
+      _hookFootageEnabled = false;
+      _hookFootageFile = null;
+      _hookFootageLabel = null;
+      _hookFootageDurationMs = 0;
+      _showIntroOutro = _closeFootageEnabled || _coldOpenEnabled;
+    });
+    await _syncHookFootage(toast: true);
+  }
+
+  /// Terapkan kandidat saran hook: headline + cold_open + flash_blur di junction.
+  Future<void> _applyHookCandidate(Map<String, dynamic> cand) async {
+    final clip = _currentClip;
+    if (clip == null) return;
+    final startMs = (cand['start_ms'] as num?)?.toInt() ?? 0;
+    final endMs = (cand['end_ms'] as num?)?.toInt() ?? 0;
+    final headline = (cand['headline'] as String?)?.trim();
+    final text = (cand['text'] as String?)?.trim();
+    if (endMs <= startMs) return;
+
+    final durMs = (endMs - startMs).clamp(1500, 3500);
+    final clampedEnd = startMs + durMs;
+
+    setState(() {
+      if (headline != null && headline.isNotEmpty) {
+        _headlineController.text = headline;
+        _isHeadlineDirty = true;
+      }
+      _coldOpenEnabled = true;
+      _coldOpenStartMs = startMs;
+      _coldOpenEndMs = clampedEnd;
+      _coldOpenText = text;
+      // Cold-open dari sumber: matikan footage eksternal agar tidak bentrok.
+      _hookFootageEnabled = false;
+      _showIntroOutro = true;
+    });
+
+    final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
+    spec['cold_open'] = _coldOpenJson();
+    spec['hook_footage'] = _hookFootageJson();
+
+    var motion = Map<String, dynamic>.from(clip.motionSpec ?? {});
+    final moments = List<Map<String, dynamic>>.from(
+      ((motion['flash_blur_moments'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m)),
+    );
+    moments.removeWhere((m) => m['brand'] == 'hook_cold_open');
+    moments.add({
+      ...FlashBlurTemplate.flashBlur.momentAt(0, enabled: true),
+      'brand': 'hook_cold_open',
+    });
+    motion['flash_blur_moments'] = moments;
+
+    final updated = clip.copyWith(
+      hookHeadline: _headlineController.text,
+      editSpec: spec,
+      motionSpec: motion,
+    );
+    setState(() {
+      _currentClip = updated;
+      _motionPreviewStale = true;
+    });
+
+    final editPatch = Map<String, dynamic>.from(spec)..remove('captions');
+    await _editCtl.enqueueAndFlush(
+      clip.id,
+      {
+        'hook_headline': _headlineController.text,
+        'edit_spec': editPatch,
+        'motion_spec': motion,
+      },
+      invalidate: false,
+    );
+    await _syncHookFootage(toast: false);
+    _markBakeStale();
+    if (mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            'Hook diterapkan: "${_headlineController.text}" '
+            '(${(durMs / 1000).toStringAsFixed(1)}s cold open + flash_blur)',
+          ),
+          backgroundColor: CfColors.brand,
+        ),
+      );
+    }
+  }
+
+  Future<void> _clearColdOpen({bool toast = false}) async {
+    final clip = _currentClip;
+    if (clip == null) return;
+    setState(() {
+      _coldOpenEnabled = false;
+      _coldOpenStartMs = 0;
+      _coldOpenEndMs = 0;
+      _coldOpenText = null;
+      _showIntroOutro = _hookFootageEnabled || _closeFootageEnabled;
+    });
+    final spec = Map<String, dynamic>.from(clip.editSpec ?? {});
+    spec['cold_open'] = _coldOpenJson();
+    var motion = Map<String, dynamic>.from(clip.motionSpec ?? {});
+    final moments = List<Map<String, dynamic>>.from(
+      ((motion['flash_blur_moments'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m)),
+    );
+    moments.removeWhere((m) => m['brand'] == 'hook_cold_open');
+    motion['flash_blur_moments'] = moments;
+    setState(() {
+      _currentClip = clip.copyWith(editSpec: spec, motionSpec: motion);
+      _motionPreviewStale = true;
+    });
+    final editPatch = Map<String, dynamic>.from(spec)..remove('captions');
+    await _editCtl.enqueueAndFlush(
+      clip.id,
+      {'edit_spec': editPatch, 'motion_spec': motion},
+      invalidate: false,
+    );
+    _markBakeStale();
+    if (toast && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Cold open dilepas.'),
+          backgroundColor: CfColors.brand,
+        ),
+      );
+    }
+  }
+
+  Future<void> _showSuggestHookDialog() async {
+    final clip = _currentClip;
+    if (clip == null || _suggestingHook) return;
+    setState(() => _suggestingHook = true);
+    _beginWorkChip(
+      'Saran hook',
+      detail: 'Menyaring kandidat dari transkrip…',
+      percent: 20,
+      pollServer: false,
+    );
+    try {
+      final res = await suggestHookCandidates(ref, clip.id);
+      _endWorkChip(success: true, detail: 'Kandidat siap');
+      if (!mounted) return;
+      final cands = ((res?['candidates'] as List?) ?? const [])
+          .whereType<Map>()
+          .map((m) => Map<String, dynamic>.from(m))
+          .toList();
+      if (cands.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Tidak ada kandidat hook dari transkrip ini.'),
+            backgroundColor: CfColors.error,
+          ),
+        );
+        return;
+      }
+      final engine = res?['engine'] as String? ?? 'rules';
+      await showDialog<void>(
+        context: context,
+        builder: (ctx) {
+          return AlertDialog(
+            backgroundColor: CfColors.surfaceRaised,
+            title: const Text(
+              'Saran hook depan',
+              style: TextStyle(color: CfColors.textPrimary, fontSize: 16),
+            ),
+            content: SizedBox(
+              width: 420,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'AI mengusulkan, Anda memilih. Engine: $engine',
+                    style: const TextStyle(
+                      color: CfColors.textTertiary,
+                      fontSize: 11,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  for (var i = 0; i < cands.length; i++) ...[
+                    if (i > 0) const SizedBox(height: 8),
+                    _hookCandidateTile(cands[i], () {
+                      Navigator.of(ctx).pop();
+                      unawaited(_applyHookCandidate(cands[i]));
+                    }),
+                  ],
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(ctx).pop(),
+                child: const Text('Batal'),
+              ),
+            ],
+          );
+        },
+      );
+    } catch (e) {
+      _endWorkChip(success: false, detail: 'Gagal saran hook');
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              e.toString().replaceFirst(
+                RegExp(r'^ApiException( \(\d+\))?: '),
+                '',
+              ),
+            ),
+            backgroundColor: CfColors.error,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _suggestingHook = false);
+    }
+  }
+
+  Widget _hookCandidateTile(Map<String, dynamic> c, VoidCallback onPick) {
+    final score = (c['score'] as num?)?.toInt() ?? 0;
+    final headline = c['headline'] as String? ?? '';
+    final text = c['text'] as String? ?? '';
+    final reasons = ((c['reasons'] as List?) ?? const [])
+        .map((e) => e.toString())
+        .where((s) => s.isNotEmpty)
+        .take(3)
+        .join(' · ');
+    final dur = (c['duration_s'] as num?)?.toDouble() ?? 0;
+    return Material(
+      color: CfColors.surface,
+      borderRadius: BorderRadius.circular(10),
+      child: InkWell(
+        onTap: onPick,
+        borderRadius: BorderRadius.circular(10),
+        child: Padding(
+          padding: const EdgeInsets.all(12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      headline.isNotEmpty ? headline : text,
+                      style: const TextStyle(
+                        color: CfColors.textPrimary,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 8,
+                      vertical: 2,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFF2563EB).withValues(alpha: 0.15),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      '$score',
+                      style: const TextStyle(
+                        color: Color(0xFF60A5FA),
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        fontFamily: 'GeistMono',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (headline.isNotEmpty && text.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  text,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(
+                    color: CfColors.textSecondary,
+                    fontSize: 11,
+                    height: 1.3,
+                  ),
+                ),
+              ],
+              const SizedBox(height: 4),
+              Text(
+                [
+                  if (dur > 0) '${dur.toStringAsFixed(1)}s',
+                  if (reasons.isNotEmpty) reasons,
+                ].join(' · '),
+                style: const TextStyle(
+                  color: CfColors.textTertiary,
+                  fontSize: 10,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
   }
 
   void _setGamingLayout(GamingLayout next, {bool live = false}) {
@@ -4166,6 +4747,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           },
           onFullscreen: () => _openFullPreview(clip),
         ),
+        // Bake sudah memuat right_shadow / side_vignette di FFmpeg; overlay Live-only di bawah.
+        // (Bake: skip agar tidak dobel.)
         if (textLayout != null && !textLayout.isEmpty)
           Positioned.fill(
             child: IgnorePointer(
@@ -4188,6 +4771,287 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _buildGridMarkerOverlay(clip),
         _buildFlashBlurMarkerOverlay(clip),
       ],
+    );
+  }
+
+  /// Gradasi gelap sisi kanan dari `clip_style.grade.right_shadow` (Poins).
+  /// Teks motion digambar di atas overlay ini agar tetap terang.
+  /// Skip bila video motion-base sudah bake (grade termasuk right_shadow).
+  /// Hormati `right_shadow_fade_ms`: opacity naik 0→1 di awal klip (relatif start clip).
+  /// Blur BG / letterbox 16:9: shadow hanya di bingkai video (bukan pita blur atas-bawah).
+  Widget _buildRightShadowOverlay(Clip? clip) {
+    if (_motionBaseUrl != null && _motionBaseUrl!.isNotEmpty) {
+      return const SizedBox.shrink();
+    }
+    final raw = clip?.motionSpec?['clip_style'];
+    final grade = raw is Map ? raw['grade'] : null;
+    final strength = ((grade is Map ? grade['right_shadow'] : null) as num?)
+            ?.toDouble()
+            .clamp(0.0, 1.0) ??
+        0.0;
+    if (strength < 0.01) return const SizedBox.shrink();
+    final fadeMs = ((grade is Map ? grade['right_shadow_fade_ms'] : null) as num?)
+            ?.toInt()
+            .clamp(0, 2500) ??
+        0;
+    final clipStartMs = clip?.startMs ?? 0;
+    final letterbox16x9 = const {
+      'blur_bg',
+      'white_bg',
+      'black_bg',
+    }.contains(_effectiveCropMode);
+    // Mulai ~52% lebar → tepi (pow≈0.5: cepat pekat mid-right, mirip geq bake ref).
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: ValueListenableBuilder<int>(
+          valueListenable: _playbackMs,
+          builder: (_, ms, __) {
+            final local = (ms - clipStartMs).clamp(0, 1 << 30);
+            final fade = fadeMs <= 0
+                ? 1.0
+                : (local / fadeMs).clamp(0.0, 1.0);
+            // Samakan bake geq Poins: mulai ~65% lebar, pow≈0.8, tanpa invert.
+            final s = (strength * fade).clamp(0.0, 1.0);
+            if (s < 0.01) return const SizedBox.shrink();
+            return LayoutBuilder(
+              builder: (context, box) {
+                final w = box.maxWidth;
+                final h = box.maxHeight;
+                if (!w.isFinite || !h.isFinite || w <= 0 || h <= 0) {
+                  return const SizedBox.shrink();
+                }
+                final band = w * 0.35;
+                final gradient = DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: [
+                        Colors.black.withValues(alpha: 0.0),
+                        Colors.black.withValues(alpha: (0.35 * s).clamp(0.0, 1.0)),
+                        Colors.black.withValues(alpha: (0.62 * s).clamp(0.0, 1.0)),
+                        Colors.black.withValues(alpha: (0.85 * s).clamp(0.0, 1.0)),
+                        Colors.black.withValues(alpha: (0.97 * s).clamp(0.0, 1.0)),
+                      ],
+                      stops: const [0.0, 0.22, 0.48, 0.75, 1.0],
+                    ),
+                  ),
+                );
+                if (!letterbox16x9) {
+                  return Align(
+                    alignment: Alignment.centerRight,
+                    child: SizedBox(width: band, height: h, child: gradient),
+                  );
+                }
+                // Kanvas 9:16 → bingkai video 16:9 di tengah.
+                final frameH = (w * 9 / 16).clamp(1.0, h);
+                final top = ((h - frameH) / 2).clamp(0.0, h);
+                return Stack(
+                  children: [
+                    Positioned(
+                      left: w - band,
+                      top: top,
+                      width: band,
+                      height: frameH,
+                      child: gradient,
+                    ),
+                  ],
+                );
+              },
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Shadow dari atas (`grade.top_shadow`) — fade-in di pembuka teks.
+  Widget _buildTopShadowOverlay(Clip? clip) {
+    if (_motionBaseUrl != null && _motionBaseUrl!.isNotEmpty) {
+      return const SizedBox.shrink();
+    }
+    final raw = clip?.motionSpec?['clip_style'];
+    final grade = raw is Map ? raw['grade'] : null;
+    final strength = ((grade is Map ? grade['top_shadow'] : null) as num?)
+            ?.toDouble()
+            .clamp(0.0, 1.0) ??
+        0.0;
+    if (strength < 0.01) return const SizedBox.shrink();
+    final fadeMs = ((grade is Map ? grade['top_shadow_fade_ms'] : null) as num?)
+            ?.toInt()
+            .clamp(0, 2500) ??
+        0;
+    final clipStartMs = clip?.startMs ?? 0;
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: ValueListenableBuilder<int>(
+          valueListenable: _playbackMs,
+          builder: (_, ms, __) {
+            final local = (ms - clipStartMs).clamp(0, 1 << 30);
+            final fade =
+                fadeMs <= 0 ? 1.0 : (local / fadeMs).clamp(0.0, 1.0);
+            final s = strength * fade;
+            if (s < 0.01) return const SizedBox.shrink();
+            return LayoutBuilder(
+              builder: (context, box) {
+                final h = box.maxHeight;
+                if (!h.isFinite || h <= 0) return const SizedBox.shrink();
+                // ~22% tinggi dari atas (mirip geq bake).
+                final band = h * 0.22;
+                return Align(
+                  alignment: Alignment.topCenter,
+                  child: SizedBox(
+                    width: double.infinity,
+                    height: band,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            Colors.black.withValues(alpha: 0.92 * s),
+                            Colors.black.withValues(alpha: 0.55 * s),
+                            Colors.black.withValues(alpha: 0.18 * s),
+                            Colors.black.withValues(alpha: 0.0),
+                          ],
+                          stops: const [0.0, 0.35, 0.7, 1.0],
+                        ),
+                      ),
+                    ),
+                  ),
+                );
+              },
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Panel gelap sisi caption — pulse selaras rise teks (lead 100ms, wipe 500ms).
+  /// Sisi mengikuti wajah (`face_cx`) agar teks tidak menutupi muka. Skip bila bake ada.
+  Widget _buildTextSideShadowOverlay(Clip? clip, MotionTextLayout? textLayout) {
+    if (_motionBaseUrl != null && _motionBaseUrl!.isNotEmpty) {
+      return const SizedBox.shrink();
+    }
+    final raw = clip?.motionSpec?['clip_style'];
+    final grade = raw is Map ? raw['grade'] : null;
+    final strength = ((grade is Map ? grade['text_side_shadow'] : null) as num?)
+            ?.toDouble()
+            .clamp(0.0, 1.0) ??
+        0.0;
+    if (strength < 0.01) return const SizedBox.shrink();
+    final ty = raw is Map ? raw['typography'] : null;
+    final align =
+        ((ty is Map ? ty['align'] : null) as String?)?.toLowerCase() ?? 'auto';
+    final faceCx = textLayout?.faceCx;
+    final side = switch (align) {
+      'left' => 'left',
+      'right' => 'right',
+      'auto' when faceCx != null && faceCx >= 0.52 => 'left',
+      'auto' when faceCx != null && faceCx <= 0.48 => 'right',
+      'auto' => 'left',
+      _ => 'center',
+    };
+    if (side == 'center') return const SizedBox.shrink();
+    final onRight = side == 'right';
+    final clipStart = clip?.startMs ?? 0;
+    final pages = textLayout?.elements
+            .where((e) => e.kind == 'caption')
+            .expand((e) => e.pages)
+            .where((p) => p.startMs >= 4500) // opening pakai top_shadow
+            .toList() ??
+        const <CaptionPageLayout>[];
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: ValueListenableBuilder<int>(
+          valueListenable: _playbackMs,
+          builder: (context, ms, _) {
+            final rel = ms - clipStart;
+            // Lead 100ms + wipe 500ms (= TextEnterRise) + fade-out 280ms.
+            var amp = 0.0;
+            for (final p in pages) {
+              final start = p.startMs - 100;
+              final end = p.endMs;
+              if (rel < start || rel > end) continue;
+              final into = ((rel - start) / 500.0).clamp(0.0, 1.0);
+              final out = rel > end - 280
+                  ? ((end - rel) / 280.0).clamp(0.0, 1.0)
+                  : 1.0;
+              amp = math.max(amp, into * out);
+            }
+            // Tanpa page timing: panel soft penuh (preview style tanpa caption layout).
+            if (pages.isEmpty) amp = 1.0;
+            if (amp < 0.01) return const SizedBox.shrink();
+            return LayoutBuilder(
+              builder: (context, box) {
+                final w = box.maxWidth;
+                final h = box.maxHeight;
+                if (!w.isFinite || !h.isFinite || w <= 0 || h <= 0) {
+                  return const SizedBox.shrink();
+                }
+                final band = w * 0.42 * amp; // wipe lebar mengikuti amp
+                final a = strength * amp;
+                final gradient = DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: LinearGradient(
+                      begin: onRight
+                          ? Alignment.centerRight
+                          : Alignment.centerLeft,
+                      end: onRight
+                          ? Alignment.centerLeft
+                          : Alignment.centerRight,
+                      colors: [
+                        Colors.black.withValues(alpha: (0.92 * a).clamp(0.0, 1.0)),
+                        Colors.black.withValues(alpha: (0.58 * a).clamp(0.0, 1.0)),
+                        Colors.black.withValues(alpha: (0.22 * a).clamp(0.0, 1.0)),
+                        Colors.black.withValues(alpha: 0.0),
+                      ],
+                      stops: const [0.0, 0.35, 0.7, 1.0],
+                    ),
+                  ),
+                );
+                return Align(
+                  alignment:
+                      onRight ? Alignment.centerRight : Alignment.centerLeft,
+                  child: SizedBox(width: band, height: h, child: gradient),
+                );
+              },
+            );
+          },
+        ),
+      ),
+    );
+  }
+
+  /// Vignette kiri–kanan simetris dari `clip_style.grade.side_vignette`.
+  /// Rampa mulai ~22% dari tiap tepi; skip bila bake motion-base sudah memuat grade.
+  Widget _buildSideVignetteOverlay(Clip? clip) {
+    if (_motionBaseUrl != null && _motionBaseUrl!.isNotEmpty) {
+      return const SizedBox.shrink();
+    }
+    final raw = clip?.motionSpec?['clip_style'];
+    final grade = raw is Map ? raw['grade'] : null;
+    final strength = ((grade is Map ? grade['side_vignette'] : null) as num?)
+            ?.toDouble()
+            .clamp(0.0, 1.0) ??
+        0.0;
+    if (strength < 0.01) return const SizedBox.shrink();
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: LayoutBuilder(
+          builder: (context, box) {
+            final w = box.maxWidth;
+            if (!w.isFinite || w <= 0) return const SizedBox.shrink();
+            // Rumus terukur: 1 - edge*clip((|x-0.5|-0.28)/0.22,0,1)^1.3
+            return DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: vignetteGradient(edge: strength),
+              ),
+            );
+          },
+        ),
+      ),
     );
   }
 
@@ -4671,21 +5535,35 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     builder: (_, ms, _) {
                       final m = TimelineMedia.activeAt(timelineMedia, ms);
                       final behind = m?.mode == 'behind';
+                      final rawStyle = clip?.motionSpec?['clip_style'];
+                      final typo = rawStyle is Map ? rawStyle['typography'] : null;
+                      final captionBehind =
+                          typo is Map && typo['caption_behind'] == true;
                       final tl = _currentClip?.editSpec?['timeline_segments'];
                       final audio = tl is Map ? tl['audio'] : null;
                       final hasSfx = audio is List && audio.isNotEmpty;
-                      if (!behind && !hasSfx) return const SizedBox.shrink();
+                      if (!behind && !captionBehind && !hasSfx) {
+                        return const SizedBox.shrink();
+                      }
                       return Column(
                         crossAxisAlignment: CrossAxisAlignment.end,
                         children: [
-                          if (behind) const _ApproxBadge(label: 'behind ≈'),
-                          if (behind && hasSfx) const SizedBox(height: 4),
+                          if (behind || captionBehind)
+                            const _ApproxBadge(label: 'behind ≈'),
+                          if ((behind || captionBehind) && hasSfx)
+                            const SizedBox(height: 4),
                           if (hasSfx) const _ApproxBadge(label: 'sfx ≈'),
                         ],
                       );
                     },
                     ),
                   ),
+
+                // Shadow kanan Poins / vignette kiri-kanan (di bawah teks motion).
+                _buildRightShadowOverlay(clip),
+                _buildTopShadowOverlay(clip),
+                _buildTextSideShadowOverlay(clip, textLayout),
+                _buildSideVignetteOverlay(clip),
 
                 // Penanda GRID/Split saat playhead di momen template atau angle split / B-roll grid.
                 _buildGridMarkerOverlay(clip),
@@ -6482,10 +7360,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Future<void> _removeActiveCloseFootage() async {
     setState(() {
       _closeFootageEnabled = false;
-      _showIntroOutro = false;
       _closeFootageFile = null;
       _closeFootageLabel = null;
       _closeFootageDurationMs = 0;
+      _showIntroOutro = _hookFootageEnabled || _coldOpenEnabled;
     });
     await _syncCloseFootage(toast: true);
   }
@@ -6563,6 +7441,33 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       ));
     }
 
+    if (_hookFootageEnabled &&
+        _hookFootageFile != null &&
+        _hookFootageFile!.isNotEmpty) {
+      items.add((
+        id: 'hook',
+        icon: LucideIcons.zap,
+        title: 'Hook depan',
+        detail:
+            '${_hookFootageLabel ?? _hookFootageFile} · ${_fmtWmSec(_hookFootageDurationMs > 0 ? _hookFootageDurationMs : 3000)} sebelum isi',
+        accent: const Color(0xFFEA580C),
+        onRemove: _removeActiveHookFootage,
+        onSelect: () => setState(() => _overlaySubTab = 2),
+      ));
+    } else if (_coldOpenEnabled) {
+      final dur = (_coldOpenEndMs - _coldOpenStartMs).clamp(0, 12000);
+      items.add((
+        id: 'cold_open',
+        icon: LucideIcons.zap,
+        title: 'Cold open',
+        detail:
+            '${_coldOpenText ?? _headlineController.text} · ${_fmtWmSec(dur)}',
+        accent: const Color(0xFFEA580C),
+        onRemove: () => _clearColdOpen(toast: true),
+        onSelect: () => setState(() => _overlaySubTab = 2),
+      ));
+    }
+
     if (_closeFootageEnabled &&
         _closeFootageFile != null &&
         _closeFootageFile!.isNotEmpty) {
@@ -6620,7 +7525,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           const SizedBox(height: 8),
           if (items.isEmpty)
             const Text(
-              'Belum ada overlay. Sisipkan watermark, timer, atau close footage di bawah.',
+              'Belum ada overlay. Sisipkan watermark, timer, hook depan, atau close footage di bawah.',
               style: TextStyle(
                 color: CfColors.textTertiary,
                 fontSize: 11,
@@ -7283,6 +8188,267 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   onChanged: (v) => setState(() => _showTimerBar = v),
                 )
               else
+                Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                Container(
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: CfColors.surfaceRaised,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: CfColors.border),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Expanded(
+                            child: Text(
+                              'Hook depan',
+                              style: TextStyle(
+                                color: CfColors.textPrimary,
+                                fontSize: 14,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                          Switch(
+                            value: _hookFootageEnabled || _coldOpenEnabled,
+                            activeTrackColor: const Color(0xFFEA580C),
+                            onChanged: (v) {
+                              if (v) {
+                                if (_hookFootageFile != null) {
+                                  setState(() {
+                                    _hookFootageEnabled = true;
+                                    _showIntroOutro = true;
+                                  });
+                                  unawaited(_syncHookFootage(toast: true));
+                                } else if (_coldOpenEnabled) {
+                                  // sudah aktif
+                                } else {
+                                  unawaited(_showSuggestHookDialog());
+                                }
+                              } else {
+                                unawaited(() async {
+                                  if (_coldOpenEnabled) {
+                                    await _clearColdOpen(toast: false);
+                                  }
+                                  if (_hookFootageEnabled) {
+                                    setState(() {
+                                      _hookFootageEnabled = false;
+                                      _hookFootageFile = null;
+                                      _hookFootageLabel = null;
+                                      _hookFootageDurationMs = 0;
+                                    });
+                                    await _syncHookFootage(toast: true);
+                                  }
+                                }());
+                              }
+                            },
+                          ),
+                        ],
+                      ),
+                      const SizedBox(height: 6),
+                      const Text(
+                        'Hybrid: AI mengusulkan teks cold-open, Anda memilih. '
+                        'Footage visual diisi manual (slot di depan).',
+                        style: TextStyle(
+                          color: CfColors.textTertiary,
+                          fontSize: 11,
+                          height: 1.35,
+                        ),
+                      ),
+                      const SizedBox(height: 12),
+                      if (_coldOpenEnabled) ...[
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: CfColors.surface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: CfColors.border),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                LucideIcons.zap,
+                                size: 16,
+                                color: Color(0xFFEA580C),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _headlineController.text.isNotEmpty
+                                          ? _headlineController.text
+                                          : (_coldOpenText ?? 'Cold open'),
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: CfColors.textPrimary,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      'Cold open ${_fmtWmSec((_coldOpenEndMs - _coldOpenStartMs).clamp(0, 12000))} dari sumber + flash_blur',
+                                      style: const TextStyle(
+                                        color: CfColors.textTertiary,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Lepas cold open',
+                                iconSize: 16,
+                                onPressed: () =>
+                                    unawaited(_clearColdOpen(toast: true)),
+                                icon: const Icon(
+                                  LucideIcons.trash2,
+                                  color: CfColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      if (_hookFootageFile != null) ...[
+                        Container(
+                          width: double.infinity,
+                          padding: const EdgeInsets.all(10),
+                          decoration: BoxDecoration(
+                            color: CfColors.surface,
+                            borderRadius: BorderRadius.circular(8),
+                            border: Border.all(color: CfColors.border),
+                          ),
+                          child: Row(
+                            children: [
+                              const Icon(
+                                LucideIcons.clapperboard,
+                                size: 16,
+                                color: Color(0xFFEA580C),
+                              ),
+                              const SizedBox(width: 8),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      _hookFootageLabel ?? _hookFootageFile!,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        color: CfColors.textPrimary,
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                    Text(
+                                      _hookFootageDurationMs > 0
+                                          ? 'Durasi ${_fmtWmSec(_hookFootageDurationMs)} · di depan isi'
+                                          : 'Dipasang di depan isi',
+                                      style: const TextStyle(
+                                        color: CfColors.textTertiary,
+                                        fontSize: 10,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                tooltip: 'Lepas',
+                                iconSize: 16,
+                                onPressed: _hookFootageSyncing
+                                    ? null
+                                    : () => unawaited(
+                                          _removeActiveHookFootage(),
+                                        ),
+                                icon: const Icon(
+                                  LucideIcons.trash2,
+                                  color: CfColors.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                      ],
+                      Row(
+                        children: [
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _suggestingHook
+                                  ? null
+                                  : () => unawaited(_showSuggestHookDialog()),
+                              icon: _suggestingHook
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                        strokeWidth: 2,
+                                      ),
+                                    )
+                                  : const Icon(LucideIcons.sparkles, size: 14),
+                              label: const Text(
+                                'Saran hook',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: OutlinedButton.icon(
+                              onPressed: _hookFootageSyncing
+                                  ? null
+                                  : () => unawaited(_pickHookFootage()),
+                              icon: const Icon(LucideIcons.folderOpen, size: 14),
+                              label: const Text(
+                                'Pilih footage',
+                                style: TextStyle(fontSize: 12),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                      if (_hookFootageFile != null) ...[
+                        const SizedBox(height: 10),
+                        SizedBox(
+                          width: double.infinity,
+                          child: ElevatedButton.icon(
+                            style: ElevatedButton.styleFrom(
+                              backgroundColor: const Color(0xFFEA580C),
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(vertical: 10),
+                            ),
+                            onPressed: _hookFootageSyncing
+                                ? null
+                                : () {
+                                    setState(() => _hookFootageEnabled = true);
+                                    unawaited(_syncHookFootage(toast: true));
+                                  },
+                            icon: const Icon(LucideIcons.circlePlay, size: 14),
+                            label: Text(
+                              _hookFootageSyncing
+                                  ? 'Memasang…'
+                                  : 'Sisipkan di depan video',
+                              style: const TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+                const SizedBox(height: 12),
                 Container(
                   padding: const EdgeInsets.all(14),
                   decoration: BoxDecoration(
@@ -7311,7 +8477,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                             onChanged: (v) {
                               setState(() {
                                 _closeFootageEnabled = v;
-                                _showIntroOutro = v;
+                                _showIntroOutro = v ||
+                                    _hookFootageEnabled ||
+                                    _coldOpenEnabled;
                               });
                               unawaited(_syncCloseFootage(toast: true));
                             },
@@ -7383,7 +8551,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                           _closeFootageFile = null;
                                           _closeFootageLabel = null;
                                           _closeFootageDurationMs = 0;
-                                          _showIntroOutro = false;
+                                          _showIntroOutro =
+                                              _hookFootageEnabled ||
+                                                  _coldOpenEnabled;
                                         });
                                         unawaited(
                                           _syncCloseFootage(toast: true),
@@ -7468,6 +8638,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                       ),
                     ],
                   ),
+                ),
+                  ],
                 ),
             ],
           ),

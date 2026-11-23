@@ -12,7 +12,7 @@ use clipforge_media::caption::{
 
     CaptionEditSpec, CaptionPage, CaptionPresetSpec, TranscriptWord, generate_ass, generate_ass_full,
 
-    get_builtin_preset, group_caption_pages, parse_user_overlays,
+    generate_caption_behind_ass, get_builtin_preset, group_caption_pages, parse_user_overlays,
 
 };
 
@@ -20,7 +20,8 @@ use clipforge_media::motion_scene::{build_motion_scene, resolve_motion_spec, wor
 use clipforge_media::text_layout::{TextLayout, describe as describe_text_layout};
 use clipforge_media::transform::BaseFill;
 use clipforge_media::{
-    behind_media_spans, close_footage_tail, edit_has_behind_media, merge_spans, FaceSample, FaceTrack,
+    behind_media_spans, close_footage_tail, cold_open_range, edit_has_behind_media, hook_footage_head,
+    merge_spans, FaceSample, FaceTrack,
     FfmpegMedia, ManualAngle, MediaOverlay, MotionRenderOptions, MotionScene, ResolvedMotionPlan,
     TimedEffect, TimelineSfx,
 };
@@ -35,6 +36,8 @@ struct PreparedMotion {
     timeline_sfx: Vec<TimelineSfx>,
     angles: Vec<ManualAngle>,
     ass_written: bool,
+    /// ASS caption lockup untuk layer di belakang person-matte (`caption_behind`).
+    behind_captions_ass: Option<PathBuf>,
     /// `motion_spec` setelah koreksi kata transkrip — wajib untuk hook_behind & text-layout.
     fixed_spec: serde_json::Value,
 }
@@ -97,7 +100,7 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
 }
 
 /// Naikkan bila logika bake teks berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
-const PREVIEW_TEXT_FIX_REV: &str = "transcript-fix-behind-v1+close-append-v1";
+const PREVIEW_TEXT_FIX_REV: &str = "podcast-calm-face-pulse-v4";
 
 /// Sidik jari input preview penuh. Versi crate ikut agar preview lama tidak dipakai setelah kode render berubah.
 fn preview_cache_key(
@@ -338,10 +341,34 @@ fn style_framing(motion_spec: &serde_json::Value) -> Option<&'static str> {
     match motion_spec.pointer("/clip_style/camera/framing")?.as_str()? {
         "letterbox" => Some("black"),
         "frame_3x4" => Some("frame_3x4"),
-        "crop" => Some("center"),
+        // Pakai "crop" (bukan alias "center") agar Flutter tab Format & BaseFill konsisten.
+        "crop" => Some("crop"),
         "blur_fill" => Some("blur_fill"),
         _ => None,
     }
+}
+
+/// Resolusi crop: gaming tetap dari edit; framing template `crop`/`frame_3x4` menang atas
+/// blur letterbox Studio (Cut Teks / Poins / Word Stack). Selain itu edit_spec menang.
+fn resolve_crop_mode(edit_spec: &serde_json::Value, motion_spec: &serde_json::Value) -> String {
+    let edit = edit_spec
+        .get("crop_mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if edit == "gaming" {
+        return "gaming".into();
+    }
+    if let Some(sf) = style_framing(motion_spec) {
+        let force = matches!(sf, "crop" | "frame_3x4" | "center");
+        let edit_is_blur = matches!(edit, "" | "blur_fill" | "blur" | "blur_bg" | "auto_frame");
+        if force || edit_is_blur || edit.is_empty() {
+            return sf.into();
+        }
+    }
+    if !edit.is_empty() {
+        return edit.into();
+    }
+    "blur_fill".into()
 }
 
 /// Resolusi canvas export dari `edit_spec.aspect_ratio` + `edit_spec.resolution`.
@@ -408,6 +435,8 @@ pub enum PreviewStage {
     Prepare,
     /// Encode FFmpeg; fraksi 0..1 nyata dari `-progress`.
     Render,
+    /// Person-matte + composite caption/media behind (setelah encode).
+    Behind,
 }
 
 use clipforge_queue::JobQueue;
@@ -426,6 +455,7 @@ use sqlx::Row;
 use std::path::{Path, PathBuf};
 mod ingest;
 
+use tokio::process::Command;
 use tracing::{error, info, warn};
 
 use uuid::Uuid;
@@ -1882,10 +1912,60 @@ impl PipelineOrchestrator {
         }
     }
 
-    /// Occlusion orang di atas layer belakang: judul `hook_behind` dan/atau media mode `behind`
-    /// (chart/aset melayang di belakang kepala). Mask dari sidecar `/v1/person-matte`.
+    /// Prepend hook footage / cold-open di depan isi video.
+    /// Prioritas: `hook_footage` (file eksternal) → `cold_open` (potongan dari sumber).
+    async fn prepend_hook_if_any(
+        &self,
+        clip_id: Uuid,
+        video: &Path,
+        edit_spec: &serde_json::Value,
+        source_path: Option<&Path>,
+        size: (u32, u32),
+    ) {
+        let media_dir = self.config.work_dir.join("media").join(clip_id.to_string());
+        if let Some((head, dur_s)) = hook_footage_head(edit_spec, &media_dir) {
+            if let Err(e) = FfmpegMedia::prepend_head_video(video, &head, dur_s, size, true).await {
+                warn!("Hook footage gagal di-prepend ke {:?}: {}", video, e);
+            }
+            return;
+        }
+        let Some((start_s, end_s)) = cold_open_range(edit_spec) else {
+            return;
+        };
+        let Some(src) = source_path.filter(|p| p.is_file()) else {
+            warn!("Cold open aktif tetapi path sumber tidak ada untuk klip {clip_id}");
+            return;
+        };
+        let dur = (end_s - start_s).clamp(1.0, 4.0);
+        let tmp = video.with_extension("coldopen.tmp.mp4");
+        let cut = Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss"])
+            .arg(format!("{start_s:.3}"))
+            .arg("-i")
+            .arg(src.as_os_str())
+            .args(["-t", &format!("{dur:.3}"), "-c", "copy", "-avoid_negative_ts", "make_zero"])
+            .arg(tmp.as_os_str())
+            .output()
+            .await;
+        let ok = matches!(cut, Ok(ref o) if o.status.success() && tmp.is_file());
+        if !ok {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            warn!("Cold open: gagal memotong sumber untuk klip {clip_id}");
+            return;
+        }
+        if let Err(e) = FfmpegMedia::prepend_head_video(video, &tmp, dur, size, true).await {
+            warn!("Cold open gagal di-prepend ke {:?}: {}", video, e);
+        }
+        let _ = tokio::fs::remove_file(&tmp).await;
+    }
+
+    /// Occlusion orang di atas layer belakang: judul `hook_behind`, caption `caption_behind`,
+    /// dan/atau media mode `behind`. Mask dari sidecar `/v1/person-matte`.
+    /// Caption behind (Poins / ala Social Pro): ASS caption di layer tengah —
+    /// video bersih → teks → orang ber-mask (tepi rambut/bahu rapi).
     /// `video_start_abs_s` = detik absolut sumber di t=0 file `video`.
-    /// `clip_start_s` = awal klip di sumber (konversi hook clip-relatif → file).
+    /// `clip_start_s` = awal klip di sumber (konversi waktu clip-relatif → file).
+    /// `behind_captions_ass` = dokumen ASS lockup (waktu relatif awal klip).
     async fn apply_behind_layers(
         &self,
         video: &Path,
@@ -1897,6 +1977,8 @@ impl PipelineOrchestrator {
         duration_s: f64,
         size: (u32, u32),
         draft: bool,
+        behind_captions_ass: Option<&Path>,
+        progress: Option<&(dyn Fn(f64) + Send + Sync)>,
     ) -> Result<(), CoreError> {
         let hook_offset = (video_start_abs_s - clip_start_s).max(0.0);
         let title = clipforge_media::behind_text::behind_title(motion_spec).and_then(|mut t| {
@@ -1904,44 +1986,99 @@ impl PipelineOrchestrator {
             t.end_s = (t.end_s - hook_offset).min(duration_s);
             (t.end_s - t.start_s >= 0.3).then_some(t)
         });
-        // Matte per rentang (judul & tiap media behind sendiri-sendiri): satu rentang gabungan
-        // yang dipotong batas frame bisa melewatkan media yang jauh dari judul.
         let media_spans = behind_media_spans(edit_spec, video_start_abs_s, duration_s);
         let title_span = title.as_ref().map(|t| (t.start_s, t.end_s));
+        let caption_doc = match behind_captions_ass {
+            Some(p) if p.exists() => {
+                let raw = tokio::fs::read_to_string(p).await.unwrap_or_default();
+                let shifted = clipforge_media::behind_text::shift_ass_times(&raw, -hook_offset);
+                (!shifted.trim().is_empty()).then_some(shifted)
+            }
+            _ => None,
+        };
+        let caption_behind = caption_doc.is_some();
+        // Hanya matte di rentang Dialogue ASS (bukan 0..durasi penuh) — preview Poins ~81s
+        // sebelumnya memicu puluhan request sidecar berurutan dan tampak "macet" di 98%.
+        let caption_spans: Vec<(f64, f64)> = caption_doc
+            .as_ref()
+            .map(|doc| {
+                let raw = clipforge_media::behind_text::ass_dialogue_spans(doc)
+                    .into_iter()
+                    .map(|(a, b)| (a.max(0.0), b.min(duration_s)))
+                    .filter(|(a, b)| b - a >= 0.05)
+                    .collect::<Vec<_>>();
+                if raw.is_empty() && caption_behind && duration_s >= 0.3 {
+                    vec![(0.0, duration_s.min(12.0))]
+                } else {
+                    merge_spans(raw, 0.75)
+                }
+            })
+            .unwrap_or_default();
         let mut spans = media_spans.clone();
         spans.extend(title_span);
+        spans.extend(caption_spans.iter().copied());
         let spans = merge_spans(spans, 0.5);
         if spans.is_empty() {
             return Ok(());
         }
+        // Preview: chunk lebih besar → lebih sedikit round-trip sidecar.
+        let spans: Vec<(f64, f64)> = if draft {
+            const CHUNK: f64 = 8.0;
+            let mut out = Vec::new();
+            for (a, b) in spans {
+                let mut t = a;
+                while t < b - 0.05 {
+                    let e = (t + CHUNK).min(b);
+                    out.push((t, e));
+                    t = e;
+                }
+            }
+            out
+        } else {
+            spans
+        };
 
-        // Segmentasi dari video bersih: tekstur aset di muka tidak membingungkan model.
         let clean = clean.filter(|c| c.exists());
         let seg_video = clean.unwrap_or(video);
         let pad = if draft { 0.04 } else { 0.08 };
         let mut result = Ok(());
+        let n = spans.len().max(1) as f64;
         for (i, &(a, b)) in spans.iter().enumerate() {
-            let matte_start = (a - pad).max(0.0);
-            let mut matte_end = (b + pad).min(duration_s.max(matte_start + 0.5));
-            // Preview: rentang pendek — matte RVM tiap frame; Export memakai rentang penuh.
-            if draft && matte_end - matte_start > 4.0 {
-                matte_end = matte_start + 4.0;
+            if let Some(cb) = progress {
+                cb((i as f64) / n);
             }
+            let matte_start = (a - pad).max(0.0);
+            let matte_end = (b + pad).min(duration_s.max(matte_start + 0.5));
             let with_title = title_span.is_some_and(|(ts, te)| ts < b && te > a);
+            let with_captions = caption_behind
+                && caption_spans.iter().any(|&(cs, ce)| cs < b && ce > a);
             let matte_dir = video.with_extension(format!("matte{i}"));
             let matte = self.request_person_matte(seg_video, matte_start, matte_end, &matte_dir, draft).await;
 
-            let ass_path = video.with_extension("behind.ass");
-            let ass_file = match (&title, with_title) {
-                (Some(t), true) => {
-                    let ass = clipforge_media::behind_text::behind_ass(t, size.0, size.1, matte.and_then(|m| m.2));
-                    tokio::fs::write(&ass_path, ass).await?;
+            let ass_path = video.with_extension(format!("behind{i}.ass"));
+            let ass_file = {
+                let mut doc = String::new();
+                if let (Some(t), true) = (&title, with_title) {
+                    doc = clipforge_media::behind_text::behind_ass(t, size.0, size.1, matte.and_then(|m| m.2));
+                }
+                if with_captions {
+                    if let Some(cap) = &caption_doc {
+                        doc = if doc.is_empty() {
+                            cap.clone()
+                        } else {
+                            clipforge_media::behind_text::merge_ass_docs(&doc, cap)
+                        };
+                    }
+                }
+                if doc.is_empty() {
+                    None
+                } else {
+                    tokio::fs::write(&ass_path, doc).await?;
                     Some(ass_path.as_path())
                 }
-                _ => None,
             };
 
-            // Tanpa mask: judul tetap bisa dibakar; media behind tetap di atas orang (fallback).
+            // Tanpa mask: teks tetap bisa dibakar; media behind tetap di atas orang (fallback).
             let res = if matte.is_none() && ass_file.is_none() {
                 Ok(())
             } else {
@@ -1957,10 +2094,11 @@ impl PipelineOrchestrator {
             let _ = tokio::fs::remove_dir_all(&matte_dir).await;
             let _ = tokio::fs::remove_file(&ass_path).await;
             info!(
-                "Layer belakang subjek {:.2}-{:.2}s (title={} media_behind={} mask={}): {:?}",
+                "Layer belakang subjek {:.2}-{:.2}s (title={} caption_behind={} media_behind={} mask={}): {:?}",
                 matte_start,
                 matte_end,
                 if with_title { title.as_ref().map(|t| t.word.as_str()).unwrap_or("-") } else { "-" },
+                with_captions,
                 media_spans.iter().any(|&(ma, mb)| ma < b && mb > a),
                 matte.is_some(),
                 res.as_ref().err()
@@ -1968,6 +2106,9 @@ impl PipelineOrchestrator {
             if res.is_err() {
                 result = res;
             }
+        }
+        if let Some(cb) = progress {
+            cb(1.0);
         }
         result
     }
@@ -2135,15 +2276,7 @@ impl PipelineOrchestrator {
         let motion_spec: serde_json::Value = row.try_get("motion_spec").unwrap_or_else(|_| serde_json::json!({}));
         let video_path = proxy.map(PathBuf::from).filter(|p| p.exists()).unwrap_or_else(|| PathBuf::from(&source_path));
 
-        // edit_spec.crop_mode (tab Format) menang atas framing gaya motion.
-        let edit_crop = edit_spec.get("crop_mode").and_then(|v| v.as_str()).unwrap_or("blur_fill");
-        let crop_mode = if edit_crop == "gaming" {
-            "gaming"
-        } else if !edit_crop.is_empty() {
-            edit_crop
-        } else {
-            style_framing(&motion_spec).unwrap_or("blur_fill")
-        };
+        let crop_mode = resolve_crop_mode(&edit_spec, &motion_spec);
         let (w, h) = match edit_spec.get("aspect_ratio").and_then(|v| v.as_str()).unwrap_or("9:16") {
             "1:1" | "1_1" | "square" => (1080, 1080),
             "16:9" | "16_9" | "landscape" => (1920, 1080),
@@ -2158,7 +2291,7 @@ impl PipelineOrchestrator {
         let words = words_from_pages(&pages);
         let fixed_spec = self.motion_spec_with_word_fixes(clip_id, &motion_spec, &overrides).await;
         let scene = resolve_motion_spec(&fixed_spec, &words).map(|p| build_motion_scene(&p, w, h, &words));
-        let face = if BaseFill::from_crop_mode(crop_mode).follows_face() {
+        let face = if BaseFill::from_crop_mode(&crop_mode).follows_face() {
             self.fetch_face_track(clip_id, &video_path, start_s, end_s).await
         } else {
             None
@@ -2273,7 +2406,7 @@ impl PipelineOrchestrator {
             .map(|p| build_motion_scene(p, target_w, target_h, &words));
         let overlays = parse_user_overlays(raw_edit_spec);
 
-        let face = if BaseFill::from_crop_mode(crop_mode).follows_face() {
+        let face = if BaseFill::from_crop_mode(&crop_mode).follows_face() {
             self.fetch_face_track(clip_id, video_path, start_s, end_s).await
         } else {
             None
@@ -2313,8 +2446,54 @@ impl PipelineOrchestrator {
         } else {
             false
         };
+        // Caption di belakang subjek: dokumen ASS terpisah (bukan burn di video orang).
+        let behind_captions_ass = match generate_caption_behind_ass(
+            caption_pages,
+            Some(&fixed_spec),
+            scene.as_ref(),
+            &layout,
+            target_w,
+            target_h,
+        ) {
+            Some(doc) => {
+                let path = ass_path.with_extension("behind_captions.ass");
+                tokio::fs::write(&path, doc).await?;
+                Some(path)
+            }
+            None => None,
+        };
 
         let mut effects = TimedEffect::from_style_grade(motion_spec, end_s - start_s);
+        // Cut Teks: shadow panel pulse sebelum tiap blok teks (wipe L/R), bukan gelap statis.
+        if let Some(style) = clipforge_media::caption_lockup::lockup_style(Some(&fixed_spec)) {
+            let strength = style.grade.text_side_shadow as f64;
+            if strength > 0.01 && style.typography.layout == "build" && !caption_pages.is_empty() {
+                let hits = clipforge_media::transform::hit_ranges(&fixed_spec);
+                let cards = clipforge_media::transform::card_ranges(&fixed_spec);
+                let muted = |mid_s: f64| scene.as_ref().is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
+                let crossfade = if style.typography.reveal_scale <= 0.05 {
+                    clipforge_media::caption_build::CALM_CROSSFADE_S
+                } else {
+                    0.0
+                };
+                let stanzas = clipforge_media::caption_build::plan_stanzas(
+                    caption_pages,
+                    &hits,
+                    &cards,
+                    &layout.broll,
+                    muted,
+                    crossfade,
+                );
+                let face_cx = face.as_ref().and_then(clipforge_media::transform::face_cx_median)
+                    .or(layout.face_cx);
+                let windows = clipforge_media::caption_build::shadow_windows(
+                    &stanzas,
+                    style.typography.align.as_str(),
+                    face_cx,
+                );
+                effects = TimedEffect::with_text_side_shadow_pulses(effects, &windows, strength);
+            }
+        }
         effects.extend(TimedEffect::from_edit_spec(raw_edit_spec, start_s, end_s - start_s));
         let media_dir = self.config.work_dir.join("media").join(clip_id.to_string());
         let mut media = MediaOverlay::from_edit_spec(raw_edit_spec, &media_dir, start_s, end_s - start_s);
@@ -2347,6 +2526,7 @@ impl PipelineOrchestrator {
             timeline_sfx,
             angles,
             ass_written,
+            behind_captions_ass,
             fixed_spec,
         })
     }
@@ -2454,25 +2634,7 @@ impl PipelineOrchestrator {
             .try_get("motion_spec")
             .unwrap_or_else(|_| serde_json::json!({}));
 
-        let edit_crop_mode = raw_edit_spec
-            .get("crop_mode")
-            .and_then(|v| v.as_str())
-            .unwrap_or("blur_fill");
-        let motion_camera = motion_spec
-            .get("beats")
-            .and_then(|beats| beats.as_array())
-            .and_then(|beats| beats.first())
-            .and_then(|beat| beat.get("camera"))
-            .and_then(|camera| camera.as_str());
-        // Zoom/punch motion tetap di layer kamera; format kanvas dari edit_spec.
-        let _ = motion_camera;
-        let crop_mode = if edit_crop_mode == "gaming" {
-            "gaming"
-        } else if !edit_crop_mode.is_empty() {
-            edit_crop_mode
-        } else {
-            style_framing(&motion_spec).unwrap_or("blur_fill")
-        };
+        let crop_mode = resolve_crop_mode(&raw_edit_spec, &motion_spec);
 
 
 
@@ -2579,7 +2741,7 @@ impl PipelineOrchestrator {
                 &source_path,
                 start_s,
                 end_s,
-                crop_mode,
+                &crop_mode,
                 &motion_spec,
                 &raw_edit_spec,
                 with_captions,
@@ -2611,7 +2773,7 @@ impl PipelineOrchestrator {
                 &output_tmp,
                 preview_start,
                 preview_end,
-                crop_mode,
+                &crop_mode,
                 target_w,
                 target_h,
                 true,
@@ -2633,6 +2795,8 @@ impl PipelineOrchestrator {
             }
         }
         ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
+        report(PreviewStage::Behind, 0.0);
+        let behind_cb = |f: f64| report(PreviewStage::Behind, f);
         // hook_behind membaca hook_title dari spec ini — harus fixed_spec (bukan DB mentah).
         let behind_res = self
             .apply_behind_layers(
@@ -2645,13 +2809,26 @@ impl PipelineOrchestrator {
                 preview_end - preview_start,
                 (target_w, target_h),
                 true, // draft matte — cepat untuk Preview
+                prepared.behind_captions_ass.as_deref(),
+                progress.is_some().then_some(&behind_cb as &(dyn Fn(f64) + Send + Sync)),
             )
             .await;
         let _ = tokio::fs::remove_file(&clean_tmp).await;
+        if let Some(p) = &prepared.behind_captions_ass {
+            let _ = tokio::fs::remove_file(p).await;
+        }
         if let Err(e) = behind_res {
             warn!("Layer belakang subjek dilewati di preview: {}", e);
         }
-        // Close footage: concat di akhir (isi klip utuh, tidak ditimpa).
+        // Hook depan (footage / cold open) lalu close footage di akhir.
+        self.prepend_hook_if_any(
+            clip_id,
+            &output_tmp,
+            &raw_edit_spec,
+            Some(source_path.as_path()),
+            (target_w, target_h),
+        )
+        .await;
         self.append_close_footage_if_any(clip_id, &output_tmp, &raw_edit_spec, (target_w, target_h))
             .await;
 
@@ -2815,28 +2992,15 @@ impl PipelineOrchestrator {
 
         let is_caption_disabled = !show_captions || edit_spec.preset.as_deref() == Some("none");
 
-        let crop_mode = raw_edit_spec
-
-            .get("crop_mode")
-
-            .and_then(|v| v.as_str())
-
-            .unwrap_or("blur_fill");
-
-        let background_mode = raw_edit_spec
-
-            .get("background_mode")
-
-            .and_then(|v| v.as_str())
-
-            .unwrap_or(crop_mode);
-        // Tab Format (edit_spec) menang; framing template hanya fallback.
-        let background_mode = if crop_mode == "gaming" {
+        let crop_mode = resolve_crop_mode(&raw_edit_spec, &motion_spec);
+        let background_mode: &str = if crop_mode == "gaming" {
             "gaming"
-        } else if !crop_mode.is_empty() {
-            crop_mode
         } else {
-            style_framing(&motion_spec).unwrap_or(background_mode)
+            raw_edit_spec
+                .get("background_mode")
+                .and_then(|v| v.as_str())
+                .filter(|m| !m.is_empty() && *m != "blur_bg" && *m != "blur_fill" && *m != "auto_frame")
+                .unwrap_or(crop_mode.as_str())
         };
 
 
@@ -2894,6 +3058,8 @@ impl PipelineOrchestrator {
             opts,
         )
         .await?;
+        report(PreviewStage::Behind, 0.0);
+        let behind_cb = |f: f64| report(PreviewStage::Behind, f);
         let behind_res = self
             .apply_behind_layers(
                 &output_clip_path,
@@ -2905,9 +3071,14 @@ impl PipelineOrchestrator {
                 end_s - start_s,
                 (target_w, target_h),
                 false, // export: matte kualitas penuh
+                prepared.behind_captions_ass.as_deref(),
+                progress.is_some().then_some(&behind_cb as &(dyn Fn(f64) + Send + Sync)),
             )
             .await;
         let _ = tokio::fs::remove_file(&clean_path).await;
+        if let Some(p) = &prepared.behind_captions_ass {
+            let _ = tokio::fs::remove_file(p).await;
+        }
         if let Err(e) = behind_res {
             warn!("Layer belakang subjek dilewati di export: {}", e);
         }
@@ -2916,7 +3087,15 @@ impl PipelineOrchestrator {
         if let Some(keep) = clipforge_media::transform::timeline_keep_ranges(&raw_edit_spec, start_s, end_s) {
             FfmpegMedia::cut_to_ranges(&output_clip_path, &keep, true).await?;
         }
-        // Outro setelah jump-cut — tetap di ujung hasil akhir.
+        // Hook depan dulu, lalu outro setelah jump-cut.
+        self.prepend_hook_if_any(
+            clip_id,
+            &output_clip_path,
+            &raw_edit_spec,
+            Some(source_path.as_path()),
+            (target_w, target_h),
+        )
+        .await;
         self.append_close_footage_if_any(
             clip_id,
             &output_clip_path,

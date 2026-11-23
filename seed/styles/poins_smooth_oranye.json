@@ -1,0 +1,72 @@
+{
+  "id": "poins_smooth_oranye",
+  "name": "Poins Smooth Oranye",
+  "description": "Varian tenang: opening zoom + right shadow; caption stack blur-slide dari shadow kanan di belakang bahu. Tanpa flash/glitch (lihat poins_hook_flash_glitch).",
+  "source": "learned",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": false
+  },
+  "camera": {
+    "mode": "smooth",
+    "punch_zoom": 1.0,
+    "opening_zoom": 1.12,
+    "opening_ms": 900,
+    "cut_min_ms": 2800,
+    "cut_max_ms": 8000,
+    "framing": "crop",
+    "split_screen": false,
+    "split_every": 4
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Montserrat ExtraBold",
+    "support_font": "Poppins SemiBold",
+    "emphasis_size": 148.0,
+    "support_size": 50.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FF9A1F",
+    "uppercase": false,
+    "emphasis_uppercase": false,
+    "position_y": 0.48,
+    "shadow": 0.55,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "stacked",
+    "accent_color": "#FF9A1F",
+    "accent_style": "color",
+    "accent_font": "Montserrat ExtraBold",
+    "accent_label": null,
+    "accent_every": 2,
+    "glow": 0.4,
+    "glow_color": "#000000",
+    "hook_title": false,
+    "hook_behind": false,
+    "caption_behind": true,
+    "palette": [
+      "#FF9A1F",
+      "#FFFFFF",
+      "#F5C518"
+    ],
+    "align": "right",
+    "reveal_scale": 0.35
+  },
+  "grade": {
+    "preset": "dark_moody",
+    "intensity": 0.4,
+    "vignette": 0.0,
+    "grain": 0.0,
+    "right_shadow": 0.97,
+    "right_shadow_fade_ms": 1000
+  },
+  "effects": {
+    "hit_frames": 0,
+    "hit_style": "none",
+    "text_card_every_s": 0
+  },
+  "director_notes": "Varian TENANG (bukan hook agresif). Opening zoom 1.12× 0.9s + right_shadow fade (x≥0.65 pow0.8). Caption stacked oranye blur-slide dari shadow kanan, person-matte. Soft push setelah opening. TANPA flash oranye / glitch / SFX — untuk itu pakai poins_hook_flash_glitch.",
+  "reference": "c:\\Users\\tamu\\Downloads\\ssstik.io_1795400449269.mp4"
+}

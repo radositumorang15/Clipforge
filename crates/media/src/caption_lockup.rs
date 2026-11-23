@@ -207,6 +207,17 @@ pub fn pick_emphasis(words: &[CaptionWord], chosen: &[String]) -> usize {
 
 /// Teks satu blok dengan reveal per kata (kata yang belum diucapkan transparan).
 fn reveal_text(words: &[&CaptionWord], page_start: f64, uppercase: bool, line_break_at: Option<usize>) -> String {
+    reveal_text_soft(words, page_start, uppercase, line_break_at, false)
+}
+
+/// `soft`: fade+blur ±280ms; selain itu alpha cepat 60ms.
+fn reveal_text_soft(
+    words: &[&CaptionWord],
+    page_start: f64,
+    uppercase: bool,
+    line_break_at: Option<usize>,
+    soft: bool,
+) -> String {
     let mut out = String::new();
     for (i, w) in words.iter().enumerate() {
         if i > 0 {
@@ -214,7 +225,12 @@ fn reveal_text(words: &[&CaptionWord], page_start: f64, uppercase: bool, line_br
         }
         let dt = ((w.start_s - page_start) * 1000.0).max(0.0).round() as u32;
         let text = if uppercase { w.text.to_uppercase() } else { w.text.clone() };
-        if dt < 40 {
+        if soft {
+            out.push_str(&format!(
+                "{{\\alpha&HFF&\\blur4\\t({dt},{},\\alpha&H00&\\blur0)}}{text}",
+                dt + 280
+            ));
+        } else if dt < 40 {
             out.push_str(&format!("{{\\alpha&H00&}}{text}"));
         } else {
             out.push_str(&format!("{{\\alpha&HFF&\\t({dt},{},\\alpha&H00&)}}{text}", dt + 60));
@@ -381,20 +397,42 @@ fn caption_top_extent(t: &TypographyRules, k: f64) -> f64 {
     stacked.max(boxed)
 }
 
-const STACK_GAP: f64 = 0.42;
+/// Jarak vertikal pendukung↔kata besar (× tinggi kapital pendukung). Lebih rapat = stack “nempel” di samping wajah.
+const STACK_GAP: f64 = 0.28;
 const LABEL_GAP: f64 = 0.16;
 const LABEL_H: f64 = 2.0;
 
 /// Posisi otomatis blok caption: `position_y` gaya, diturunkan ke bawah dagu bila wajah terdeteksi.
-pub fn auto_caption_placement(t: &TypographyRules, res_x: u32, res_y: u32, face_floor: Option<f64>) -> Placement {
+/// `align` right + `caption_behind` → ~58% (kantong shadow kanan, ref Poins single-speaker).
+/// Dengan `caption_behind`, wajah tidak mendorong teks ke bawah — teks tetap setinggi bahu/wajah.
+/// `face_cx`: median wajah — `align: auto` menaruh teks di sisi lawan muka.
+pub fn auto_caption_placement(
+    t: &TypographyRules,
+    res_x: u32,
+    res_y: u32,
+    face_floor: Option<f64>,
+    face_cx: Option<f64>,
+) -> Placement {
     let k = res_x.min(res_y) as f64 / 1080.0;
-    let h = res_y as f64;
+    let (w, h) = (res_x as f64, res_y as f64);
     let mut y = t.position_y as f64 * h;
-    if let Some(floor) = face_floor {
+    if let Some(floor) = face_floor.filter(|_| !t.caption_behind) {
         let need = floor * h + 0.018 * h + caption_top_extent(t, k);
         y = y.max(need).min(0.8 * h);
     }
-    Placement { x: res_x as f64 / 2.0, y, scale: 1.0, min_top: None }
+    // caption_behind + right: teks di zona shadow kanan (ref luma turun tajam >60% lebar).
+    // center + caption_behind → 50% (dua pembicara, teks di celah tengah).
+    // auto: sisi berlawanan wajah agar caption tidak menutupi muka pemateri.
+    let side = crate::caption_build::text_side_for_align(t.align.as_str(), face_cx);
+    let x = match (t.align.as_str(), side) {
+        ("center", _) if t.caption_behind => w * 0.50,
+        ("center", _) => w / 2.0,
+        (_, "right") if t.caption_behind => w * 0.58,
+        (_, "right") => w * 0.70,
+        (_, "left") => w * 0.28,
+        _ => w / 2.0,
+    };
+    Placement { x, y, scale: 1.0, min_top: None }
 }
 
 /// Posisi otomatis judul hook (pusat blok), di atas posisi caption kecuali wajah menghalangi.
@@ -429,39 +467,100 @@ fn page_items(p: &PagePlan, t: &TypographyRules, k: f64, accent: Option<&str>) -
     let gap = 0.22 * ss;
     let emph_w = text_width(&emph_text, es, emph_font);
     let dt = ((p.emph.start_s - p.start_s) * 1000.0).max(0.0).round() as u32;
-    let pop = format!("\\fscx86\\fscy86\\t({dt},{},\\fscx100\\fscy100)", dt + 160);
+    // reveal_scale > 0.05 → pop membesar. layout build + 0 → blur+fade (Podcast Cut).
+    // stacked/fixed/kinetic + 0 + UPPER → hard pop 1 frame (Poins body "SISTEMNYA").
+    let soft = t.reveal_scale > 0.05;
+    let hard_pop = !soft && t.layout != "build" && (t.uppercase || t.emphasis_uppercase);
+    let fade_only = !soft && !hard_pop;
+    let pop_ms = if soft { 400u32 } else { 280u32 };
+    let pop = if soft {
+        let pop_from = ((100.0 * t.reveal_scale).round() as u32).clamp(10, 90);
+        format!(
+            "\\fscx{pop_from}\\fscy{pop_from}\\t({dt},{},\\fscx100\\fscy100)",
+            dt + pop_ms
+        )
+    } else {
+        String::new()
+    };
     let accent_tags = match (p.accent, accent) {
         (Some("serif"), Some(c)) => format!("\\3c{c}\\bord{:.1}\\blur{:.1}", 2.5 * k, 7.0 * k),
         (Some("box"), _) => "\\shad0".to_string(),
         (Some(_), Some(c)) => format!("\\1c{c}"),
         _ => String::new(),
     };
-    let blur_in = if t.glow > 0.0 && p.accent != Some("box") {
-        format!("\\blur{:.1}\\t({dt},{},\\blur0)", 9.0 * k, dt + 180)
+    // caption_behind: blur masuk lebih tebal (motion-blur ala "besar" di ref) lalu tajam.
+    let blur_in = if !hard_pop && (t.glow > 0.0 || soft || fade_only) && p.accent != Some("box") {
+        let blur = if t.caption_behind && soft {
+            14.0 * k
+        } else if soft {
+            7.0 * k
+        } else {
+            6.0 * k
+        };
+        format!("\\blur{blur:.1}\\t({dt},{},\\blur0)", dt + pop_ms)
     } else {
         String::new()
     };
-    let fade_in = |delay: u32| format!("\\alpha&HFF&{pop}\\t({},{},\\alpha&H00&)", dt + delay, dt + delay + 50);
+    let fade_ms = if soft { 180 } else { 280 };
+    let fade_in = |delay: u32| {
+        if hard_pop {
+            pop.clone()
+        } else {
+            format!(
+                "\\alpha&HFF&{pop}\\t({},{},\\alpha&H00&)",
+                dt + delay,
+                dt + delay + fade_ms
+            )
+        }
+    };
     let emph_extra = format!("{}{blur_in}{accent_tags}", fade_in(0));
     let emph_item = |an: u8, dx: f64, dy: f64| Item::text(12, emph_style, an, dx, dy, es, emph_text.clone(), emph_extra.clone());
+    // Support: hard pop = muncul penuh; selain itu soft/fade.
+    let soft_sup = !hard_pop && (soft || fade_only);
+    let page_start = p.start_s;
+    let upper = t.uppercase;
     let sup = |an: u8, dx: f64, dy: f64, size: f64, ws: &[&CaptionWord], brk: Option<usize>| {
-        Item::text(11, "LkS", an, dx, dy, size, reveal_text(ws, p.start_s, t.uppercase, brk), String::new())
+        Item::text(
+            11,
+            "LkS",
+            an,
+            dx,
+            dy,
+            size,
+            reveal_text_soft(ws, page_start, upper, brk, soft_sup),
+            String::new(),
+        )
     };
 
     let (mut items, total_w): (Vec<Item>, f64) = match p.variant {
-        // Bertingkat vertikal: pendukung di atas, kata besar, pendukung di bawah (jarak dari tinggi huruf)
+        // Bertingkat vertikal: pendukung di atas, kata besar, pendukung di bawah.
+        // Bila caption_behind / align kanan: pre sedikit ke kiri (dekat pembicara), post ke kanan.
         1 => {
+            let tuck = if t.caption_behind || t.align == "right" {
+                emph_w * 0.12
+            } else {
+                0.0
+            };
             let mut v = vec![emph_item(5, 0.0, ey)];
             let mut w = emph_w;
             if !p.pre.is_empty() {
-                v.push(sup(5, 0.0, -ec / 2.0 - STACK_GAP * sc - sb, ss, &p.pre, None));
-                w = w.max(text_width(&join(&p.pre), ss, &t.support_font));
+                let pre_w = text_width(&join(&p.pre), ss, &t.support_font);
+                v.push(sup(
+                    5,
+                    -tuck,
+                    -ec / 2.0 - STACK_GAP * sc - sb,
+                    ss,
+                    &p.pre,
+                    None,
+                ));
+                w = w.max(pre_w + tuck);
             }
             if !p.post.is_empty() {
                 let descends = !emph_text.chars().all(|c| !"gjpqy".contains(c));
                 let below = ec / 2.0 + STACK_GAP * sc + if descends { 0.24 * ec } else { 0.0 };
-                v.push(sup(5, 0.0, below - (sb - sc), ss, &p.post, None));
-                w = w.max(text_width(&join(&p.post), ss, &t.support_font));
+                let post_w = text_width(&join(&p.post), ss, &t.support_font);
+                v.push(sup(5, tuck * 0.55, below - (sb - sc), ss, &p.post, None));
+                w = w.max(post_w + tuck * 0.55);
             }
             (v, w)
         }
@@ -583,6 +682,10 @@ pub fn events(
     let t = &style.typography;
     let k = res_x.min(res_y) as f64 / 1080.0;
     let accent = t.accent_color.as_deref().map(rgb_to_ass_color);
+    // Slide keluar dari shadow kanan → ke kantong samping wajah (±0.45s, trail blur).
+    let slide = t.caption_behind && t.reveal_scale > 0.05;
+    let slide_px = 128.0 * k;
+    let slide_ms = 450u32;
     let mut out = String::new();
     for p in plan_pages(pages, style, chosen, hits, muted) {
         let place = placement((p.start_s + p.end_s) / 2.0);
@@ -595,6 +698,14 @@ pub fn events(
         let end = format_ass_time(p.end_s);
         for it in items {
             let (x, y) = (cx + it.dx * f, cy + it.dy * f);
+            let pos = if slide && it.rect.is_none() {
+                format!(
+                    "\\move({:.0},{y:.0},{x:.0},{y:.0},0,{slide_ms})",
+                    x + slide_px
+                )
+            } else {
+                format!("\\pos({x:.0},{y:.0})")
+            };
             match it.rect {
                 Some((w, h)) => out.push_str(&format!(
                     "Dialogue: {},{start},{end},{},,0,0,0,,{{\\an5\\pos({x:.0},{y:.0})\\bord0\\shad0\\fad(0,80){}\\p1}}m 0 0 l {w:.0} 0 l {w:.0} {h:.0} l 0 {h:.0}{{\\p0}}\n",
@@ -605,7 +716,7 @@ pub fn events(
                     h = h * f,
                 )),
                 None => out.push_str(&format!(
-                    "Dialogue: {},{start},{end},{},,0,0,0,,{{\\an{}\\pos({x:.0},{y:.0})\\fs{:.0}\\fad(0,80){}}}{}\n",
+                    "Dialogue: {},{start},{end},{},,0,0,0,,{{\\an{}{pos}\\fs{:.0}\\fad(0,80){}}}{}\n",
                     it.layer,
                     it.style,
                     it.an,
@@ -781,11 +892,35 @@ mod tests {
     }
 
     #[test]
+    fn poins_align_right_places_caption_mid_right() {
+        let t = style("poins_smooth_oranye").typography;
+        assert_eq!(t.align, "right");
+        assert!(t.caption_behind, "Poins: teks di belakang kepala (person-matte)");
+        let p = auto_caption_placement(&t, 1080, 1920, None, None);
+        assert!((p.x - 1080.0 * 0.58).abs() < 1.0, "x={}", p.x);
+        assert!((p.y - 0.48 * 1920.0).abs() < 1.0, "y={}", p.y);
+        // caption_behind: face_floor tidak mendorong teks ke bawah dagu
+        let beside = auto_caption_placement(&t, 1080, 1920, Some(0.55), None);
+        assert!((beside.y - p.y).abs() < 1.0, "y tetap setinggi wajah, got {}", beside.y);
+        assert!(t.reveal_scale > 0.3);
+    }
+
+    #[test]
+    fn auto_align_places_caption_opposite_face() {
+        let mut t = style("podcast_calm_blurfade").typography;
+        t.align = "auto".into();
+        let left = auto_caption_placement(&t, 1080, 1920, None, Some(0.62));
+        let right = auto_caption_placement(&t, 1080, 1920, None, Some(0.35));
+        assert!((left.x - 1080.0 * 0.28).abs() < 1.0, "wajah kanan → teks kiri {}", left.x);
+        assert!((right.x - 1080.0 * 0.70).abs() < 1.0, "wajah kiri → teks kanan {}", right.x);
+    }
+
+    #[test]
     fn face_floor_pushes_captions_below_chin_and_scale_applies() {
         let t = style("podcast_sorotan").typography;
-        let free = auto_caption_placement(&t, 1080, 1920, None);
+        let free = auto_caption_placement(&t, 1080, 1920, None, None);
         assert_eq!(free.y, 960.0);
-        let below = auto_caption_placement(&t, 1080, 1920, Some(0.55));
+        let below = auto_caption_placement(&t, 1080, 1920, Some(0.55), None);
         assert!(below.y > 0.55 * 1920.0 + 100.0 && below.y <= 0.8 * 1920.0, "{}", below.y);
 
         let s = style("podcast_sorotan");

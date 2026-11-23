@@ -32,6 +32,8 @@ pub struct TextLayout {
     pub items: BTreeMap<String, TextXform>,
     /// Garis dagu (0..1 tinggi kanvas) untuk posisi otomatis; `None` = wajah tidak diketahui.
     pub face_floor: Option<f64>,
+    /// Median `cx` wajah sumber (0..1); dipakai untuk sisi caption berlawanan muka.
+    pub face_cx: Option<f64>,
     /// Rentang split-screen yang benar-benar dirender (detik relatif klip): caption otomatis
     /// ditaruh di garis sambungan agar tidak menutupi wajah atas maupun bawah.
     pub split: Vec<(f64, f64)>,
@@ -82,6 +84,7 @@ impl TextLayout {
             second: Vec::new(),
         };
         self.face_floor = src.and_then(|src| face_floor(&solo, src, punch_zoom(motion_spec)));
+        self.face_cx = crate::transform::face_cx_median(&solo);
         self
     }
 
@@ -121,7 +124,13 @@ impl TextLayout {
         if self.in_split(mid_s) {
             return Placement { x: res_x as f64 / 2.0, y: res_y as f64 / 2.0, scale: 1.0, min_top: None };
         }
-        caption_lockup::auto_caption_placement(&style.typography, res_x, res_y, self.face_floor)
+        caption_lockup::auto_caption_placement(
+            &style.typography,
+            res_x,
+            res_y,
+            self.face_floor,
+            self.face_cx,
+        )
     }
 
     pub fn hook_placement(&self, style: &ClipStyle, res_x: u32, res_y: u32) -> Placement {
@@ -332,6 +341,9 @@ pub fn describe(
                 "accent_style": t.accent_style,
                 "accent_label": t.accent_label,
                 "layout": t.layout,
+                "align": t.align,
+                "caption_behind": t.caption_behind,
+                "reveal_scale": t.reveal_scale,
                 "box_scale": 0.8,
             },
         }));
@@ -395,6 +407,7 @@ pub fn describe(
         "width": res_x,
         "height": res_y,
         "face_floor": layout.face_floor,
+        "face_cx": layout.face_cx,
         "elements": elements,
     })
 }

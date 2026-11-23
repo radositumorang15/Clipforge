@@ -1,0 +1,72 @@
+{
+  "id": "poins_hook_flash_glitch",
+  "name": "Poins Hook Flash + Glitch",
+  "description": "Hook agresif: flash oranye ~0.27s + glitch masuk/keluar B-roll; badan: kamera terkunci, caption satu kata UPPER hard-pop di kanan, vignette kanan kuat.",
+  "source": "learned",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": true
+  },
+  "camera": {
+    "mode": "smooth",
+    "punch_zoom": 1.0,
+    "opening_zoom": 1.0,
+    "opening_ms": 0,
+    "cut_min_ms": 2800,
+    "cut_max_ms": 8000,
+    "framing": "crop",
+    "split_screen": false,
+    "split_every": 4
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Montserrat ExtraBold",
+    "support_font": "Poppins SemiBold",
+    "emphasis_size": 120.0,
+    "support_size": 48.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": true,
+    "emphasis_uppercase": true,
+    "position_y": 0.46,
+    "shadow": 0.55,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "stacked",
+    "accent_color": "#FF9A1F",
+    "accent_style": "color",
+    "accent_font": "Montserrat ExtraBold",
+    "accent_label": null,
+    "accent_every": 3,
+    "glow": 0.35,
+    "glow_color": "#000000",
+    "hook_title": false,
+    "hook_behind": false,
+    "caption_behind": true,
+    "palette": [
+      "#FF9A1F",
+      "#FFFFFF",
+      "#FF4D1F"
+    ],
+    "align": "right",
+    "reveal_scale": 0.0
+  },
+  "grade": {
+    "preset": "dark_moody",
+    "intensity": 0.4,
+    "vignette": 0.0,
+    "grain": 0.0,
+    "right_shadow": 0.97,
+    "right_shadow_fade_ms": 0
+  },
+  "effects": {
+    "hit_frames": 3,
+    "hit_style": "orange_glitch",
+    "text_card_every_s": 0
+  },
+  "director_notes": "Ref ssstik Poins 44.6s @30fps: (1) Hook 0–12s agresif — hit_1 flash oranye ~270ms (tint→puncak putih→wash #FF4D1F), hit_2+ glitch RGB ~100ms di pergantian B-roll. SFX whoosh/hit di flash. (2) Badan 12–44s TENANG: kamera TERKUNCI (punch 1.0, tanpa opening/soft-push), caption SATU KATA UPPER hard-pop 1 frame di kanan wajah (x~58%, y~0.46), tanpa fade/blur. (3) right_shadow mulai x=0.65 pow0.8 edge 0.97, grain=0. Flash/glitch HANYA di hook/B-roll — jangan di badan. Template terpisah dari poins_smooth_oranye.",
+  "reference": "c:\\Users\\tamu\\Downloads\\ssstik.io_1795400449269.mp4"
+}

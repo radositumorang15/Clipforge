@@ -3,7 +3,7 @@
   "name": "Explainer",
   "description": "Motion graphics edukatif: kartu, ikon, anotasi tangan, dan transisi. Cocok untuk materi penjelasan dan angka.",
   "graphics": { "enabled": true, "families": [], "annotations": true, "micro_items": true, "sfx": true },
-  "camera": { "mode": "smooth", "punch_zoom": 1.25, "cut_min_ms": 2200, "cut_max_ms": 4500, "framing": null },
+  "camera": { "mode": "smooth", "punch_zoom": 1.22, "cut_min_ms": 2200, "cut_max_ms": 4500, "framing": null },
   "typography": {
     "mode": "karaoke",
     "emphasis_font": "Montserrat Black",

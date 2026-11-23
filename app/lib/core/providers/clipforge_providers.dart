@@ -137,7 +137,7 @@ Future<bool> updateSourceOptions(
 
 /// Provider kandidat klip nyata berdasarkan source_id.
 /// Jika source_id null atau 'all', mengambil seluruh klip dari seluruh sumber di database PostgreSQL.
-/// Hapus proyek (source) beserta klip, transkrip, dan job-nya dari database.
+/// Hapus proyek (source) dari database + artefak footage di workspace lokal.
 /// Ditolak server (400) bila proyek masih diproses.
 Future<void> deleteSource(WidgetRef ref, String sourceId) async {
   try {
@@ -506,6 +506,23 @@ Future<Map<String, dynamic>?> testGeminiConnection(WidgetRef ref) async {
   } catch (e) {
     debugPrint('Error testing Gemini connection: $e');
     return null;
+  }
+}
+
+/// Saran Hook depan: 3 kandidat cold-open dari transkrip (aturan + polish AI).
+Future<Map<String, dynamic>?> suggestHookCandidates(
+  WidgetRef ref,
+  String clipId,
+) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.post<Map<String, dynamic>>(
+      '/clips/$clipId/hook/suggest',
+    );
+    return res.data;
+  } catch (e) {
+    debugPrint('Error suggest hook for $clipId: $e');
+    rethrow;
   }
 }
 

@@ -6,6 +6,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../core/models/motion_text_layout.dart';
 import '../../../core/theme/cf_colors.dart';
+import 'text_motion_curves.dart';
 
 Color _hex(String? s, [Color fallback = Colors.white]) {
   final h = (s ?? '').replaceFirst('#', '');
@@ -167,13 +168,25 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
   }
 
   Widget _element(MotionTextElement e, int rel, Size size) {
-    final page = e.kind == 'caption' ? e.pageAt(rel) : null;
+    final pages = e.kind == 'caption' ? e.pagesAt(rel) : const <CaptionPageLayout>[];
+    final page = pages.isEmpty ? null : pages.last;
     final x = _xformOf(e, page);
     final k = size.width / widget.layout.width * x.scale;
     final center = Offset(x.x * size.width, x.y * size.height);
     final selected = _selected == e.key;
+    final calm = ((e.style['reveal_scale'] as num?)?.toDouble() ?? 1.0) <= 0.05;
     final raw = switch (e.kind) {
-      'caption' => page == null ? const SizedBox.shrink() : _caption(e, page, k, rel),
+      'caption' => pages.isEmpty
+          ? const SizedBox.shrink()
+          : (calm
+              ? Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final p in pages)
+                      _calmCaption(e, p, k, rel, size.width),
+                  ],
+                )
+              : _caption(e, page!, k, rel)),
       'hook' => _hook(e, k),
       _ => _scene(e, k),
     };
@@ -360,6 +373,54 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
     );
   }
 
+  /// Caption Podcast Calm: kurva naik kuadrat + exit blur/geser (hasil ukur referensi).
+  Widget _calmCaption(
+    MotionTextElement e,
+    CaptionPageLayout p,
+    double k,
+    int rel,
+    double frameW,
+  ) {
+    final st = e.style;
+    final emphEm = (st['emph_em'] as num?)?.toDouble() ?? 90;
+    final lineH = emphEm * k;
+    final local = (rel - p.startMs).toDouble();
+    final enter = TextEnterRise.at(local, lineH);
+
+    // Exit: mulai ~1s sebelum end (atau page berikutnya).
+    final next = e.pages.where((o) => o.startMs > p.startMs).firstOrNull;
+    final exitAt = next != null
+        ? (next.startMs - TextExit.totalMs).clamp(p.startMs + TextEnterRise.durationMs, p.endMs)
+        : p.endMs;
+    double dx = enter.dx;
+    double dy = enter.dy;
+    double sigma = enter.sigma;
+    double opacity = enter.opacity;
+    if (rel >= exitAt && next != null) {
+      final ex = TextExit.at((rel - exitAt).toDouble(), frameW);
+      final pushLeft = (st['align'] as String?) != 'left';
+      dx = pushLeft ? ex.dx : -ex.dx;
+      dy = 0;
+      sigma = ex.sigma;
+      opacity = 1.0;
+      final fadeStart = p.endMs - 130;
+      if (rel >= fadeStart) {
+        opacity = (1.0 - (rel - fadeStart) / 130.0).clamp(0.0, 1.0);
+      }
+    }
+
+    return Padding(
+      padding: EdgeInsets.only(bottom: lineH * 0.08),
+      child: MotionText(
+        sigma: sigma,
+        dx: dx,
+        dy: dy,
+        opacity: opacity,
+        child: _caption(e, p, k, rel),
+      ),
+    );
+  }
+
   Widget _caption(MotionTextElement e, CaptionPageLayout p, double k, int rel) {
     final emphShown = p.emphMs == null || rel >= p.emphMs!;
     final st = e.style;
@@ -430,29 +491,62 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
       opacity: emphShown ? 1 : 0,
       child: Text(p.emph, style: _style(font, em * k, color)),
     );
+    final behind = st['caption_behind'] == true;
+    final Widget stack;
     if (p.variant == 1) {
-      return Column(
+      // Stacked (Poins): pre di atas, kata kunci besar, post di bawah — tuck ke kiri sedikit.
+      final tuck = behind ? emphEm * k * 0.08 : 0.0;
+      stack = Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment:
+            behind ? CrossAxisAlignment.end : CrossAxisAlignment.center,
+        children: [
+          if (p.pre.isNotEmpty)
+            Transform.translate(
+              offset: Offset(-tuck, 0),
+              child: _words(p.preWords, p.pre, sup, rel),
+            ),
+          emph,
+          if (p.post.isNotEmpty)
+            Transform.translate(
+              offset: Offset(tuck * 0.4, 0),
+              child: _words(p.postWords, p.post, sup, rel),
+            ),
+        ],
+      );
+    } else {
+      stack = Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          if (p.pre.isNotEmpty) _words(p.preWords, p.pre, sup, rel),
+          if (p.pre.isNotEmpty) ...[
+            _words(p.preWords, p.pre, sup, rel,
+                breakAfterFirst: true, align: TextAlign.right),
+            SizedBox(width: supEm * k * 0.22),
+          ],
           emph,
-          if (p.post.isNotEmpty) _words(p.postWords, p.post, sup, rel),
+          if (p.post.isNotEmpty) ...[
+            SizedBox(width: supEm * k * 0.22),
+            _words(p.postWords, p.post, sup, rel, breakAfterFirst: true),
+          ],
         ],
       );
     }
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        if (p.pre.isNotEmpty) ...[
-          _words(p.preWords, p.pre, sup, rel, breakAfterFirst: true, align: TextAlign.right),
-          SizedBox(width: supEm * k * 0.22),
+    // Live ≈ caption_behind: sisi kiri teks pudar (seolah tertutup bahu pembicara).
+    if (!behind || widget.chromeOnly) return stack;
+    return ShaderMask(
+      blendMode: BlendMode.dstIn,
+      shaderCallback: (rect) => const LinearGradient(
+        begin: Alignment.centerLeft,
+        end: Alignment.centerRight,
+        colors: [
+          Color(0x00FFFFFF),
+          Color(0x99FFFFFF),
+          Color(0xFFFFFFFF),
+          Color(0xFFFFFFFF),
         ],
-        emph,
-        if (p.post.isNotEmpty) ...[
-          SizedBox(width: supEm * k * 0.22),
-          _words(p.postWords, p.post, sup, rel, breakAfterFirst: true),
-        ],
-      ],
+        stops: [0.0, 0.14, 0.32, 1.0],
+      ).createShader(rect),
+      child: stack,
     );
   }
 

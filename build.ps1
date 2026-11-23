@@ -1,4 +1,4 @@
-# ============================================================================
+﻿# ============================================================================
 # ClipForge - build.ps1
 # Script untuk build, restart, dan manajemen semua service ClipForge
 # ============================================================================
@@ -481,9 +481,10 @@ function Sync-ProjectData {
         if ($LASTEXITCODE -lt 8) { Write-Ok "assets\ -> app\assets\ tersinkron" } else { Write-Fail "Gagal menyalin assets ke app\assets (robocopy $LASTEXITCODE)" }
     }
     if (Test-Path "$ROOT_DIR\seed\styles") {
-        # /XC /XN /XO: hanya salin gaya yang belum ada, jangan timpa gaya yang sudah diubah/dipelajari di PC ini
-        & robocopy "$ROOT_DIR\seed\styles" "$ROOT_DIR\workspace\styles" *.json /XC /XN /XO /NJH /NJS /NFL /NDL /NP | Out-Null
-        if ($LASTEXITCODE -lt 8) { Write-Ok "seed\styles\ -> workspace\styles\ (gaya yang belum ada)" } else { Write-Fail "Gagal menyalin gaya (robocopy $LASTEXITCODE)" }
+        # /XO: salin bila seed lebih baru ATAU belum ada. Jangan timpa bila workspace lebih baru
+        # (edit lokal user). Tanpa /XN+/XC — update seed (Poins, dll.) harus sampai ke workspace.
+        & robocopy "$ROOT_DIR\seed\styles" "$ROOT_DIR\workspace\styles" *.json /XO /NJH /NJS /NFL /NDL /NP | Out-Null
+        if ($LASTEXITCODE -lt 8) { Write-Ok "seed\styles\ -> workspace\styles\ (baru / seed lebih baru)" } else { Write-Fail "Gagal menyalin gaya (robocopy $LASTEXITCODE)" }
     }
     $global:LASTEXITCODE = 0
 }

@@ -90,9 +90,17 @@ pub struct CameraRules {
     /// Tiap potongan ke-N menjadi split-screen (2 = sering, 6 = jarang).
     #[serde(default = "split_every")]
     pub split_every: u32,
+    /// Zoom pembuka sekali di awal klip (1.0 = tidak ada). Poins ≈ 1.18 selama `opening_ms`.
+    /// Setelah itu skala ditahan; `punch_zoom` tetap mengatur Ken Burns / jump-cut di shot berikutnya.
+    #[serde(default = "opening_zoom_default")]
+    pub opening_zoom: f32,
+    /// Durasi zoom pembuka (ms). 0 = nonaktif meski `opening_zoom` > 1.
+    #[serde(default)]
+    pub opening_ms: u32,
 }
 
 fn split_every() -> u32 { 3 }
+fn opening_zoom_default() -> f32 { 1.0 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct EffectRules {
@@ -181,13 +189,21 @@ pub struct TypographyRules {
     /// Judul hook berupa satu kata raksasa di belakang kepala/tubuh pembicara (butuh `hook_title`).
     #[serde(default)]
     pub hook_behind: bool,
+    /// Caption lockup di belakang tubuh pembicara: orang di-composite di atas teks yang
+    /// menumpuk dekat bahu/wajah (Poins). Butuh person-matte di bake/preview.
+    #[serde(default)]
+    pub caption_behind: bool,
     /// Layout "build": warna kata kunci yang bergiliran per kalimat (kosong = `emphasis_color`).
     #[serde(default)]
     pub palette: Vec<String>,
     /// Layout "build": perataan blok "auto" (kanan di shot pembicara, kiri di B-roll, tengah di kartu)
     /// | "left" | "center" | "right"
+    /// Lockup `right` + `caption_behind`: pusat blok ≈62% lebar (tuck di samping wajah).
     #[serde(default = "auto")]
     pub align: String,
+    /// Build/lockup: skala awal reveal kata besar (0 = hanya blur/fade; 0.25–0.45 = pop membesar ala judul Poins).
+    #[serde(default)]
+    pub reveal_scale: f32,
 }
 
 fn fixed() -> String { "fixed".into() }
@@ -206,6 +222,31 @@ pub struct GradeRules {
     pub vignette: f32,
     #[serde(default)]
     pub grain: f32,
+    /// Gradasi gelap sisi kanan (0–1). Poins terukur: cerah sampai x≈0.65, lalu
+    /// `1-pow(clip((x-0.65)/0.35),0.8)` → tepi ~pedestal (edge ≈0.97). Teks di atasnya.
+    #[serde(default)]
+    pub right_shadow: f32,
+    /// Fade-in `right_shadow` dari 0 → penuh selama N ms di awal klip (0 = langsung penuh).
+    /// Poins ≈ 700–900 ms bersamaan opening zoom.
+    #[serde(default)]
+    pub right_shadow_fade_ms: u32,
+    /// Vignette kiri–kanan simetris (0–1). 0.5 ≈ tepi ±50% kecerahan tengah, rampa mulai
+    /// ~22% dari tiap tepi. Jangan digabung dengan `right_shadow` di template yang sama.
+    #[serde(default)]
+    pub side_vignette: f32,
+    /// Gradasi gelap dari atas (0–1). Podcast Cut Teks ≈ 0.55: sepertiga atas turun ke ~45%
+    /// kecerahan tengah — “shadow dari atas” di belakang teks pembuka.
+    #[serde(default)]
+    pub top_shadow: f32,
+    /// Fade-in `top_shadow` 0→penuh selama N ms di awal (referensi ≈ 800–1000 ms bersamaan
+    /// teks pembuka). 0 = langsung penuh.
+    #[serde(default)]
+    pub top_shadow_fade_ms: u32,
+    /// Gradasi gelap di sisi caption (0–1). Sisi mengikuti `typography.align`
+    /// (left → gelap kiri; right → gelap kanan). Cut Teks ≈ 0.55–0.65: ruang negatif
+    /// gelap dulu, lalu teks muncul; framing menggeser wajah ke sisi lawan.
+    #[serde(default)]
+    pub text_side_shadow: f32,
 }
 
 fn yes() -> bool { true }
@@ -238,7 +279,17 @@ impl Default for GraphicsRules {
 }
 impl Default for CameraRules {
     fn default() -> Self {
-        Self { mode: smooth(), punch_zoom: punch(), cut_min_ms: cut_min(), cut_max_ms: cut_max(), framing: None, split_screen: false, split_every: split_every() }
+        Self {
+            mode: smooth(),
+            punch_zoom: punch(),
+            cut_min_ms: cut_min(),
+            cut_max_ms: cut_max(),
+            framing: None,
+            split_screen: false,
+            split_every: split_every(),
+            opening_zoom: opening_zoom_default(),
+            opening_ms: 0,
+        }
     }
 }
 impl Default for TypographyRules {
@@ -267,14 +318,27 @@ impl Default for TypographyRules {
             glow_color: None,
             hook_title: false,
             hook_behind: false,
+            caption_behind: false,
             palette: Vec::new(),
             align: auto(),
+            reveal_scale: 0.0,
         }
     }
 }
 impl Default for GradeRules {
     fn default() -> Self {
-        Self { preset: none(), intensity: intensity(), vignette: 0.0, grain: 0.0 }
+        Self {
+            preset: none(),
+            intensity: intensity(),
+            vignette: 0.0,
+            grain: 0.0,
+            right_shadow: 0.0,
+            right_shadow_fade_ms: 0,
+            side_vignette: 0.0,
+            top_shadow: 0.0,
+            top_shadow_fade_ms: 0,
+            text_side_shadow: 0.0,
+        }
     }
 }
 
@@ -328,6 +392,8 @@ impl ClipStyle {
             c.mode = "smooth".into();
         }
         c.punch_zoom = finite_or(c.punch_zoom, 1.12).clamp(1.0, 1.22);
+        c.opening_zoom = finite_or(c.opening_zoom, 1.0).clamp(1.0, 1.35);
+        c.opening_ms = if c.opening_zoom <= 1.02 { 0 } else { c.opening_ms.clamp(0, 2500) };
         c.cut_min_ms = c.cut_min_ms.clamp(1200, 6000);
         c.cut_max_ms = c.cut_max_ms.clamp(c.cut_min_ms + 500, 9000);
         c.framing = c.framing.take().filter(|f| FRAMINGS.contains(&f.as_str()));
@@ -372,6 +438,10 @@ impl ClipStyle {
             .filter(|l| !l.is_empty());
         t.accent_every = t.accent_every.clamp(2, 8);
         t.hook_title |= t.hook_behind;
+        // caption_behind hanya relevan untuk lockup di samping pembicara
+        if t.mode != "lockup" {
+            t.caption_behind = false;
+        }
         t.glow = finite_or(t.glow, 0.0).clamp(0.0, 1.0);
         t.glow_color = t.glow_color.take().filter(|c| is_hex(c));
         t.palette.retain(|c| is_hex(c));
@@ -379,10 +449,16 @@ impl ClipStyle {
         if !ALIGNS.contains(&t.align.as_str()) {
             t.align = auto();
         }
+        t.reveal_scale = finite_or(t.reveal_scale, 0.0).clamp(0.0, 0.6);
 
         let fx = &mut self.effects;
         fx.hit_frames = fx.hit_frames.min(4);
-        if fx.hit_style != "flash" && fx.hit_style != "zoom_text" {
+        // "none" valid bila tanpa hit frame (Podcast Calm).
+        // "flash_orange" = kilatan oranye ~270ms; "orange_glitch" = flash oranye lalu glitch RGB.
+        const HIT_OK: &[&str] = &["flash", "zoom_text", "none", "glitch_rec", "flash_orange", "orange_glitch"];
+        if fx.hit_frames == 0 && (fx.hit_style == "none" || fx.hit_style.is_empty()) {
+            fx.hit_style = "none".into();
+        } else if !HIT_OK.contains(&fx.hit_style.as_str()) {
             fx.hit_style = glitch_rec();
         }
         if fx.text_card_every_s > 0 {
@@ -396,6 +472,20 @@ impl ClipStyle {
         g.intensity = finite_or(g.intensity, intensity()).clamp(0.0, 1.0);
         g.vignette = finite_or(g.vignette, 0.0).clamp(0.0, 1.0);
         g.grain = finite_or(g.grain, 0.0).clamp(0.0, 1.0);
+        g.right_shadow = finite_or(g.right_shadow, 0.0).clamp(0.0, 1.0);
+        g.right_shadow_fade_ms = if g.right_shadow < 0.01 {
+            0
+        } else {
+            g.right_shadow_fade_ms.min(2500)
+        };
+        g.side_vignette = finite_or(g.side_vignette, 0.0).clamp(0.0, 1.0);
+        g.top_shadow = finite_or(g.top_shadow, 0.0).clamp(0.0, 1.0);
+        g.top_shadow_fade_ms = if g.top_shadow < 0.01 {
+            0
+        } else {
+            g.top_shadow_fade_ms.min(2500)
+        };
+        g.text_side_shadow = finite_or(g.text_side_shadow, 0.0).clamp(0.0, 1.0);
     }
 }
 
@@ -550,21 +640,26 @@ Aturan keputusan (periksa SETIAP frame):
 - typography.glow = 0-1 bila kata besar punya cahaya/halo lembut di sekelilingnya; glow_color = warna halo (mis. "#000000" untuk halo gelap), null = sewarna kata.
 - typography.hook_title = true bila detik awal menampilkan judul/pertanyaan besar di kotak hitam, ATAU satu kata judul raksasa di bagian atas.
 - typography.hook_behind = true bila kata judul raksasa di detik awal tampil DI BELAKANG kepala/tubuh pembicara (sebagian hurufnya tertutup kepala); hook_title juga harus true.
+- typography.caption_behind = true bila caption lockup menumpuk dekat bahu/wajah dan sebagian tertutup tubuh (orang di-composite di atas teks; Poins).
 - Font: Poppins = sans geometris bulat (huruf "a" satu tingkat); Anton = sans sangat sempit & tinggi; Montserrat = sans geometris lebar; Archivo Black = grotesk tebal ala Helvetica Heavy (di layout build tampil miring); DM Serif Display/Playfair Display = serif miring; Crimson Text = serif tegak ala Times.
 - effects.text_card_every_s = jarak kira-kira (detik) antar kartu teks hitam (layar hitam polos berisi satu kalimat caption utuh); 0 bila tidak ada.
 - effects.hit_frames = jumlah frame "hit" per 30 detik (0-4): frame sekejap dengan kontras ekstrem/hitam-putih, glitch RGB, HUD kamera (REC, timecode), atau satu kata raksasa di layar gelap. 0 bila tidak ada.
-- effects.hit_style = "glitch_rec" bila hit frame memakai glitch warna / HUD REC; "flash" bila hanya hitam-putih kontras; "zoom_text" bila kamera mendadak zoom sangat dekat (≥2x) ke wajah/mulut pembicara sementara satu frasa pendek tampil di kotak/pill berwarna (sering diawali kilatan cahaya oranye / light leak). Momen zoom_text juga dihitung sebagai hit frame.
+- effects.hit_style = "glitch_rec" bila hit frame memakai glitch warna / HUD REC; "flash" bila hanya hitam-putih kontras; "flash_orange" bila kilatan wash oranye ~0.27s (Poins hook); "orange_glitch" bila flash oranye lalu glitch RGB singkat (masuk/keluar B-roll); "zoom_text" bila kamera mendadak zoom sangat dekat (≥2x) ke wajah/mulut pembicara sementara satu frasa pendek tampil di kotak/pill berwarna (sering diawali kilatan cahaya oranye / light leak). Momen zoom_text juga dihitung sebagai hit frame.
 - camera.split_screen = true bila ada frame yang menumpuk dua pembicara atas-bawah; split_every = 2 bila split sering muncul, 3 sedang, 5 jarang.
 
 Field (pakai HANYA nilai yang diizinkan):
 - "name": nama gaya pendek (maks 40 karakter){name_rule}
 - "description": 1 kalimat ciri khas gaya
 - "graphics": {{"enabled": bool, "families": [subset dari {families}] (kosong = semua, hanya relevan bila enabled), "annotations": bool, "micro_items": bool, "sfx": bool}}
-- "camera": {{"mode": "smooth"|"jump_cut"|"push_cut", "punch_zoom": 1.0-1.6, "cut_min_ms": 1200-6000, "cut_max_ms": 1700-9000, "framing": null|"crop"|"blur_fill"|"letterbox"|"frame_3x4", "split_screen": bool, "split_every": 2-6}}
-- "typography": {{"mode": "karaoke"|"lockup", "emphasis_font": {fonts}, "support_font": {fonts}, "emphasis_size": 70-200 (px pada lebar 1080), "support_size": 30-90, "color": "#RRGGBB", "emphasis_color": "#RRGGBB", "uppercase": bool, "emphasis_uppercase": bool, "position_y": 0.3-0.85 (pusat vertikal caption), "shadow": 0-1, "outline": 0-8, "layout": "fixed"|"kinetic"|"stacked"|"build", "palette": ["#RRGGBB", ...], "align": "auto"|"left"|"center"|"right", "accent_color": null|"#RRGGBB", "accent_style": "color"|"box"|"serif", "accent_font": null|{fonts}, "accent_label": null|string, "accent_every": 2-8, "glow": 0-1, "glow_color": null|"#RRGGBB", "hook_title": bool, "hook_behind": bool}}
-- "grade": {{"preset": {grades}, "intensity": 0-1, "vignette": 0-1, "grain": 0-1}}
-- "effects": {{"hit_frames": 0-4, "hit_style": "glitch_rec"|"flash"|"zoom_text", "text_card_every_s": 0|6-60}}
+- "camera": {{"mode": "smooth"|"jump_cut"|"push_cut", "punch_zoom": 1.0-1.6, "opening_zoom": 1.0-1.35, "opening_ms": 0-2500, "cut_min_ms": 1200-6000, "cut_max_ms": 1700-9000, "framing": null|"crop"|"blur_fill"|"letterbox"|"frame_3x4", "split_screen": bool, "split_every": 2-6}}
+- "typography": {{"mode": "karaoke"|"lockup", "emphasis_font": {fonts}, "support_font": {fonts}, "emphasis_size": 70-200 (px pada lebar 1080), "support_size": 30-90, "color": "#RRGGBB", "emphasis_color": "#RRGGBB", "uppercase": bool, "emphasis_uppercase": bool, "position_y": 0.3-0.85 (pusat vertikal caption), "shadow": 0-1, "outline": 0-8, "layout": "fixed"|"kinetic"|"stacked"|"build", "palette": ["#RRGGBB", ...], "align": "auto"|"left"|"center"|"right", "accent_color": null|"#RRGGBB", "accent_style": "color"|"box"|"serif", "accent_font": null|{fonts}, "accent_label": null|string, "accent_every": 2-8, "glow": 0-1, "glow_color": null|"#RRGGBB", "hook_title": bool, "hook_behind": bool, "caption_behind": bool}}
+- "grade": {{"preset": {grades}, "intensity": 0-1, "vignette": 0-1, "grain": 0-1, "right_shadow": 0-1, "right_shadow_fade_ms": 0-2500, "side_vignette": 0-1, "top_shadow": 0-1, "top_shadow_fade_ms": 0-2500, "text_side_shadow": 0-1}}
+  (right_shadow = gradasi gelap kanan Poins. text_side_shadow = panel gelap sisi caption (ikuti align). side_vignette = gelap simetris kiri+kanan. top_shadow = gelap dari tepi atas. Jangan campur right_shadow dengan side_vignette/text_side_shadow.)
+- "typography.reveal_scale": 0 = fade/blur saja; 0.25–0.45 = kata besar muncul membesar (judul "JAGO NGECLIP" ≈ 0.35 dalam ±0.4s).
+- "effects": {{"hit_frames": 0-4, "hit_style": "glitch_rec"|"flash"|"flash_orange"|"orange_glitch"|"zoom_text"|"none", "text_card_every_s": 0|6-60}}
 - "director_notes": 2-4 kalimat arahan kreatif untuk sutradara AI: ritme, kapan punch-in, kata apa yang ditekankan, apa yang harus dihindari.
+- camera.punch_zoom ≤ 1.02 + mode "smooth" = kamera praktis statis setelah opening (tanpa Ken Burns berkelanjutan).
+- camera.opening_zoom > 1.02 + opening_ms ≥ 300 = zoom-in sekali di 0–N ms lalu tahan (Poins ≈ 1.18 / 800ms), walau punch_zoom 1.0.
 
 Sesuaikan cut_min_ms/cut_max_ms dengan rata-rata shot terukur. Keluarkan HANYA JSON."##,
         n = stats.frame_times_s.len(),
@@ -604,6 +699,7 @@ pub fn learn_style_response_schema() -> serde_json::Value {
             }},
             "camera": { "type": "OBJECT", "properties": {
                 "mode": s(Some(&["smooth", "jump_cut", "push_cut"])), "punch_zoom": n(),
+                "opening_zoom": n(), "opening_ms": { "type": "INTEGER" },
                 "cut_min_ms": { "type": "INTEGER" }, "cut_max_ms": { "type": "INTEGER" },
                 "framing": { "type": "STRING", "enum": FRAMINGS, "nullable": true },
                 "split_screen": b(), "split_every": { "type": "INTEGER" }
@@ -617,15 +713,19 @@ pub fn learn_style_response_schema() -> serde_json::Value {
                 "accent_font": { "type": "STRING", "enum": FONTS, "nullable": true },
                 "accent_label": { "type": "STRING", "nullable": true },
                 "accent_every": { "type": "INTEGER" }, "glow": n(), "hook_title": b(), "hook_behind": b(),
+                "caption_behind": b(),
                 "glow_color": { "type": "STRING", "nullable": true },
                 "palette": { "type": "ARRAY", "items": s(None) }, "align": s(Some(ALIGNS)),
-                "uppercase": b(), "emphasis_uppercase": b(), "position_y": n(), "shadow": n(), "outline": n()
+                "uppercase": b(), "emphasis_uppercase": b(), "position_y": n(), "shadow": n(), "outline": n(),
+                "reveal_scale": n()
             }},
             "grade": { "type": "OBJECT", "properties": {
-                "preset": s(Some(GRADE_PRESETS)), "intensity": n(), "vignette": n(), "grain": n()
+                "preset": s(Some(GRADE_PRESETS)), "intensity": n(), "vignette": n(), "grain": n(),
+                "right_shadow": n(), "right_shadow_fade_ms": { "type": "INTEGER" }, "side_vignette": n(),
+                "top_shadow": n(), "top_shadow_fade_ms": { "type": "INTEGER" }, "text_side_shadow": n()
             }},
             "effects": { "type": "OBJECT", "properties": {
-                "hit_frames": { "type": "INTEGER" }, "hit_style": s(Some(&["glitch_rec", "flash", "zoom_text"])),
+                "hit_frames": { "type": "INTEGER" }, "hit_style": s(Some(&["glitch_rec", "flash", "flash_orange", "orange_glitch", "zoom_text", "none"])),
                 "text_card_every_s": { "type": "INTEGER" }
             }}
         },
@@ -756,6 +856,8 @@ pub fn apply_to_plan(plan: &mut SemanticMotionPlan, style: &ClipStyle, words: &[
             accents = pick_graphic_accents(&plan.beats, style, total);
         }
         plan.beats = camera_cut_beats(words, total, style);
+        apply_opening_zoom(&mut plan.beats, style);
+        apply_caption_follow_camera(&mut plan.beats, words, style);
     } else {
         let allowed = &style.graphics.families;
         for (i, beat) in plan.beats.iter_mut().enumerate() {
@@ -770,7 +872,7 @@ pub fn apply_to_plan(plan: &mut SemanticMotionPlan, style: &ClipStyle, words: &[
         if style.jump_cut() {
             let mut k = 0;
             for beat in plan.beats.iter_mut().filter(|b| crate::pacing::is_breather(b)) {
-                beat.custom = Some(cut_composition(k, style, beat.end_ms.saturating_sub(beat.start_ms)));
+                beat.custom = Some(cut_composition(k, style, beat.end_ms.saturating_sub(beat.start_ms), 1.0));
                 k += 1;
             }
         }
@@ -778,7 +880,7 @@ pub fn apply_to_plan(plan: &mut SemanticMotionPlan, style: &ClipStyle, words: &[
     enforce_graphics_limits(plan, style);
 
     let total = plan.beats.iter().map(|b| b.end_ms).max().unwrap_or(0);
-    plan.hit_moments = pick_hit_moments(words, &emphasis, style.effects.hit_frames as usize, total);
+    plan.hit_moments = pick_hit_moments(words, &emphasis, style.effects.hit_frames as usize, total, &style.effects.hit_style);
     if style.zoom_text_hits() {
         widen_hit_phrases(&mut plan.hit_moments, words);
         for h in plan.hit_moments.iter_mut() {
@@ -940,18 +1042,36 @@ const HIT_MIN_GAP_MS: u32 = 7000;
 const HIT_LEAD_MS: u32 = 120;
 /// Detik-detik awal adalah hook; biarkan penonton menangkap kalimat pembuka dulu.
 const HIT_EARLIEST_MS: u32 = 5000;
+/// Poins hook: flash ~6.6s + glitch ~9.3s → gap lebih rapat, hit pendek.
+const HIT_HOOK_GAP_MS: u32 = 2500;
+const HIT_HOOK_EARLIEST_MS: u32 = 5500;
+const HIT_FLASH_ORANGE_MS: u32 = 270;
+const HIT_GLITCH_MS: u32 = 100;
+
+fn is_hook_flash_style(hit_style: &str) -> bool {
+    matches!(hit_style, "flash_orange" | "orange_glitch")
+}
 
 /// Momen hit frame: kata penekanan Gemini (atau kata terberat) yang tersebar, tidak di awal/akhir klip.
-pub fn pick_hit_moments(words: &[WordTimestamp], emphasis: &[String], n: usize, total_ms: u32) -> Vec<HitMoment> {
+pub fn pick_hit_moments(
+    words: &[WordTimestamp],
+    emphasis: &[String],
+    n: usize,
+    total_ms: u32,
+    hit_style: &str,
+) -> Vec<HitMoment> {
     if n == 0 || words.is_empty() {
         return Vec::new();
     }
+    let hook = is_hook_flash_style(hit_style);
+    let earliest = if hook { HIT_HOOK_EARLIEST_MS } else { HIT_EARLIEST_MS };
+    let min_gap = if hook { HIT_HOOK_GAP_MS } else { HIT_MIN_GAP_MS };
     let norm = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).collect::<String>().to_lowercase();
     let wanted: Vec<String> = emphasis.iter().map(|e| norm(e)).filter(|e| e.chars().count() >= 3).collect();
     let mut cands: Vec<(i64, usize)> = words
         .iter()
         .enumerate()
-        .filter(|(_, w)| w.start_ms >= HIT_EARLIEST_MS && w.end_ms + 1000 <= total_ms)
+        .filter(|(_, w)| w.start_ms >= earliest && w.end_ms + 1000 <= total_ms)
         .filter_map(|(i, w)| {
             let n = norm(&w.word);
             let len = n.chars().count() as i64;
@@ -967,7 +1087,7 @@ pub fn pick_hit_moments(words: &[WordTimestamp], emphasis: &[String], n: usize, 
     let mut picked: Vec<&WordTimestamp> = Vec::new();
     for (_, i) in cands {
         let w = &words[i];
-        if picked.iter().all(|p| p.start_ms.abs_diff(w.start_ms) >= HIT_MIN_GAP_MS) {
+        if picked.iter().all(|p| p.start_ms.abs_diff(w.start_ms) >= min_gap) {
             picked.push(w);
             if picked.len() == n {
                 break;
@@ -977,10 +1097,28 @@ pub fn pick_hit_moments(words: &[WordTimestamp], emphasis: &[String], n: usize, 
     picked.sort_by_key(|w| w.start_ms);
     picked
         .into_iter()
-        .map(|w| {
+        .enumerate()
+        .map(|(i, w)| {
             let start = w.start_ms.saturating_sub(HIT_LEAD_MS);
-            let end = (w.end_ms + 450).clamp(start + 900, start + 1400).min(total_ms);
-            HitMoment { start_ms: start, end_ms: end, word: crate::resolve::strip_timing_tags(&w.word).trim_matches(|c: char| !c.is_alphanumeric()).to_string() }
+            let end = if hook {
+                let dur = if hit_style == "orange_glitch" && i > 0 {
+                    HIT_GLITCH_MS
+                } else if hit_style == "flash_orange" || hit_style == "orange_glitch" {
+                    HIT_FLASH_ORANGE_MS
+                } else {
+                    HIT_GLITCH_MS
+                };
+                (start + dur).min(total_ms).max(start + 50)
+            } else {
+                (w.end_ms + 450).clamp(start + 900, start + 1400).min(total_ms)
+            };
+            HitMoment {
+                start_ms: start,
+                end_ms: end,
+                word: crate::resolve::strip_timing_tags(&w.word)
+                    .trim_matches(|c: char| !c.is_alphanumeric())
+                    .to_string(),
+            }
         })
         .collect()
 }
@@ -1041,10 +1179,14 @@ fn pick_graphic_accents(beats: &[MotionBeat], style: &ClipStyle, total_ms: u32) 
 /// Beat punch-in rapat untuk setiap hit frame.
 fn hit_beats(hits: &[HitMoment], style: &ClipStyle) -> Vec<MotionBeat> {
     let zoom_text = style.zoom_text_hits();
+    let locked = style.camera.punch_zoom <= 1.02 && style.camera.opening_zoom <= 1.02;
     let (z_from, z_to, ease_ms) = if zoom_text {
         // Zoom-text tenang: cukup terasa, tidak mendekati wajah ekstrem.
         let z = (style.camera.punch_zoom + 0.12).clamp(1.12, 1.28);
         (z * 0.94, z, Some(ZOOM_TEXT_SNAP_MS))
+    } else if locked || is_hook_flash_style(&style.effects.hit_style) {
+        // Kamera terkunci (Poins body) / flash-glitch: jangan Ken Burns di beat hit.
+        (1.0, 1.0, Some(100))
     } else {
         let z = (style.camera.punch_zoom.max(1.06) + 0.08).min(1.28);
         (z, z + 0.03, None)
@@ -1219,10 +1361,14 @@ fn camera_cut_beats(words: &[WordTimestamp], total_ms: u32, style: &ClipStyle) -
         let len = a.end_ms.saturating_sub(last);
         let pause = b.start_ms.saturating_sub(a.end_ms);
         let sentence = a.word.trim_end().ends_with(['.', '!', '?']);
-        if len >= max || (len >= target && (sentence || pause > 250 || a.word.ends_with(','))) || (len >= min && (sentence || pause > 500)) {
-            // Cut di awal frasa berikutnya (bukan di akhir kata) agar potongan lebih bersih.
-            let at = if pause >= 120 {
-                b.start_ms.saturating_sub(60)
+        // Cut Teks: utamakan batas kalimat/jeda nyata agar potongan sinkron ganti lockup teks
+        // (bukan koma di tengah frasa). Comma hanya bila shot sudah ≥ target.
+        let hard = sentence || pause > 400;
+        let soft = pause > 220 || a.word.ends_with(',');
+        if len >= max || (len >= target && hard) || (len >= min && hard) || (len >= target && soft && pause > 280) {
+            // Cut di awal frasa berikutnya agar framing baru = teks baru.
+            let at = if pause >= 80 {
+                b.start_ms.saturating_sub(40)
             } else {
                 a.end_ms
             };
@@ -1251,24 +1397,34 @@ fn camera_cut_beats(words: &[WordTimestamp], total_ms: u32, style: &ClipStyle) -
             end_ms: w[1],
             energy: 5,
             mode: BeatMode::Plain,
-            custom: Some(if style.jump_cut() { cut_composition(k, style, w[1] - w[0]) } else { drift_composition(k) }),
+            custom: Some(if style.jump_cut() {
+                cut_composition(k, style, w[1] - w[0], 1.0)
+            } else {
+                drift_composition(k, style.camera.punch_zoom)
+            }),
             repairs_applied: vec![crate::pacing::BREATHER_TAG.to_string(), "style_camera_cut".to_string()],
             ..Default::default()
         })
         .collect()
 }
 
-/// Framing per potongan (jump cut): dua level saja — lebar ↔ punch kecil.
-/// `push_cut` menambah dorongan zoom sangat ringan sepanjang potongan.
-fn cut_composition(k: usize, style: &ClipStyle, dur_ms: u32) -> CustomComposition {
+/// Framing per potongan (jump cut): dua level — lebar ↔ punch.
+/// `hold_z` = lantai zoom setelah opening (1.0 bila tanpa opening).
+/// `push_cut` menambah dorongan zoom pelan sepanjang potongan (ikuti pembicara).
+fn cut_composition(k: usize, style: &ClipStyle, dur_ms: u32, hold_z: f32) -> CustomComposition {
+    let hold = hold_z.clamp(1.0, 1.35);
+    // Cap 1.15 agar framing wide↔punch tetap kontras dengan hit beat (~1.28).
     let p = style.camera.punch_zoom.clamp(1.0, 1.15);
-    let z = if k % 2 == 0 { 1.0 } else { p };
+    let wide = hold;
+    let punch = (hold * p).clamp(hold, 1.35);
+    // Shot genap = wide di lantai hold; ganjil = punch di atas hold.
+    let z = if k % 2 == 0 { wide } else { punch };
     let push = style.camera.mode == "push_cut";
     CustomComposition {
         video: VideoTransform {
             frame: FrameShape::Full,
             scale_from: z,
-            scale_to: if push { z + 0.02 } else { z },
+            scale_to: if push { (z + 0.035).min(1.38) } else { z },
             dur_ms: if push { dur_ms.max(100) } else { 100 },
             ease: if push { Ease::InOutSine } else { Ease::Linear },
             ..Default::default()
@@ -1278,19 +1434,197 @@ fn cut_composition(k: usize, style: &ClipStyle, dur_ms: u32) -> CustomCompositio
     }
 }
 
-fn drift_composition(k: usize) -> CustomComposition {
-    let (from, to) = if k % 2 == 0 { (1.0, 1.06) } else { (1.08, 1.02) };
+/// Dorongan pelan di lantai zoom opening (smooth + caption_behind).
+fn soft_push_composition(z: f32, dur_ms: u32) -> CustomComposition {
+    let z = z.clamp(1.0, 1.35);
     CustomComposition {
         video: VideoTransform {
             frame: FrameShape::Full,
-            scale_from: from,
-            scale_to: to,
-            dur_ms: 2500,
+            scale_from: z,
+            scale_to: (z + 0.04).min(1.38),
+            dur_ms: dur_ms.max(800),
             ease: Ease::InOutSine,
             ..Default::default()
         },
         layers: Vec::new(),
         background: None,
+    }
+}
+
+/// `punch ≤ 1.02` → kamera statis (Poins setelah opening). Di atas itu: Ken Burns ringan.
+fn drift_composition(k: usize, punch: f32) -> CustomComposition {
+    let (from, to) = if punch <= 1.02 {
+        (1.0, 1.0)
+    } else if k % 2 == 0 {
+        (1.0, 1.0 + (punch - 1.0).clamp(0.02, 0.06))
+    } else {
+        (1.0 + (punch - 1.0).clamp(0.02, 0.08), 1.02)
+    };
+    CustomComposition {
+        video: VideoTransform {
+            frame: FrameShape::Full,
+            scale_from: from,
+            scale_to: to,
+            dur_ms: if (from - to).abs() < 0.001 { 100 } else { 2500 },
+            ease: Ease::InOutSine,
+            ..Default::default()
+        },
+        layers: Vec::new(),
+        background: None,
+    }
+}
+
+/// Zoom-in sekali di awal (OutCubic), lalu tahan di `z`.
+fn opening_composition(z: f32, dur_ms: u32) -> CustomComposition {
+    CustomComposition {
+        video: VideoTransform {
+            frame: FrameShape::Full,
+            scale_from: 1.0,
+            scale_to: z,
+            dur_ms: dur_ms.max(100),
+            ease: Ease::OutCubic,
+            ..Default::default()
+        },
+        layers: Vec::new(),
+        background: None,
+    }
+}
+
+fn hold_composition(z: f32) -> CustomComposition {
+    CustomComposition {
+        video: VideoTransform {
+            frame: FrameShape::Full,
+            scale_from: z,
+            scale_to: z,
+            dur_ms: 100,
+            ease: Ease::Linear,
+            ..Default::default()
+        },
+        layers: Vec::new(),
+        background: None,
+    }
+}
+
+/// Sisipkan beat zoom pembuka 0→`opening_ms`, lalu lanjut di lantai zoom `z`
+/// (push_cut/jump_cut reframe di atas `z`; smooth = soft push terus-menerus).
+fn apply_opening_zoom(beats: &mut Vec<MotionBeat>, style: &ClipStyle) {
+    let z = style.camera.opening_zoom.clamp(1.0, 1.35);
+    let oms = style.camera.opening_ms;
+    if z <= 1.02 || oms < 200 || beats.is_empty() {
+        return;
+    }
+    let oms = oms.clamp(200, 2500);
+    let first = &mut beats[0];
+    let start = first.start_ms;
+    let end = first.end_ms;
+    let rebase = |beats: &mut [MotionBeat], from: usize| {
+        let mut k = 0usize;
+        for b in beats.iter_mut().skip(from) {
+            let dur = b.end_ms.saturating_sub(b.start_ms);
+            b.custom = Some(if style.jump_cut() {
+                cut_composition(k, style, dur, z)
+            } else if style.typography.caption_behind {
+                soft_push_composition(z, dur)
+            } else {
+                hold_composition(z)
+            });
+            if !b.repairs_applied.iter().any(|r| r == "style_opening_hold") {
+                b.repairs_applied.push("style_opening_hold".into());
+            }
+            k += 1;
+        }
+    };
+    if end <= start + oms + 150 {
+        first.custom = Some(opening_composition(z, end.saturating_sub(start).max(100)));
+        if !first.repairs_applied.iter().any(|r| r == "style_opening_zoom") {
+            first.repairs_applied.push("style_opening_zoom".into());
+        }
+        rebase(beats, 1);
+        return;
+    }
+    let mut rest = first.clone();
+    rest.beat_id = format!("{}_hold", first.beat_id);
+    rest.start_ms = start + oms;
+    rest.end_ms = end;
+    rest.custom = Some(if style.jump_cut() {
+        cut_composition(0, style, end.saturating_sub(start + oms), z)
+    } else if style.typography.caption_behind {
+        soft_push_composition(z, end.saturating_sub(start + oms))
+    } else {
+        hold_composition(z)
+    });
+    rest.repairs_applied.push("style_opening_hold".into());
+
+    first.end_ms = start + oms;
+    first.custom = Some(opening_composition(z, oms));
+    first.repairs_applied.push("style_opening_zoom".into());
+
+    beats.insert(1, rest);
+    rebase(beats, 2);
+}
+
+/// Saat caption/lockup: punch kamera pelan ke wajah pada kata penekanan (ikuti pembicara).
+/// Face-follow crop mengisi pan; keyframe hanya menambah zoom soft di momen teks.
+fn apply_caption_follow_camera(beats: &mut [MotionBeat], words: &[WordTimestamp], style: &ClipStyle) {
+    // Kamera terkunci (Poins hook body): tanpa soft punch keyframe.
+    if style.camera.punch_zoom <= 1.02 && style.camera.opening_zoom <= 1.02 {
+        return;
+    }
+    if !style.typography.caption_behind || beats.is_empty() || words.is_empty() {
+        return;
+    }
+    let base = style.camera.opening_zoom.max(style.camera.punch_zoom).clamp(1.0, 1.3);
+    let punch = (base * 1.06).min(1.35);
+    let stop = [
+        "yang", "dan", "di", "ke", "dari", "itu", "ini", "ada", "juga", "udah", "sudah", "buat", "pada", "dengan",
+        "the", "and", "for", "that", "this", "with", "from", "into", "about",
+    ];
+    let mut since = 0i32;
+    let mut n = 0usize;
+    for w in words {
+        let clean: String = w
+            .word
+            .chars()
+            .filter(|c| c.is_alphanumeric())
+            .collect::<String>()
+            .to_lowercase();
+        if clean.chars().count() < 4 || stop.contains(&clean.as_str()) {
+            continue;
+        }
+        since += 1;
+        if since < 5 {
+            continue;
+        }
+        since = 0;
+        let Some(beat) = beats
+            .iter_mut()
+            .find(|b| w.start_ms >= b.start_ms && w.start_ms < b.end_ms)
+        else {
+            continue;
+        };
+        // Skip beat opening murni
+        if beat.repairs_applied.iter().any(|r| r == "style_opening_zoom") && beat.end_ms - beat.start_ms <= style.camera.opening_ms + 50
+        {
+            continue;
+        }
+        let t = (w.start_ms.saturating_sub(beat.start_ms) as f32) / 1000.0;
+        if beat.camera_keyframes.iter().any(|k| (k.t - t).abs() < 0.35) {
+            continue;
+        }
+        beat.camera_keyframes.push(crate::spec::CameraKeyframe {
+            t,
+            zoom: punch,
+            x: 0.0,
+            y: 0.0,
+            ..Default::default()
+        });
+        if !beat.repairs_applied.iter().any(|r| r == "style_caption_follow") {
+            beat.repairs_applied.push("style_caption_follow".into());
+        }
+        n += 1;
+        if n >= 10 {
+            break;
+        }
     }
 }
 
@@ -1339,6 +1673,127 @@ mod tests {
         assert_eq!(s.typography.color, "#FFFFFF");
         assert_eq!(s.grade.preset, "none");
         assert_eq!(s.grade.vignette, 1.0);
+    }
+
+    #[test]
+    fn poins_opening_zoom_then_soft_follow() {
+        let lib = StyleLibrary::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles"));
+        let mut s = lib.get("poins_smooth_oranye").expect("template poins");
+        let before = s.clone();
+        s.sanitize();
+        assert_eq!(s, before, "poins_smooth_oranye harus sudah valid");
+        assert!((s.camera.opening_zoom - 1.12).abs() < 1e-4);
+        assert_eq!(s.camera.opening_ms, 900);
+        assert!((s.camera.punch_zoom - 1.0).abs() < 1e-4);
+        assert_eq!(s.camera.mode, "smooth");
+        assert_eq!(s.typography.layout, "stacked");
+        assert_eq!(s.typography.align, "right");
+        assert!(s.typography.caption_behind);
+        assert!((s.typography.position_y - 0.48).abs() < 1e-4);
+        assert!((s.typography.reveal_scale - 0.35).abs() < 1e-4);
+        assert_eq!(s.grade.right_shadow_fade_ms, 1000);
+        assert!((s.grade.right_shadow - 0.97).abs() < 1e-4);
+        assert!(s.grade.grain < 0.01, "grain off — noise+shadow invert bikin berbintik");
+        assert_eq!(s.effects.hit_frames, 0);
+        assert_eq!(s.effects.hit_style, "none");
+
+        let mut plan = SemanticMotionPlan::default();
+        apply_to_plan(&mut plan, &s, &words(40));
+        assert!(plan.beats.len() >= 2, "opening split + soft push");
+        let open = plan.beats[0].custom.as_ref().unwrap();
+        assert!((open.video.scale_from - 1.0).abs() < 1e-4);
+        assert!((open.video.scale_to - 1.12).abs() < 1e-4);
+        assert_eq!(plan.beats[0].end_ms - plan.beats[0].start_ms, 900);
+        assert!(plan.beats[0].repairs_applied.iter().any(|r| r == "style_opening_zoom"));
+        let hold = plan.beats[1].custom.as_ref().unwrap();
+        assert!((hold.video.scale_from - 1.12).abs() < 1e-4);
+        assert!(hold.video.scale_to > hold.video.scale_from + 0.02, "soft push setelah opening");
+        assert!(
+            plan.beats.iter().any(|b| b.repairs_applied.iter().any(|r| r == "style_caption_follow")),
+            "kamera ikut punch saat teks penekanan"
+        );
+        assert!(
+            plan.beats.iter().any(|b| !b.camera_keyframes.is_empty()),
+            "caption-follow menulis camera_keyframes"
+        );
+    }
+
+    #[test]
+    fn poins_hook_flash_glitch_is_locked_with_orange_hits() {
+        let lib = StyleLibrary::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles"));
+        let mut s = lib.get("poins_hook_flash_glitch").expect("template poins hook");
+        let before = s.clone();
+        s.sanitize();
+        assert_eq!(s, before, "poins_hook_flash_glitch harus sudah valid");
+        assert!((s.camera.punch_zoom - 1.0).abs() < 1e-4);
+        assert!(s.camera.opening_zoom <= 1.02);
+        assert_eq!(s.effects.hit_style, "orange_glitch");
+        assert_eq!(s.effects.hit_frames, 3);
+        assert!(s.graphics.sfx);
+        assert!(s.typography.uppercase && s.typography.emphasis_uppercase);
+        assert!(s.typography.reveal_scale < 0.05);
+        assert_eq!(s.typography.align, "right");
+        assert!((s.typography.position_y - 0.46).abs() < 1e-4);
+        assert!((s.grade.right_shadow - 0.97).abs() < 1e-4);
+
+        let mut plan = SemanticMotionPlan::default();
+        apply_to_plan(&mut plan, &s, &words(80));
+        assert!(
+            plan.hit_moments.len() >= 2,
+            "flash + glitch hits: {:?}",
+            plan.hit_moments.len()
+        );
+        let flash = &plan.hit_moments[0];
+        assert!(
+            flash.end_ms - flash.start_ms <= 300,
+            "flash oranye ~270ms, got {}",
+            flash.end_ms - flash.start_ms
+        );
+        if plan.hit_moments.len() >= 2 {
+            let g = &plan.hit_moments[1];
+            assert!(
+                g.end_ms - g.start_ms <= 120,
+                "glitch ~100ms, got {}",
+                g.end_ms - g.start_ms
+            );
+        }
+        assert!(
+            plan.beats.iter().all(|b| b.camera_keyframes.is_empty()),
+            "kamera terkunci: tanpa caption-follow keyframes"
+        );
+        let open_z = plan.beats[0]
+            .custom
+            .as_ref()
+            .map(|c| c.video.scale_to)
+            .unwrap_or(1.0);
+        assert!((open_z - 1.0).abs() < 0.02, "tanpa opening zoom, got {open_z}");
+    }
+
+    #[test]
+    fn podcast_calm_blurfade_is_locked_cut_with_side_vignette() {
+        let lib = StyleLibrary::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles"));
+        let mut s = lib.get("podcast_calm_blurfade").expect("template podcast_calm_blurfade");
+        let before = s.clone();
+        s.sanitize();
+        assert_eq!(s, before, "podcast_calm_blurfade harus sudah valid");
+        assert_eq!(s.camera.mode, "jump_cut");
+        assert!((s.camera.punch_zoom - 1.0).abs() < 1e-4, "kamera terkunci, tanpa zoom");
+        assert_eq!((s.camera.cut_min_ms, s.camera.cut_max_ms), (3600, 5600));
+        assert_eq!(s.typography.layout, "build");
+        assert!(s.typography.reveal_scale < 0.05, "naik+blur-fade, tanpa pop scale");
+        assert_eq!(s.camera.framing.as_deref(), Some("crop"));
+        assert!((s.grade.side_vignette - 0.4).abs() < 1e-4);
+        assert!((s.grade.top_shadow - 0.55).abs() < 1e-4);
+        assert_eq!(s.grade.top_shadow_fade_ms, 900);
+        assert!((s.grade.text_side_shadow - 0.58).abs() < 1e-4);
+        assert!(s.grade.right_shadow < 0.01);
+        assert!((s.grade.grain).abs() < 1e-4);
+        assert_eq!(s.typography.align, "auto");
+        assert!((s.typography.position_y - 0.52).abs() < 1e-4);
+        assert_eq!(s.effects.hit_frames, 0);
+        assert_eq!(s.effects.hit_style, "none");
+        let punch = cut_composition(1, &s, 4000, 1.0).video.scale_from;
+        assert!((punch - 1.0).abs() < 1e-4, "locked cut: scale tetap 1.0, got {punch}");
     }
 
     #[test]
@@ -1427,7 +1882,7 @@ mod tests {
         assert_eq!(o.id, "gaya_aneh");
         assert_eq!(o.director_notes, "Satu. Dua.");
         assert_eq!(o.camera.framing.as_deref(), Some("letterbox"));
-        assert!((o.camera.punch_zoom - 1.3).abs() < 1e-4);
+        assert!((o.camera.punch_zoom - 1.22).abs() < 1e-4);
         assert!(o.typography.uppercase);
         assert_eq!(o.typography.emphasis_size, 140.0);
         assert_eq!(o.grade.vignette, 0.0);

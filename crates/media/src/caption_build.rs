@@ -30,6 +30,22 @@ const MAX_STANZA_S: f64 = 4.5;
 const PAUSE_S: f64 = 0.6;
 const HOLD_S: f64 = 1.2;
 const FADE_MS: u32 = 260;
+/// Durasi pop-in skala kata besar (judul "JAGO NGECLIP" ≈ 0.4 s).
+const POP_MS: u32 = 400;
+/// Masuk naik+blur-fade terukur (15 frame @ 30fps ≈ 500 ms).
+const RISE_MS: u32 = 500;
+/// Skala terhadap tinggi baris kata kunci (9:16): naik 1.6×, blur 0.11×.
+const RISE_LINES: f64 = 1.6;
+const BLUR_LINES: f64 = 0.11;
+const DX_RATIO: f64 = 9.0 / 74.0;
+/// Keluar calm: blur naik → geser (keyframe terukur), fade singkat di ujung.
+const EXIT_BLUR_MS: u32 = 733;
+const EXIT_SLIDE_END_MS: u32 = 1267;
+const EXIT_FADE_MS: u32 = 130;
+/// Mulai exit ~1.0s sebelum teks baru agar push sudah jalan saat teks baru terbaca.
+const EXIT_LEAD_S: f64 = 1.0;
+/// Sisa overlap setelah teks baru masuk (selesaikan push+fade).
+pub const CALM_CROSSFADE_S: f64 = 0.45;
 /// Lebar huruf kata besar (persen `fscx`): grotesk tebal tampil rapat seperti Helvetica Heavy.
 const BIG_SCALE_X: f64 = 0.86;
 /// Lebar target satu baris terhadap lebar kanvas.
@@ -54,12 +70,14 @@ fn in_ranges(t: f64, ranges: &[(f64, f64)]) -> Option<usize> {
 
 /// Kelompokkan kata caption menjadi blok: batas kalimat, jeda bicara, pergantian kartu/B-roll,
 /// atau blok sudah penuh. Kata di dalam hit frame / rentang yang dibisukan dilewati.
+/// `crossfade_s` > 0 → blok lama bertahan overlapping ke blok baru (blur-out + masking di depan).
 pub fn plan_stanzas<'a>(
     pages: &'a [CaptionPage],
     hits: &[(f64, f64)],
     cards: &[(f64, f64)],
     broll: &[(f64, f64)],
     muted: impl Fn(f64) -> bool,
+    crossfade_s: f64,
 ) -> Vec<Stanza<'a>> {
     let words: Vec<&CaptionWord> = pages
         .iter()
@@ -112,7 +130,13 @@ pub fn plan_stanzas<'a>(
             end = cards[c].1;
         }
         if let Some(next) = groups.get(i + 1) {
-            end = end.min(next[0].start_s - 0.05);
+            // Tanpa crossfade: potong sebelum kata berikutnya.
+            // Dengan crossfade: paksa overlap melewati awal blok baru (blur-out + masking).
+            if crossfade_s > 0.05 {
+                end = (next[0].start_s + crossfade_s).max(last.end_s + 0.2);
+            } else {
+                end = end.min(next[0].start_s - 0.05);
+            }
         }
         for &(a, _) in hits.iter().chain(cards).chain(broll) {
             if a > last.start_s && a < end {
@@ -223,7 +247,8 @@ fn rows<'a>(words: &[&'a CaptionWord], big: &[bool]) -> Vec<Row<'a>> {
     rows
 }
 
-/// Gaya ASS: kata besar (BdB, miring & rapat) dan kata kecil (BdS). Bayangan digambar sebagai
+/// Gaya ASS: kata besar (BdB, rapat; miring hanya Archivo ala Word Stack) dan kata kecil (BdS).
+/// Bayangan digambar sebagai
 /// lapisan terpisah yang di-blur, jadi gaya sendiri tanpa bayangan.
 pub fn styles(t: &TypographyRules, res_x: u32, res_y: u32) -> String {
     let k = res_x.min(res_y) as f64 / 1080.0;
@@ -235,7 +260,10 @@ pub fn styles(t: &TypographyRules, res_x: u32, res_y: u32) -> String {
             c = rgb_to_ass_color(&t.color),
         )
     };
-    line("BdB", &t.emphasis_font, t.emphasis_size as f64, -1, BIG_SCALE_X, -1.5 * k) + &line("BdS", &t.support_font, t.support_size as f64, 0, 1.0, 0.0)
+    // Archivo Black di Word Stack memang miring; Poppins/Montserrat (Cut Teks, Poins) tegak.
+    let emph_italic = if t.emphasis_font.to_ascii_lowercase().contains("archivo") { -1 } else { 0 };
+    line("BdB", &t.emphasis_font, t.emphasis_size as f64, emph_italic, BIG_SCALE_X, -1.5 * k)
+        + &line("BdS", &t.support_font, t.support_size as f64, 0, 1.0, 0.0)
 }
 
 /// Huruf sesuai gaya. Halaman caption bisa sudah dikapitalkan preset caption editor; tanpa
@@ -395,8 +423,15 @@ fn layout(s: &Stanza, t: &TypographyRules, k: f64, res_x: f64, chosen: &[String]
 }
 
 /// Teks satu potongan dengan reveal per kata: alfa 0 -> penuh selama `FADE_MS` saat kata diucapkan
-/// (teks utama juga blur -> tajam).
-fn reveal(words: &[(f64, String)], start_s: f64, shadow: bool) -> String {
+/// (teks utama juga blur -> tajam). `pop_fscx` = (awal, akhir) % untuk pop membesar (Poins ≈ 0.35× → fscx penuh).
+/// `horiz_blur`: blur + stretch horizontal (Cut Teks) — hanya untuk kata besar, bukan support.
+fn reveal(
+    words: &[(f64, String)],
+    start_s: f64,
+    shadow: bool,
+    pop_fscx: Option<(u32, u32)>,
+    horiz_blur: bool,
+) -> String {
     let full = if shadow { "&H70&" } else { "&H00&" };
     words
         .iter()
@@ -404,15 +439,110 @@ fn reveal(words: &[(f64, String)], start_s: f64, shadow: bool) -> String {
             let dt = ((ws - start_s) * 1000.0).max(0.0).round() as u32;
             if shadow {
                 format!("{{\\alpha&HFF&\\t({dt},{},\\alpha{full})}}{text}", dt + FADE_MS)
+            } else if let Some((from, to)) = pop_fscx {
+                let fy = ((from as f64 / to.max(1) as f64) * 100.0).round().clamp(10.0, 90.0) as u32;
+                format!(
+                    "{{\\alpha&HFF&\\blur6\\fscx{from}\\fscy{fy}\\t({dt},{},\\alpha{full}\\fscx{to}\\fscy100)\\t({dt},{},\\blur0)}}{text}",
+                    dt + POP_MS,
+                    dt + POP_MS,
+                )
+            } else if horiz_blur {
+                // Blur + stretch horizontal → tajam (jejak motion blur kanan ala Cut Teks).
+                format!(
+                    "{{\\alpha&HFF&\\blur8\\fscx128\\t({dt},{},\\alpha{full}\\blur0\\fscx100)}}{text}",
+                    dt + FADE_MS
+                )
             } else {
-                format!("{{\\alpha&HFF&\\blur6\\t({dt},{},\\alpha{full})\\t({dt},{},\\blur0)}}{text}", dt + FADE_MS, dt + FADE_MS * 2)
+                format!(
+                    "{{\\alpha&HFF&\\blur4\\t({dt},{},\\alpha{full})\\t({dt},{},\\blur0)}}{text}",
+                    dt + FADE_MS,
+                    dt + FADE_MS
+                )
             }
         })
         .collect::<Vec<_>>()
         .join(" ")
 }
 
+/// Sisi teks vs wajah: wajah kanan → teks kiri (dan sebaliknya) agar caption tidak menutupi muka.
+pub fn text_side_for_align(align: &str, face_cx: Option<f64>) -> &'static str {
+    match align.trim().to_ascii_lowercase().as_str() {
+        "left" => "left",
+        "right" => "right",
+        "auto" => match face_cx {
+            Some(cx) if cx >= 0.52 => "left",
+            Some(cx) if cx <= 0.48 => "right",
+            _ => "left", // default Podcast Calm
+        },
+        _ => "center",
+    }
+}
+
+/// Sisi caption per stanza (untuk shadow panel L/R). `"left"` / `"right"` / `"center"`.
+/// `face_cx`: median wajah sumber — teks di sisi lawan agar tidak menutupi muka.
+pub fn stanza_side(s: &Stanza, align: &str, custom: bool, face_cx: Option<f64>) -> &'static str {
+    match (custom, s.card, align) {
+        (true, _, _) | (_, true, _) => "center",
+        // Opening wide (0–4.5s): teks di ruang negatif atas-tengah (top_shadow).
+        (_, _, "left" | "auto") if s.start_s < 4.5 => "center",
+        (_, _, "left" | "right" | "auto") => text_side_for_align(align, face_cx),
+        _ => "center",
+    }
+}
+
+/// Jendela shadow selaras teks: mulai sedikit sebelum rise, wipe 500ms = durasi masuk teks.
+/// (start_s, end_s, is_right) — teks terasa “didorong” oleh panel gelap.
+pub fn shadow_windows(stanzas: &[Stanza], align: &str, face_cx: Option<f64>) -> Vec<(f64, f64, bool)> {
+    /// Shadow mulai ~100ms sebelum teks agar wipe mendahului rise (dorong natural).
+    const LEAD_S: f64 = 0.10;
+    stanzas
+        .iter()
+        .filter_map(|s| {
+            let side = stanza_side(s, align, false, face_cx);
+            if side == "center" {
+                return None; // opening pakai top_shadow
+            }
+            let start = (s.start_s - LEAD_S).max(0.0);
+            // Bertahan sepanjang blok; fade-out geq di 280ms terakhir.
+            let end = s.end_s.max(start + 0.55);
+            Some((start, end, side == "right"))
+        })
+        .collect()
+}
+
+/// Teks polos (tanpa per-kata alpha) — opacity/blur diurus tag blok calm.
+fn plain_text(words: &[(f64, String)]) -> String {
+    words.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" ")
+}
+
+/// Sample kurva masuk terukur: dy=rise*(1-p)², dx=-dy*(9/74), blur=b0*(1-p), opacity=p.
+fn calm_enter_sample(p: f64, rise_px: f64, blur0: f64) -> (f64, f64, f64, u32) {
+    let p = p.clamp(0.0, 1.0);
+    let q = (1.0 - p) * (1.0 - p);
+    let dy = rise_px * q;
+    let dx = -dy * DX_RATIO;
+    let blur = blur0 * (1.0 - p);
+    let alpha = ((1.0 - p) * 255.0).round().clamp(0.0, 255.0) as u32; // ASS: FF=transparan
+    (dx, dy, blur, alpha)
+}
+
+/// Keluar: blur keyframe + geser (skala lebar frame / 1024), fade di ujung.
+fn calm_exit_tags(x: f64, y: f64, slide_sign: f64, frame_w: f64, dur_ms: u32) -> String {
+    let s = frame_w / 1024.0;
+    let blur_end = EXIT_BLUR_MS.min(dur_ms.saturating_sub(40));
+    let slide_end = EXIT_SLIDE_END_MS.min(dur_ms.saturating_sub(20)).max(blur_end);
+    let fade_a = dur_ms.saturating_sub(EXIT_FADE_MS);
+    // −82 px @1024 → ×sign (kiri bila teks di kanan, dll.)
+    let x2 = x + slide_sign * 82.0 * s;
+    // Blur naik bertahap (approx keyframe → satu ramp ke 10).
+    let blur_peak = (10.0 * s).clamp(4.0, 18.0);
+    format!(
+        "\\move({x:.0},{y:.0},{x2:.0},{y:.0},{blur_end},{slide_end})\\blur0\\t(0,{blur_end},\\blur{blur_peak:.0})\\t({fade_a},{dur_ms},\\alpha&HFF&)"
+    )
+}
+
 /// Dialogue ASS semua blok. `custom` = posisi caption yang diatur pengguna (blok rata tengah di titik itu).
+/// `face_cx` = median wajah sumber — sisi caption berlawanan muka.
 #[allow(clippy::too_many_arguments)]
 pub fn events(
     stanzas: &[Stanza],
@@ -421,6 +551,7 @@ pub fn events(
     res_x: u32,
     res_y: u32,
     custom: Option<Placement>,
+    face_cx: Option<f64>,
 ) -> String {
     let t = &style.typography;
     let k = res_x.min(res_y) as f64 / 1080.0;
@@ -429,19 +560,17 @@ pub fn events(
     let frame_h = if framed { (w / FRAME34_ASPECT).min(h) } else { h * 0.8 };
     let frame_top = (h - frame_h) / 2.0;
     let margin = 0.08 * w;
+    // Calm Blur-Fade (reveal_scale 0): naik kuadrat+blur, keluar blur+geser menjauh.
+    let calm = t.reveal_scale <= 0.05;
     let mut out = String::new();
     let mut next_color = 0usize;
-    for s in stanzas {
+    for (si, s) in stanzas.iter().enumerate() {
         let colors: Vec<String> = if t.palette.is_empty() {
             vec![t.emphasis_color.clone(); 2]
         } else {
             (0..2).map(|j| t.palette[(next_color + j) % t.palette.len()].clone()).collect()
         };
-        let side = match (custom, s.card, t.align.as_str()) {
-            (Some(_), _, _) | (_, true, _) => "center",
-            (_, _, "auto") => if s.broll { "left" } else { "right" },
-            (_, _, a) => a,
-        };
+        let side = stanza_side(s, t.align.as_str(), custom.is_some(), face_cx);
         let b = layout(s, t, k, w, chosen, &colors, side);
         next_color += b.colors_used;
         let max_h = frame_h * 0.78;
@@ -451,35 +580,185 @@ pub fn events(
         let (x0, y0) = match (custom, side) {
             (Some(c), _) => (c.x - bw / 2.0, c.y - bh / 2.0),
             (None, "left") => (margin, (t.position_y as f64 * h - bh / 2.0).clamp(frame_top + 0.04 * h, frame_top + frame_h - bh - 0.04 * h)),
-            (None, "right") => (w - margin - bw, frame_top + 0.06 * h),
+            // Poins & sejenis: teks di tengah-kanan vertikal mengikuti position_y (bukan menempel atas).
+            (None, "right") => (
+                w - margin - bw,
+                (t.position_y as f64 * h - bh / 2.0)
+                    .clamp(frame_top + 0.04 * h, frame_top + frame_h - bh - 0.04 * h),
+            ),
             _ => ((w - bw) / 2.0, (h - bh) / 2.0),
         };
         let start = format_ass_time(s.start_s);
         let end = format_ass_time(s.end_s);
+        let dur = (s.end_s - s.start_s).max(0.2);
         let sh = (2.0 + 4.0 * t.shadow as f64) * k * f;
+        // Layer naik per stanza → teks baru di depan saat overlap singkat.
+        let layer_main = 11 + si as u32;
+        let layer_sh = 10 + si as u32;
+        // Geser keluar menjauhi teks baru (−1 = ke kiri @1024).
+        let slide_sign = match side {
+            "left" => 1.0,
+            _ => -1.0,
+        };
+        let has_next = stanzas.get(si + 1).is_some();
+        // Mulai exit EXIT_LEAD_S sebelum teks berikutnya agar push sudah jalan saat teks baru masuk.
+        let exit_at_s = if calm && has_next {
+            let next_rel = stanzas[si + 1].start_s - s.start_s;
+            (next_rel - EXIT_LEAD_S).clamp(RISE_MS as f64 / 1000.0 + 0.2, dur - 0.25)
+        } else {
+            dur
+        };
+        let hold_end = format_ass_time(s.start_s + exit_at_s);
+        let exit_dur_ms = ((dur - exit_at_s) * 1000.0).round() as u32;
         for p in &b.pieces {
-            let (font, scale_x) = if p.style == "BdB" { (t.emphasis_font.as_str(), BIG_SCALE_X) } else { (t.support_font.as_str(), 1.0) };
+            let big = p.style == "BdB";
+            let (font, scale_x) = if big { (t.emphasis_font.as_str(), BIG_SCALE_X) } else { (t.support_font.as_str(), 1.0) };
             let (bl, _) = baseline_and_cap(font, p.size * f);
             let x = x0 + p.x * f;
             let y = y0 + p.baseline * f - bl;
             let fs = p.size * f;
-            let fscx = (scale_x * 100.0).round();
-            if t.shadow > 0.0 {
+            let fscx = (scale_x * 100.0).round() as u32;
+            // Pop-in hanya pada kata besar (BdB); animasi fscx dari reveal_scale×target → target.
+            let pop = if big && t.reveal_scale > 0.05 {
+                let from = ((fscx as f32) * t.reveal_scale).round().clamp(10.0, (fscx as f32) - 1.0) as u32;
+                Some((from, fscx))
+            } else {
+                None
+            };
+            let fscx_tag = if pop.is_some() {
+                String::new()
+            } else {
+                format!("\\fscx{fscx}")
+            };
+            let color = p.color.as_deref().map(|c| format!("\\1c{}", rgb_to_ass_color(c))).unwrap_or_default();
+            if calm {
+                let rise_px = RISE_LINES * fs;
+                let blur0 = BLUR_LINES * fs;
+                let plain = plain_text(&p.words);
+                let a_end = if has_next && exit_at_s < dur - 0.05 {
+                    hold_end.as_str()
+                } else {
+                    end.as_str()
+                };
+                if big {
+                    // ASS \\move linear → pecah 5 segmen agar mendekati ease-out kuadrat.
+                    const STEPS: usize = 5;
+                    let rise_end = s.start_s + RISE_MS as f64 / 1000.0;
+                    for i in 0..STEPS {
+                        let p0 = i as f64 / STEPS as f64;
+                        let p1 = (i + 1) as f64 / STEPS as f64;
+                        let (dx0, dy0, b0, a0) = calm_enter_sample(p0, rise_px, blur0);
+                        let (dx1, dy1, b1, a1) = calm_enter_sample(p1, rise_px, blur0);
+                        let t0 = s.start_s + p0 * RISE_MS as f64 / 1000.0;
+                        let t1 = s.start_s + p1 * RISE_MS as f64 / 1000.0;
+                        if t1 <= t0 + 0.01 {
+                            continue;
+                        }
+                        let seg0 = format_ass_time(t0);
+                        let seg1 = format_ass_time(t1);
+                        let dur_ms = ((t1 - t0) * 1000.0).round().max(40.0) as u32;
+                        let tags = format!(
+                            "\\move({:.0},{:.0},{:.0},{:.0},0,{dur_ms})\\blur{b0:.1}\\alpha&H{a0:02X}&\\t(0,{dur_ms},\\blur{b1:.1}\\alpha&H{a1:02X}&)",
+                            x + dx0,
+                            y + dy0,
+                            x + dx1,
+                            y + dy1,
+                        );
+                        out.push_str(&format!(
+                            "Dialogue: {layer_main},{seg0},{seg1},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}{tags}}}{plain}\n",
+                            p.style
+                        ));
+                        if t.shadow > 0.0 {
+                            let sx = x + sh * 0.6;
+                            let sy = y + sh;
+                            let tags_sh = format!(
+                                "\\move({:.0},{:.0},{:.0},{:.0},0,{dur_ms})\\blur{b0:.1}\\alpha&H{a0:02X}&\\t(0,{dur_ms},\\blur{b1:.1}\\alpha&H{a1:02X}&)",
+                                sx + dx0,
+                                sy + dy0,
+                                sx + dx1,
+                                sy + dy1,
+                            );
+                            out.push_str(&format!(
+                                "Dialogue: {layer_sh},{seg0},{seg1},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\blur{:.1}{tags_sh}}}{plain}\n",
+                                p.style,
+                                sh * 1.6
+                            ));
+                        }
+                    }
+                    // Tahan tajam sampai exit (tanpa move).
+                    if exit_at_s > RISE_MS as f64 / 1000.0 + 0.05 {
+                        let hold0 = format_ass_time(rise_end);
+                        out.push_str(&format!(
+                            "Dialogue: {layer_main},{hold0},{a_end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}}}{plain}\n",
+                            p.style
+                        ));
+                        if t.shadow > 0.0 {
+                            out.push_str(&format!(
+                                "Dialogue: {layer_sh},{hold0},{a_end},{},,0,0,0,,{{\\an4\\pos({:.0},{:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\blur{:.1}}}{plain}\n",
+                                p.style,
+                                x + sh * 0.6,
+                                y + sh,
+                                sh * 1.6
+                            ));
+                        }
+                    }
+                } else {
+                    // Support: blur-fade singkat + stagger kata.
+                    let enter = "\\blur3\\alpha&HAA&\\t(0,280,\\blur0\\alpha&H00&)";
+                    let body = reveal(&p.words, s.start_s, false, None, false);
+                    if t.shadow > 0.0 {
+                        out.push_str(&format!(
+                            "Dialogue: {layer_sh},{start},{a_end},{},,0,0,0,,{{\\an4\\pos({:.0},{:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\blur{:.1}{enter}}}{}\n",
+                            p.style,
+                            x + sh * 0.6,
+                            y + sh,
+                            sh * 1.6,
+                            reveal(&p.words, s.start_s, true, None, false)
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "Dialogue: {layer_main},{start},{a_end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}{enter}}}{body}\n",
+                        p.style
+                    ));
+                }
+                // Event B: blur-push keluar — dimulai sebelum teks baru agar tidak menumpuk di tempat.
+                if has_next && exit_at_s < dur - 0.05 && exit_dur_ms >= 200 {
+                    let exit_start = hold_end.as_str();
+                    let exit_tag = calm_exit_tags(x, y, slide_sign, w, exit_dur_ms);
+                    if t.shadow > 0.0 {
+                        let sx = x + sh * 0.6;
+                        let sy = y + sh;
+                        out.push_str(&format!(
+                            "Dialogue: {layer_sh},{exit_start},{end},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\blur{:.1}{}}}{plain}\n",
+                            p.style,
+                            sh * 1.6,
+                            calm_exit_tags(sx, sy, slide_sign, w, exit_dur_ms),
+                        ));
+                    }
+                    out.push_str(&format!(
+                        "Dialogue: {layer_main},{exit_start},{end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}{exit_tag}}}{plain}\n",
+                        p.style
+                    ));
+                }
+            } else {
+                let horiz = false;
+                let out_tag = String::new();
+                if t.shadow > 0.0 {
+                    out.push_str(&format!(
+                        "Dialogue: {layer_sh},{start},{end},{},,0,0,0,,{{\\an4\\pos({:.0},{:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\blur{:.1}{out_tag}}}{}\n",
+                        p.style,
+                        x + sh * 0.6,
+                        y + sh,
+                        sh * 1.6,
+                        reveal(&p.words, s.start_s, true, None, false)
+                    ));
+                }
                 out.push_str(&format!(
-                    "Dialogue: 10,{start},{end},{},,0,0,0,,{{\\an4\\pos({:.0},{:.0})\\fs{fs:.0}\\fscx{fscx}\\1c&H000000&\\blur{:.1}}}{}\n",
+                    "Dialogue: {layer_main},{start},{end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}{out_tag}}}{}\n",
                     p.style,
-                    x + sh * 0.6,
-                    y + sh,
-                    sh * 1.6,
-                    reveal(&p.words, s.start_s, true)
+                    reveal(&p.words, s.start_s, false, pop, horiz)
                 ));
             }
-            let color = p.color.as_deref().map(|c| format!("\\1c{}", rgb_to_ass_color(c))).unwrap_or_default();
-            out.push_str(&format!(
-                "Dialogue: 11,{start},{end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}\\fscx{fscx}{color}}}{}\n",
-                p.style,
-                reveal(&p.words, s.start_s, false)
-            ));
         }
     }
     out
@@ -507,7 +786,7 @@ mod tests {
     #[test]
     fn content_words_big_connectors_tucked_beside() {
         let p = [page("Do what you love and the rest will come.", 0.0)];
-        let st = plan_stanzas(&p, &[], &[], &[], |_| false);
+        let st = plan_stanzas(&p, &[], &[], &[], |_| false, 0.0);
         assert_eq!(st.len(), 1);
         let mut flags = big_flags(&st[0].words);
         let big: Vec<&str> = st[0].words.iter().zip(&flags).filter(|(_, b)| **b).map(|(w, _)| w.text.as_str()).collect();
@@ -527,7 +806,7 @@ mod tests {
     #[test]
     fn content_word_right_after_big_stays_small_and_long_connector_runs_get_own_row() {
         let p = [page("acknowledging past mistakes", 0.0), page("changing from them is really important", 2.0)];
-        let st = plan_stanzas(&p, &[], &[], &[], |_| false);
+        let st = plan_stanzas(&p, &[], &[], &[], |_| false, 0.0);
         let flags = big_flags(&st[0].words);
         assert_eq!(flags, [true, false, true], "\"past\" menempel kata besar -> kecil, \"mistakes\" besar");
         let mut flags = flags;
@@ -543,14 +822,14 @@ mod tests {
     #[test]
     fn stanzas_break_on_sentences_cards_and_broll() {
         let p = [page("Best advice is. always be willing to grow and change", 0.0)];
-        let st = plan_stanzas(&p, &[], &[], &[], |_| false);
+        let st = plan_stanzas(&p, &[], &[], &[], |_| false, 0.0);
         assert_eq!(st.len(), 2);
         assert!(st[0].end_s <= st[1].start_s);
         let cards = [(1.15, 4.0)];
-        let st = plan_stanzas(&p, &[], &cards, &[], |_| false);
+        let st = plan_stanzas(&p, &[], &cards, &[], |_| false, 0.0);
         assert!(st.iter().any(|s| s.card && s.start_s >= 1.15 && s.end_s <= 4.0));
         let broll = [(1.75, 9.0)];
-        let st = plan_stanzas(&p, &[], &[], &broll, |_| false);
+        let st = plan_stanzas(&p, &[], &[], &broll, |_| false, 0.0);
         assert!(st.iter().any(|s| s.broll) && st.iter().any(|s| !s.broll));
     }
 
@@ -561,9 +840,9 @@ mod tests {
         let css = styles(&s.typography, 1080, 1920);
         assert!(css.contains("Style: BdB,Archivo Black,") && css.contains("Style: BdS,Crimson Text,"));
         let p = [page("Do what you love and the rest will come.", 0.0), page("always be willing to grow", 4.0)];
-        let st = plan_stanzas(&p, &[], &[(0.0, 3.5)], &[(3.9, 8.0)], |_| false);
+        let st = plan_stanzas(&p, &[], &[(0.0, 3.5)], &[(3.9, 8.0)], |_| false, 0.0);
         assert_eq!(st.len(), 2);
-        let ev = events(&st, &s, &["love".into()], 1080, 1920, None);
+        let ev = events(&st, &s, &["love".into()], 1080, 1920, None, None);
         assert!(ev.contains("\\t(") && ev.contains("\\alpha&H00&"));
         let first_color = rgb_to_ass_color(&s.typography.palette[0]);
         assert!(ev.lines().any(|l| l.contains(&format!("\\1c{first_color}")) && l.contains("love")));
@@ -576,5 +855,40 @@ mod tests {
         };
         assert!(xs("always") < 300.0, "B-roll: rata kiri");
         assert!(xs("}Do") > 200.0 && xs("}Do") < 700.0, "kartu: di tengah");
+    }
+
+    #[test]
+    fn cut_teks_crossfade_blur_out_and_shadow_windows() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles");
+        let mut s = StyleLibrary::new(dir).get("podcast_calm_blurfade").unwrap();
+        s.sanitize();
+        assert!(s.typography.reveal_scale <= 0.05);
+        let p = [
+            page("karena lu udah pasti rugi", 5.0),
+            page("tapi tetap maju terus saja", 8.0),
+        ];
+        let st = plan_stanzas(&p, &[], &[], &[], |_| false, CALM_CROSSFADE_S);
+        assert_eq!(st.len(), 2);
+        assert!(
+            st[0].end_s > st[1].start_s,
+            "crossfade: blok lama overlapping blok baru {} vs {}",
+            st[0].end_s,
+            st[1].start_s
+        );
+        let ev = events(&st, &s, &[], 1080, 1920, None, Some(0.62));
+        assert!(ev.contains("\\move("), "masuk naik / keluar geser: {ev}");
+        assert!(ev.contains("\\blur"), "blur enter/exit: {ev}");
+        assert!(ev.contains("\\alpha&HFF&") || ev.contains("\\alpha&H"), "alpha enter: {ev}");
+        assert!(ev.contains("Dialogue: 12,") || ev.contains("Dialogue: 13,"), "layer stacking: {ev}");
+
+        // Shadow lead ~100ms sebelum start stanza, sisi berlawanan wajah (cx 0.62 → left).
+        let win = shadow_windows(&st, "auto", Some(0.62));
+        assert_eq!(win.len(), 2);
+        assert!((win[0].0 - (st[0].start_s - 0.10)).abs() < 1e-9, "lead {}", win[0].0);
+        assert!(!win[0].2, "wajah kanan → shadow kiri");
+        let win_r = shadow_windows(&st, "auto", Some(0.35));
+        assert!(win_r[0].2, "wajah kiri → shadow kanan");
+        assert_eq!(text_side_for_align("auto", Some(0.62)), "left");
+        assert_eq!(text_side_for_align("auto", Some(0.35)), "right");
     }
 }

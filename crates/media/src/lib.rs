@@ -20,8 +20,9 @@ pub mod transform;
 pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
 pub use motion_scene::MotionScene;
 pub use transform::{
-    behind_media_span, behind_media_spans, close_footage_tail, edit_has_behind_media, merge_spans,
-    FaceSample, FaceTrack, ManualAngle, MediaOverlay, TimedEffect, TimelineSfx,
+    behind_media_span, behind_media_spans, close_footage_tail, cold_open_range, edit_has_behind_media,
+    hook_footage_head, merge_spans, FaceSample, FaceTrack, ManualAngle, MediaOverlay, TimedEffect,
+    TimelineSfx,
 };
 
 /// Data motion yang sudah disiapkan pipeline untuk satu render.
@@ -1171,6 +1172,13 @@ impl FfmpegMedia {
         } else {
             opts.angles
         };
+        let align = motion_spec
+            .and_then(|s| s.pointer("/clip_style/typography/align"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("center");
+        let face_cx = opts.face_track.and_then(transform::face_cx_median);
+        let text_side = caption_build::text_side_for_align(align, face_cx);
+        let face_bias_x = transform::face_bias_x_for_text_side(text_side);
         let graph = transform::build_motion_graph(&transform::GraphParams {
             angles,
             split: &split,
@@ -1192,6 +1200,7 @@ impl FfmpegMedia {
             split_face_frac: if no_split { None } else { opts.split_face_frac },
             split_horizontal: opts.split_horizontal,
             split_face_first: opts.split_face_first,
+            face_bias_x,
         });
 
         // Filter ditulis ke file: ekspresi kamera bisa melebihi batas panjang command line Windows
@@ -1469,42 +1478,73 @@ impl FfmpegMedia {
         size: (u32, u32),
         try_nvenc: bool,
     ) -> Result<(), CoreError> {
-        let dur = tail_dur_s.clamp(0.5, 120.0);
+        Self::concat_bookend_video(main, tail, tail_dur_s, size, try_nvenc, false).await
+    }
+
+    /// Sisipkan video hook di **depan** file utama (cold open), tanpa memotong isi.
+    pub async fn prepend_head_video(
+        main: &Path,
+        head: &Path,
+        head_dur_s: f64,
+        size: (u32, u32),
+        try_nvenc: bool,
+    ) -> Result<(), CoreError> {
+        Self::concat_bookend_video(main, head, head_dur_s, size, try_nvenc, true).await
+    }
+
+    /// `prepend=true` → head lalu main; `false` → main lalu tail.
+    async fn concat_bookend_video(
+        main: &Path,
+        other: &Path,
+        other_dur_s: f64,
+        size: (u32, u32),
+        try_nvenc: bool,
+        prepend: bool,
+    ) -> Result<(), CoreError> {
+        let dur = other_dur_s.clamp(0.5, 120.0);
         let (w, h) = size;
         let main_dur = Self::probe_duration(main).await.unwrap_or(1.0).max(0.1);
         let main_a = Self::probe_has_audio(main).await;
-        let tail_a = Self::probe_has_audio(tail).await;
+        let other_a = Self::probe_has_audio(other).await;
         let vf = format!(
             "scale={w}:{h}:force_original_aspect_ratio=decrease:flags=lanczos,\
              pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:color=black,setsar=1,fps=30,format=yuv420p"
         );
         let af = "aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo";
 
-        // Input: 0=main, 1=tail, 2=silent (lavfi) untuk track tanpa audio.
+        // Input: 0=main, 1=other, 2=silent
         let mut graph = String::new();
-        graph.push_str(&format!("[0:v]{vf},setpts=PTS-STARTPTS[v0];"));
+        graph.push_str(&format!("[0:v]{vf},setpts=PTS-STARTPTS[vm];"));
         graph.push_str(&format!(
-            "[1:v]trim=0:{dur:.3},setpts=PTS-STARTPTS,{vf}[v1];"
+            "[1:v]trim=0:{dur:.3},setpts=PTS-STARTPTS,{vf}[vo];"
         ));
         if main_a {
-            graph.push_str(&format!("[0:a]{af},asetpts=PTS-STARTPTS[a0];"));
+            graph.push_str(&format!("[0:a]{af},asetpts=PTS-STARTPTS[am];"));
         } else {
             graph.push_str(&format!(
-                "[2:a]atrim=0:{main_dur:.3},asetpts=PTS-STARTPTS,{af}[a0];"
+                "[2:a]atrim=0:{main_dur:.3},asetpts=PTS-STARTPTS,{af}[am];"
             ));
         }
-        if tail_a {
+        if other_a {
             graph.push_str(&format!(
-                "[1:a]atrim=0:{dur:.3},asetpts=PTS-STARTPTS,{af}[a1];"
+                "[1:a]atrim=0:{dur:.3},asetpts=PTS-STARTPTS,{af}[ao];"
             ));
         } else {
             graph.push_str(&format!(
-                "[2:a]atrim=0:{dur:.3},asetpts=PTS-STARTPTS,{af}[a1];"
+                "[2:a]atrim=0:{dur:.3},asetpts=PTS-STARTPTS,{af}[ao];"
             ));
         }
-        graph.push_str("[v0][a0][v1][a1]concat=n=2:v=1:a=1[vout][aout]");
+        if prepend {
+            graph.push_str("[vo][ao][vm][am]concat=n=2:v=1:a=1[vout][aout]");
+        } else {
+            graph.push_str("[vm][am][vo][ao]concat=n=2:v=1:a=1[vout][aout]");
+        }
 
-        let tmp = main.with_extension("outro.tmp.mp4");
+        let tmp = main.with_extension(if prepend {
+            "hook.tmp.mp4"
+        } else {
+            "outro.tmp.mp4"
+        });
         let codecs = if try_nvenc {
             vec!["h264_nvenc", "libx264"]
         } else {
@@ -1515,7 +1555,7 @@ impl FfmpegMedia {
             let mut cmd = Command::new("ffmpeg");
             cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
             cmd.arg("-i").arg(main.as_os_str());
-            cmd.arg("-i").arg(tail.as_os_str());
+            cmd.arg("-i").arg(other.as_os_str());
             cmd.args([
                 "-f",
                 "lavfi",
@@ -1534,21 +1574,25 @@ impl FfmpegMedia {
                 Ok(out) if out.status.success() => {
                     tokio::fs::rename(&tmp, main).await?;
                     info!(
-                        "Close footage di-append {:.1}s setelah isi -> {:?}",
-                        dur, main
+                        "{} footage {:.1}s {} isi -> {:?}",
+                        if prepend { "Hook" } else { "Close" },
+                        dur,
+                        if prepend { "sebelum" } else { "setelah" },
+                        main
                     );
                     return Ok(());
                 }
                 Ok(out) => {
                     last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    warn!("FFmpeg append outro with {} failed: {}", vcodec, last_err);
+                    warn!("FFmpeg bookend with {} failed: {}", vcodec, last_err);
                 }
                 Err(e) => last_err = e.to_string(),
             }
         }
         let _ = tokio::fs::remove_file(&tmp).await;
         Err(CoreError::ExternalService(format!(
-            "FFmpeg append close footage failed: {last_err}"
+            "FFmpeg {} hook/close footage failed: {last_err}",
+            if prepend { "prepend" } else { "append" }
         )))
     }
 }

@@ -9,7 +9,7 @@
     "micro_items": true,
     "sfx": true
   },
-  "camera": { "mode": "jump_cut", "punch_zoom": 1.35, "cut_min_ms": 1600, "cut_max_ms": 3200, "framing": null },
+  "camera": { "mode": "jump_cut", "punch_zoom": 1.22, "cut_min_ms": 1600, "cut_max_ms": 3200, "framing": null },
   "typography": {
     "mode": "karaoke",
     "emphasis_font": "Montserrat Black",

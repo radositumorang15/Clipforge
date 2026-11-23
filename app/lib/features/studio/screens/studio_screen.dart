@@ -10,6 +10,7 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../core/network/api_client.dart';
 import '../../../core/providers/clipforge_providers.dart';
+import '../../../core/providers/studio_session_provider.dart';
 import '../../../core/theme/cf_colors.dart';
 import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
@@ -91,9 +92,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   bool _showTerminalLogs = true;
   final ScrollController _logScrollController = ScrollController();
 
-  /// Dinaikkan untuk menghentikan loop polling yang sedang berjalan (batal / dispose / job baru).
-  int _pollGeneration = 0;
   bool _isCancelling = false;
+
+  /// Listener session keepAlive — ditutup di dispose (polling tetap di provider).
+  ProviderSubscription<StudioSession>? _sessionSub;
 
   /// Rincian aktivitas tahap aktif dari backend (mis. "Mengunduh video 42% · 3.2 MB/s · sisa 0:41").
   String? _stageDetail;
@@ -121,14 +123,54 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   @override
   void initState() {
     super.initState();
+    // Hydrate form dari session keepAlive (survive navigasi Editor).
+    final session = ref.read(studioSessionProvider);
+    _hydrateFromSession(session);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      _checkForActiveJob();
+      // Listener progres background — jalan meski sempat unmount.
+      _sessionSub?.close();
+      _sessionSub = ref.listenManual<StudioSession>(studioSessionProvider, (
+        prev,
+        next,
+      ) {
+        if (!mounted) return;
+        if (prev?.pollTick == next.pollTick &&
+            prev?.isProcessing == next.isProcessing &&
+            prev?.activeJobId == next.activeJobId &&
+            prev?.stage == next.stage) {
+          return;
+        }
+        final wasProcessing = prev?.isProcessing == true;
+        _applySessionSnapshot(next);
+        if (wasProcessing &&
+            next.stage == 'done' &&
+            next.isProcessing == false) {
+          _onJobFinished();
+        }
+      });
+      // Bila session sudah memproses, cukup apply; else cek backend.
+      final s = ref.read(studioSessionProvider);
+      if (s.isProcessing && s.activeJobId != null) {
+        _applySessionSnapshot(s);
+      } else {
+        _checkForActiveJob();
+      }
     });
   }
 
   @override
+  void deactivate() {
+    // Persist form sebelum unmount (ref masih valid di sini).
+    try {
+      _persistFormToSession();
+    } catch (_) {}
+    super.deactivate();
+  }
+
+  @override
   void dispose() {
-    _pollGeneration++;
+    // Jangan hentikan polling — itu milik studioSessionProvider (survive navigasi).
+    _sessionSub = null;
     _workChipHide?.cancel();
     _urlController.dispose();
     _localPathController.dispose();
@@ -136,6 +178,83 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     _customPromptController.dispose();
     _logScrollController.dispose();
     super.dispose();
+  }
+
+  void _hydrateFromSession(StudioSession s) {
+    _clipCount = s.clipCount;
+    _targetClipDuration = s.targetClipDuration;
+    _selectedNiche = s.selectedNiche;
+    _selectedVideoGoal = s.selectedVideoGoal;
+    _selectedLanguage = s.selectedLanguage;
+    _selectedAspectRatio = s.selectedAspectRatio;
+    _selectedCropMode = s.selectedCropMode;
+    _confirmRights = s.confirmRights;
+    _inputMode = s.inputModeIsUrl ? _InputMode.url : _InputMode.localFile;
+    if (s.urlText.isNotEmpty) _urlController.text = s.urlText;
+    if (s.localPathText.isNotEmpty) {
+      _localPathController.text = s.localPathText;
+    }
+    if (s.audience.isNotEmpty) _audienceController.text = s.audience;
+    if (s.customPrompt.isNotEmpty) {
+      _customPromptController.text = s.customPrompt;
+    }
+    _isProcessing = s.isProcessing;
+    _isCancelling = s.isCancelling;
+    _activeJobId = s.activeJobId;
+    _jobLogs = List<Map<String, dynamic>>.from(s.logs);
+    _statusMessage = s.statusMessage;
+    if (s.isProcessing || s.stage == 'done' || s.stage == 'failed') {
+      _updateStageUI(s.stage, s.progress, s.stageLabel);
+    }
+  }
+
+  void _persistFormToSession() {
+    ref.read(studioSessionProvider.notifier).persistForm(
+          clipCount: _clipCount,
+          targetClipDuration: _targetClipDuration,
+          selectedNiche: _selectedNiche,
+          selectedVideoGoal: _selectedVideoGoal,
+          selectedLanguage: _selectedLanguage,
+          selectedAspectRatio: _selectedAspectRatio,
+          selectedCropMode: _selectedCropMode,
+          audience: _audienceController.text.trim(),
+          customPrompt: _customPromptController.text.trim(),
+          inputModeIsUrl: _inputMode == _InputMode.url,
+          urlText: _urlController.text.trim(),
+          localPathText: _localPathController.text.trim(),
+          confirmRights: _confirmRights,
+        );
+  }
+
+  void _applySessionSnapshot(StudioSession s) {
+    setState(() {
+      _clipCount = s.clipCount;
+      if (s.targetClipDuration.isNotEmpty) {
+        _targetClipDuration = s.targetClipDuration;
+      }
+      if (s.selectedNiche.isNotEmpty) {
+        _selectedNiche = _resolveNicheLabel(s.selectedNiche);
+      }
+      if (s.selectedVideoGoal.isNotEmpty) {
+        _selectedVideoGoal = s.selectedVideoGoal;
+      }
+      _isProcessing = s.isProcessing;
+      _isCancelling = s.isCancelling;
+      _activeJobId = s.activeJobId;
+      if (s.logs.isNotEmpty) {
+        _jobLogs = List<Map<String, dynamic>>.from(s.logs);
+      }
+      _updateStageUI(s.stage, s.progress, s.stageLabel ?? s.statusMessage);
+      if (s.stage == 'done' &&
+          (s.statusMessage?.contains('Berhasil') == true ||
+              s.stageLabel?.contains('Berhasil') == true)) {
+        // Snackbar hanya sekali saat baru selesai — deteksi via prev di listener.
+      }
+    });
+    _scrollToBottomLogs();
+    if (s.stage == 'done' || s.stage == 'failed' || s.stage == 'cancelled') {
+      _scheduleWorkChipHide();
+    }
   }
 
   bool get _workChipVisible => _workChipTitle != null;
@@ -328,94 +447,28 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     }
   }
 
-  /// Memeriksa ke backend apakah ada background job yang sedang berjalan
-  /// Jika ada, form input dikunci dan status pemrosesan dilanjutkan otomatis
+  /// Memeriksa ke backend apakah ada background job yang sedang berjalan.
+  /// Polling & form persist di [studioSessionProvider] agar survive navigasi.
   Future<void> _checkForActiveJob() async {
     try {
-      final apiClient = ref.read(apiClientProvider);
-      final res = await apiClient.get<Map<String, dynamic>>('/jobs/active');
-      final data = res.data;
-      if (data != null && data['has_active'] == true && mounted) {
-        final jobId = (data['job_id'] ?? data['id']) as String?;
-        final sourceId = data['source_id'] as String?;
-        final stage = data['stage'] as String? ?? 'queued';
-        final progress = (data['progress'] as num?)?.toDouble() ?? 0.0;
-        final stageLabel = data['stage_label'] as String? ?? 'Pipeline sedang berjalan di background server...';
-        final logsRaw = data['logs'] as List<dynamic>? ?? [];
-        final options = data['options'] as Map<String, dynamic>?;
-
-        if (sourceId != null) {
-          ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
-
-          // Jika klip sudah tersedia di backend untuk source ini, jangan tahan UI dalam loading
-          try {
-            final clipsRes = await apiClient.get<dynamic>('/sources/$sourceId/clips');
-            if (clipsRes.data is List && (clipsRes.data as List).isNotEmpty) {
-              setState(() {
-                _isProcessing = false;
-                _activeJobId = null;
-                _updateStageUI('done', 1.0, 'Pipeline Selesai! Kandidat klip siap direview.');
-              });
-              _scheduleWorkChipHide();
-              return;
-            }
-          } catch (_) {}
+      await ref.read(studioSessionProvider.notifier).restoreActiveJob();
+      if (!mounted) return;
+      final s = ref.read(studioSessionProvider);
+      if (s.isProcessing || s.activeJobId != null) {
+        _applySessionSnapshot(s);
+        // Sync controller teks dari options yang sudah di-apply ke session.
+        if (s.audience.isNotEmpty) _audienceController.text = s.audience;
+        if (s.customPrompt.isNotEmpty) {
+          _customPromptController.text = s.customPrompt;
         }
-
-        // Pulihkan konfigurasi opsi jika tersimpan pada job aktif
-        if (options != null) {
-          final lang = options['language'] as String?;
-          if (lang != null) {
-            _selectedLanguage = lang == 'id'
-                ? 'id (Indonesia)'
-                : (lang == 'auto' ? 'Auto-detect' : 'en (English)');
-          }
-          final ar = options['aspect_ratio'] as String?;
-          if (ar != null) {
-            _selectedAspectRatio = ar == '9:16'
-                ? '9:16 (Vertical Shorts)'
-                : ar == '1:1'
-                    ? '1:1 (Square)'
-                    : '16:9 (Landscape)';
-          }
-          final crop = options['crop_mode'] as String?;
-          if (crop != null) {
-            _selectedCropMode = crop == 'blur_fill'
-                ? 'Blur Fill'
-                : crop == 'center_crop'
-                    ? 'Center Crop'
-                    : 'Face Tracking';
-          }
-          final count = options['clip_count'] as int?;
-          if (count != null) _clipCount = count;
-          final dur = options['target_duration'] as String?;
-          if (dur != null) _targetClipDuration = dur;
-          final niche = options['niche'] as String?;
-          if (niche != null) _selectedNiche = _resolveNicheLabel(niche);
-          final goal = options['video_goal'] as String?;
-          if (goal != null) _selectedVideoGoal = goal;
-          final aud = options['target_audience'] as String?;
-          if (aud != null && aud.isNotEmpty) _audienceController.text = aud;
-          final pr = options['custom_prompt'] as String?;
-          if (pr != null && pr.isNotEmpty) _customPromptController.text = pr;
+        if (s.selectedLanguage.isNotEmpty) {
+          _selectedLanguage = s.selectedLanguage;
         }
-
-        final logs = logsRaw.map((e) {
-          if (e is Map<String, dynamic>) return e;
-          return <String, dynamic>{'message': e.toString()};
-        }).toList();
-
-        setState(() {
-          _isProcessing = true;
-          _activeJobId = jobId;
-          _jobLogs = logs;
-          _updateStageUI(stage, progress, stageLabel);
-        });
-
-        _scrollToBottomLogs();
-
-        if (jobId != null) {
-          _pollJob(jobId);
+        if (s.selectedAspectRatio.isNotEmpty) {
+          _selectedAspectRatio = s.selectedAspectRatio;
+        }
+        if (s.selectedCropMode.isNotEmpty) {
+          _selectedCropMode = s.selectedCropMode;
         }
       }
     } catch (_) {
@@ -480,6 +533,14 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
       return;
     }
 
+    _persistFormToSession();
+    final initialLogs = [
+      {
+        'timestamp': DateTime.now().toIso8601String(),
+        'stage': 'INGEST',
+        'message': 'Mendaftarkan job ke backend ClipForge...',
+      }
+    ];
     setState(() {
       _isProcessing = true;
       _isCancelling = false;
@@ -489,19 +550,18 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         [CfStatusType.running, CfStatusType.queued, CfStatusType.queued, CfStatusType.queued],
         [0, 0, 0, 0],
       );
-      _jobLogs = [
-        {
-          'timestamp': DateTime.now().toIso8601String(),
-          'stage': 'INGEST',
-          'message': 'Mendaftarkan job ke backend ClipForge...',
-        }
-      ];
+      _jobLogs = initialLogs;
       _applyWorkChipRunning(
         'ingest',
         0.02,
         'Menghubungi backend ClipForge...',
       );
     });
+    ref.read(studioSessionProvider.notifier).markProcessing(
+          jobId: null,
+          statusMessage: 'Menghubungi backend ClipForge...',
+          logs: initialLogs,
+        );
 
     try {
       final apiClient = ref.read(apiClientProvider);
@@ -521,6 +581,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     : '16:9',
             'crop_mode': _selectedCropMode.toLowerCase().replaceAll(' ', '_'),
             'clip_count': _clipCount,
+            'target_clip_count': _clipCount,
             'target_duration': _targetClipDuration,
             'niche': _selectedNiche,
             'video_goal': _selectedVideoGoal,
@@ -545,18 +606,34 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
 
       if (jobId != null) {
         final currentJobId = jobId;
+        final queuedLogs = [
+          ..._jobLogs,
+          {
+            'timestamp': DateTime.now().toIso8601String(),
+            'stage': 'QUEUE',
+            'message':
+                'Job berhasil didaftarkan di antrean PostgreSQL (ID: $currentJobId). Memulai pemantauan...',
+          },
+        ];
         setState(() {
           _activeJobId = currentJobId;
           _statusMessage =
               'Job terdaftar di antrean PostgreSQL (ID: ${currentJobId.length >= 8 ? currentJobId.substring(0, 8) : currentJobId})...';
-          _jobLogs.add({
-            'timestamp': DateTime.now().toIso8601String(),
-            'stage': 'QUEUE',
-            'message': 'Job berhasil didaftarkan di antrean PostgreSQL (ID: $currentJobId). Memulai pemantauan...',
-          });
+          _jobLogs = queuedLogs;
         });
         _scrollToBottomLogs();
-        await _pollJob(currentJobId);
+        ref.read(studioSessionProvider.notifier).markProcessing(
+              jobId: currentJobId,
+              sourceId: sourceId,
+              statusMessage: _statusMessage,
+              logs: queuedLogs,
+              stage: 'ingest',
+              progress: 0.05,
+            );
+        // Poll di provider — tetap hidup meski pindah ke Editor.
+        unawaited(
+          ref.read(studioSessionProvider.notifier).watchJob(currentJobId),
+        );
       }
     } catch (e) {
       final errText = e is ApiException ? e.message : e.toString();
@@ -577,6 +654,13 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           'message': 'Gagal memulai pipeline: $errText',
         });
       });
+      ref.read(studioSessionProvider.notifier).markIdle(
+            stage: 'failed',
+            progress: 0,
+            stageLabel: errText,
+            statusMessage: 'Error: $errText',
+            logs: _jobLogs,
+          );
       _scheduleWorkChipHide();
       _scrollToBottomLogs();
 
@@ -594,108 +678,8 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     }
   }
 
-  List<Map<String, dynamic>> _parseLogs(dynamic raw) {
-    final list = raw is List ? raw : const [];
-    return list.map((e) {
-      if (e is Map<String, dynamic>) return e;
-      return <String, dynamic>{'message': e.toString()};
-    }).toList();
-  }
-
-  /// Polling status job dari backend. Loop berhenti bila job selesai/gagal/dibatalkan,
-  /// layar ditutup, atau `_pollGeneration` berubah (mis. setelah tombol Batalkan).
-  Future<void> _pollJob(String jobId) async {
-    final generation = ++_pollGeneration;
-    final apiClient = ref.read(apiClientProvider);
-    var failures = 0;
-    bool alive() => mounted && generation == _pollGeneration;
-
-    while (alive()) {
-      // Lebih rapat saat ada progres nyata, mundur pelan bila koneksi bermasalah
-      final waitMs = failures == 0 ? 1000 : (1000 * (1 << failures.clamp(0, 3)));
-      await Future<void>.delayed(Duration(milliseconds: waitMs));
-      if (!alive()) return;
-
-      Map<String, dynamic>? jobData;
-      try {
-        jobData = (await apiClient.get<Map<String, dynamic>>('/jobs/$jobId')).data;
-        failures = 0;
-      } catch (_) {
-        failures++;
-        if (failures == 3 && alive()) {
-          setState(() => _statusMessage = 'Koneksi ke backend terputus, mencoba lagi...');
-        }
-        continue;
-      }
-      if (jobData == null || !alive()) continue;
-
-      final jobState = jobData['state'] as String?;
-      final stage = jobData['stage'] as String? ?? 'running';
-      final progress = (jobData['progress'] as num?)?.toDouble() ?? 0.0;
-      final stageLabel = jobData['stage_label'] as String?;
-      final sourceId = jobData['source_id'] as String?;
-      final logs = _parseLogs(jobData['logs']);
-      final newLogs = logs.length != _jobLogs.length;
-
-      if (sourceId != null && sourceId != ref.read(activeSourceIdProvider)) {
-        ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
-      }
-
-      switch (jobState) {
-        case 'running':
-        case 'queued':
-          setState(() {
-            _activeJobId = jobId;
-            if (newLogs) _jobLogs = logs;
-            _updateStageUI(jobState == 'queued' ? 'ingest' : stage, progress,
-                jobState == 'queued' ? 'Menunggu giliran di antrean...' : stageLabel);
-          });
-          if (newLogs) _scrollToBottomLogs();
-          continue;
-        case 'done':
-          setState(() {
-            _jobLogs = logs;
-            _updateStageUI('done', 1.0, 'Pipeline Berhasil! Kandidat klip siap direview.');
-            _isProcessing = false;
-            _activeJobId = null;
-          });
-          _scheduleWorkChipHide();
-          _scrollToBottomLogs();
-          _onJobFinished();
-          return;
-        case 'cancelled':
-          setState(() {
-            _jobLogs = logs;
-            _updateStageUI('cancelled', progress, 'Proses dibatalkan.');
-            _isProcessing = false;
-            _isCancelling = false;
-            _activeJobId = null;
-          });
-          _scheduleWorkChipHide();
-          _scrollToBottomLogs();
-          return;
-        case 'failed':
-          final lastErr = jobData['last_error'] ?? 'Job pemrosesan pipeline gagal';
-          setState(() {
-            _jobLogs = logs;
-            _updateStageUI('failed', progress, 'Job gagal: $lastErr');
-            _isProcessing = false;
-            _activeJobId = null;
-          });
-          _scheduleWorkChipHide();
-          _scrollToBottomLogs();
-          return;
-      }
-    }
-  }
-
   void _onJobFinished() {
-    // Invalidasi agresif agar Review/Editor & preview tidak memakai cache lama.
-    ref.invalidate(sourcesProvider);
-    final activeSourceId = ref.read(activeSourceIdProvider);
-    if (activeSourceId != null) {
-      ref.invalidate(clipsProvider(activeSourceId));
-    }
+    if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         backgroundColor: CfColors.brand,
@@ -751,8 +735,8 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
       _statusMessage = 'Menghentikan proses...';
     });
     try {
-      await ref.read(apiClientProvider).post<dynamic>('/jobs/$jobId/cancel');
-      // Polling yang berjalan akan melihat state 'cancelled' dan merapikan UI.
+      await ref.read(studioSessionProvider.notifier).cancelActiveJob();
+      // Polling di provider akan melihat state 'cancelled' dan merapikan UI.
     } catch (e) {
       if (!mounted) return;
       final msg = e is ApiException ? e.message : e.toString();
@@ -827,6 +811,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                           onStateChanged: () {
                             setModalState(() {});
                             setState(() {});
+                            _persistFormToSession();
                           },
                         ),
                       ),
@@ -1672,7 +1657,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     child: Divider(color: CfColors.border, height: 1),
                   ),
                   _buildPreExportFields(
-                    onStateChanged: () => setState(() {}),
+                    onStateChanged: () {
+                      setState(() {});
+                      _persistFormToSession();
+                    },
                     enabled: !_isProcessing,
                   ),
                 ],

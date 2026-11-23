@@ -629,8 +629,10 @@ Future<void> _confirmDeleteProject(
       ),
       content: Text(
         '"${src.fileName}" beserta semua klip, transkrip, dan pengaturan editnya akan '
-        'dihapus dari database. Tindakan ini tidak bisa dibatalkan.\n\n'
-        'File video asli dan hasil render di disk tidak ikut dihapus.',
+        'dihapus dari database, plus seluruh footage di workspace lokal '
+        '(downloads, proxies, media, preview, render, clip cuts).\n\n'
+        'Tindakan ini tidak bisa dibatalkan. File video asli di luar folder app '
+        'tidak disentuh.',
         style: const TextStyle(color: CfColors.textSecondary, fontSize: 13),
       ),
       actions: [

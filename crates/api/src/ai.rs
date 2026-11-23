@@ -1549,6 +1549,12 @@ async fn generate_motion_plan_inner(
         {
             tracing::warn!("Gagal menulis gaming layout ke edit_spec klip {}: {}", clip_id, e);
         }
+    } else if let Some(framing) = style.as_ref().and_then(|s| s.camera.framing.as_deref()) {
+        // Framing template (crop / blur_fill / …) menimpa crop_mode Studio agar preview
+        // tidak tetap letterbox blur saat gaya mensyaratkan crop penuh (Cut Teks, Poins, …).
+        if let Err(e) = ensure_style_framing_edit_spec(&state, &clip_id, framing).await {
+            tracing::warn!("Gagal menulis framing gaya ke edit_spec klip {}: {}", clip_id, e);
+        }
     }
 
     let clip_uuid = clip_id.parse().map_err(|e| {
@@ -1565,8 +1571,16 @@ async fn generate_motion_plan_inner(
             &state,
             &clip_id,
             "render",
-            65.0 + 33.0 * frac,
+            65.0 + 23.0 * frac,
             Some(format!("{:.0}% ter-encode", frac * 100.0)),
+        ),
+        // Person-matte + composite caption_behind — sering lebih lama dari encode untuk Poins.
+        clipforge_pipeline::PreviewStage::Behind => set_motion_progress(
+            &state,
+            &clip_id,
+            "render",
+            88.0 + 10.0 * frac,
+            Some(format!("Person-matte {:.0}%", frac * 100.0)),
         ),
     };
     let preview_url = match PipelineOrchestrator::new(state.pool.clone(), state.config.clone())
@@ -1717,6 +1731,60 @@ pub async fn get_ai_usage_handler(
         })
         .collect::<Vec<_>>();
     Ok(Json(json!({ "usage": logs })))
+}
+
+/// Samakan `edit_spec.crop_mode` dengan `clip_style.camera.framing` (kecuali gaming).
+async fn ensure_style_framing_edit_spec(
+    state: &AppState,
+    clip_id: &str,
+    framing: &str,
+) -> Result<i64, String> {
+    let allowed = ["crop", "blur_fill", "letterbox", "frame_3x4"];
+    if !allowed.contains(&framing) {
+        return Ok(0);
+    }
+    let row = sqlx::query(r#"SELECT edit_spec FROM clips WHERE id = $1::uuid"#)
+        .bind(clip_id)
+        .fetch_optional(&state.pool)
+        .await
+        .map_err(|e| e.to_string())?;
+    let Some(row) = row else {
+        return Ok(0);
+    };
+    let mut edit_spec: serde_json::Value = row
+        .try_get::<Option<serde_json::Value>, _>("edit_spec")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| json!({}));
+    if !edit_spec.is_object() {
+        edit_spec = json!({});
+    }
+    let obj = edit_spec
+        .as_object_mut()
+        .ok_or_else(|| "edit_spec bukan objek".to_string())?;
+    let current = obj.get("crop_mode").and_then(|v| v.as_str()).unwrap_or("");
+    if current == framing || current == "gaming" {
+        return Ok(0);
+    }
+    obj.insert("crop_mode".into(), json!(framing));
+    let rev_row = sqlx::query(
+        r#"UPDATE clips SET edit_spec = $1, edit_rev = COALESCE(edit_rev, 0) + 1
+           WHERE id = $2::uuid
+           RETURNING edit_rev"#,
+    )
+    .bind(&edit_spec)
+    .bind(clip_id)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| e.to_string())?;
+    let edit_rev: i64 = rev_row.get("edit_rev");
+    tracing::info!(
+        "Framing gaya '{}' diterapkan ke crop_mode klip {} (edit_rev={})",
+        framing,
+        clip_id,
+        edit_rev
+    );
+    Ok(edit_rev)
 }
 
 /// Aktifkan layout Gaming di edit_spec setelah generate motion gaya `gaming`.

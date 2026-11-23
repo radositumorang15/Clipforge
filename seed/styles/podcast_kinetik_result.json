@@ -12,7 +12,7 @@
   },
   "camera": {
     "mode": "push_cut",
-    "punch_zoom": 1.25,
+    "punch_zoom": 1.22,
     "cut_min_ms": 1500,
     "cut_max_ms": 6000,
     "framing": "crop",

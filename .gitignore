@@ -69,3 +69,6 @@ desktop.ini
 tools/
 *.exe
 scratch/
+# Temp frame extracts for style reverse-engineering
+_ref_poins*/
+_ref_*/

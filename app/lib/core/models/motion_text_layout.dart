@@ -6,11 +6,15 @@ class MotionTextLayout {
     required this.height,
     required this.elements,
     this.faceFloor,
+    this.faceCx,
   });
 
   final int width;
   final int height;
   final double? faceFloor;
+
+  /// Median wajah sumber (0..1). Caption Live di sisi lawan agar tidak menutupi muka.
+  final double? faceCx;
   final List<MotionTextElement> elements;
 
   bool get isEmpty => elements.isEmpty;
@@ -19,6 +23,7 @@ class MotionTextLayout {
         width: (j['width'] as num?)?.toInt() ?? 1080,
         height: (j['height'] as num?)?.toInt() ?? 1920,
         faceFloor: (j['face_floor'] as num?)?.toDouble(),
+        faceCx: (j['face_cx'] as num?)?.toDouble(),
         elements: (j['elements'] as List? ?? const [])
             .whereType<Map>()
             .map((m) => MotionTextElement.fromJson(Map<String, dynamic>.from(m)))
@@ -169,8 +174,14 @@ class MotionTextElement {
     return null;
   }
 
+  /// Semua halaman aktif (bisa overlap saat exit/enter calm).
+  List<CaptionPageLayout> pagesAt(int ms) => [
+        for (final p in pages)
+          if (ms >= p.startMs && ms < p.endMs) p,
+      ];
+
   bool isActiveAt(int ms) =>
-      kind == 'caption' ? pageAt(ms) != null : ms >= startMs && ms < endMs;
+      kind == 'caption' ? pagesAt(ms).isNotEmpty : ms >= startMs && ms < endMs;
 
   factory MotionTextElement.fromJson(Map<String, dynamic> j) => MotionTextElement(
         key: j['key'] as String? ?? '',

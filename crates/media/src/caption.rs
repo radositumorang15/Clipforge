@@ -847,6 +847,57 @@ pub fn generate_ass_with_motion(
     )
 }
 
+/// ASS khusus caption lockup untuk layer di belakang subjek (`typography.caption_behind`).
+/// Waktu tetap relatif awal klip (sama main ASS); `apply_behind_layers` menggeser ke timeline file.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_caption_behind_ass(
+    pages: &[CaptionPage],
+    motion_spec: Option<&serde_json::Value>,
+    scene: Option<&crate::motion_scene::MotionScene>,
+    layout: &crate::text_layout::TextLayout,
+    res_x: u32,
+    res_y: u32,
+) -> Option<String> {
+    let style = crate::caption_lockup::lockup_style(motion_spec)?;
+    if !style.typography.caption_behind {
+        return None;
+    }
+    let mut hits = motion_spec.map(crate::transform::hit_ranges).unwrap_or_default();
+    if style.typography.hook_title {
+        hits.extend(motion_spec.and_then(crate::caption_lockup::hook_range));
+    }
+    let chosen = crate::caption_lockup::emphasis_words(motion_spec);
+    let muted = |mid_s: f64| scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
+    let events = if style.typography.layout == "build" {
+        let cards = motion_spec.map(crate::transform::card_ranges).unwrap_or_default();
+        let crossfade = if style.typography.reveal_scale <= 0.05 {
+            crate::caption_build::CALM_CROSSFADE_S
+        } else {
+            0.0
+        };
+        let stanzas = crate::caption_build::plan_stanzas(pages, &hits, &cards, &layout.broll, muted, crossfade);
+        let custom = layout.custom_caption(res_x, res_y);
+        crate::caption_build::events(&stanzas, &style, &chosen, res_x, res_y, custom, layout.face_cx)
+    } else {
+        let place = |mid_s: f64| layout.caption_placement(&style, res_x, res_y, mid_s);
+        crate::caption_lockup::events(pages, &style, &chosen, &hits, res_x, res_y, place, muted)
+    };
+    if events.trim().is_empty() {
+        return None;
+    }
+    let mut ass = String::new();
+    ass.push_str("[Script Info]\nScriptType: v4.00+\n");
+    ass.push_str(&format!("PlayResX: {res_x}\nPlayResY: {res_y}\n"));
+    ass.push_str("WrapStyle: 2\nScaledBorderAndShadow: yes\n\n");
+    ass.push_str("[V4+ Styles]\n");
+    ass.push_str("Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n");
+    ass.push_str(&crate::caption_lockup::styles(&style.typography, res_x, res_y));
+    ass.push_str("\n[Events]\n");
+    ass.push_str("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
+    ass.push_str(&events);
+    Some(ass)
+}
+
 /// Pembuatan file ASS lengkap: motion graphics dari scene, caption karaoke, dan overlay pengguna.
 #[allow(clippy::too_many_arguments)]
 pub fn generate_ass_full(
@@ -995,16 +1046,33 @@ pub fn generate_ass_full(
     if let Some(style) = &lockup {
         let hook_place = layout.hook_placement(style, res_x, res_y);
         ass.push_str(&crate::caption_lockup::hook_events(motion_spec, style, res_x, res_y, hook_place));
-        let chosen = crate::caption_lockup::emphasis_words(motion_spec);
-        let muted = |mid_s: f64| scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
-        if style.typography.layout == "build" {
-            let cards = motion_spec.map(crate::transform::card_ranges).unwrap_or_default();
-            let stanzas = crate::caption_build::plan_stanzas(pages, &hits, &cards, &layout.broll, muted);
-            let custom = layout.custom_caption(res_x, res_y);
-            ass.push_str(&crate::caption_build::events(&stanzas, style, &chosen, res_x, res_y, custom));
-        } else {
-            let place = |mid_s: f64| layout.caption_placement(style, res_x, res_y, mid_s);
-            ass.push_str(&crate::caption_lockup::events(pages, style, &chosen, &hits, res_x, res_y, place, muted));
+        // caption_behind: lockup dibakar di layer ASS terpisah di belakang person-matte
+        // (sama pola hook_behind) — jangan burn di video orang.
+        if !style.typography.caption_behind {
+            let chosen = crate::caption_lockup::emphasis_words(motion_spec);
+            let muted = |mid_s: f64| scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
+            if style.typography.layout == "build" {
+                let cards = motion_spec.map(crate::transform::card_ranges).unwrap_or_default();
+                let crossfade = if style.typography.reveal_scale <= 0.05 {
+                    crate::caption_build::CALM_CROSSFADE_S
+                } else {
+                    0.0
+                };
+                let stanzas = crate::caption_build::plan_stanzas(pages, &hits, &cards, &layout.broll, muted, crossfade);
+                let custom = layout.custom_caption(res_x, res_y);
+                ass.push_str(&crate::caption_build::events(
+                    &stanzas,
+                    style,
+                    &chosen,
+                    res_x,
+                    res_y,
+                    custom,
+                    layout.face_cx,
+                ));
+            } else {
+                let place = |mid_s: f64| layout.caption_placement(style, res_x, res_y, mid_s);
+                ass.push_str(&crate::caption_lockup::events(pages, style, &chosen, &hits, res_x, res_y, place, muted));
+            }
         }
         ass.push_str(&user_overlay_events(user_overlays, res_x, res_y));
         return ass;

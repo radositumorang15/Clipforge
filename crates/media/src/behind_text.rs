@@ -1,6 +1,6 @@
-//! Judul hook "di belakang subjek": satu kata raksasa di atas frame yang sebagian tertutup kepala
-//! pembicara. Video dirender dulu, lalu sidecar membuat mask orang dari frame hasil render dan
+//! Judul hook / caption "di belakang subjek": teks di layer ASS terpisah, lalu
 //! `FfmpegMedia::composite_behind` menumpuk: video -> teks -> orang (video yang sama ber-mask).
+//! Pola sama Social Pro/HD & podcast kinetik (`hook_behind`) dan Poins (`caption_behind`).
 
 use clipforge_motion::style::ClipStyle;
 
@@ -47,6 +47,122 @@ fn key_word(text: &str) -> Option<String> {
         })
         .or_else(|| words.iter().rev().max_by_key(|w| norm(w).chars().count()))?;
     Some(clean(pick)).filter(|w| !w.is_empty())
+}
+
+/// Parse waktu ASS `H:MM:SS.cc` → detik.
+fn parse_ass_clock(t: &str) -> Option<f64> {
+    let parts: Vec<&str> = t.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let h: f64 = parts[0].parse().ok()?;
+    let m: f64 = parts[1].parse().ok()?;
+    let s: f64 = parts[2].parse().ok()?;
+    Some(h * 3600.0 + m * 60.0 + s)
+}
+
+/// Rentang (start_s, end_s) dari baris Dialogue ASS — untuk person-matte hanya di momen teks.
+pub fn ass_dialogue_spans(ass: &str) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    for line in ass.lines() {
+        let Some(rest) = line.strip_prefix("Dialogue:") else {
+            continue;
+        };
+        let bits: Vec<&str> = rest.trim_start().splitn(10, ',').collect();
+        if bits.len() < 3 {
+            continue;
+        }
+        let Some(a) = parse_ass_clock(bits[1].trim()) else {
+            continue;
+        };
+        let Some(b) = parse_ass_clock(bits[2].trim()) else {
+            continue;
+        };
+        if b > a + 0.05 {
+            out.push((a, b));
+        }
+    }
+    out
+}
+
+/// Geser semua timestamp Dialogue ASS (format `H:MM:SS.cc`) sebesar `delta_s` detik.
+/// Dipakai saat ASS relatif awal klip dibakar ke file preview yang t=0 di tengah klip.
+pub fn shift_ass_times(ass: &str, delta_s: f64) -> String {
+    if delta_s.abs() < 0.0005 {
+        return ass.to_string();
+    }
+    let shift = |t: &str| -> String {
+        let parts: Vec<&str> = t.split(':').collect();
+        if parts.len() != 3 {
+            return t.to_string();
+        }
+        let h: f64 = parts[0].parse().unwrap_or(0.0);
+        let m: f64 = parts[1].parse().unwrap_or(0.0);
+        let s: f64 = parts[2].parse().unwrap_or(0.0);
+        let v = (h * 3600.0 + m * 60.0 + s + delta_s).max(0.0);
+        format_ass_time(v)
+    };
+    ass.lines()
+        .map(|line| {
+            let Some(rest) = line.strip_prefix("Dialogue:") else {
+                return line.to_string();
+            };
+            // Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+            let bits: Vec<&str> = rest.trim_start().splitn(10, ',').collect();
+            if bits.len() < 10 {
+                return line.to_string();
+            }
+            format!(
+                "Dialogue: {},{},{},{}",
+                bits[0],
+                shift(bits[1]),
+                shift(bits[2]),
+                bits[3..].join(",")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + if ass.ends_with('\n') { "\n" } else { "" }
+}
+
+/// Gabung dua dokumen ASS (styles + events). Header dari `base`; event `extra` ditambah.
+pub fn merge_ass_docs(base: &str, extra: &str) -> String {
+    let mut out = base.trim_end().to_string();
+    out.push('\n');
+    let mut in_styles = false;
+    let mut in_events = false;
+    for line in extra.lines() {
+        if line.starts_with("[V4+ Styles]") {
+            in_styles = true;
+            in_events = false;
+            continue;
+        }
+        if line.starts_with("[Events]") {
+            in_styles = false;
+            in_events = true;
+            continue;
+        }
+        if line.starts_with('[') {
+            in_styles = false;
+            in_events = false;
+            continue;
+        }
+        if line.starts_with("Format:") {
+            continue;
+        }
+        if in_styles && line.starts_with("Style:") {
+            // Hindari duplikat nama style
+            let name = line.split(',').next().unwrap_or("").trim_start_matches("Style: ");
+            if !out.contains(&format!("Style: {name},")) {
+                out.push_str(line);
+                out.push('\n');
+            }
+        } else if in_events && line.starts_with("Dialogue:") {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    out
 }
 
 /// Dokumen ASS berisi judul saja. `person_top` = batas atas kepala (0..1) dari mask, bila ada.
@@ -111,5 +227,27 @@ mod tests {
     fn skips_connector_words() {
         assert_eq!(key_word("KARENA YANG PENTING ITU").as_deref(), Some("PENTING"));
         assert_eq!(key_word("DIA ITU").as_deref(), Some("DIA"));
+    }
+
+    #[test]
+    fn ass_dialogue_spans_reads_clock() {
+        let ass = "Dialogue: 0,0:00:01.00,0:00:02.50,LkE,,0,0,0,,hello\nDialogue: 1,0:00:10.00,0:00:11.00,LkE,,0,0,0,,hi\n";
+        let s = ass_dialogue_spans(ass);
+        assert_eq!(s.len(), 2);
+        assert!((s[0].0 - 1.0).abs() < 1e-6 && (s[0].1 - 2.5).abs() < 1e-6);
+        assert!((s[1].0 - 10.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shift_ass_times_moves_dialogue_clock() {
+        let ass = "Dialogue: 0,0:00:01.00,0:00:02.50,LkE,,0,0,0,,hello\n";
+        let out = shift_ass_times(ass, -0.5);
+        assert!(out.contains("0:00:00.50") && out.contains("0:00:02.00"), "{out}");
+        let merged = merge_ass_docs(
+            "[Script Info]\n[V4+ Styles]\nFormat: Name\nStyle: A,Arial,20,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n[Events]\nFormat: Layer\nDialogue: 0,0:00:00.00,0:00:01.00,A,,0,0,0,,a\n",
+            "[V4+ Styles]\nStyle: B,Arial,20,&H00FFFFFF&,&H00FFFFFF&,&H00000000&,&H00000000&,0,0,0,0,100,100,0,0,1,0,0,5,0,0,0,1\n[Events]\nDialogue: 1,0:00:00.50,0:00:01.50,B,,0,0,0,,b\n",
+        );
+        assert!(merged.contains("Style: A,") && merged.contains("Style: B,"));
+        assert!(merged.contains(",,a") && merged.contains(",,b"));
     }
 }
