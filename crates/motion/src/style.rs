@@ -393,7 +393,7 @@ impl ClipStyle {
         }
         c.punch_zoom = finite_or(c.punch_zoom, 1.12).clamp(1.0, 1.22);
         c.opening_zoom = finite_or(c.opening_zoom, 1.0).clamp(1.0, 1.35);
-        c.opening_ms = if c.opening_zoom <= 1.02 { 0 } else { c.opening_ms.clamp(0, 2500) };
+        c.opening_ms = if c.opening_zoom <= 1.02 { 0 } else { c.opening_ms.clamp(0, 3500) };
         c.cut_min_ms = c.cut_min_ms.clamp(1200, 6000);
         c.cut_max_ms = c.cut_max_ms.clamp(c.cut_min_ms + 500, 9000);
         c.framing = c.framing.take().filter(|f| FRAMINGS.contains(&f.as_str()));
@@ -1408,25 +1408,42 @@ fn camera_cut_beats(words: &[WordTimestamp], total_ms: u32, style: &ClipStyle) -
         .collect()
 }
 
-/// Framing per potongan (jump cut): dua level — lebar ↔ punch.
-/// `hold_z` = lantai zoom setelah opening (1.0 bila tanpa opening).
-/// `push_cut` menambah dorongan zoom pelan sepanjang potongan (ikuti pembicara).
+/// Framing per potongan (jump cut).
+/// Podcast calm (`layout=build` + `reveal_scale≈0`): scale tetap overscan (~1.10) —
+/// variasi komposisi lewat pan teks, bukan step zoom 0.90↔1.08.
+/// Style lain: wide ↔ punch bergantian.
+/// `hold_z` = lantai zoom setelah opening. `push_cut` = dorongan pelan di dalam potongan.
 fn cut_composition(k: usize, style: &ClipStyle, dur_ms: u32, hold_z: f32) -> CustomComposition {
     let hold = hold_z.clamp(1.0, 1.35);
-    // Cap 1.15 agar framing wide↔punch tetap kontras dengan hit beat (~1.28).
     let p = style.camera.punch_zoom.clamp(1.0, 1.15);
-    let wide = hold;
-    let punch = (hold * p).clamp(hold, 1.35);
-    // Shot genap = wide di lantai hold; ganjil = punch di atas hold.
-    let z = if k % 2 == 0 { wide } else { punch };
-    let push = style.camera.mode == "push_cut";
+    let calm_pan = style.typography.layout == "build" && style.typography.reveal_scale <= 0.05;
+    let (z_from, z_to, ease_ms, ease) = if calm_pan {
+        // Overscan konstan agar pan ±4.6% tidak membuka tepi; tanpa step zoom.
+        // Bila hold dari opening_zoom (>1.12), tahan di lantai itu — jangan clamp
+        // ke 1.12 yang lebih kecil (panic f32::clamp min>max).
+        let lo = hold.max(1.08);
+        let hi = lo.max(1.12).min(1.35);
+        let z = (hold * p.max(1.08)).clamp(lo, hi);
+        (z, z, 100u32, Ease::Linear)
+    } else {
+        let wide = hold;
+        let punch = (hold * p).clamp(hold, 1.35);
+        let z = if k % 2 == 0 { wide } else { punch };
+        let push = style.camera.mode == "push_cut";
+        (
+            z,
+            if push { (z + 0.035).min(1.38) } else { z },
+            if push { dur_ms.max(100) } else { 100 },
+            if push { Ease::InOutSine } else { Ease::Linear },
+        )
+    };
     CustomComposition {
         video: VideoTransform {
             frame: FrameShape::Full,
-            scale_from: z,
-            scale_to: if push { (z + 0.035).min(1.38) } else { z },
-            dur_ms: if push { dur_ms.max(100) } else { 100 },
-            ease: if push { Ease::InOutSine } else { Ease::Linear },
+            scale_from: z_from,
+            scale_to: z_to,
+            dur_ms: ease_ms,
+            ease,
             ..Default::default()
         },
         layers: Vec::new(),
@@ -1513,7 +1530,7 @@ fn apply_opening_zoom(beats: &mut Vec<MotionBeat>, style: &ClipStyle) {
     if z <= 1.02 || oms < 200 || beats.is_empty() {
         return;
     }
-    let oms = oms.clamp(200, 2500);
+    let oms = oms.clamp(200, 3500);
     let first = &mut beats[0];
     let start = first.start_ms;
     let end = first.end_ms;
@@ -1778,26 +1795,47 @@ mod tests {
         s.sanitize();
         assert_eq!(s, before, "podcast_calm_blurfade harus sudah valid");
         assert_eq!(s.camera.mode, "jump_cut");
-        // Punch ringan 1.08 → reframe wide↔punch di tiap cut (gerak kamera seperti ref).
-        assert!((s.camera.punch_zoom - 1.08).abs() < 1e-4, "reframe ring, got {}", s.camera.punch_zoom);
-        assert_eq!((s.camera.cut_min_ms, s.camera.cut_max_ms), (3200, 5200));
+        // Overscan 1.10 untuk headroom pan; cut 3.6–5.6s; opening push.
+        assert!((s.camera.punch_zoom - 1.10).abs() < 1e-4, "overscan, got {}", s.camera.punch_zoom);
+        assert_eq!((s.camera.cut_min_ms, s.camera.cut_max_ms), (3600, 5600));
+        assert!((s.camera.opening_zoom - 1.14).abs() < 1e-4);
+        assert_eq!(s.camera.opening_ms, 3100);
         assert_eq!(s.typography.layout, "build");
         assert!(s.typography.reveal_scale < 0.05, "naik+blur-fade, tanpa pop scale");
         assert_eq!(s.camera.framing.as_deref(), Some("crop"));
-        assert!((s.grade.side_vignette - 0.4).abs() < 1e-4);
-        assert!((s.grade.top_shadow - 0.55).abs() < 1e-4);
+        // Shadow lebih lembut (ukur ssstik ≈ −33% sisi / hampir tanpa vignette tetap).
+        assert!((s.grade.side_vignette - 0.10).abs() < 1e-4);
+        assert!((s.grade.top_shadow - 0.35).abs() < 1e-4);
         assert_eq!(s.grade.top_shadow_fade_ms, 900);
-        assert!((s.grade.text_side_shadow - 0.58).abs() < 1e-4);
+        assert!((s.grade.text_side_shadow - 0.36).abs() < 1e-4);
         assert!(s.grade.right_shadow < 0.01);
         assert!((s.grade.grain).abs() < 1e-4);
         assert_eq!(s.typography.align, "auto");
         assert!((s.typography.position_y - 0.52).abs() < 1e-4);
         assert_eq!(s.effects.hit_frames, 0);
         assert_eq!(s.effects.hit_style, "none");
-        let punch = cut_composition(1, &s, 4000, 1.0).video.scale_from;
-        assert!((punch - 1.08).abs() < 1e-4, "odd cut: punch ring, got {punch}");
-        let wide = cut_composition(0, &s, 4000, 1.0).video.scale_from;
-        assert!((wide - 1.0).abs() < 1e-4, "even cut: wide, got {wide}");
+        // Calm: scale konstan overscan di tiap cut (bukan step wide↔punch).
+        let a = cut_composition(0, &s, 4000, 1.0).video.scale_from;
+        let b = cut_composition(1, &s, 4000, 1.0).video.scale_from;
+        assert!((a - 1.10).abs() < 1e-4 && (b - a).abs() < 1e-4, "calm overscan flat, got {a}/{b}");
+    }
+
+    #[test]
+    fn podcast_kinetik_styles_use_pop_reveal_not_calm_blurfade() {
+        let lib = StyleLibrary::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles"));
+        for id in ["podcast_kinetik_grid", "podcast_kinetik_result"] {
+            let mut s = lib.get(id).unwrap_or_else(|| panic!("template {id}"));
+            s.sanitize();
+            assert_eq!(s.typography.layout, "build");
+            assert!(
+                s.typography.reveal_scale > 0.05,
+                "{id}: reveal_scale={} harus pop per-kata, bukan calm blur-fade",
+                s.typography.reveal_scale
+            );
+            assert!((s.typography.reveal_scale - 0.35).abs() < 1e-4, "{id}");
+        }
+        let calm = lib.get("podcast_calm_blurfade").expect("calm");
+        assert!(calm.typography.reveal_scale < 0.05, "calm tetap blur-fade");
     }
 
     #[test]
@@ -2025,5 +2063,34 @@ mod tests {
         assert!(lib.get(&saved.id).is_some());
         assert!(lib.delete(&saved.id).unwrap());
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// opening_zoom 1.14 + calm overscan cap 1.12 tidak boleh panic di cut_composition.
+    #[test]
+    fn podcast_calm_opening_zoom_above_overscan_cap() {
+        let lib = StyleLibrary::new(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles"),
+        );
+        let style = lib
+            .get("podcast_calm_blurfade")
+            .expect("template podcast_calm_blurfade");
+        assert!(style.camera.opening_zoom > 1.12);
+        let w = words(80);
+        let mut plan = SemanticMotionPlan {
+            beats: vec![MotionBeat {
+                beat_id: "g1".into(),
+                start_ms: 0,
+                end_ms: 40_000,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        apply_to_plan(&mut plan, &style, &w);
+        assert!(plan.beats.len() >= 3);
+        assert!(plan.beats.iter().all(|b| {
+            b.custom.as_ref().map_or(true, |c| {
+                c.video.scale_from.is_finite() && c.video.scale_to.is_finite()
+            })
+        }));
     }
 }

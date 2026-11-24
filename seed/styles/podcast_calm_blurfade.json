@@ -1,7 +1,7 @@
 {
   "id": "podcast_calm_blurfade",
   "name": "Podcast Calm Blur-Fade",
-  "description": "Podcast tenang: jump-cut reframe L/R selang-seling teks, shadow panel soft, top-shadow pembuka, vignette simetris, grade gelap hangat.",
+  "description": "Podcast tenang: hard cut + flash, pan S-curve ±4.6% ikut sisi teks, overscan 1.10, opening push, shadow panel soft, vignette, grade gelap hangat.",
   "source": "learned",
   "graphics": {
     "enabled": false,
@@ -12,12 +12,14 @@
   },
   "camera": {
     "mode": "jump_cut",
-    "punch_zoom": 1.08,
-    "cut_min_ms": 3200,
-    "cut_max_ms": 5200,
+    "punch_zoom": 1.1,
+    "cut_min_ms": 3600,
+    "cut_max_ms": 5600,
     "framing": "crop",
     "split_screen": false,
-    "split_every": 4
+    "split_every": 4,
+    "opening_zoom": 1.14,
+    "opening_ms": 3100
   },
   "typography": {
     "mode": "lockup",
@@ -43,11 +45,7 @@
     "glow_color": "#000000",
     "hook_title": false,
     "hook_behind": false,
-    "palette": [
-      "#FFFFFF",
-      "#F5F5F5",
-      "#EEEEEE"
-    ],
+    "palette": ["#FFFFFF", "#F5F5F5", "#EEEEEE"],
     "align": "auto",
     "reveal_scale": 0.0
   },
@@ -57,16 +55,16 @@
     "vignette": 0.0,
     "grain": 0.0,
     "right_shadow": 0.0,
-    "side_vignette": 0.4,
-    "top_shadow": 0.55,
+    "side_vignette": 0.10,
+    "top_shadow": 0.35,
     "top_shadow_fade_ms": 900,
-    "text_side_shadow": 0.58
+    "text_side_shadow": 0.36
   },
   "effects": {
     "hit_frames": 0,
     "hit_style": "none",
     "text_card_every_s": 0
   },
-  "director_notes": "Tenang. Jump-cut reframe (punch~1.08) + face_bias lawan teks. Teks auto selang-seling L/R. OPENING: top_shadow. MEDIUM: KIRI teks dulu shadow lag ~380ms wipe ~1s; KANAN shadow lead ~220ms wipe ~0.9s. Vignette 0.4. Hindari glitch/SFX.",
+  "director_notes": "Hard cut 3.6–5.6s + flash 5 frame. Scale tetap overscan 1.10 (bukan step 0.90/1.08). Pan ease-in-out ±4.6% mulai T+0.3s selama 1.3s menjauhi teks. Opening push 1.0→1.14 ~3.1s. Teks auto L/R selang-seling + shadow. Framing crop.",
   "reference": "d:\\flutter_project\\Clipforge\\workspace\\references\\podcast_cut_teks.mp4"
 }

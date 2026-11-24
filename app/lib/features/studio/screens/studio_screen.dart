@@ -580,7 +580,8 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     ? '1:1'
                     : '16:9',
             'crop_mode': _selectedCropMode.toLowerCase().replaceAll(' ', '_'),
-            'clip_count': _clipCount,
+            // Hanya kirim target_clip_count: clip_count adalah alias serde yang sama;
+            // mengirim keduanya memicu 422 (duplicate field).
             'target_clip_count': _clipCount,
             'target_duration': _targetClipDuration,
             'niche': _selectedNiche,

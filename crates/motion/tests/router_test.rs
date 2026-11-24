@@ -102,6 +102,7 @@ async fn test_router_fallback_on_429_to_second_model() {
         manifest_hash: "hash123".to_string(),
         schema_version: "v2".to_string(),
         prompt_version: "v3".to_string(),
+        skip_cache: false,
     };
 
     let result = router
@@ -176,6 +177,7 @@ async fn test_router_fallback_all_clouds_to_local_then_rule_based() {
         manifest_hash: "hash".to_string(),
         schema_version: "v2".to_string(),
         prompt_version: "v3".to_string(),
+        skip_cache: false,
     };
 
     let result = router
@@ -247,6 +249,7 @@ async fn test_router_cache_hit_and_single_flight() {
         manifest_hash: "m_hash".to_string(),
         schema_version: "v2".to_string(),
         prompt_version: "v3".to_string(),
+        skip_cache: false,
     };
 
     // 1. Panggilan pertama -> memanggil mock server

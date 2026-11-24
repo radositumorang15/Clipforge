@@ -3294,13 +3294,29 @@ class _ClipMotionDirectorCardState
           ScaffoldMessenger.of(context).showSnackBar(
             const SnackBar(
               content: Text(
-                'Gagal merancang AI Motion. Periksa koneksi atau status AI di Settings.',
+                'Gagal merancang AI Motion. Respons kosong dari server.',
               ),
               backgroundColor: CfColors.error,
             ),
           );
         }
       }
+    } catch (e) {
+      if (!mounted) return;
+      final msg = e is ApiException
+          ? e.message
+          : e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            msg.isNotEmpty
+                ? 'Gagal AI Motion: $msg'
+                : 'Gagal merancang AI Motion. Periksa koneksi atau status AI di Settings.',
+          ),
+          backgroundColor: CfColors.error,
+          duration: const Duration(seconds: 6),
+        ),
+      );
     } finally {
       if (mounted) setState(() => _isGenerating = false);
     }
@@ -4283,6 +4299,23 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
             ),
           );
         }
+      }
+    } catch (e) {
+      if (mounted) {
+        final msg = e is ApiException
+            ? e.message
+            : e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text(
+              msg.isNotEmpty
+                  ? 'Gagal teks/motion AI: $msg'
+                  : 'Gagal membuat teks & motion AI. Pastikan server aktif.',
+            ),
+            backgroundColor: CfColors.error,
+            duration: const Duration(seconds: 6),
+          ),
+        );
       }
     } finally {
       if (mounted) {

@@ -378,6 +378,28 @@ fn track_from_keyframes(kfs: &[(f64, f64)], initial: f64, move_s: f64) -> Track 
     tr
 }
 
+/// Pan bias schedule: keyframe sudah bertiming (T+0.3 → T+1.6); ease S-curve antar titik.
+fn track_from_bias_schedule(kfs: &[(f64, f64)]) -> Track {
+    let mut tr = Track::new(kfs.first().map(|k| k.1).unwrap_or(0.5));
+    let mut prev_t = kfs.first().map(|k| k.0).unwrap_or(0.0);
+    let mut prev_v = tr.initial;
+    for &(t, v) in kfs.iter().skip(1) {
+        if (v - prev_v).abs() < 1e-5 {
+            prev_t = t;
+            continue;
+        }
+        if (v - prev_v).abs() >= HARD_CUT_DELTA {
+            tr.jump(t, v);
+        } else {
+            let t1 = t.max(prev_t + 0.05);
+            tr.push(prev_t, t1, prev_v, v, Ease::InOutSine);
+        }
+        prev_t = t;
+        prev_v = v;
+    }
+    tr
+}
+
 /// Bias horizontal wajah di frame hasil (0.5 = tengah).
 /// `align: left` → ~0.68 (wajah kanan, ruang negatif kiri untuk teks);
 /// `align: right` → ~0.32.
@@ -574,31 +596,31 @@ pub fn build_camera_path(
                 }
                 best
             };
-            let mut bx: Vec<(f64, f64)> = kx
-                .iter()
-                .map(|(t, c)| (*t, to_base(*c, cw, bias_at(*t, face_bias_schedule, bias0))))
-                .collect();
-            // Sisipkan lompatan reframe saat sisi teks berganti (meski wajah sumber diam).
-            for &(ts, _) in face_bias_schedule {
-                let b = bias_at(ts, face_bias_schedule, bias0);
-                bx.push((ts, to_base(face_c_at(ts), cw, b)));
-            }
-            bx.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
-            bx.dedup_by(|a, b| (a.0 - b.0).abs() < 0.02 && (a.1 - b.1).abs() < 0.01);
+            let init_b = bias_at(0.0, face_bias_schedule, bias0);
             // Vertikal: arahkan sedikit di atas wajah agar headroom wajar
             let by: Vec<(f64, f64)> = ky
                 .iter()
                 .map(|(t, c)| (*t, to_base((*c + 0.05).min(1.0), ch, 0.5)))
                 .collect();
-            // Jump cut + bias berganti: hard reframe L/R mengikuti selang-seling teks.
-            let init_b = bias_at(0.0, face_bias_schedule, bias0);
-            base_x = track_from_keyframes(&bx, if bx.is_empty() { init_b } else { bx[0].1 }, 0.45);
             base_y = track_from_keyframes(&by, 0.5, 0.7);
 
-            // Face diam + tanpa jadwal: paksa base ke bias penuh.
-            if face_bias_schedule.is_empty() && (bias0 - 0.5).abs() > 0.02 && bx.len() <= 1 {
-                let c = kx.first().map(|(_, c)| *c).unwrap_or(0.5);
-                base_x = Track::new(to_base(c, cw, bias0));
+            if !face_bias_schedule.is_empty() {
+                // Pan eased ±4.6% menjauhi teks; face_c_at menahan anchor di wajah.
+                let pan_base: Vec<(f64, f64)> = face_bias_schedule
+                    .iter()
+                    .map(|&(t, b)| (t, to_base(face_c_at(t), cw, b.clamp(0.28, 0.72))))
+                    .collect();
+                base_x = track_from_bias_schedule(&pan_base);
+            } else {
+                let bx: Vec<(f64, f64)> = kx
+                    .iter()
+                    .map(|(t, c)| (*t, to_base(*c, cw, bias0)))
+                    .collect();
+                base_x = track_from_keyframes(&bx, if bx.is_empty() { bias0 } else { bx[0].1 }, 0.7);
+                if (bias0 - 0.5).abs() > 0.02 && bx.len() <= 1 {
+                    let c = kx.first().map(|(_, c)| *c).unwrap_or(0.5);
+                    base_x = Track::new(to_base(c, cw, bias0));
+                }
             }
 
             // Fokus zoom mengikuti posisi wajah aktual di dalam jendela crop yang stabil,
@@ -625,6 +647,16 @@ pub fn build_camera_path(
             face_fx = track_from_keyframes(&fx, init_b, 0.5);
             face_fy = track_from_keyframes(&fy, 0.5, 0.5);
         }
+    }
+
+    // Blur BG / tanpa face track: pan dari jadwal teks ke base_x saja.
+    // Jangan isi face_fx — zoom-crop focus akan menggandakan amplitudo (~11% vs target 4.6%).
+    if !face_bias_schedule.is_empty() && base_x.segs.is_empty() && (base_x.initial - 0.5).abs() < 1e-9 {
+        let pan: Vec<(f64, f64)> = face_bias_schedule
+            .iter()
+            .map(|&(t, b)| (t, b.clamp(0.28, 0.72)))
+            .collect();
+        base_x = track_from_bias_schedule(&pan);
     }
 
     // Fokus zoom = posisi wajah dalam frame hasil reframe + offset dari keyframe Gemini
@@ -1080,6 +1112,32 @@ impl TimedEffect {
         out
     }
 
+    /// Flash putih di tiap hard cut: envelope kurva 5 frame (bukan kotak strobo).
+    /// `intensity` = white_mix langsung dari `FLASH_ENVELOPE` (0.06…0.24…0.06).
+    pub fn with_cut_flashes(mut effects: Vec<Self>, cut_times_s: &[f64], clip_dur_s: f64) -> Vec<Self> {
+        use crate::camera_director::{FLASH_ENVELOPE, FLASH_FRAME_S};
+        for &t in cut_times_s {
+            if t <= 0.25 || t >= clip_dur_s {
+                continue;
+            }
+            for (i, &mix) in FLASH_ENVELOPE.iter().enumerate() {
+                // Frame −2..+2 relatif cut (puncak di frame 0).
+                let start = t + (i as f64 - 2.0) * FLASH_FRAME_S;
+                let end = start + FLASH_FRAME_S;
+                if end <= 0.0 || start >= clip_dur_s {
+                    continue;
+                }
+                effects.push(Self {
+                    preset: "cut_flash".into(),
+                    intensity: mix,
+                    start_s: start.max(0.0),
+                    end_s: end.min(clip_dur_s),
+                });
+            }
+        }
+        effects
+    }
+
     /// Ganti `text_side_shadow_*` whole-clip dengan pulse per transisi caption.
     /// `windows`: (start_s, end_s, is_right) — kiri lag setelah teks; kanan lead sebelum teks.
     pub fn with_text_side_shadow_pulses(mut effects: Vec<Self>, windows: &[(f64, f64, bool)], intensity: f64) -> Vec<Self> {
@@ -1191,11 +1249,32 @@ impl TimedEffect {
                 )]
             }
             // Vignette kiri–kanan simetris: pusat cerah sampai |x-0.5|<0.28, lalu rampa 22% ke tepi.
-            // i=0.5 → tepi ≈50% kecerahan (relatif pedestal 16).
-            "side_vignette" => vec![format!(
-                "geq=lum='16+(lum(X\\,Y)-16)*(1-{i:.3}*pow(clip((abs(X/W-0.5)-0.28)/0.22\\,0\\,1)\\,1.3))':cb='cb(X\\,Y)':cr='cr(X\\,Y)'",
-                i = i
-            )],
+            // Opsional `side_vignette_band_TOP_BOT` → hanya di pita letterbox (Pad/Square).
+            p if p == "side_vignette" || p.starts_with("side_vignette_band_") => {
+                let y_band = p.strip_prefix("side_vignette_band_").and_then(|rest| {
+                    let mut parts = rest.split('_');
+                    let top: u32 = parts.next()?.parse().ok()?;
+                    let bot: u32 = parts.next()?.parse().ok()?;
+                    (bot > top).then_some((top, bot))
+                });
+                let shade = format!(
+                    "16+(lum(X\\,Y)-16)*(1-{i:.3}*pow(clip((abs(X/W-0.5)-0.28)/0.22\\,0\\,1)\\,1.3))",
+                    i = i
+                );
+                let lum = match y_band {
+                    Some((top, bot)) => format!(
+                        "if(between(Y\\,{top}\\,{bot})\\,{shade}\\,lum(X\\,Y))",
+                        top = top,
+                        bot = bot,
+                        shade = shade
+                    ),
+                    None => shade,
+                };
+                vec![format!(
+                    "geq=lum='{lum}':cb='cb(X\\,Y)':cr='cr(X\\,Y)'",
+                    lum = lum
+                )]
+            }
             // Shadow dari atas (Podcast Cut Teks): sepertiga atas gelap; fade_N = naik di awal klip.
             // Terukur: top/mid ≈ 1.1 → 0.45 dalam ±0.8–1.0 s saat teks pembuka masuk.
             p if p == "top_shadow" || p.starts_with("top_shadow_fade_") => {
@@ -1214,32 +1293,53 @@ impl TimedEffect {
                     fade = fade
                 )]
             }
-            // Panel gelap sisi caption: wipe fade-in dari tepi (L/R) + fade-out di akhir pulse.
-            // Kiri: teks dulu → wipe soft 650ms. Kanan: shadow dulu → wipe 500ms = rise teks.
-            p if p == "text_side_shadow_left" || p == "text_side_shadow_right" => {
-                let left = p.ends_with("left");
-                // Wipe lebih lambat agar shadow terasa soft (kiri ~1s, kanan ~0.9s).
-                let wipe = if left { 1.000 } else { 0.900 };
-                let fin = format!(
+            // Panel gelap sisi caption: wipe L/R + fade-out (sinkron `SHADOW_*` di caption_build).
+            // Kurva masuk/keluar: smoothstep p²(3-2p) — bukan linear (ukur ssstik ≈ 0,9–1,0 s).
+            // Opsional `…_band_TOP_BOT` → hanya setinggi pita video aktif (Blur BG letterbox).
+            p if p.starts_with("text_side_shadow_left") || p.starts_with("text_side_shadow_right") => {
+                use crate::caption_build::{
+                    SHADOW_FADE_OUT_S, SHADOW_LEFT_WIPE_S, SHADOW_RIGHT_WIPE_S,
+                };
+                let left = p.contains("shadow_left");
+                let y_band = parse_text_side_shadow_band(&p);
+                let wipe = if left {
+                    SHADOW_LEFT_WIPE_S
+                } else {
+                    SHADOW_RIGHT_WIPE_S
+                };
+                // Linear 0..1 lalu smoothstep.
+                let u_in = format!(
                     "min(1\\,max(0\\,(T-{s:.3})/{w:.3}))",
                     s = self.start_s,
                     w = wipe
                 );
-                let fout = format!(
-                    "min(1\\,max(0\\,({e:.3}-T)/0.400))",
-                    e = self.end_s
+                let fin = format!("({u})*({u})*(3-2*({u}))", u = u_in);
+                let u_out = format!(
+                    "min(1\\,max(0\\,({e:.3}-T)/{fo:.3}))",
+                    e = self.end_s,
+                    fo = SHADOW_FADE_OUT_S
                 );
+                let fout = format!("({u})*({u})*(3-2*({u}))", u = u_out);
                 let i_eff = i.clamp(0.0, 1.0);
-                let lum = if left {
-                    // Wipe dari kiri: lebar panel 0→42% mengikuti fin.
+                // Panel ~48% — cukup untuk teks, tidak terlalu pekat ke tengah.
+                let band_w = 0.48;
+                let shade = if left {
                     format!(
-                        "16+(lum(X\\,Y)-16)*(1-{i_eff:.3}*{fout}*pow(clip((0.42*{fin}-X/W)/max(0.42*{fin}\\,0.01)\\,0\\,1)\\,1.15))"
+                        "16+(lum(X\\,Y)-16)*(1-{i_eff:.3}*{fout}*pow(clip(({band_w}*{fin}-X/W)/max({band_w}*{fin}\\,0.01)\\,0\\,1)\\,1.05))"
                     )
                 } else {
-                    // Wipe dari kanan.
                     format!(
-                        "16+(lum(X\\,Y)-16)*(1-{i_eff:.3}*{fout}*pow(clip((X/W-(1-0.42*{fin}))/max(0.42*{fin}\\,0.01)\\,0\\,1)\\,1.15))"
+                        "16+(lum(X\\,Y)-16)*(1-{i_eff:.3}*{fout}*pow(clip((X/W-(1-{band_w}*{fin}))/max({band_w}*{fin}\\,0.01)\\,0\\,1)\\,1.05))"
                     )
+                };
+                let lum = match y_band {
+                    Some((top, bot)) => format!(
+                        "if(between(Y\\,{top}\\,{bot})\\,{shade}\\,lum(X\\,Y))",
+                        top = top,
+                        bot = bot,
+                        shade = shade
+                    ),
+                    None => shade,
                 };
                 vec![format!(
                     "geq=lum='{lum}':cb='cb(X\\,Y)':cr='cr(X\\,Y)'",
@@ -1258,6 +1358,17 @@ impl TimedEffect {
                 "curves=all='0/0 0.35/0.05 0.7/0.9 1/1'".into(),
                 "vignette=angle=1.0".into(),
             ],
+            // Flash cut podcast (ukur ssstik): white_mix per-frame dari envelope.
+            // `intensity` = mix absolut (0.06 / 0.12 / 0.24 / …), bukan skala 0–1 generik.
+            "cut_flash" => {
+                let mix = i.clamp(0.0, 0.35);
+                vec![format!(
+                    "eq=brightness={mix:.4}:contrast={c:.3}:saturation={sat:.3}",
+                    mix = mix,
+                    c = 1.0 + 0.15 * mix,
+                    sat = 1.0 + 0.35 * mix
+                )]
+            }
             // Kilatan wash oranye (Poins ~6.6s): tint → kuning → puncak → wash merah-oranye.
             "hit_flash_orange" => vec![
                 format!(
@@ -2110,6 +2221,18 @@ fn letterbox_content_y_band(fill: BaseFill, w: u32, h: u32) -> Option<(u32, u32)
     (bot > top + 8).then_some((top, bot))
 }
 
+/// Cover shadow yang harus menempel di strip video aktif (bukan band blur).
+/// Di BlurFill dipasang ke `[bfit]` sebelum overlay.
+fn is_letterbox_fit_cover(preset: &str) -> bool {
+    let p = preset.to_ascii_lowercase();
+    p.starts_with("text_side_shadow")
+        || p == "side_vignette"
+        || p == "right_shadow"
+        || p.starts_with("right_shadow_")
+        || p == "top_shadow"
+        || p.starts_with("top_shadow_")
+}
+
 /// `right_shadow` / `right_shadow_fade_N` → `right_shadow_band_TOP_BOT[_fade_N]`.
 fn right_shadow_band_preset(preset: &str, top: u32, bot: u32) -> String {
     if let Some(ms) = preset.strip_prefix("right_shadow_fade_") {
@@ -2117,6 +2240,26 @@ fn right_shadow_band_preset(preset: &str, top: u32, bot: u32) -> String {
     } else {
         format!("right_shadow_band_{top}_{bot}")
     }
+}
+
+/// `text_side_shadow_left` / `_right` → `…_band_TOP_BOT` (tinggi = pita video Blur BG).
+fn text_side_shadow_band_preset(preset: &str, top: u32, bot: u32) -> String {
+    if preset.starts_with("text_side_shadow_right") {
+        format!("text_side_shadow_right_band_{top}_{bot}")
+    } else {
+        format!("text_side_shadow_left_band_{top}_{bot}")
+    }
+}
+
+/// Parse `text_side_shadow_{left|right}_band_TOP_BOT` → `(top, bot)`.
+fn parse_text_side_shadow_band(preset: &str) -> Option<(u32, u32)> {
+    let rest = preset
+        .strip_prefix("text_side_shadow_left_band_")
+        .or_else(|| preset.strip_prefix("text_side_shadow_right_band_"))?;
+    let mut parts = rest.split('_');
+    let top = parts.next()?.parse().ok()?;
+    let bot = parts.next()?.parse().ok()?;
+    (bot > top).then_some((top, bot))
 }
 
 /// Parse preset right_shadow (+ opsional fade detik, + opsional band Y).
@@ -2361,15 +2504,59 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let base = match p.fill {
         BaseFill::Crop => format!("{src}{shift}{base_crop},scale={wm}:{hm}:flags=lanczos,setsar=1"),
         BaseFill::BlurFill => {
-            // CapCut-style: fit 16:9 dulu, lalu blur = scale-up frame yang sama
-            // (bukan crop-cover sumber — itu membuat "double camera" di atas/bawah).
+            // CapCut-style: fit 16:9 + blur bg. Overscan + pan:
+            // `base_x` = bias visual (0.5±PAN_AMP). Map ke posisi crop agar geser konten = ±4.6%:
+            //   x_norm = 0.5 + (bias-0.5)/(os-1)
+            let os = crate::camera_director::OVERSCAN_Z;
+            let bias = override_expr(cam.base_x.expr(), &ang_bx);
+            let pan_y = override_expr(cam.base_y.expr(), &ang_by);
+            let pan_x = format!("clip(0.5+(({bias})-0.5)/({os}-1)\\,0\\,1)");
             chains.push(format!(
-                "{src}{shift}scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit},split[bfit][bforblur]"
+                "{src}{shift}scale=trunc(iw*{os}/2)*2:trunc(ih*{os}/2)*2:flags=lanczos,\
+                 crop=trunc(iw/{os}/2)*2:trunc(ih/{os}/2)*2:\
+                 x='(iw-ow)*({pan_x})':y='(ih-oh)*({pan_y})',\
+                 scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit},split[bfit][bforblur]"
             ));
             chains.push(format!(
                 "[bforblur]scale={wm}:{hm}:force_original_aspect_ratio=increase,crop={wm}:{hm},boxblur=32:5[bblur]"
             ));
-            "[bblur][bfit]overlay=(W-w)/2:(H-h)/2,setsar=1".to_string()
+            // Cover shadow di `[bfit]` (tinggi = frame video aktif), baru di-overlay ke blur.
+            // Ini menjamin shadow menutupi full strip video dan TIDAK merembes ke band blur.
+            let mut cover = String::new();
+            for fx in p.effects {
+                if is_letterbox_fit_cover(&fx.preset) {
+                    // Unbanded: geq relatif ke ukuran strip fit (bukan kanvas 9:16).
+                    let preset = fx
+                        .preset
+                        .strip_prefix("text_side_shadow_left_band_")
+                        .map(|_| "text_side_shadow_left".to_string())
+                        .or_else(|| {
+                            fx.preset
+                                .strip_prefix("text_side_shadow_right_band_")
+                                .map(|_| "text_side_shadow_right".to_string())
+                        })
+                        .unwrap_or_else(|| {
+                            if fx.preset.starts_with("right_shadow_band_") {
+                                "right_shadow".into()
+                            } else {
+                                fx.preset.clone()
+                            }
+                        });
+                    let applied = TimedEffect {
+                        preset,
+                        intensity: fx.intensity,
+                        start_s: fx.start_s,
+                        end_s: fx.end_s,
+                    };
+                    cover.push_str(&applied.filter_chain());
+                }
+            }
+            if cover.is_empty() {
+                "[bblur][bfit]overlay=(W-w)/2:(H-h)/2,setsar=1".to_string()
+            } else {
+                chains.push(format!("[bfit]format=yuv420p{cover}[bfitc]"));
+                "[bblur][bfitc]overlay=(W-w)/2:(H-h)/2,setsar=1".to_string()
+            }
         }
         BaseFill::Pad(color) => format!(
             "{src}{shift}scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=bicubic,{even_fit},\
@@ -2478,13 +2665,37 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             }
         }
     }
-    // Blur BG / pad: right_shadow hanya di pita 16:9 (bukan di band blur atas-bawah).
+    // BlurFill: cover shadow sudah di `[bfit]` — jangan ulangi di kanvas full (akan kena blur).
+    // Pad/Square: banding Y ke pita letterbox.
     let shadow_band = letterbox_content_y_band(p.fill, p.target_w, p.target_h);
+    let cover_on_fit = matches!(p.fill, BaseFill::BlurFill);
     for fx in p.effects {
+        if cover_on_fit && is_letterbox_fit_cover(&fx.preset) {
+            continue;
+        }
         let chain = if let Some((top, bot)) = shadow_band {
             if fx.preset == "right_shadow" || fx.preset.starts_with("right_shadow_fade_") {
                 let banded = TimedEffect {
                     preset: right_shadow_band_preset(&fx.preset, top, bot),
+                    intensity: fx.intensity,
+                    start_s: fx.start_s,
+                    end_s: fx.end_s,
+                };
+                banded.filter_chain()
+            } else if fx.preset.starts_with("text_side_shadow_left")
+                || fx.preset.starts_with("text_side_shadow_right")
+            {
+                let banded = TimedEffect {
+                    preset: text_side_shadow_band_preset(&fx.preset, top, bot),
+                    intensity: fx.intensity,
+                    start_s: fx.start_s,
+                    end_s: fx.end_s,
+                };
+                banded.filter_chain()
+            } else if fx.preset == "side_vignette" {
+                // Pad/Square: side vignette juga hanya di pita konten.
+                let banded = TimedEffect {
+                    preset: format!("side_vignette_band_{top}_{bot}"),
                     intensity: fx.intensity,
                     start_s: fx.start_s,
                     end_s: fx.end_s,
@@ -3889,6 +4100,32 @@ mod tests {
     }
 
     #[test]
+    fn text_side_shadow_band_confines_to_letterbox_y() {
+        let (top, bot) = letterbox_content_y_band(BaseFill::BlurFill, 1080, 1920).expect("band");
+        let preset = text_side_shadow_band_preset("text_side_shadow_left", top, bot);
+        assert_eq!(preset, format!("text_side_shadow_left_band_{top}_{bot}"));
+        let fx = TimedEffect {
+            preset,
+            intensity: 0.58,
+            start_s: 1.0,
+            end_s: 4.0,
+        };
+        let chain = fx.filter_chain();
+        assert!(
+            chain.contains(&format!("between(Y\\,{top}\\,{bot})")),
+            "shadow hanya setinggi video aktif: {chain}"
+        );
+        // Crop / full-frame: tanpa band Y.
+        let full = TimedEffect {
+            preset: "text_side_shadow_right".into(),
+            intensity: 0.5,
+            start_s: 0.0,
+            end_s: 2.0,
+        };
+        assert!(!full.filter_chain().contains("between(Y\\,"));
+    }
+
+    #[test]
     fn top_shadow_fade_encodes_vertical_ramp() {
         let spec = serde_json::json!({
             "clip_style": { "grade": { "top_shadow": 0.55, "top_shadow_fade_ms": 900 } }
@@ -3914,7 +4151,13 @@ mod tests {
         let e = fx.iter().find(|e| e.preset.starts_with("text_side_shadow")).expect("shadow");
         assert_eq!(e.preset, "text_side_shadow_left");
         let chain = e.filter_chain();
-        assert!(chain.contains("0.42*") && chain.contains("T-0.000"), "{chain}");
+        // Wipe kiri 1.0s + smoothstep + panel ~0.48.
+        assert!(
+            chain.contains("0.48*") && chain.contains("T-0.000") && chain.contains("/1.000"),
+            "{chain}"
+        );
+        assert!(chain.contains("/0.800"), "fade-out 800ms: {chain}");
+        assert!(chain.contains("*(3-2*("), "smoothstep: {chain}");
 
         let right = serde_json::json!({
             "clip_style": {
@@ -4017,5 +4260,140 @@ mod tests {
         let sfx = build_ffmpeg_sfx_filter(&p).unwrap();
         assert!(sfx.contains("adelay=100|100"));
         assert!(sfx.contains("amix=inputs=2"));
+    }
+
+    #[test]
+    fn text_bias_schedule_pans_without_face_track() {
+        // Blur BG tidak fetch face — pan harus tetap hidup dari jadwal teks.
+        let sched = [(0.0, 0.5), (1.0, 0.5), (2.3, 0.546), (5.0, 0.546), (6.3, 0.454)];
+        let cam = build_camera_path(
+            &plan(vec![beat(0, 12000)]),
+            None,
+            Some(16.0 / 9.0),
+            1080,
+            1920,
+            0.5,
+            &sched,
+        );
+        let mid = cam.base_x.value_at(3.0);
+        let late = cam.base_x.value_at(8.0);
+        assert!(mid > 0.52, "teks kiri → pan kanan: {mid}");
+        assert!(late < 0.48, "teks kanan → pan kiri: {late}");
+    }
+
+    #[test]
+    fn blur_fill_graph_includes_overscan_pan() {
+        let sched = [(0.0, 0.5), (1.0, 0.546)];
+        let p = plan(vec![beat(0, 5000)]);
+        let g = build_motion_graph(&GraphParams {
+            angles: &[],
+            media: &[],
+            plan: &p,
+            effects: &[],
+            timeline_sfx: &[],
+            fill: BaseFill::BlurFill,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 5.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: false,
+            clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
+            face_bias_x: 0.5,
+            face_bias_schedule: &sched,
+        });
+        let f = &g.filter_complex;
+        assert!(f.contains("boxblur"), "blur bg: {f}");
+        assert!(
+            f.contains("force_original_aspect_ratio=decrease"),
+            "letterbox fit: {f}"
+        );
+        // Overscan scale + map bias→crop agar pan visual ±4.6%.
+        assert!(f.contains("trunc(iw*"), "overscan scale: {f}");
+        assert!(f.contains("x='(iw-ow)*"), "pan crop: {f}");
+        assert!(
+            f.contains("0.5+(") && f.contains(")/(1.1-1)"),
+            "bias→overscan map: {f}"
+        );
+    }
+
+    #[test]
+    fn blur_fill_applies_cover_shadow_on_fit_layer_only() {
+        let p = plan(vec![beat(0, 5000)]);
+        let effects = vec![
+            TimedEffect {
+                preset: "text_side_shadow_left".into(),
+                intensity: 0.58,
+                start_s: 0.0,
+                end_s: 5.0,
+            },
+            TimedEffect {
+                preset: "side_vignette".into(),
+                intensity: 0.4,
+                start_s: 0.0,
+                end_s: 5.0,
+            },
+        ];
+        let g = build_motion_graph(&GraphParams {
+            angles: &[],
+            media: &[],
+            plan: &p,
+            effects: &effects,
+            timeline_sfx: &[],
+            fill: BaseFill::BlurFill,
+            scene: None,
+            face: None,
+            src_size: Some((1920, 1080)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 5.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: false,
+            clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
+            face_bias_x: 0.5,
+            face_bias_schedule: &[],
+        });
+        let f = &g.filter_complex;
+        // Shadow di strip fit → label bfitc, lalu overlay ke blur.
+        assert!(f.contains("[bfitc]"), "cover on fit: {f}");
+        assert!(
+            f.contains("[bblur][bfitc]overlay"),
+            "overlay after shaded fit: {f}"
+        );
+        // Tidak ada text_side_shadow banding di kanvas full setelah overlay.
+        assert!(
+            !f.contains("text_side_shadow_left_band_"),
+            "jangan banding di full canvas: {f}"
+        );
+    }
+
+    #[test]
+    fn cut_flash_uses_curved_envelope_not_flat_box() {
+        let fx = TimedEffect::with_cut_flashes(Vec::new(), &[5.0], 20.0);
+        let flashes: Vec<_> = fx.iter().filter(|e| e.preset == "cut_flash").collect();
+        assert_eq!(flashes.len(), 5, "5 frame envelope");
+        let mixes: Vec<f64> = flashes.iter().map(|e| e.intensity).collect();
+        assert!(
+            (mixes[0] - 0.06).abs() < 1e-9
+                && (mixes[2] - 0.24).abs() < 1e-9
+                && (mixes[4] - 0.06).abs() < 1e-9,
+            "envelope {mixes:?}"
+        );
+        // Puncak di frame cut (index 2), bukan plateau konstan.
+        assert!(mixes[2] > mixes[1] && mixes[2] > mixes[3]);
+        let mid = flashes[2];
+        assert!((mid.start_s - 5.0).abs() < 1e-6);
     }
 }

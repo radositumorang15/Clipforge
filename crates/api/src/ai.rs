@@ -804,6 +804,13 @@ pub struct MotionPlanRequest {
     /// Mode transcript Gaming: `gamer_only` | `with_game`.
     #[serde(default)]
     pub gaming_transcript_mode: Option<String>,
+    /// Generate baru: lewati response cache director (default true).
+    #[serde(default = "default_force_refresh")]
+    pub force_refresh: bool,
+}
+
+fn default_force_refresh() -> bool {
+    true
 }
 
 pub(crate) fn style_library(state: &AppState) -> clipforge_motion::style::StyleLibrary {
@@ -1007,7 +1014,12 @@ async fn generate_motion_plan_inner(
     );
     let mut plan = service
         .director
-        .generate_motion_plan_styled(&transcript, payload.concept_id.as_deref(), style.as_ref())
+        .generate_motion_plan_styled_ex(
+            &transcript,
+            payload.concept_id.as_deref(),
+            style.as_ref(),
+            payload.force_refresh,
+        )
         .await
         .map_err(|e| {
             (

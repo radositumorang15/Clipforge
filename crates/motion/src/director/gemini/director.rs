@@ -97,6 +97,7 @@ impl GeminiDirector {
             manifest_hash: String::new(),
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             prompt_version: "learn_style_v7".to_string(),
+            skip_cache: false,
         };
         let res = self
             .router
@@ -151,6 +152,7 @@ impl GeminiDirector {
             manifest_hash: String::new(),
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             prompt_version: "broll_v3_cinematic".to_string(),
+            skip_cache: false,
         };
         match self
             .router
@@ -205,6 +207,7 @@ impl GeminiDirector {
                 manifest_hash: String::new(),
                 schema_version: CURRENT_SCHEMA_VERSION.to_string(),
                 prompt_version: "typo_v1".to_string(),
+                skip_cache: false,
             };
             let res = self
                 .router
@@ -280,6 +283,7 @@ impl GeminiDirector {
             manifest_hash: String::new(),
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             prompt_version: "gaming_transcript_v1".to_string(),
+            skip_cache: false,
         };
         let res = self
             .router
@@ -301,11 +305,23 @@ impl GeminiDirector {
     }
 
     /// Plan motion yang mengikuti aturan gaya klip; `None` = perilaku bawaan.
+    /// `force_refresh`: true = lewati response cache (tombol Generate baru).
     pub async fn generate_motion_plan_styled(
         &self,
         transcript: &str,
         concept_id: Option<&str>,
         style: Option<&crate::style::ClipStyle>,
+    ) -> Result<SemanticMotionPlan, CoreError> {
+        self.generate_motion_plan_styled_ex(transcript, concept_id, style, false)
+            .await
+    }
+
+    pub async fn generate_motion_plan_styled_ex(
+        &self,
+        transcript: &str,
+        concept_id: Option<&str>,
+        style: Option<&crate::style::ClipStyle>,
+        force_refresh: bool,
     ) -> Result<SemanticMotionPlan, CoreError> {
         let system_instruction = Some(self.prompts.build_system_instruction());
         let user_prompt = self
@@ -313,7 +329,13 @@ impl GeminiDirector {
             .build_styled_plan_prompt(concept_id, transcript, None, style);
         let brief_json = serde_json::json!({
             "concept_id": concept_id,
-            "style": style.map(|s| crate::resolve::compute_seed(&serde_json::to_string(s).unwrap_or_default(), "style")),
+            "style_id": style.map(|s| s.id.as_str()),
+            "style": style.map(|s| {
+                crate::resolve::compute_seed(
+                    &serde_json::to_string(s).unwrap_or_default(),
+                    "style",
+                )
+            }),
         })
         .to_string();
 
@@ -327,6 +349,7 @@ impl GeminiDirector {
             manifest_hash: self.prompts.manifest().digest(),
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             prompt_version: self.prompts.prompt_version(),
+            skip_cache: force_refresh,
         };
 
         let plan_result: Result<SemanticMotionPlan, CoreError> = async {
@@ -523,6 +546,7 @@ impl CreativeDirector for GeminiDirector {
             manifest_hash: self.prompts.manifest().digest(),
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             prompt_version: self.prompts.prompt_version(),
+            skip_cache: false,
         };
 
         let res = self
@@ -588,6 +612,7 @@ impl CreativeDirector for GeminiDirector {
             manifest_hash: self.prompts.manifest().digest(),
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             prompt_version: self.prompts.prompt_version(),
+            skip_cache: false,
         };
 
         let res = self
@@ -612,13 +637,17 @@ impl CreativeDirector for GeminiDirector {
         let req = DirectorExecutionRequest {
             task: "generate_hook_text".to_string(),
             system_instruction,
-            user_prompt,
+            user_prompt: user_prompt.clone(),
             response_schema: None,
             transcript_words_normalized: transcript.to_string(),
-            brief_json: "{}".to_string(),
+            brief_json: serde_json::json!({
+                "prompt": crate::resolve::compute_seed(&user_prompt, "hook_prompt"),
+            })
+            .to_string(),
             manifest_hash: self.prompts.manifest().digest(),
             schema_version: CURRENT_SCHEMA_VERSION.to_string(),
             prompt_version: self.prompts.prompt_version(),
+            skip_cache: false,
         };
 
         let res = self

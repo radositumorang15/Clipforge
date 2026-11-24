@@ -675,6 +675,8 @@ Future<Map<String, dynamic>?> generateClipMotionPlan(
         'concept_id': conceptId,
         'style_id': sid,
         if (gamingMode != null) 'gaming_transcript_mode': gamingMode.key,
+        // Selalu minta model baru — jangan reuse response cache director.
+        'force_refresh': true,
       },
     );
     ref.invalidate(clipsProvider);
@@ -682,7 +684,20 @@ Future<Map<String, dynamic>?> generateClipMotionPlan(
     return res.data;
   } catch (e) {
     debugPrint('Error generating motion plan for clip $clipId: $e');
-    return null;
+    // Propagasi pesan API agar UI tidak menyalahkan token/koneksi secara generik.
+    if (e is DioException) {
+      final apiErr = e.error;
+      if (apiErr is ApiException) {
+        throw apiErr;
+      }
+      throw ApiException(
+        statusCode: e.response?.statusCode,
+        message: e.message ?? 'Gagal generate motion plan',
+        originalError: e,
+      );
+    }
+    if (e is ApiException) rethrow;
+    throw ApiException(message: e.toString());
   }
 }
 

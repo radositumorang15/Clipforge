@@ -103,7 +103,8 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
 }
 
 /// Naikkan bila logika bake teks berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
-const PREVIEW_TEXT_FIX_REV: &str = "podcast-calm-alt-reframe-v6";
+/// v9: kinetik grid/result reveal_scale 0.35 — animasi pop terpisah dari calm blur-fade.
+const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-pop-v9";
 
 /// Sidik jari input preview penuh. Versi crate ikut agar preview lama tidak dipakai setelah kode render berubah.
 fn preview_cache_key(
@@ -2496,8 +2497,31 @@ impl PipelineOrchestrator {
                     false,
                     face_cx,
                 );
-                face_bias_schedule =
-                    clipforge_media::caption_build::face_bias_schedule(&stanzas, &sides);
+                let cut_times: Vec<f64> = plan
+                    .as_ref()
+                    .map(|p| {
+                        p.beats
+                            .iter()
+                            .filter(|b| b.beat_id.starts_with("cut_"))
+                            .map(|b| b.start_ms as f64 / 1000.0)
+                            .filter(|&t| t > 0.25)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let cam = clipforge_media::camera_director::plan_camera(
+                    &stanzas,
+                    &sides,
+                    &cut_times,
+                    face.as_ref(),
+                );
+                face_bias_schedule = cam.pan;
+                if !cam.flashes.is_empty() {
+                    effects = TimedEffect::with_cut_flashes(
+                        effects,
+                        &cam.flashes,
+                        end_s - start_s,
+                    );
+                }
                 if strength > 0.01 {
                     let windows = clipforge_media::caption_build::shadow_windows(
                         &stanzas,

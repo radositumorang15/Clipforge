@@ -36,11 +36,13 @@ impl ResponseCache {
         }
     }
 
-    /// Menghasilkan SHA-256 hash key yang dinormalisasi (§7.4)
+    /// Menghasilkan SHA-256 hash key yang dinormalisasi (§7.4).
+    /// `user_prompt` ikut di-hash agar beda gaya/instruksi tidak reuse respons lama.
     pub fn compute_key(
         task: &str,
         transcript_words_normalized: &str,
         brief: &str,
+        user_prompt: &str,
         manifest_hash: &str,
         schema_version: &str,
         prompt_version: &str,
@@ -52,6 +54,8 @@ impl ResponseCache {
         hasher.update(transcript_words_normalized.as_bytes());
         hasher.update(b"|");
         hasher.update(brief.as_bytes());
+        hasher.update(b"|");
+        hasher.update(user_prompt.as_bytes());
         hasher.update(b"|");
         hasher.update(manifest_hash.as_bytes());
         hasher.update(b"|");

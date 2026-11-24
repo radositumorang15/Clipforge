@@ -29,6 +29,9 @@ pub struct DirectorExecutionRequest {
     pub manifest_hash: String,
     pub schema_version: String,
     pub prompt_version: String,
+    /// Bila true: jangan baca cache (generate baru tetap memanggil model).
+    #[serde(default)]
+    pub skip_cache: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -85,18 +88,22 @@ impl DirectorRouter {
         Duration::from_millis(capped_ms + jitter_ms)
     }
 
-    /// Buang respons ter-cache untuk permintaan ini agar panggilan berikutnya ke model lagi.
-    pub async fn evict(&self, role: Role, req: &DirectorExecutionRequest) {
-        let key = ResponseCache::compute_key(
+    fn cache_key(role: Role, req: &DirectorExecutionRequest) -> String {
+        ResponseCache::compute_key(
             &req.task,
             &req.transcript_words_normalized,
             &req.brief_json,
+            &req.user_prompt,
             &req.manifest_hash,
             &req.schema_version,
             &req.prompt_version,
             role.as_key(),
-        );
-        self.cache.remove(&key).await;
+        )
+    }
+
+    /// Buang respons ter-cache untuk permintaan ini agar panggilan berikutnya ke model lagi.
+    pub async fn evict(&self, role: Role, req: &DirectorExecutionRequest) {
+        self.cache.remove(&Self::cache_key(role, req)).await;
     }
 
     /// Menjalankan rantai fallback terurut sesuai peran (§4.1, §7.1)
@@ -134,18 +141,16 @@ impl DirectorRouter {
             _ => Duration::from_secs(30),
         };
 
-        // 1. Cek cache respons terlebih dahulu (§7.4)
-        let cache_key = ResponseCache::compute_key(
-            &req.task,
-            &req.transcript_words_normalized,
-            &req.brief_json,
-            &req.manifest_hash,
-            &req.schema_version,
-            &req.prompt_version,
-            role.as_key(),
-        );
+        // 1. Cek cache respons terlebih dahulu (§7.4) — kecuali skip_cache (generate baru).
+        let cache_key = Self::cache_key(role, req);
 
-        if let Some(cached_text) = self.cache.get(&cache_key).await {
+        if req.skip_cache {
+            self.cache.remove(&cache_key).await;
+            info!(
+                "Lewati cache untuk task '{}' peran {:?} (force refresh)",
+                req.task, role
+            );
+        } else if let Some(cached_text) = self.cache.get(&cache_key).await {
             info!("Hit cache untuk task '{}' peran {:?}", req.task, role);
             return Ok(DirectorExecutionResult {
                 content: cached_text,

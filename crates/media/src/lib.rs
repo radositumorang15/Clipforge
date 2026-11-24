@@ -7,6 +7,7 @@ use tokio::process::Command;
 use tracing::{info, warn};
 
 pub mod behind_text;
+pub mod camera_director;
 pub mod caption;
 pub mod caption_build;
 pub mod caption_lockup;
@@ -1180,8 +1181,13 @@ impl FfmpegMedia {
             .and_then(|v| v.as_str())
             .unwrap_or("center");
         let face_cx = opts.face_track.and_then(transform::face_cx_median);
-        let text_side = caption_build::text_side_for_align(align, face_cx);
-        let face_bias_x = transform::face_bias_x_for_text_side(text_side);
+        // Dengan pan schedule: bias dasar di tengah; pan ±4.6% menggeser wajah menjauhi teks.
+        let face_bias_x = if opts.face_bias_schedule.is_empty() {
+            let text_side = caption_build::text_side_for_align(align, face_cx);
+            transform::face_bias_x_for_text_side(text_side)
+        } else {
+            0.5
+        };
         let graph = transform::build_motion_graph(&transform::GraphParams {
             angles,
             split: &split,

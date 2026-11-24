@@ -47,7 +47,8 @@
       "#FFD700",
       "#FFFFFF"
     ],
-    "align": "auto"
+    "align": "auto",
+    "reveal_scale": 0.35
   },
   "grade": {
     "preset": "clean_bright",
