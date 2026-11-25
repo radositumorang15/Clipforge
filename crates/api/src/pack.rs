@@ -14,7 +14,7 @@ use axum::{
     body::Body,
     extract::{Path as AxumPath, State},
     http::{StatusCode, header},
-    response::{IntoResponse, Response},
+    response::Response,
 };
 use clipforge_core::CoreError;
 use clipforge_media::FfmpegMedia;
@@ -512,9 +512,16 @@ pub async fn export_source_pack_handler(
     let video_entry = video_entry_name.clone();
     let out_zip_clone = out_zip.clone();
 
-    tokio::task::spawn_blocking(move || -> Result<(), String> {
+    let res = tokio::task::spawn_blocking(move || -> Result<(), String> {
         let cuts_tmp = packs_dir.join(format!("cuts_{}", Uuid::new_v4()));
         std::fs::create_dir_all(&cuts_tmp).map_err(|e| e.to_string())?;
+        struct DirGuard(PathBuf);
+        impl Drop for DirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cuts_guard = DirGuard(cuts_tmp.clone());
 
         let file = File::create(&out_zip_clone).map_err(|e| e.to_string())?;
         let mut zip = zip::ZipWriter::new(file);
@@ -552,7 +559,6 @@ pub async fn export_source_pack_handler(
             }
         }
         if cut_ok == 0 {
-            let _ = std::fs::remove_dir_all(&cuts_tmp);
             return Err(
                 "Gagal memotong semua klip ke MP4. Pastikan ffmpeg ada di PATH.".into(),
             );
@@ -581,21 +587,62 @@ pub async fn export_source_pack_handler(
         }
 
         zip.finish().map_err(|e| e.to_string())?;
-        let _ = std::fs::remove_dir_all(&cuts_tmp);
         Ok(())
     })
     .await
-    .map_err(|e| core(e))?
     .map_err(core)?;
+    if let Err(e) = res {
+        let _ = tokio::fs::remove_file(&out_zip).await;
+        return Err(core(e));
+    }
 
-    let meta = tokio::fs::metadata(&out_zip).await.map_err(core)?;
-    let file = tokio::fs::File::open(&out_zip).await.map_err(core)?;
-    let stream = ReaderStream::new(file);
+    struct CleanupFileReader {
+        file: tokio::fs::File,
+        cleanup_path: Option<PathBuf>,
+    }
+    impl tokio::io::AsyncRead for CleanupFileReader {
+        fn poll_read(
+            mut self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut tokio::io::ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            std::pin::Pin::new(&mut self.file).poll_read(cx, buf)
+        }
+    }
+    impl Drop for CleanupFileReader {
+        fn drop(&mut self) {
+            if let Some(path) = self.cleanup_path.take() {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    handle.spawn(async move {
+                        let _ = tokio::fs::remove_file(&path).await;
+                    });
+                } else {
+                    let _ = std::fs::remove_file(&path);
+                }
+            }
+        }
+    }
+
+    let meta = match tokio::fs::metadata(&out_zip).await {
+        Ok(m) => m,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&out_zip).await;
+            return Err(core(e));
+        }
+    };
+    let file = match tokio::fs::File::open(&out_zip).await {
+        Ok(f) => f,
+        Err(e) => {
+            let _ = tokio::fs::remove_file(&out_zip).await;
+            return Err(core(e));
+        }
+    };
+    let reader = CleanupFileReader {
+        file,
+        cleanup_path: Some(out_zip),
+    };
+    let stream = ReaderStream::new(reader);
     let body = Body::from_stream(stream);
-
-    // Hapus file temp setelah beberapa jam lewat monitor lokal — untuk sekarang biarkan di packs/
-    // (nama unik). Opsional: spawn cleanup.
-    let _ = out_zip;
 
     Ok(Response::builder()
         .status(StatusCode::OK)
@@ -622,7 +669,7 @@ pub struct ImportPackRequest {
 pub async fn import_pack_handler(
     State(state): State<Arc<AppState>>,
     Json(req): Json<ImportPackRequest>,
-) -> Result<impl IntoResponse, ApiError> {
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let zip_path = PathBuf::from(req.zip_path.trim().trim_matches('"'));
     if !zip_path.is_file() {
         return Err(validation(format!(
@@ -643,6 +690,26 @@ pub async fn import_pack_handler(
     let extract_root = work_dir.join("imports").join(import_id.to_string());
     tokio::fs::create_dir_all(&extract_root).await.map_err(core)?;
 
+    let res = import_pack_inner(
+        state,
+        zip_path,
+        override_video,
+        work_dir,
+        extract_root.clone(),
+    )
+    .await;
+    // Always remove temporary extracted import directory after files have been copied or on error.
+    let _ = tokio::fs::remove_dir_all(&extract_root).await;
+    res
+}
+
+async fn import_pack_inner(
+    state: Arc<AppState>,
+    zip_path: PathBuf,
+    override_video: Option<PathBuf>,
+    work_dir: PathBuf,
+    extract_root: PathBuf,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
     let zip_path_clone = zip_path.clone();
     let extract_root_clone = extract_root.clone();
 

@@ -171,38 +171,48 @@ class _TextOverlayLayerState extends State<TextOverlayLayer> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, c) {
-        final w = c.maxWidth;
-        final h = c.maxHeight;
-        final scale = w / 360.0;
-        return ValueListenableBuilder<int>(
-          valueListenable: widget.playbackMs,
-          builder: (context, ms, _) {
-            final items = widget.overlays
-                .map((o) => _live?.id == o.id ? _live! : o)
-                .where((o) => o.isVisibleAt(ms) && o.text.trim().isNotEmpty)
-                .toList();
-            return Stack(
-              fit: StackFit.expand,
-              clipBehavior: Clip.none,
-              children: [
-                if (_snapGuide)
-                  Positioned(
-                    left: w / 2 - 0.5,
-                    top: 0,
-                    bottom: 0,
-                    width: 1,
-                    child: const IgnorePointer(
-                      child: ColoredBox(color: Color(0xFFFFE600)),
+    if (widget.overlays.isEmpty && _live == null) {
+      return const SizedBox.shrink();
+    }
+    return RepaintBoundary(
+      child: LayoutBuilder(
+        builder: (context, c) {
+          final w = c.maxWidth;
+          final h = c.maxHeight;
+          final scale = w / 360.0;
+          return ValueListenableBuilder<int>(
+            valueListenable: widget.playbackMs,
+            builder: (context, ms, _) {
+              final items = <TextOverlay>[
+                for (final o in widget.overlays)
+                  if ((_live?.id == o.id ? _live! : o).isVisibleAt(ms) &&
+                      (_live?.id == o.id ? _live! : o).text.trim().isNotEmpty)
+                    (_live?.id == o.id ? _live! : o),
+              ];
+              if (items.isEmpty && !_snapGuide) {
+                return const SizedBox.shrink();
+              }
+              return Stack(
+                fit: StackFit.expand,
+                clipBehavior: Clip.none,
+                children: [
+                  if (_snapGuide)
+                    Positioned(
+                      left: w / 2 - 0.5,
+                      top: 0,
+                      bottom: 0,
+                      width: 1,
+                      child: const IgnorePointer(
+                        child: ColoredBox(color: Color(0xFFFFE600)),
+                      ),
                     ),
-                  ),
-                for (final o in items) _item(o, w, h, scale, ms),
-              ],
-            );
-          },
-        );
-      },
+                  for (final o in items) _item(o, w, h, scale, ms),
+                ],
+              );
+            },
+          );
+        },
+      ),
     );
   }
 

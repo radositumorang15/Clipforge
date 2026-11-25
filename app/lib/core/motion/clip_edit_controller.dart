@@ -3,6 +3,8 @@ import 'dart:collection';
 
 import 'package:flutter/foundation.dart';
 
+import '../diagnostics/perf_trace.dart';
+
 /// Snapshot lokal yang sudah dikonfirmasi server (atau seed dari load).
 class ClipEditSnapshot {
   const ClipEditSnapshot({
@@ -207,6 +209,8 @@ class ClipEditController {
     _flushWaiters = waiters;
 
     var ok = false;
+    final saveSw = Stopwatch()..start();
+    var hadConflict = false;
     try {
       var result = await _put(clipId, payload, invalidate: invalidate);
       final hasMotion = payload.containsKey('motion_spec');
@@ -215,6 +219,7 @@ class ClipEditController {
       // (hanya edit_rev basi — mis. autosave media). motion_rev basi → no retry
       // (hindari menimpa plan regenerate).
       if (!result.ok && result.conflict) {
+        hadConflict = true;
         final clientMotionRev = hasMotion
             ? (payload['motion_rev'] as int? ??
                 confirmed?.motionRev ??
@@ -292,6 +297,12 @@ class ClipEditController {
           ClipEditSnapshot(clipId: clipId, rev: revOf(clipId));
       onFlushFailed?.call(snap, payload);
     } finally {
+      saveSw.stop();
+      PerfTrace.record(
+        'clip_save',
+        saveSw.elapsedMicroseconds,
+        detail: 'clip_id=$clipId ok=$ok conflict=$hadConflict',
+      );
       _flushing = false;
       waiters.complete(ok);
       if (identical(_flushWaiters, waiters)) _flushWaiters = null;

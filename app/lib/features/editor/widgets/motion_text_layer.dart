@@ -85,35 +85,50 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
 
   @override
   Widget build(BuildContext context) {
-    return LayoutBuilder(
-      builder: (context, box) {
-        final size = box.biggest;
-        return ValueListenableBuilder<int>(
-          valueListenable: widget.playbackMs,
-          builder: (context, ms, _) {
-            final rel = ms - widget.clipStartMs;
-            final active = widget.layout.elements
-                .where((e) => e.isActiveAt(rel) || e.key == _dragKey)
-                .toList();
-            final selected = active.where((e) => e.key == _selected).firstOrNull;
-            return Stack(
-              clipBehavior: Clip.none,
-              children: [
-                // Ketuk area kosong untuk melepas pilihan
-                if (_selected != null)
-                  Positioned.fill(
-                    child: GestureDetector(
-                      behavior: HitTestBehavior.translucent,
-                      onTap: () => setState(() => _selected = null),
+    if (widget.layout.elements.isEmpty && _dragKey == null) {
+      return const SizedBox.shrink();
+    }
+    return RepaintBoundary(
+      child: LayoutBuilder(
+        builder: (context, box) {
+          final size = box.biggest;
+          return ValueListenableBuilder<int>(
+            valueListenable: widget.playbackMs,
+            builder: (context, ms, _) {
+              final rel = ms - widget.clipStartMs;
+              final active = <MotionTextElement>[
+                for (final e in widget.layout.elements)
+                  if (e.isActiveAt(rel) || e.key == _dragKey) e,
+              ];
+              if (active.isEmpty) return const SizedBox.shrink();
+              MotionTextElement? selected;
+              if (_selected != null) {
+                for (final e in active) {
+                  if (e.key == _selected) {
+                    selected = e;
+                    break;
+                  }
+                }
+              }
+              return Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  // Ketuk area kosong untuk melepas pilihan
+                  if (_selected != null)
+                    Positioned.fill(
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.translucent,
+                        onTap: () => setState(() => _selected = null),
+                      ),
                     ),
-                  ),
-                for (final e in active) _element(e, rel, size),
-                if (selected != null) _toolbar(selected),
-              ],
-            );
-          },
-        );
-      },
+                  for (final e in active) _element(e, rel, size),
+                  if (selected != null) _toolbar(selected),
+                ],
+              );
+            },
+          );
+        },
+      ),
     );
   }
 

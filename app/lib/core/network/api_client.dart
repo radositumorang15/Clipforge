@@ -51,8 +51,8 @@ final dioProvider = Provider<Dio>((ref) {
     ),
   );
 
-  // Interceptor untuk logging dan penanganan error.
-  dio.interceptors.add(_ErrorInterceptor());
+  // Interceptor korelasi sesi/request & penanganan error.
+  dio.interceptors.add(_CorrelationAndErrorInterceptor());
 
   return dio;
 });
@@ -146,7 +146,25 @@ class ApiClient {
 
 // â”€â”€ Interceptor penanganan error â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-class _ErrorInterceptor extends Interceptor {
+/// ID sesi aplikasi stabil untuk korelasi log UI <-> Backend <-> FFmpeg (PRD §24.1).
+final String kClipforgeSessionId =
+    'cf_${DateTime.now().millisecondsSinceEpoch.toRadixString(36)}';
+
+int _reqCounter = 0;
+
+/// Interceptor penambah korelasi `X-Session-Id` & `X-Request-Id` serta pembungkus error.
+class _CorrelationAndErrorInterceptor extends Interceptor {
+  @override
+  void onRequest(RequestOptions options, RequestInterceptorHandler handler) {
+    _reqCounter++;
+    options.headers.putIfAbsent('X-Session-Id', () => kClipforgeSessionId);
+    options.headers.putIfAbsent(
+      'X-Request-Id',
+      () => '$kClipforgeSessionId-$_reqCounter',
+    );
+    handler.next(options);
+  }
+
   @override
   void onError(DioException err, ErrorInterceptorHandler handler) {
     // Bungkus error Dio menjadi ApiException yang lebih informatif.

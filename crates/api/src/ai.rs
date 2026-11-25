@@ -840,22 +840,21 @@ fn set_motion_progress(
     detail: Option<String>,
 ) {
     let now = chrono::Utc::now().timestamp_millis();
-    let Ok(mut map) = state.motion_progress.lock() else { return };
-    let prev = map.get(clip_id);
-    let started = match prev {
-        Some(p) if stage != "transcript" => p["started_at_ms"].as_i64().unwrap_or(now),
-        _ => now,
-    };
-    let stage_started = match prev {
-        Some(p) if p["stage"].as_str() == Some(stage) => p["stage_started_at_ms"].as_i64().unwrap_or(now),
-        _ => now,
-    };
-    let detail = detail.or_else(|| {
-        prev.filter(|p| p["stage"].as_str() == Some(stage))
-            .and_then(|p| p["detail"].as_str().map(str::to_string))
-    });
-    map.insert(
-        clip_id.to_string(),
+    let entry = {
+        let Ok(map) = state.motion_progress.lock() else { return };
+        let prev = map.get(clip_id);
+        let started = match prev {
+            Some(p) if stage != "transcript" => p["started_at_ms"].as_i64().unwrap_or(now),
+            _ => now,
+        };
+        let stage_started = match prev {
+            Some(p) if p["stage"].as_str() == Some(stage) => p["stage_started_at_ms"].as_i64().unwrap_or(now),
+            _ => now,
+        };
+        let detail = detail.or_else(|| {
+            prev.filter(|p| p["stage"].as_str() == Some(stage))
+                .and_then(|p| p["detail"].as_str().map(str::to_string))
+        });
         json!({
             "clip_id": clip_id,
             "stage": stage,
@@ -867,8 +866,9 @@ fn set_motion_progress(
             "started_at_ms": started,
             "stage_started_at_ms": stage_started,
             "updated_at_ms": now,
-        }),
-    );
+        })
+    };
+    state.set_motion_progress_entry(clip_id.to_string(), entry);
 }
 
 pub async fn get_motion_progress_handler(

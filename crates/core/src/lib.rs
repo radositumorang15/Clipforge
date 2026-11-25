@@ -1,10 +1,12 @@
 pub mod config;
 pub mod error;
+pub mod feature_flags;
 pub mod models;
 pub mod publisher;
 
 pub use config::AppConfig;
 pub use error::CoreError;
+pub use feature_flags::{feature_flags, FeatureFlags};
 pub use models::*;
 pub use publisher::*;
 

@@ -4,6 +4,8 @@ use clipforge_core::{
 
 };
 
+pub mod storage;
+
 use clipforge_db::DbPool;
 
 use clipforge_llm::{fallback_action_metadata, Llm, OllamaLlm};
@@ -162,6 +164,30 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
 /// v16: Kinetik Grid 1 (klasik) vs Grid 2 (cut_flash_every=3).
 const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v16";
 
+/// Hash FNV-1a 128-bit deterministik lintas build/versi Rust (pengganti DefaultHasher).
+fn deterministic_hash_hex(chunks: &[&[u8]]) -> String {
+    const FNV_OFFSET_1: u64 = 0xcbf29ce484222325;
+    const FNV_PRIME_1: u64 = 0x100000001b3;
+    const FNV_OFFSET_2: u64 = 0xaf63bd4c8601b7df;
+    const FNV_PRIME_2: u64 = 0x100000001b5;
+    let mut h1 = FNV_OFFSET_1;
+    let mut h2 = FNV_OFFSET_2;
+    for chunk in chunks {
+        for &b in *chunk {
+            h1 ^= b as u64;
+            h1 = h1.wrapping_mul(FNV_PRIME_1);
+            h2 ^= (b as u64).wrapping_add(0x9e);
+            h2 = h2.wrapping_mul(FNV_PRIME_2);
+        }
+        // pemisah chunk agar ["ab","c"] != ["a","bc"]
+        h1 ^= 0xff;
+        h1 = h1.wrapping_mul(FNV_PRIME_1);
+        h2 ^= 0x5a;
+        h2 = h2.wrapping_mul(FNV_PRIME_2);
+    }
+    format!("{h1:016x}{h2:016x}")
+}
+
 /// Sidik jari input preview penuh. Versi crate ikut agar preview lama tidak dipakai setelah kode render berubah.
 fn preview_cache_key(
     start_s: f64,
@@ -170,18 +196,20 @@ fn preview_cache_key(
     motion_spec: &serde_json::Value,
     with_captions: bool,
 ) -> String {
-    use std::hash::{Hash, Hasher};
     let mut spec = edit_spec.clone();
     if let Some(o) = spec.as_object_mut() {
         o.remove("editor_mode");
     }
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    env!("CARGO_PKG_VERSION").hash(&mut h);
-    PREVIEW_TEXT_FIX_REV.hash(&mut h);
-    format!("{start_s:.3}|{end_s:.3}|{with_captions}").hash(&mut h);
-    spec.to_string().hash(&mut h);
-    motion_spec.to_string().hash(&mut h);
-    format!("{:016x}", h.finish())
+    let meta = format!("{start_s:.3}|{end_s:.3}|{with_captions}");
+    let spec_s = spec.to_string();
+    let motion_s = motion_spec.to_string();
+    deterministic_hash_hex(&[
+        env!("CARGO_PKG_VERSION").as_bytes(),
+        PREVIEW_TEXT_FIX_REV.as_bytes(),
+        meta.as_bytes(),
+        spec_s.as_bytes(),
+        motion_s.as_bytes(),
+    ])
 }
 
 /// Ganti `dst` dengan `tmp`. Di Windows rename bisa gagal sesaat saat file sedang dibaca (streaming preview).
@@ -256,6 +284,75 @@ fn ensure_preview_not_cancelled(
     } else {
         Ok(())
     }
+}
+
+fn export_cancel_state(clip_id: Uuid) -> std::sync::Arc<PreviewCancelState> {
+    static MAP: std::sync::LazyLock<
+        std::sync::Mutex<std::collections::HashMap<Uuid, std::sync::Arc<PreviewCancelState>>>,
+    > = std::sync::LazyLock::new(Default::default);
+    MAP.lock()
+        .unwrap()
+        .entry(clip_id)
+        .or_insert_with(|| {
+            std::sync::Arc::new(PreviewCancelState {
+                epoch: std::sync::atomic::AtomicU64::new(0),
+                notify: tokio::sync::Notify::new(),
+            })
+        })
+        .clone()
+}
+
+/// Batalkan export final yang sedang berjalan untuk klip ini.
+pub fn cancel_export_render(clip_id: Uuid) -> u64 {
+    let st = export_cancel_state(clip_id);
+    let v = st
+        .epoch
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        + 1;
+    st.notify.notify_waiters();
+    v
+}
+
+fn ensure_export_not_cancelled(
+    st: &PreviewCancelState,
+    epoch: u64,
+    clip_id: Uuid,
+) -> Result<(), CoreError> {
+    if st.epoch.load(std::sync::atomic::Ordering::SeqCst) != epoch {
+        Err(CoreError::Cancelled(format!(
+            "export render cancelled for {clip_id}"
+        )))
+    } else {
+        Ok(())
+    }
+}
+
+/// Validasi file MP4 hasil render sebelum dipublikasikan secara atomik.
+async fn validate_rendered_video(path: &Path) -> Result<(), CoreError> {
+    let meta = tokio::fs::metadata(path).await.map_err(|e| {
+        CoreError::ExternalService(format!("Output render tidak ditemukan ({}): {}", path.display(), e))
+    })?;
+    if meta.len() == 0 {
+        return Err(CoreError::ExternalService(format!(
+            "Output render kosong (0 bytes): {}",
+            path.display()
+        )));
+    }
+    let dur = FfmpegMedia::probe_duration(path).await.unwrap_or(0.0);
+    if dur <= 0.1 {
+        return Err(CoreError::ExternalService(format!(
+            "Durasi output render tidak valid ({dur:.2}s): {}",
+            path.display()
+        )));
+    }
+    let (w, h) = FfmpegMedia::probe_dimensions(path).await.unwrap_or((0, 0));
+    if w == 0 || h == 0 {
+        return Err(CoreError::ExternalService(format!(
+            "Stream video output render tidak valid ({w}x{h}): {}",
+            path.display()
+        )));
+    }
+    Ok(())
 }
 
 /// Teks motion buatan AI disalin dari transkrip saat plan dibuat; koreksi kata transkrip
@@ -377,6 +474,85 @@ mod word_fix_tests {
             spec["hook_title"]["text"],
             "NAH INI BUAT KALIMASADA AJA NIH"
         );
+    }
+}
+
+#[cfg(test)]
+mod phase4_tests {
+    use super::*;
+
+    #[test]
+    fn preview_cache_key_is_deterministic_and_invalidates_dependencies() {
+        let edit1 = serde_json::json!({ "crop_mode": "blur_fill", "editor_mode": "live" });
+        let edit2 = serde_json::json!({ "crop_mode": "blur_fill", "editor_mode": "bake" });
+        let edit3 = serde_json::json!({ "crop_mode": "crop", "editor_mode": "live" });
+        let motion = serde_json::json!({ "beats": [] });
+
+        let k1 = preview_cache_key(1.0, 10.0, &edit1, &motion, true);
+        let k2 = preview_cache_key(1.0, 10.0, &edit2, &motion, true);
+        let k3 = preview_cache_key(1.0, 10.0, &edit3, &motion, true);
+        let k4 = preview_cache_key(1.5, 10.0, &edit1, &motion, true);
+        let k5 = preview_cache_key(1.0, 10.0, &edit1, &motion, false);
+
+        assert_eq!(k1.len(), 32);
+        assert_eq!(k1, k2);
+        assert_ne!(k1, k3);
+        assert_ne!(k1, k4);
+        assert_ne!(k1, k5);
+    }
+
+    #[test]
+    fn base_preview_cache_key_ignores_text_only_keys() {
+        let edit1 = serde_json::json!({ "crop_mode": "blur_fill", "captions": { "preset": "a" } });
+        let edit2 = serde_json::json!({ "crop_mode": "blur_fill", "captions": { "preset": "b" } });
+        let motion = serde_json::json!({});
+        assert_eq!(
+            base_preview_cache_key(0.0, 12.0, &edit1, &motion),
+            base_preview_cache_key(0.0, 12.0, &edit2, &motion)
+        );
+    }
+
+    #[test]
+    fn export_cancel_epoch_advances_and_rejects_stale_run() {
+        let cid = Uuid::new_v4();
+        let st = export_cancel_state(cid);
+        let e0 = st.epoch.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(ensure_export_not_cancelled(&st, e0, cid).is_ok());
+        let e1 = cancel_export_render(cid);
+        assert!(e1 > e0);
+        assert!(matches!(
+            ensure_export_not_cancelled(&st, e0, cid),
+            Err(CoreError::Cancelled(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn validate_rendered_video_rejects_missing_and_empty_files() {
+        let tmp = std::env::temp_dir().join(format!("clipforge_val_{}.mp4", Uuid::new_v4()));
+        assert!(validate_rendered_video(&tmp).await.is_err());
+        tokio::fs::write(&tmp, &[]).await.unwrap();
+        let res = validate_rendered_video(&tmp).await;
+        let _ = tokio::fs::remove_file(&tmp).await;
+        assert!(res.is_err());
+    }
+
+    #[tokio::test]
+    async fn validate_rendered_video_rejects_corrupt_bytes_without_clobbering() {
+        let dir = std::env::temp_dir().join(format!("clipforge_corrupt_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let corrupt_tmp = dir.join("out.tmp.mp4");
+        let existing_good = dir.join("out.mp4");
+        tokio::fs::write(&existing_good, b"existing-valid-sentinel")
+            .await
+            .unwrap();
+        tokio::fs::write(&corrupt_tmp, b"not-a-valid-mp4-container")
+            .await
+            .unwrap();
+        let res = validate_rendered_video(&corrupt_tmp).await;
+        assert!(res.is_err(), "corrupt tmp mp4 must be rejected by ffprobe");
+        let preserved = tokio::fs::read(&existing_good).await.unwrap();
+        assert_eq!(preserved, b"existing-valid-sentinel");
+        let _ = tokio::fs::remove_dir_all(&dir).await;
     }
 }
 
@@ -2168,6 +2344,15 @@ impl PipelineOrchestrator {
         let clean = clean.filter(|c| c.exists());
         let seg_video = clean.unwrap_or(video);
         let pad = if draft { 0.04 } else { 0.08 };
+        let matte_base_seed = base_preview_cache_key(
+            clip_start_s,
+            clip_start_s + duration_s,
+            edit_spec,
+            motion_spec,
+        );
+        let mattes_root = self.config.work_dir.join("previews").join("mattes");
+        let _ = tokio::fs::create_dir_all(&mattes_root).await;
+
         let mut result = Ok(());
         let n = spans.len().max(1) as f64;
         for (i, &(a, b)) in spans.iter().enumerate() {
@@ -2179,8 +2364,20 @@ impl PipelineOrchestrator {
             let with_title = title_span.is_some_and(|(ts, te)| ts < b && te > a);
             let with_captions = caption_behind
                 && caption_spans.iter().any(|&(cs, ce)| cs < b && ce > a);
-            let matte_dir = video.with_extension(format!("matte{i}"));
-            let matte = self.request_person_matte(seg_video, matte_start, matte_end, &matte_dir, draft).await;
+
+            let matte_fingerprint = deterministic_hash_hex(&[
+                b"matte-v1",
+                matte_base_seed.as_bytes(),
+                format!(
+                    "{video_start_abs_s:.3}|{matte_start:.3}|{matte_end:.3}|{}x{}|{draft}",
+                    size.0, size.1
+                )
+                .as_bytes(),
+            ]);
+            let matte_dir = mattes_root.join(&matte_fingerprint);
+            let (matte, persist_cached) = self
+                .request_person_matte_cached(seg_video, matte_start, matte_end, &matte_dir, draft)
+                .await;
 
             let ass_path = video.with_extension(format!("behind{i}.ass"));
             let ass_file = {
@@ -2218,7 +2415,9 @@ impl PipelineOrchestrator {
                 )
                 .await
             };
-            let _ = tokio::fs::remove_dir_all(&matte_dir).await;
+            if !persist_cached {
+                let _ = tokio::fs::remove_dir_all(&matte_dir).await;
+            }
             let _ = tokio::fs::remove_file(&ass_path).await;
             info!(
                 "Layer belakang subjek {:.2}-{:.2}s (title={} caption_behind={} media_behind={} mask={}): {:?}",
@@ -2238,6 +2437,91 @@ impl PipelineOrchestrator {
             cb(1.0);
         }
         result
+    }
+
+    /// Mask orang persisten berbasis sidik jari base-video (menghemat tulis SSD & sidecar pada edit teks/efek).
+    async fn request_person_matte_cached(
+        &self,
+        video: &Path,
+        start_s: f64,
+        end_s: f64,
+        cache_dir: &Path,
+        draft: bool,
+    ) -> (Option<(f64, f64, Option<f64>)>, bool) {
+        let persist_enabled = clipforge_core::feature_flags().matte_disk_cache;
+        if persist_enabled {
+            let meta_path = cache_dir.join("meta.json");
+            if let Ok(bytes) = tokio::fs::read(&meta_path).await {
+                if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    let has_frames = std::fs::read_dir(cache_dir)
+                        .map(|d| {
+                            d.filter_map(Result::ok).any(|e| {
+                                e.path()
+                                    .extension()
+                                    .and_then(|x| x.to_str())
+                                    .is_some_and(|ext| ext == "pgm" || ext == "png")
+                            })
+                        })
+                        .unwrap_or(false);
+                    if has_frames {
+                        if let (Some(start), Some(fps)) = (
+                            v.get("start").and_then(|x| x.as_f64()),
+                            v.get("fps").and_then(|x| x.as_f64()),
+                        ) {
+                            let top = v.get("top").and_then(|x| x.as_f64());
+                            // Touch meta.json for LRU freshness
+                            let _ = tokio::fs::write(&meta_path, &bytes).await;
+                            tracing::info!(
+                                target: "clipforge::perf",
+                                operation = "person_matte",
+                                matte_cache_hit = true,
+                                "[PERF]"
+                            );
+                            return (Some((start, fps, top)), true);
+                        }
+                    }
+                }
+            }
+        }
+
+        let tmp_dir = if persist_enabled {
+            cache_dir.with_extension("tmp")
+        } else {
+            cache_dir.to_path_buf()
+        };
+        let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+        let _ = tokio::fs::create_dir_all(&tmp_dir).await;
+        let matte = self
+            .request_person_matte(video, start_s, end_s, &tmp_dir, draft)
+            .await;
+        let Some((start, fps, top)) = matte else {
+            let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+            return (None, false);
+        };
+        if !persist_enabled {
+            return (Some((start, fps, top)), false);
+        }
+
+        let meta_bytes = serde_json::to_vec(&serde_json::json!({
+            "start": start,
+            "fps": fps,
+            "top": top,
+        }))
+        .unwrap_or_default();
+        let _ = tokio::fs::write(tmp_dir.join("meta.json"), meta_bytes).await;
+        let _ = tokio::fs::remove_dir_all(cache_dir).await;
+        if tokio::fs::rename(&tmp_dir, cache_dir).await.is_ok() {
+            tracing::info!(
+                target: "clipforge::perf",
+                operation = "person_matte",
+                matte_cache_hit = false,
+                "[PERF]"
+            );
+            (Some((start, fps, top)), true)
+        } else {
+            let _ = tokio::fs::remove_dir_all(&tmp_dir).await;
+            (None, false)
+        }
     }
 
     /// Mask orang per frame dari sidecar ke `out_dir`. `Some((detik awal, fps, top kepala))`.
@@ -2281,7 +2565,7 @@ impl PipelineOrchestrator {
         }
     }
 
-    /// Track wajah klip dari sidecar (`/v1/faces`), di-cache per klip & rentang. `None` bila gagal.
+    /// Track wajah klip dari sidecar (`/v1/faces`), di-cache di RAM (LRU 32) + disk per klip & rentang. `None` bila gagal.
     async fn fetch_face_track(
         &self,
         clip_id: Uuid,
@@ -2289,15 +2573,33 @@ impl PipelineOrchestrator {
         start_s: f64,
         end_s: f64,
     ) -> Option<FaceTrack> {
-        let cache_dir = self.config.work_dir.join("faces");
-        let cache_path = cache_dir.join(format!(
-            "{}_{}_{}_v3.json",
+        static FACE_MEM: std::sync::LazyLock<
+            std::sync::Mutex<Vec<(String, FaceTrack)>>,
+        > = std::sync::LazyLock::new(Default::default);
+        let mem_key = format!(
+            "{}_{}_{}",
             clip_id,
             (start_s * 1000.0).round() as i64,
             (end_s * 1000.0).round() as i64
-        ));
+        );
+        if let Ok(mut guard) = FACE_MEM.lock() {
+            if let Some(pos) = guard.iter().position(|(k, _)| k == &mem_key) {
+                let entry = guard.remove(pos);
+                let hit = entry.1.clone();
+                guard.push(entry);
+                return Some(hit);
+            }
+        }
+        let cache_dir = self.config.work_dir.join("faces");
+        let cache_path = cache_dir.join(format!("{mem_key}_v3.json"));
         if let Ok(bytes) = tokio::fs::read(&cache_path).await {
             if let Ok(track) = serde_json::from_slice::<FaceTrack>(&bytes) {
+                if let Ok(mut guard) = FACE_MEM.lock() {
+                    if guard.len() >= 32 {
+                        guard.remove(0);
+                    }
+                    guard.push((mem_key, track.clone()));
+                }
                 return Some(track);
             }
         }
@@ -2568,7 +2870,12 @@ impl PipelineOrchestrator {
                 &overlays,
                 &layout,
             );
-            tokio::fs::write(ass_path, ass).await?;
+            let unchanged = tokio::fs::read_to_string(ass_path)
+                .await
+                .is_ok_and(|existing| existing == ass);
+            if !unchanged {
+                tokio::fs::write(ass_path, ass).await?;
+            }
             true
         } else {
             false
@@ -2584,7 +2891,12 @@ impl PipelineOrchestrator {
         ) {
             Some(doc) => {
                 let path = ass_path.with_extension("behind_captions.ass");
-                tokio::fs::write(&path, doc).await?;
+                let unchanged = tokio::fs::read_to_string(&path)
+                    .await
+                    .is_ok_and(|existing| existing == doc);
+                if !unchanged {
+                    tokio::fs::write(&path, doc).await?;
+                }
                 Some(path)
             }
             None => None,
@@ -2744,6 +3056,7 @@ impl PipelineOrchestrator {
         with_captions: bool,
         progress: Option<&(dyn Fn(PreviewStage, f64) + Send + Sync)>,
     ) -> Result<PathBuf, CoreError> {
+        let total_started = std::time::Instant::now();
         let cancel = preview_cancel_state(clip_id);
         let epoch = cancel.epoch.load(std::sync::atomic::Ordering::SeqCst);
         let report = |stage: PreviewStage, frac: f64| {
@@ -2767,6 +3080,15 @@ impl PipelineOrchestrator {
                                 if let Some(path) =
                                     self.cached_preview(clip_id, with_captions).await
                                 {
+                                    tracing::info!(
+                                        target: "clipforge::perf",
+                                        operation = "motion_preview",
+                                        %clip_id,
+                                        cache_hit = true,
+                                        total_render_ms = total_started.elapsed().as_millis() as u64,
+                                        success = true,
+                                        "[PERF]"
+                                    );
                                     return Ok(path);
                                 }
                             }
@@ -2878,6 +3200,15 @@ impl PipelineOrchestrator {
 
 
 
+        let aspect_ratio = raw_edit_spec
+            .get("aspect_ratio")
+            .and_then(|v| v.as_str())
+            .unwrap_or("9:16");
+        let hw = clipforge_media::hardware_capabilities().await;
+        let effective_profile = clipforge_media::hw_profile::effective_draft_profile(hw);
+        let (target_w, target_h) =
+            clipforge_media::hw_profile::draft_preview_dimensions(aspect_ratio, effective_profile);
+
         let previews_dir = self.config.work_dir.join("previews");
 
         tokio::fs::create_dir_all(&previews_dir).await?;
@@ -2888,7 +3219,11 @@ impl PipelineOrchestrator {
         let key_path = previews_dir.join(format!("{}_preview.key", clip_id));
         let _ = tokio::fs::remove_file(&key_path).await;
         let cache_key = range_s.is_none().then(|| {
-            preview_cache_key(start_s, end_s, &raw_edit_spec, &motion_spec, with_captions)
+            format!(
+                "{}:{}",
+                preview_cache_key(start_s, end_s, &raw_edit_spec, &motion_spec, with_captions),
+                effective_profile.as_str()
+            )
         });
         let base_path = previews_dir.join(format!("{}_preview_base.mp4", clip_id));
         let base_tmp = previews_dir.join(format!("{}_preview_base.tmp.mp4", clip_id));
@@ -2897,38 +3232,20 @@ impl PipelineOrchestrator {
         let base_key = match range_s {
             Some(_) => None,
             None if self.cached_preview_base(clip_id).await.is_some() => None,
-            None => Some(base_preview_cache_key(start_s, end_s, &raw_edit_spec, &motion_spec)),
+            None => Some(format!(
+                "{}:{}",
+                base_preview_cache_key(start_s, end_s, &raw_edit_spec, &motion_spec),
+                effective_profile.as_str()
+            )),
         };
         let output_tmp = previews_dir.join(format!("{}_preview.tmp.mp4", clip_id));
-
-
-
-        let aspect_ratio = raw_edit_spec
-
-            .get("aspect_ratio")
-
-            .and_then(|v| v.as_str())
-
-            .unwrap_or("9:16");
-
-        let (target_w, target_h) = match aspect_ratio {
-
-            "1:1" | "1_1" | "square" => (1080, 1080),
-
-            "16:9" | "16_9" | "landscape" => (1920, 1080),
-
-            _ => (1080, 1920),
-
-        };
-        // Preview dirender 2/3 resolusi export: tata letak teks/kamera berskala proporsional,
-        // filter & encode jauh lebih ringan.
-        let (target_w, target_h) = (target_w * 2 / 3, target_h * 2 / 3);
 
 
 
         let ass_path = previews_dir.join(format!("{}_preview.ass", clip_id));
         ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
         report(PreviewStage::Prepare, 0.0);
+        let prepare_started = std::time::Instant::now();
         let prepared = self
             .prepare_motion_render(
                 clip_id,
@@ -2944,9 +3261,11 @@ impl PipelineOrchestrator {
                 &ass_path,
             )
             .await?;
+        let prepare_motion_ms = prepare_started.elapsed().as_millis() as u64;
 
         ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
         report(PreviewStage::Render, 0.0);
+        let render_started = std::time::Instant::now();
         let render_cb = |f: f64| report(PreviewStage::Render, f);
         let mut opts = prepared.options_with_edit(preview_start - start_s, &raw_edit_spec);
         opts.draft = true;
@@ -2988,8 +3307,10 @@ impl PipelineOrchestrator {
                 }
             }
         }
+        let base_render_ms = render_started.elapsed().as_millis() as u64;
         ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
         report(PreviewStage::Behind, 0.0);
+        let behind_started = std::time::Instant::now();
         let behind_cb = |f: f64| report(PreviewStage::Behind, f);
         // hook_behind membaca hook_title dari spec ini — harus fixed_spec (bukan DB mentah).
         let behind_res = self
@@ -3007,6 +3328,7 @@ impl PipelineOrchestrator {
                 progress.is_some().then_some(&behind_cb as &(dyn Fn(f64) + Send + Sync)),
             )
             .await;
+        let behind_layer_ms = behind_started.elapsed().as_millis() as u64;
         let _ = tokio::fs::remove_file(&clean_tmp).await;
         if let Some(p) = &prepared.behind_captions_ass {
             let _ = tokio::fs::remove_file(p).await;
@@ -3015,6 +3337,7 @@ impl PipelineOrchestrator {
             warn!("Layer belakang subjek dilewati di preview: {}", e);
         }
         // Hook depan (footage / cold open) lalu close footage di akhir.
+        let hook_close_started = std::time::Instant::now();
         self.prepend_hook_if_any(
             clip_id,
             &output_tmp,
@@ -3026,10 +3349,24 @@ impl PipelineOrchestrator {
         .await;
         self.append_close_footage_if_any(clip_id, &output_tmp, &raw_edit_spec, (target_w, target_h))
             .await;
+        let hook_close_ms = hook_close_started.elapsed().as_millis() as u64;
 
         // Render ke file sementara lalu ganti, agar pemutar yang sedang memutar versi lama tidak rusak
         replace_file(&output_tmp, &output_path).await?;
         info!("Preview render successfully saved to {:?}", output_path);
+        tracing::info!(
+            target: "clipforge::perf",
+            operation = "motion_preview",
+            %clip_id,
+            prepare_motion_ms,
+            base_render_ms,
+            behind_layer_ms,
+            hook_close_ms,
+            total_render_ms = total_started.elapsed().as_millis() as u64,
+            cache_hit = false,
+            success = true,
+            "[PERF]"
+        );
         if let Some(key) = cache_key {
             let _ = tokio::fs::write(&key_path, key).await;
         }
@@ -3048,7 +3385,7 @@ impl PipelineOrchestrator {
 
     }
 
-    /// Preview penuh yang sudah ada dan masih cocok dengan rentang, edit spec, dan motion plan klip saat ini.
+    /// Preview penuh yang sudah ada dan masih cocok dengan rentang, edit spec, motion plan, dan profil hardware aktif.
     pub async fn cached_preview(&self, clip_id: Uuid, with_captions: bool) -> Option<PathBuf> {
         let row = sqlx::query(
             "SELECT start_s::float8 AS start_s, end_s::float8 AS end_s, edit_spec, motion_spec FROM clips WHERE id = $1",
@@ -3063,7 +3400,13 @@ impl PipelineOrchestrator {
             .ok()
             .flatten()
             .unwrap_or_else(|| serde_json::json!({}));
-        let key = preview_cache_key(row.get("start_s"), row.get("end_s"), &edit_spec, &motion_spec, with_captions);
+        let hw = clipforge_media::hardware_capabilities().await;
+        let effective_profile = clipforge_media::hw_profile::effective_draft_profile(hw);
+        let key = format!(
+            "{}:{}",
+            preview_cache_key(row.get("start_s"), row.get("end_s"), &edit_spec, &motion_spec, with_captions),
+            effective_profile.as_str()
+        );
         let dir = self.config.work_dir.join("previews");
         let video = dir.join(format!("{}_preview.mp4", clip_id));
         let stored = tokio::fs::read_to_string(dir.join(format!("{}_preview.key", clip_id))).await.ok()?;
@@ -3087,7 +3430,13 @@ impl PipelineOrchestrator {
             .ok()
             .flatten()
             .unwrap_or_else(|| serde_json::json!({}));
-        let key = base_preview_cache_key(row.get("start_s"), row.get("end_s"), &edit_spec, &motion_spec);
+        let hw = clipforge_media::hardware_capabilities().await;
+        let effective_profile = clipforge_media::hw_profile::effective_draft_profile(hw);
+        let key = format!(
+            "{}:{}",
+            base_preview_cache_key(row.get("start_s"), row.get("end_s"), &edit_spec, &motion_spec),
+            effective_profile.as_str()
+        );
         let dir = self.config.work_dir.join("previews");
         let video = dir.join(format!("{}_preview_base.mp4", clip_id));
         let stored = tokio::fs::read_to_string(dir.join(format!("{}_preview_base.key", clip_id))).await.ok()?;
@@ -3110,6 +3459,7 @@ impl PipelineOrchestrator {
         variant: RenderVariant,
         progress: Option<&(dyn Fn(PreviewStage, f64) + Send + Sync)>,
     ) -> Result<PathBuf, CoreError> {
+        let total_started = std::time::Instant::now();
         let report = |stage: PreviewStage, frac: f64| {
             if let Some(cb) = progress {
                 cb(stage, frac);
@@ -3172,8 +3522,11 @@ impl PipelineOrchestrator {
         tokio::fs::create_dir_all(&renders_dir).await?;
 
         let output_clip_path = renders_dir.join(variant.file_name(clip_id));
-
-
+        let output_tmp = renders_dir.join(format!("{}_{}.tmp.mp4", clip_id, variant.as_str()));
+        let cancel = export_cancel_state(clip_id);
+        let cancel_epoch = cancel.epoch.load(std::sync::atomic::Ordering::SeqCst);
+        let _ = tokio::fs::remove_file(&output_tmp).await;
+        ensure_export_not_cancelled(&cancel, cancel_epoch, clip_id)?;
 
         let (_, _, edit_spec) = self.get_clip_captions(clip_id).await?;
 
@@ -3213,6 +3566,7 @@ impl PipelineOrchestrator {
 
         let ass_path = renders_dir.join(format!("{}_{}.ass", clip_id, variant.as_str()));
         report(PreviewStage::Prepare, 0.0);
+        let prepare_started = std::time::Instant::now();
         let prepared = self
             .prepare_motion_render(
                 clip_id,
@@ -3228,36 +3582,70 @@ impl PipelineOrchestrator {
                 &ass_path,
             )
             .await?;
+        let prepare_motion_ms = prepare_started.elapsed().as_millis() as u64;
+        if let Err(e) = ensure_export_not_cancelled(&cancel, cancel_epoch, clip_id) {
+            let _ = tokio::fs::remove_file(&output_tmp).await;
+            return Err(e);
+        }
 
         report(PreviewStage::Render, 0.0);
+        let render_started = std::time::Instant::now();
         let render_cb = |f: f64| report(PreviewStage::Render, f);
         let mut opts = prepared.options_with_edit(0.0, &raw_edit_spec);
         if progress.is_some() {
             opts.progress = Some(&render_cb);
         }
-        let clean_path = output_clip_path.with_extension("clean.mp4");
+        let clean_path = output_tmp.with_extension("clean.mp4");
         if edit_has_behind_media(&raw_edit_spec) {
             opts.clean_output = Some(&clean_path);
         }
-        FfmpegMedia::render_clip_with_motion(
-            &source_path,
-            &output_clip_path,
-            start_s,
-            end_s,
-            background_mode,
-            target_w,
-            target_h,
-            true,
-            prepared.ass_written.then_some(ass_path.as_path()),
-            Some(&prepared.fixed_spec),
-            opts,
-        )
-        .await?;
+        {
+            let render_fut = FfmpegMedia::render_clip_with_motion(
+                &source_path,
+                &output_tmp,
+                start_s,
+                end_s,
+                background_mode,
+                target_w,
+                target_h,
+                true,
+                prepared.ass_written.then_some(ass_path.as_path()),
+                Some(&prepared.fixed_spec),
+                opts,
+            );
+            tokio::pin!(render_fut);
+            loop {
+                tokio::select! {
+                    res = &mut render_fut => {
+                        if let Err(e) = res {
+                            let _ = tokio::fs::remove_file(&output_tmp).await;
+                            let _ = tokio::fs::remove_file(&clean_path).await;
+                            return Err(e);
+                        }
+                        break;
+                    }
+                    _ = cancel.notify.notified() => {
+                        if let Err(e) = ensure_export_not_cancelled(&cancel, cancel_epoch, clip_id) {
+                            let _ = tokio::fs::remove_file(&output_tmp).await;
+                            let _ = tokio::fs::remove_file(&clean_path).await;
+                            return Err(e);
+                        }
+                    }
+                }
+            }
+        }
+        let base_render_ms = render_started.elapsed().as_millis() as u64;
+        if let Err(e) = ensure_export_not_cancelled(&cancel, cancel_epoch, clip_id) {
+            let _ = tokio::fs::remove_file(&output_tmp).await;
+            let _ = tokio::fs::remove_file(&clean_path).await;
+            return Err(e);
+        }
         report(PreviewStage::Behind, 0.0);
+        let behind_started = std::time::Instant::now();
         let behind_cb = |f: f64| report(PreviewStage::Behind, f);
         let behind_res = self
             .apply_behind_layers(
-                &output_clip_path,
+                &output_tmp,
                 Some(&clean_path),
                 &prepared.fixed_spec,
                 &raw_edit_spec,
@@ -3270,6 +3658,7 @@ impl PipelineOrchestrator {
                 progress.is_some().then_some(&behind_cb as &(dyn Fn(f64) + Send + Sync)),
             )
             .await;
+        let behind_layer_ms = behind_started.elapsed().as_millis() as u64;
         let _ = tokio::fs::remove_file(&clean_path).await;
         if let Some(p) = &prepared.behind_captions_ass {
             let _ = tokio::fs::remove_file(p).await;
@@ -3277,15 +3666,23 @@ impl PipelineOrchestrator {
         if let Err(e) = behind_res {
             warn!("Layer belakang subjek dilewati di export: {}", e);
         }
+        if let Err(e) = ensure_export_not_cancelled(&cancel, cancel_epoch, clip_id) {
+            let _ = tokio::fs::remove_file(&output_tmp).await;
+            return Err(e);
+        }
 
         // Bagian tengah yang dihapus di track video editor ikut dibuang dari hasil export
+        let hook_close_started = std::time::Instant::now();
         if let Some(keep) = clipforge_media::transform::timeline_keep_ranges(&raw_edit_spec, start_s, end_s) {
-            FfmpegMedia::cut_to_ranges(&output_clip_path, &keep, true).await?;
+            if let Err(e) = FfmpegMedia::cut_to_ranges(&output_tmp, &keep, true).await {
+                let _ = tokio::fs::remove_file(&output_tmp).await;
+                return Err(e);
+            }
         }
         // Hook depan dulu, lalu outro setelah jump-cut.
         self.prepend_hook_if_any(
             clip_id,
-            &output_clip_path,
+            &output_tmp,
             &raw_edit_spec,
             Some(source_path.as_path()),
             (target_w, target_h),
@@ -3294,11 +3691,23 @@ impl PipelineOrchestrator {
         .await;
         self.append_close_footage_if_any(
             clip_id,
-            &output_clip_path,
+            &output_tmp,
             &raw_edit_spec,
             (target_w, target_h),
         )
         .await;
+        let hook_close_ms = hook_close_started.elapsed().as_millis() as u64;
+
+        if let Err(e) = ensure_export_not_cancelled(&cancel, cancel_epoch, clip_id) {
+            let _ = tokio::fs::remove_file(&output_tmp).await;
+            return Err(e);
+        }
+        // Validasi sebelum publikasi atomik agar output korup tidak menimpa hasil lama yang valid.
+        if let Err(e) = validate_rendered_video(&output_tmp).await {
+            let _ = tokio::fs::remove_file(&output_tmp).await;
+            return Err(e);
+        }
+        replace_file(&output_tmp, &output_clip_path).await?;
 
 
 
@@ -3333,6 +3742,19 @@ impl PipelineOrchestrator {
 
 
         info!("Render successfully finished for clip {}", clip_id);
+        tracing::info!(
+            target: "clipforge::perf",
+            operation = "final_export",
+            %clip_id,
+            variant = variant.as_str(),
+            prepare_motion_ms,
+            base_render_ms,
+            behind_layer_ms,
+            hook_close_ms,
+            total_render_ms = total_started.elapsed().as_millis() as u64,
+            success = true,
+            "[PERF]"
+        );
 
         Ok(output_clip_path)
 

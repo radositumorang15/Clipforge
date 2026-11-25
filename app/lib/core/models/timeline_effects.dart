@@ -1,7 +1,8 @@
-import 'dart:math' as math;
 import 'dart:ui' show ImageFilter;
 
 import 'package:flutter/material.dart';
+
+import '../diagnostics/perf_trace.dart';
 
 /// Preset efek track Efek timeline. Nama harus sama dengan `TimedEffect::filter_chain` di Rust.
 class EffectPreset {
@@ -29,6 +30,83 @@ EffectPreset effectPreset(String id) => kEffectPresets.firstWhere(
       orElse: () => kEffectPresets.first,
     );
 
+/// Pembungkus cache ringan untuk daftar [TimelineEffect] dan matriks komposisi agar
+/// evaluasi pada tick playback 60fps tidak mengalokasi & mengurutkan ulang tiap frame.
+class EffectStateCache {
+  List<dynamic>? _rawRef;
+  int _rawLen = -1;
+  bool _effectsEnabled = true;
+  int _fingerprint = 0;
+  List<TimelineEffect> _effects = const [];
+
+  static int _computeFingerprint(List<dynamic> raw) {
+    var h = raw.length;
+    for (final item in raw) {
+      if (item is Map) {
+        h = Object.hash(
+          h,
+          item['id'],
+          item['filter'],
+          item['intensity'],
+          item['start_ms'],
+          item['end_ms'],
+        );
+      }
+    }
+    return h;
+  }
+
+  List<TimelineEffect> getParsed(Map<String, dynamic>? spec) {
+    final tl = spec?['timeline_segments'];
+    final enabled = spec?['effects_enabled'] != false;
+    final raw = (tl is Map && enabled) ? tl['effect'] : null;
+    if (raw is! List || raw.isEmpty) {
+      _rawRef = null;
+      _rawLen = 0;
+      _effectsEnabled = enabled;
+      _fingerprint = 0;
+      _effects = const [];
+      return _effects;
+    }
+    final fp = _computeFingerprint(raw);
+    if (identical(raw, _rawRef) &&
+        raw.length == _rawLen &&
+        enabled == _effectsEnabled &&
+        fp == _fingerprint) {
+      return _effects;
+    }
+    _rawRef = raw;
+    _rawLen = raw.length;
+    _effectsEnabled = enabled;
+    _fingerprint = fp;
+    _effects = List<TimelineEffect>.unmodifiable(TimelineEffect._parseUncached(raw));
+    return _effects;
+  }
+
+  List<TimelineEffect> activeAt(Map<String, dynamic>? spec, int ms) {
+    final list = getParsed(spec);
+    if (list.isEmpty) return const [];
+    // Fast-path: kebanyakan klip tidak punya efek aktif pada detik tertentu.
+    var count = 0;
+    TimelineEffect? single;
+    for (final e in list) {
+      if (e.startMs > ms) break; // terurut startMs ASC
+      if (ms < e.endMs) {
+        single ??= e;
+        count++;
+      }
+    }
+    if (count == 0) return const [];
+    if (count == 1) return [single!];
+    final out = <TimelineEffect>[];
+    for (final e in list) {
+      if (e.startMs > ms) break;
+      if (ms >= e.startMs && ms < e.endMs) out.add(e);
+    }
+    return out;
+  }
+}
+
 /// Satu segmen efek pada timeline (ms absolut video sumber).
 class TimelineEffect {
   const TimelineEffect({
@@ -45,12 +123,9 @@ class TimelineEffect {
   final int startMs;
   final int endMs;
 
-  /// Segmen tanpa `filter` adalah segmen otomatis versi lama → diabaikan.
-  static List<TimelineEffect> fromEditSpec(Map<String, dynamic>? spec) {
-    final tl = spec?['timeline_segments'];
-    if (tl is! Map || spec?['effects_enabled'] == false) return const [];
-    final raw = tl['effect'];
-    if (raw is! List) return const [];
+  static final EffectStateCache _sharedCache = EffectStateCache();
+
+  static List<TimelineEffect> _parseUncached(List<dynamic> raw) {
     final out = <TimelineEffect>[];
     for (final m in raw.whereType<Map>()) {
       final f = m['filter'];
@@ -70,8 +145,20 @@ class TimelineEffect {
     return out;
   }
 
-  static List<TimelineEffect> activeAt(Map<String, dynamic>? spec, int ms) =>
-      fromEditSpec(spec).where((e) => ms >= e.startMs && ms < e.endMs).toList();
+  /// Segmen tanpa `filter` adalah segmen otomatis versi lama → diabaikan.
+  static List<TimelineEffect> fromEditSpec(Map<String, dynamic>? spec) =>
+      _sharedCache.getParsed(spec);
+
+  static List<TimelineEffect> activeAt(Map<String, dynamic>? spec, int ms) {
+    if (!PerfTrace.enabled) {
+      return _sharedCache.activeAt(spec, ms);
+    }
+    final sw = Stopwatch()..start();
+    final res = _sharedCache.activeAt(spec, ms);
+    sw.stop();
+    PerfTrace.recordEffectEval(sw.elapsedMicroseconds);
+    return res;
+  }
 }
 
 // --- Preview: perkiraan visual efek FFmpeg dengan ColorFilter matrix ---
@@ -151,18 +238,63 @@ List<double> effectMatrix(TimelineEffect fx) {
   }
 }
 
+const List<double> _kIdentityMatrix = <double>[
+  1, 0, 0, 0, 0, //
+  0, 1, 0, 0, 0,
+  0, 0, 1, 0, 0,
+  0, 0, 0, 1, 0,
+];
+const ColorFilter _kIdentityColorFilter = ColorFilter.matrix(_kIdentityMatrix);
+final ImageFilter _kZeroBlurFilter = ImageFilter.blur(sigmaX: 0, sigmaY: 0);
+
+final Map<int, List<double>> _combinedMatrixCache = {};
+final Map<int, ColorFilter> _combinedColorFilterCache = {};
+
+int _activeEffectsHash(List<TimelineEffect> active) {
+  var h = active.length;
+  for (final fx in active) {
+    h = Object.hash(h, fx.filter, fx.intensity);
+  }
+  return h;
+}
+
 /// Matrix gabungan semua efek aktif (identitas bila tidak ada).
 List<double> combinedEffectMatrix(List<TimelineEffect> active) {
+  if (active.isEmpty) return _kIdentityMatrix;
+  final key = _activeEffectsHash(active);
+  final cached = _combinedMatrixCache[key];
+  if (cached != null) return cached;
   var m = _identity();
   for (final fx in active) {
     m = _mul(effectMatrix(fx), m);
   }
-  return m;
+  final unmod = List<double>.unmodifiable(m);
+  if (_combinedMatrixCache.length >= 32) {
+    _combinedMatrixCache.clear();
+    _combinedColorFilterCache.clear();
+  }
+  _combinedMatrixCache[key] = unmod;
+  return unmod;
 }
 
-double combinedBlurSigma(List<TimelineEffect> active) => active
-    .where((e) => e.filter.toLowerCase() == 'blur')
-    .fold(0.0, (s, e) => math.max(s, 12.0 * e.intensity));
+ColorFilter _cachedColorFilter(List<TimelineEffect> active) {
+  if (active.isEmpty) return _kIdentityColorFilter;
+  final key = _activeEffectsHash(active);
+  return _combinedColorFilterCache[key] ??=
+      ColorFilter.matrix(combinedEffectMatrix(active));
+}
+
+double combinedBlurSigma(List<TimelineEffect> active) {
+  if (active.isEmpty) return 0.0;
+  var maxSigma = 0.0;
+  for (final e in active) {
+    if (e.filter.toLowerCase() == 'blur') {
+      final s = 12.0 * e.intensity;
+      if (s > maxSigma) maxSigma = s;
+    }
+  }
+  return maxSigma;
+}
 
 /// Bungkus preview video dengan efek timeline yang aktif. Struktur widget selalu sama
 /// agar pemutar video di dalamnya tidak dibangun ulang saat efek berganti.
@@ -176,10 +308,12 @@ class TimelineEffectLayer extends StatelessWidget {
   Widget build(BuildContext context) {
     final sigma = combinedBlurSigma(active);
     return ImageFiltered(
-      imageFilter: ImageFilter.blur(sigmaX: sigma, sigmaY: sigma),
+      imageFilter: sigma > 0
+          ? ImageFilter.blur(sigmaX: sigma, sigmaY: sigma)
+          : _kZeroBlurFilter,
       enabled: sigma > 0,
       child: ColorFiltered(
-        colorFilter: ColorFilter.matrix(combinedEffectMatrix(active)),
+        colorFilter: _cachedColorFilter(active),
         child: child,
       ),
     );

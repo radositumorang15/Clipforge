@@ -1508,7 +1508,7 @@ class _ClipTimelineState extends State<ClipTimeline>
     _playhead.value = t;
     final now = DateTime.now().millisecondsSinceEpoch;
     _ignoreTickUntil = now + 150;
-    if (force || now - _lastSeekEmit >= 40) {
+    if (force || now - _lastSeekEmit >= 66) {
       _lastSeekEmit = now;
       widget.onSeek(t);
     }
@@ -3373,21 +3373,23 @@ class _ClipTimelineState extends State<ClipTimeline>
                     // Penggaris (hanya menggambar tick yang terlihat)
                     Positioned.fill(
                       child: IgnorePointer(
-                        child: AnimatedBuilder(
-                          animation: _scroll,
-                          builder: (context, _) {
-                            final off = _scroll.hasClients ? _scroll.offset : 0.0;
-                            return CustomPaint(
-                              painter: _RulerPainter(
-                                totalMs: _totalMs,
-                                pps: _pps,
-                                pad: _pad,
-                                rulerH: _rulerH,
-                                viewStart: off,
-                                viewEnd: off + _viewportW,
-                              ),
-                            );
-                          },
+                        child: RepaintBoundary(
+                          child: AnimatedBuilder(
+                            animation: _scroll,
+                            builder: (context, _) {
+                              final off = _scroll.hasClients ? _scroll.offset : 0.0;
+                              return CustomPaint(
+                                painter: _RulerPainter(
+                                  totalMs: _totalMs,
+                                  pps: _pps,
+                                  pad: _pad,
+                                  rulerH: _rulerH,
+                                  viewStart: off,
+                                  viewEnd: off + _viewportW,
+                                ),
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),
@@ -3395,14 +3397,16 @@ class _ClipTimelineState extends State<ClipTimeline>
                     // Area aktif IN/OUT + klip lain
                     Positioned.fill(
                       child: IgnorePointer(
-                        child: CustomPaint(
-                          painter: _ShadePainter(
-                            activeStart: _activeStart,
-                            activeEnd: _activeEnd,
-                            pps: _pps,
-                            pad: _pad,
-                            rulerH: _rulerH,
-                            others: others,
+                        child: RepaintBoundary(
+                          child: CustomPaint(
+                            painter: _ShadePainter(
+                              activeStart: _activeStart,
+                              activeEnd: _activeEnd,
+                              pps: _pps,
+                              pad: _pad,
+                              rulerH: _rulerH,
+                              others: others,
+                            ),
                           ),
                         ),
                       ),
@@ -3468,44 +3472,46 @@ class _ClipTimelineState extends State<ClipTimeline>
                     // Playhead
                     Positioned.fill(
                       child: IgnorePointer(
-                        child: ValueListenableBuilder<int>(
-                          valueListenable: _playhead,
-                          builder: (context, ms, _) {
-                            final x = _xOf(ms);
-                            return Stack(
-                              children: [
-                                Positioned(
-                                  left: x - 1,
-                                  top: 0,
-                                  bottom: 0,
-                                  width: 2,
-                                  child: const ColoredBox(color: Colors.white),
-                                ),
-                                Positioned(
-                                  left: x - 25,
-                                  top: 3,
-                                  width: 50,
-                                  height: 18,
-                                  child: Container(
-                                    alignment: Alignment.center,
-                                    decoration: BoxDecoration(
-                                      color: Colors.white,
-                                      borderRadius: BorderRadius.circular(4),
-                                    ),
-                                    child: Text(
-                                      _fmt(ms),
-                                      style: const TextStyle(
-                                        color: Colors.black,
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w800,
-                                        fontFamily: 'GeistMono',
+                        child: RepaintBoundary(
+                          child: ValueListenableBuilder<int>(
+                            valueListenable: _playhead,
+                            builder: (context, ms, _) {
+                              final x = _xOf(ms);
+                              return Stack(
+                                children: [
+                                  Positioned(
+                                    left: x - 1,
+                                    top: 0,
+                                    bottom: 0,
+                                    width: 2,
+                                    child: const ColoredBox(color: Colors.white),
+                                  ),
+                                  Positioned(
+                                    left: x - 25,
+                                    top: 3,
+                                    width: 50,
+                                    height: 18,
+                                    child: Container(
+                                      alignment: Alignment.center,
+                                      decoration: BoxDecoration(
+                                        color: Colors.white,
+                                        borderRadius: BorderRadius.circular(4),
+                                      ),
+                                      child: Text(
+                                        _fmt(ms),
+                                        style: const TextStyle(
+                                          color: Colors.black,
+                                          fontSize: 10,
+                                          fontWeight: FontWeight.w800,
+                                          fontFamily: 'GeistMono',
+                                        ),
                                       ),
                                     ),
                                   ),
-                                ),
-                              ],
-                            );
-                          },
+                                ],
+                              );
+                            },
+                          ),
                         ),
                       ),
                     ),

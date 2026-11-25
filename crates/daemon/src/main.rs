@@ -3,12 +3,13 @@ use clap::{Parser, Subcommand};
 use clipforge_api::{AppState, create_router};
 use clipforge_core::{AppConfig, JobKind};
 use clipforge_db::{create_pool, run_migrations};
-use clipforge_media::FfmpegMedia;
 use clipforge_pipeline::PipelineOrchestrator;
 use clipforge_queue::JobQueue;
 use std::net::SocketAddr;
 use std::time::Duration;
 use tracing::{error, info, warn};
+
+mod log_ring;
 
 #[derive(Parser)]
 #[command(name = "clipforge-daemon", author, version, about = "ClipForge backend daemon and worker", long_about = None)]
@@ -38,15 +39,29 @@ enum ModelsAction {
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info,clipforge=debug".into()),
-        )
-        .init();
-
     let cli = Cli::parse();
     let config = AppConfig::default();
+
+    let env_filter = tracing_subscriber::EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| "info,clipforge=debug".into());
+    if clipforge_core::feature_flags().rotating_logs {
+        if let Ok(sink) = log_ring::BoundedRotatingSink::open(
+            &config.work_dir.join("logs"),
+            "daemon.log",
+            2 * 1024 * 1024,
+            3,
+        ) {
+            tracing_subscriber::fmt()
+                .with_env_filter(env_filter)
+                .with_writer(sink.make_writer())
+                .with_ansi(false)
+                .init();
+        } else {
+            tracing_subscriber::fmt().with_env_filter(env_filter).init();
+        }
+    } else {
+        tracing_subscriber::fmt().with_env_filter(env_filter).init();
+    }
 
     match cli.command.unwrap_or(Commands::Serve) {
         Commands::Serve => run_serve(config).await?,
@@ -85,8 +100,50 @@ async fn run_serve(config: AppConfig) -> Result<()> {
 
     let orchestrator = PipelineOrchestrator::new(pool.clone(), config.clone());
 
-    // Bersihkan job yatim/stale dari sesi daemon sebelumnya saat boot
     let _ = JobQueue::cleanup_orphaned_jobs_on_boot(&pool).await;
+
+    // Prewarm hardware probe + ringan resource monitor 5 detik (§19) di latar agar TcpListener langsung siap (<100ms)
+    let res_work_dir = config.work_dir.clone();
+    tokio::spawn(async move {
+        let _ = clipforge_media::hardware_capabilities().await;
+        let _ = clipforge_media::sample_resource_pressure(
+            &res_work_dir,
+            clipforge_media::hw_profile::active_interactive_jobs(),
+        );
+        let mut tick = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            tick.tick().await;
+            let _ = clipforge_media::sample_resource_pressure(
+                &res_work_dir,
+                clipforge_media::hw_profile::active_interactive_jobs(),
+            );
+        }
+    });
+
+    // Spawn periodic bounded disk LRU cache enforcer (previews/mattes/thumbnails — media sumber aman)
+    let maintenance_work_dir = config.work_dir.clone();
+    tokio::spawn(async move {
+        let cfg = clipforge_pipeline::storage::StorageCleanupConfig::default();
+        let _ = clipforge_pipeline::storage::cleanup_orphan_temps_on_boot(
+            &maintenance_work_dir,
+            cfg.orphan_tmp_max_age,
+        )
+        .await;
+        let mut tick = tokio::time::interval(Duration::from_secs(5 * 60));
+        loop {
+            tick.tick().await;
+            let _ = clipforge_pipeline::storage::cleanup_orphan_temps_on_boot(
+                &maintenance_work_dir,
+                cfg.orphan_tmp_max_age,
+            )
+            .await;
+            let _ = clipforge_pipeline::storage::enforce_disk_cache_budgets(
+                &maintenance_work_dir,
+                cfg.clone(),
+            )
+            .await;
+        }
+    });
 
     // Spawn Background Job Worker
     let worker_pool = pool.clone();
@@ -118,7 +175,7 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
         interval.tick().await;
 
         // 1. Jalankan reaper untuk job running yang kadaluarsa (> 10 menit)
-        let _ = JobQueue::reap_stale_jobs(&pool, Duration::from_secs(120)).await;
+        let _ = JobQueue::reap_stale_jobs(&pool, Duration::from_secs(600)).await;
 
         // 2. Ambil satu job dengan FOR UPDATE SKIP LOCKED (PRD Bagian 8)
         match JobQueue::claim_job(&pool).await {
@@ -243,19 +300,28 @@ async fn run_doctor(config: &AppConfig) -> Result<()> {
         }
     }
 
-    // 2. Cek FFmpeg
-    print!("[2/5] Checking FFmpeg (libass & NVENC)... ");
-    let ffmpeg_caps = FfmpegMedia::check_capabilities().await;
+    // 2. Cek FFmpeg & Hardware Capabilities Profile (cached)
+    print!("[2/5] Checking FFmpeg & HW profile... ");
+    let hw_caps = clipforge_media::hardware_capabilities().await;
+    let ffmpeg_caps = &hw_caps.ffmpeg;
     if ffmpeg_caps.available {
         println!("PASS");
-        println!("      Version: {}", ffmpeg_caps.version.unwrap_or_default());
+        println!("      Version: {}", ffmpeg_caps.version.as_deref().unwrap_or_default());
+        println!(
+            "      Profile: {:?} (CPU threads={}, RAM={} MB, max_ffmpeg={})",
+            hw_caps.profile,
+            hw_caps.cpu_threads,
+            hw_caps.ram_mb,
+            hw_caps.profile.max_concurrent_ffmpeg()
+        );
         println!(
             "      libass / subtitle filter: {}",
             if ffmpeg_caps.has_libass { "YES" } else { "NO" }
         );
         println!(
-            "      NVENC hardware acceleration: {}",
-            if ffmpeg_caps.has_nvenc { "YES" } else { "NO" }
+            "      NVENC smoke test: {} ({:?})",
+            if ffmpeg_caps.has_nvenc { "YES" } else { "NO" },
+            hw_caps.nvenc_status
         );
     } else {
         println!("FAIL (FFmpeg executable not found in PATH)");

@@ -13,6 +13,7 @@ class WsEvent {
   const WsEvent({
     required this.type,
     required this.payload,
+    this.eventSequence,
   });
 
   /// Tipe event, misalnya "job.progress", "job.done", "job.failed".
@@ -20,12 +21,14 @@ class WsEvent {
 
   /// Data mentah dari server.
   final Map<String, dynamic> payload;
+  final int? eventSequence;
 
   /// Membuat WsEvent dari pesan JSON mentah.
   factory WsEvent.fromJson(Map<String, dynamic> json) {
     return WsEvent(
       type: json['type'] as String? ?? 'unknown',
       payload: json['payload'] as Map<String, dynamic>? ?? json,
+      eventSequence: (json['event_sequence'] as num?)?.toInt(),
     );
   }
 

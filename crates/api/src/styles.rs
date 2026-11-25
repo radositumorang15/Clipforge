@@ -81,18 +81,33 @@ pub async fn learn_style_handler(
         return Err(err(StatusCode::BAD_REQUEST, "Video referensi terlalu pendek"));
     }
     let (width, height) = FfmpegMedia::probe_dimensions(&path).await.unwrap_or((0, 0));
-    let cut_count = count_scene_cuts(&path, duration_s).await;
+    let (cut_count, batch_imgs) = tokio::join!(
+        count_scene_cuts(&path, duration_s),
+        extract_sample_frames_batch(&path, duration_s, SAMPLE_FRAMES),
+    );
 
-    let mut frame_times_s = Vec::new();
-    let mut images = Vec::new();
-    for i in 0..SAMPLE_FRAMES {
-        let t = duration_s * (i as f32 + 0.5) / SAMPLE_FRAMES as f32;
-        if let Some(jpeg) = grab_frame(&path, t).await {
+    let mut frame_times_s = Vec::with_capacity(SAMPLE_FRAMES);
+    let mut images = Vec::with_capacity(SAMPLE_FRAMES);
+    if batch_imgs.len() >= 3 {
+        let count = batch_imgs.len();
+        for (i, jpeg) in batch_imgs.into_iter().enumerate() {
+            let t = duration_s * (i as f32 + 0.5) / count as f32;
             frame_times_s.push((t * 10.0).round() / 10.0);
             images.push(InlineImage {
                 mime_type: "image/jpeg".into(),
                 data_b64: base64::engine::general_purpose::STANDARD.encode(jpeg),
             });
+        }
+    } else {
+        for i in 0..SAMPLE_FRAMES {
+            let t = duration_s * (i as f32 + 0.5) / SAMPLE_FRAMES as f32;
+            if let Some(jpeg) = grab_frame(&path, t).await {
+                frame_times_s.push((t * 10.0).round() / 10.0);
+                images.push(InlineImage {
+                    mime_type: "image/jpeg".into(),
+                    data_b64: base64::engine::general_purpose::STANDARD.encode(jpeg),
+                });
+            }
         }
     }
     if images.len() < 3 {
@@ -139,6 +154,59 @@ async fn count_scene_cuts(path: &FsPath, duration_s: f32) -> u32 {
         .filter(|l| l.contains("Parsed_showinfo") && l.contains("pts_time:"))
         .count() as f32;
     (cuts * duration_s / scan).round() as u32
+}
+
+async fn extract_sample_frames_batch(path: &FsPath, duration_s: f32, count: usize) -> Vec<Vec<u8>> {
+    let dir = std::env::temp_dir().join(format!("clipforge_style_{}", uuid::Uuid::new_v4()));
+    if tokio::fs::create_dir_all(&dir).await.is_err() {
+        return Vec::new();
+    }
+    let pattern = dir.join("frame_%03d.jpg");
+    let fps = (count as f32 / duration_s.max(1.0)).max(0.01);
+    let mut cmd = Command::new("ffmpeg");
+    cmd.kill_on_drop(true).args([
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+    ]);
+    cmd.arg(path);
+    cmd.args([
+        "-an",
+        "-vf",
+        &format!("fps={fps:.6},scale=540:-2"),
+        "-frames:v",
+        &count.to_string(),
+        "-q:v",
+        "4",
+    ]);
+    cmd.arg(&pattern);
+    let ok = cmd
+        .output()
+        .await
+        .map(|o| o.status.success())
+        .unwrap_or(false);
+
+    let mut out = Vec::new();
+    if ok && let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+        let mut names = Vec::new();
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let p = entry.path();
+            if p.extension().and_then(|e| e.to_str()) == Some("jpg") {
+                names.push(p);
+            }
+        }
+        names.sort();
+        for p in names.into_iter().take(count) {
+            if let Ok(bytes) = tokio::fs::read(&p).await && !bytes.is_empty() {
+                out.push(bytes);
+            }
+        }
+    }
+    let _ = tokio::fs::remove_dir_all(&dir).await;
+    out
 }
 
 async fn grab_frame(path: &FsPath, t: f32) -> Option<Vec<u8>> {

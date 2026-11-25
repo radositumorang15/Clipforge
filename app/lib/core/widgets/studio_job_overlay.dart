@@ -6,9 +6,24 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../router.dart';
+import '../network/websocket_client.dart';
+import '../providers/clipforge_providers.dart';
 import '../providers/studio_session_provider.dart';
 import '../theme/cf_colors.dart';
 import 'floating_progress_chip.dart';
+
+/// Apakah EditorScreen sedang terpasang (menghindari duplikasi chip bake).
+final editorLocalChipVisibleProvider =
+    NotifierProvider<EditorLocalChipVisibleNotifier, bool>(
+  EditorLocalChipVisibleNotifier.new,
+);
+
+class EditorLocalChipVisibleNotifier extends Notifier<bool> {
+  @override
+  bool build() => false;
+
+  void setVisible(bool v) => state = v;
+}
 
 /// Key ScaffoldMessenger root — snack job selesai tetap tampil di Review/Editor.
 final rootScaffoldMessengerKey = GlobalKey<ScaffoldMessengerState>();
@@ -167,6 +182,20 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
     final session = ref.watch(studioSessionProvider);
     final dismissed = ref.watch(studioJobChipDismissedProvider);
 
+    ref.listen<AsyncValue<WsEvent>>(wsEventsProvider, (_, next) {
+      next.whenData((ev) {
+        if (ev.type != 'progress') return;
+        final key = ev.payload['key']?.toString();
+        final raw = ev.payload['data'];
+        if (key == null || raw is! Map) return;
+        ref.read(activeBakeTaskProvider.notifier).applyProgressPayload(
+              key,
+              Map<String, dynamic>.from(raw),
+              eventSequence: ev.eventSequence,
+            );
+      });
+    });
+
     ref.listen<StudioSession>(studioSessionProvider, (prev, next) {
       if (prev?.isProcessing == true && next.isProcessing == true) {
         // Job baru / masih jalan — pastikan chip muncul lagi.
@@ -190,6 +219,12 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
     final double? percent = session.isProcessing
         ? (session.progress * 100).clamp(0, 99).toDouble()
         : (_showSuccessChip ? 100.0 : null);
+
+    final activeBake = ref.watch(activeBakeTaskProvider);
+    final inEditor = appRouter.routeInformationProvider.value.uri.path
+        .startsWith('/editor');
+    final showGlobalBake =
+        activeBake != null && activeBake.isActive && !inEditor;
 
     return Stack(
       fit: StackFit.expand,
@@ -215,6 +250,35 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
             }
           },
         ),
+        if (showGlobalBake)
+          FloatingProgressChip(
+            visible: true,
+            title: activeBake.title,
+            detail: activeBake.detail ?? activeBake.phase ?? activeBake.stage,
+            percent: activeBake.percent?.clamp(0, 99),
+            phase: activeBake.failed
+                ? FloatingProgressPhase.error
+                : (activeBake.done
+                    ? FloatingProgressPhase.success
+                    : FloatingProgressPhase.running),
+            waitReason: activeBake.waitReason,
+            queuePosition: activeBake.queuePosition,
+            initialOffset: const Offset(16, 152),
+            openTooltip: 'Buka Editor',
+            onOpen: () => appRouter.go('/editor?clipId=${activeBake.clipId}'),
+            onCancel: activeBake.canCancel
+                ? () {
+                    unawaited(cancelMotionPreview(ref, activeBake.clipId));
+                    ref.read(activeBakeTaskProvider.notifier).finish(
+                          success: false,
+                          cancelled: true,
+                          detail: 'Dibatalkan oleh pengguna',
+                        );
+                  }
+                : null,
+            onDismiss: () =>
+                ref.read(activeBakeTaskProvider.notifier).clear(),
+          ),
       ],
     );
   }

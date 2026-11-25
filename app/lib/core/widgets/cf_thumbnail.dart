@@ -9,9 +9,12 @@ import '../network/api_client.dart';
 import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
 
+/// Cache in-memory ringan path lokal terverifikasi asinkron agar build() tidak pernah memanggil existsSync().
+final Map<String, File> _resolvedThumbCache = {};
+
 /// Widget Thumbnail cerdas untuk Klip dan Proyek Video ClipForge.
-/// Membaca cache lokal workspace/thumbnails/ jika tersedia, atau mengunduh via API /thumbnail.
-class CfThumbnail extends ConsumerWidget {
+/// Membaca cache lokal workspace/thumbnails/ secara asinkron (non-blocking) atau mengunduh via API /thumbnail.
+class CfThumbnail extends ConsumerStatefulWidget {
   const CfThumbnail({
     super.key,
     this.clipId,
@@ -36,53 +39,92 @@ class CfThumbnail extends ConsumerWidget {
   final bool isMotion;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
-    final br = borderRadius ?? CfRadius.bMd;
-    final isClip = clipId != null;
-    final fileName = isClip ? '$clipId.jpg' : 'source_$sourceId.jpg';
+  ConsumerState<CfThumbnail> createState() => _CfThumbnailState();
+}
 
-    // Cek file lokal terlebih dahulu untuk rendering instan tanpa delay jaringan
-    final localCandidates = kIsWeb
-        ? const <File>[]
-        : [
+class _CfThumbnailState extends ConsumerState<CfThumbnail> {
+  File? _localFile;
+  bool _probed = false;
+
+  String get _cacheKey =>
+      widget.clipId != null ? 'clip:${widget.clipId}' : 'src:${widget.sourceId}';
+
+  @override
+  void initState() {
+    super.initState();
+    _probeLocalAsync();
+  }
+
+  @override
+  void didUpdateWidget(covariant CfThumbnail oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.clipId != widget.clipId || oldWidget.sourceId != widget.sourceId) {
+      _probed = false;
+      _localFile = null;
+      _probeLocalAsync();
+    }
+  }
+
+  Future<void> _probeLocalAsync() async {
+    if (kIsWeb || _probed) return;
+    _probed = true;
+    final key = _cacheKey;
+    final cached = _resolvedThumbCache[key];
+    if (cached != null) {
+      if (mounted) setState(() => _localFile = cached);
+      return;
+    }
+    final isClip = widget.clipId != null;
+    final fileName = isClip ? '${widget.clipId}.jpg' : 'source_${widget.sourceId}.jpg';
+    final localCandidates = [
       File('workspace/thumbnails/$fileName'),
       File('../workspace/thumbnails/$fileName'),
-      File('D:/flutter_project/Clipforge/workspace/thumbnails/$fileName'),
+      File('D:/flutterproject/Clipforge/workspace/thumbnails/$fileName'),
     ];
-
-    File? foundFile;
     for (final f in localCandidates) {
-      if (f.existsSync()) {
-        foundFile = f;
-        break;
+      if (await f.exists()) {
+        if (_resolvedThumbCache.length >= 256) {
+          _resolvedThumbCache.remove(_resolvedThumbCache.keys.first);
+        }
+        _resolvedThumbCache[key] = f;
+        if (mounted && _cacheKey == key) {
+          setState(() => _localFile = f);
+        }
+        return;
       }
     }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final br = widget.borderRadius ?? CfRadius.bMd;
+    final isClip = widget.clipId != null;
 
     Widget imageWidget;
-    if (foundFile != null) {
+    if (_localFile != null) {
       imageWidget = Image.file(
-        foundFile,
-        fit: fit,
-        width: width,
-        height: height,
+        _localFile!,
+        fit: widget.fit,
+        width: widget.width,
+        height: widget.height,
         errorBuilder: (ctx, err, stack) => _buildPlaceholder(),
       );
     } else {
       final baseUrl = ref.watch(dioProvider).options.baseUrl;
       final mediaHost = baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
       final thumbUrl = isClip
-          ? '$mediaHost/api/v1/clips/$clipId/thumbnail'
-          : '$mediaHost/api/v1/sources/$sourceId/thumbnail';
+          ? '$mediaHost/api/v1/clips/${widget.clipId}/thumbnail'
+          : '$mediaHost/api/v1/sources/${widget.sourceId}/thumbnail';
 
       final dpr = MediaQuery.maybeDevicePixelRatioOf(context) ?? 1;
       imageWidget = Image.network(
         thumbUrl,
-        fit: fit,
-        width: width,
-        height: height,
+        fit: widget.fit,
+        width: widget.width,
+        height: widget.height,
         // Sisi terpanjang x2 supaya thumbnail 16:9 tetap tajam saat di-cover ke kotak 9:16.
-        cacheWidth: width.isFinite && height.isFinite
-            ? (math.max(width, height) * dpr * 2).round()
+        cacheWidth: widget.width.isFinite && widget.height.isFinite
+            ? (math.max(widget.width, widget.height) * dpr * 2).round()
             : null,
         loadingBuilder: (ctx, child, progress) {
           if (progress == null) return child;
@@ -95,8 +137,8 @@ class CfThumbnail extends ConsumerWidget {
     return ClipRRect(
       borderRadius: br,
       child: Container(
-        width: width,
-        height: height,
+        width: widget.width,
+        height: widget.height,
         decoration: BoxDecoration(
           color: CfColors.surfaceRaised,
           borderRadius: br,
@@ -120,7 +162,7 @@ class CfThumbnail extends ConsumerWidget {
               ),
             ),
             // Ikon play di tengah
-            if (showPlayIcon)
+            if (widget.showPlayIcon)
               Center(
                 child: Container(
                   padding: const EdgeInsets.all(4),
@@ -136,7 +178,7 @@ class CfThumbnail extends ConsumerWidget {
                 ),
               ),
             // Badge durasi di pojok bawah
-            if (durationLabel != null)
+            if (widget.durationLabel != null)
               Positioned(
                 bottom: 4,
                 left: 4,
@@ -148,7 +190,7 @@ class CfThumbnail extends ConsumerWidget {
                     borderRadius: CfRadius.bXs,
                   ),
                   child: Text(
-                    durationLabel!,
+                    widget.durationLabel!,
                     textAlign: TextAlign.center,
                     style: const TextStyle(
                       color: CfColors.textPrimary,
@@ -162,7 +204,7 @@ class CfThumbnail extends ConsumerWidget {
                 ),
               ),
             // Badge Motion di pojok atas
-            if (isMotion)
+            if (widget.isMotion)
               Positioned(
                 top: 4,
                 left: 4,
@@ -209,7 +251,7 @@ class CfThumbnail extends ConsumerWidget {
       color: CfColors.surfaceRaised,
       child: Center(
         child: Icon(
-          clipId != null ? LucideIcons.film : LucideIcons.video,
+          widget.clipId != null ? LucideIcons.film : LucideIcons.video,
           size: 20,
           color: CfColors.textTertiary,
         ),

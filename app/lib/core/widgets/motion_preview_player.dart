@@ -1,7 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:video_player/video_player.dart';
+
+import '../diagnostics/perf_trace.dart';
 
 import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
@@ -187,14 +191,27 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
     }
     if (old.url != widget.url) {
       final prev = _c;
+      final token = ++_gen;
       setState(() {
         _c = null;
         _loading = true;
         _error = null;
       });
-      prev?.dispose();
-      _load();
+      _swapAndLoad(prev, token);
     }
+  }
+
+  Future<void> _swapAndLoad(VideoPlayerController? prev, int token) async {
+    if (prev != null) {
+      try {
+        if (prev.value.isInitialized && prev.value.isPlaying) {
+          await prev.pause();
+        }
+        await prev.dispose();
+      } catch (_) {}
+    }
+    if (!mounted || token != _gen) return;
+    await _load(expectedGen: token);
   }
 
   @override
@@ -202,15 +219,26 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
     widget.followPositionMs?.removeListener(_syncToLeader);
     widget.pauseSignal?.removeListener(_pause);
     _gen++;
-    _c?.dispose();
+    final prev = _c;
+    _c = null;
+    if (prev != null) {
+      unawaited(prev.pause().catchError((_) {}).whenComplete(() => prev.dispose()));
+    }
     super.dispose();
   }
 
-  Future<void> _load() async {
-    final gen = ++_gen;
+  Future<void> _load({int? expectedGen}) async {
+    final gen = expectedGen ?? ++_gen;
+    if (!mounted || gen != _gen) return;
+    final sw = Stopwatch()..start();
     final c = VideoPlayerController.networkUrl(Uri.parse(widget.url));
     try {
       await c.initialize();
+      PerfTrace.record(
+        'motion_player_init',
+        sw.elapsedMicroseconds,
+        detail: 'gen=$gen stale=${!mounted || gen != _gen}',
+      );
       if (!mounted || gen != _gen) {
         await c.dispose();
         return;

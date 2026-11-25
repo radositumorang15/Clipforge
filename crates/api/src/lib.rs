@@ -13,7 +13,7 @@ use clipforge_db::DbPool;
 use clipforge_llm::{Llm, OllamaLlm};
 use clipforge_media::{FfmpegMedia, caption::{CaptionEditSpec, get_builtin_preset}};
 use clipforge_pipeline::{
-    cancel_preview_render, PipelineOrchestrator, PreviewStage, RenderVariant,
+    cancel_export_render, cancel_preview_render, PipelineOrchestrator, PreviewStage, RenderVariant,
 };
 use clipforge_queue::JobQueue;
 use serde::{Deserialize, Serialize};
@@ -21,7 +21,7 @@ use sqlx::Row;
 use std::sync::Arc;
 use tower_http::cors::CorsLayer;
 use tower_http::services::ServeDir;
-use tracing::info;
+use tracing::{Instrument, info};
 use uuid::Uuid;
 
 pub mod ai;
@@ -70,15 +70,96 @@ pub struct AppState {
     pub ai: Arc<ai::AiService>,
     /// Progres generate motion per clip_id, dibaca UI lewat polling.
     pub motion_progress: Arc<std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>>,
+    /// Broadcaster event real-time ke WebSocket `/ws`.
+    pub events_tx: tokio::sync::broadcast::Sender<serde_json::Value>,
 }
 
 impl AppState {
     pub fn new(pool: DbPool, config: AppConfig) -> Self {
+        let (events_tx, _) = tokio::sync::broadcast::channel(256);
         Self {
             pool,
             config,
             ai: Arc::new(ai::AiService::new()),
             motion_progress: Default::default(),
+            events_tx,
+        }
+    }
+
+    /// Bounded insert into `motion_progress` (Phase 7): prunes stale finished entries,
+    /// injects monotonic `event_sequence`, and broadcasts via `/ws` when `ws_progress_push` is enabled.
+    pub fn set_motion_progress_entry(&self, key: String, mut val: serde_json::Value) {
+        static EVENT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        let seq = EVENT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        if let Some(obj) = val.as_object_mut() {
+            obj.entry("task_id").or_insert_with(|| serde_json::Value::from(key.clone()));
+            obj.insert("event_sequence".into(), serde_json::Value::from(seq));
+            obj.entry("can_cancel").or_insert_with(|| serde_json::Value::from(true));
+        }
+        if let Ok(mut map) = self.motion_progress.lock() {
+            Self::insert_bounded_progress(&mut map, key.clone(), val.clone(), now_ms, 256, 30 * 60 * 1000);
+        }
+        if clipforge_core::feature_flags().ws_progress_push {
+            let _ = self.events_tx.send(serde_json::json!({
+                "type": "progress",
+                "event_sequence": seq,
+                "payload": {
+                    "key": key,
+                    "data": val,
+                }
+            }));
+        }
+    }
+
+    fn insert_bounded_progress(
+        map: &mut std::collections::HashMap<String, serde_json::Value>,
+        key: String,
+        mut val: serde_json::Value,
+        now_ms: i64,
+        max_entries: usize,
+        done_ttl_ms: i64,
+    ) {
+        if let Some(obj) = val.as_object_mut() {
+            obj.entry("updated_at_ms")
+                .or_insert_with(|| serde_json::Value::from(now_ms));
+        }
+        map.insert(key.clone(), val);
+        if map.len() > max_entries {
+            map.retain(|k, v| {
+                if k == &key {
+                    return true;
+                }
+                let done = v.get("done").and_then(|d| d.as_bool()).unwrap_or(false);
+                if !done {
+                    return true;
+                }
+                let updated = v
+                    .get("updated_at_ms")
+                    .and_then(|t| t.as_i64())
+                    .unwrap_or(0);
+                now_ms.saturating_sub(updated) < done_ttl_ms
+            });
+        }
+        while map.len() > max_entries {
+            let victim = map
+                .iter()
+                .filter(|(k, _)| *k != &key)
+                .min_by_key(|(_, v)| {
+                    (
+                        !v.get("done").and_then(|d| d.as_bool()).unwrap_or(false),
+                        v.get("updated_at_ms")
+                            .and_then(|t| t.as_i64())
+                            .unwrap_or(0),
+                    )
+                })
+                .map(|(k, _)| k.clone());
+            match victim {
+                Some(k) => {
+                    map.remove(&k);
+                }
+                None => break,
+            }
         }
     }
 }
@@ -129,6 +210,8 @@ pub fn create_router(state: AppState) -> Router {
     let work_dir = state.config.work_dir.clone();
     Router::new()
         .route("/api/v1/health", get(health_check))
+        .route("/api/v1/settings/profile", put(update_profile_handler))
+        .route("/api/v1/diagnostics/bundle", get(diagnostics_bundle_handler))
         .route("/api/v1/sources", post(import_source).get(list_sources))
         .route("/api/v1/sources/{id}/clips", get(get_source_clips))
         .route("/api/v1/sources/{id}/thumbnail", get(get_source_thumbnail_handler))
@@ -150,6 +233,10 @@ pub fn create_router(state: AppState) -> Router {
             post(cancel_preview_render_handler),
         )
         .route("/api/v1/clips/{id}/render", post(render_clip_handler))
+        .route(
+            "/api/v1/clips/{id}/render/cancel",
+            post(cancel_export_render_handler),
+        )
         .route("/api/v1/clips/{id}/render/progress", get(render_progress_handler))
         .route("/api/v1/clips/{id}/download", get(download_clip_handler))
         .route("/api/v1/clips/{id}/generate-text", post(generate_clip_text))
@@ -203,20 +290,137 @@ pub fn create_router(state: AppState) -> Router {
         .with_state(Arc::new(state))
 }
 
-async fn health_check() -> impl IntoResponse {
+async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoResponse {
+    let hw = clipforge_media::hardware_capabilities().await;
+    let effective = clipforge_media::hw_profile::effective_profile(hw);
+    let effective_draft = clipforge_media::hw_profile::effective_draft_profile(hw);
+    let override_mode = clipforge_media::hw_profile::runtime_profile_override()
+        .map(|p| p.as_str())
+        .unwrap_or("auto");
+    let storage = clipforge_pipeline::storage::inspect_cache_usage(&state.config.work_dir).await;
+    let pressure = clipforge_media::sample_resource_pressure(
+        &state.config.work_dir,
+        clipforge_media::hw_profile::active_interactive_jobs(),
+    );
+    let max_jobs = clipforge_media::hw_profile::effective_ffmpeg_concurrency(
+        effective,
+        std::env::var("CLIPFORGE_MAX_FFMPEG_JOBS").ok().as_deref(),
+    );
     Json(serde_json::json!({
         "status": "healthy",
         "service": "clipforge-api",
         "version": env!("CARGO_PKG_VERSION"),
-        "commit": env!("GIT_HASH")
+        "commit": env!("GIT_HASH"),
+        "hardware": {
+            "profile": hw.profile.as_str(),
+            "effective_profile": effective.as_str(),
+            "effective_draft_profile": effective_draft.as_str(),
+            "override": override_mode,
+            "cpu_threads": hw.cpu_threads,
+            "ram_mb": hw.ram_mb,
+            "vram_mb": hw.vram_mb,
+            "gpu_name": hw.gpu_name,
+            "max_concurrent_ffmpeg": max_jobs,
+            "nvenc": hw.nvenc_status,
+            "qsv": hw.qsv_status,
+            "amf": hw.amf_status,
+            "cuvid": hw.cuvid_status,
+            "libass": hw.ffmpeg.has_libass,
+        },
+        "resource_pressure": pressure,
+        "feature_flags": clipforge_core::feature_flags(),
+        "storage": storage,
     }))
 }
 
-async fn ws_handler(ws: WebSocketUpgrade) -> impl IntoResponse {
-    ws.on_upgrade(handle_socket)
+/// Exportable redacted diagnostic bundle for support & debugging (PRD §24.5).
+async fn diagnostics_bundle_handler(
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    let hw = clipforge_media::hardware_capabilities().await;
+    let effective = clipforge_media::hw_profile::effective_profile(hw);
+    let pressure = clipforge_media::sample_resource_pressure(
+        &state.config.work_dir,
+        clipforge_media::hw_profile::active_interactive_jobs(),
+    );
+    let storage = clipforge_pipeline::storage::inspect_cache_usage(&state.config.work_dir).await;
+    let log_path = state.config.work_dir.join("logs").join("daemon.log");
+    let log_tail = match tokio::fs::read(&log_path).await {
+        Ok(bytes) => {
+            let start = bytes.len().saturating_sub(12 * 1024);
+            String::from_utf8_lossy(&bytes[start..]).into_owned()
+        }
+        Err(_) => String::new(),
+    };
+    let active_tasks: Vec<serde_json::Value> = state
+        .motion_progress
+        .lock()
+        .map(|m| m.values().cloned().collect())
+        .unwrap_or_default();
+
+    Json(serde_json::json!({
+        "generated_at": chrono::Utc::now().to_rfc3339(),
+        "app": {
+            "service": "clipforge-api",
+            "version": env!("CARGO_PKG_VERSION"),
+            "commit": env!("GIT_HASH"),
+            "os": std::env::consts::OS,
+            "arch": std::env::consts::ARCH,
+            "ffmpeg_version": hw.ffmpeg.version,
+        },
+        "hardware": {
+            "profile": hw.profile.as_str(),
+            "effective_profile": effective.as_str(),
+            "effective_draft_profile": clipforge_media::hw_profile::effective_draft_profile(hw).as_str(),
+            "cpu_threads": hw.cpu_threads,
+            "ram_mb": hw.ram_mb,
+            "vram_mb": hw.vram_mb,
+            "gpu_name": hw.gpu_name,
+            "nvenc": hw.nvenc_status,
+            "qsv": hw.qsv_status,
+            "amf": hw.amf_status,
+            "cuvid": hw.cuvid_status,
+        },
+        "resource_pressure": pressure,
+        "feature_flags": clipforge_core::feature_flags(),
+        "storage": storage,
+        "recent_tasks": active_tasks,
+        "log_tail": log_tail,
+    }))
 }
 
-async fn handle_socket(mut socket: WebSocket) {
+#[derive(Deserialize)]
+struct ProfileOverrideRequest {
+    profile: String,
+}
+
+async fn update_profile_handler(
+    Json(body): Json<ProfileOverrideRequest>,
+) -> impl IntoResponse {
+    let raw = body.profile.trim().to_ascii_lowercase();
+    let parsed = if raw == "auto" {
+        None
+    } else {
+        clipforge_media::PerformanceProfile::parse(&raw)
+    };
+    clipforge_media::hw_profile::set_runtime_profile_override(parsed);
+    let hw = clipforge_media::hardware_capabilities().await;
+    let effective = clipforge_media::hw_profile::effective_profile(hw);
+    Json(serde_json::json!({
+        "override": parsed.map(|p| p.as_str()).unwrap_or("auto"),
+        "effective_profile": effective.as_str(),
+        "detected_profile": hw.profile.as_str(),
+    }))
+}
+
+async fn ws_handler(
+    ws: WebSocketUpgrade,
+    State(state): State<Arc<AppState>>,
+) -> impl IntoResponse {
+    ws.on_upgrade(move |socket| handle_socket(socket, state))
+}
+
+async fn handle_socket(mut socket: WebSocket, state: Arc<AppState>) {
     let welcome = serde_json::json!({
         "type": "connected",
         "payload": { "message": "Connected to ClipForge event stream" }
@@ -229,6 +433,7 @@ async fn handle_socket(mut socket: WebSocket) {
         return;
     }
 
+    let mut rx = state.events_tx.subscribe();
     let mut interval = tokio::time::interval(std::time::Duration::from_secs(10));
     loop {
         tokio::select! {
@@ -239,6 +444,17 @@ async fn handle_socket(mut socket: WebSocket) {
                 });
                 if socket.send(Message::Text(ping.to_string().into())).await.is_err() {
                     break;
+                }
+            }
+            ev = rx.recv() => {
+                match ev {
+                    Ok(payload) => {
+                        if socket.send(Message::Text(payload.to_string().into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 }
             }
             msg = socket.recv() => {
@@ -1781,9 +1997,21 @@ pub struct PreviewRenderRequest {
 
 async fn preview_render_handler(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     Path(clip_id): Path<Uuid>,
     Json(payload): Json<PreviewRenderRequest>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let request_id = headers
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        .unwrap_or_else(Uuid::new_v4);
+    let session_id = headers
+        .get("x-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let started = std::time::Instant::now();
     let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
     let with_captions = payload.with_captions.unwrap_or(true);
     let base_file = state.config.work_dir.join("previews").join(format!("{}_preview_base.mp4", clip_id));
@@ -1809,6 +2037,17 @@ async fn preview_render_handler(
     };
     if payload.range_s.is_none() && !payload.force {
         if let Some(path) = orchestrator.cached_preview(clip_id, with_captions).await {
+            tracing::info!(
+                target: "clipforge::perf",
+                operation = "motion_preview",
+                %request_id,
+                session_id = %session_id,
+                %clip_id,
+                cache_hit = true,
+                total_ms = started.elapsed().as_millis() as u64,
+                status = "ready",
+                "[PERF]"
+            );
             return Ok(Json(serde_json::json!({
                 "clip_id": clip_id,
                 "preview_path": path.to_string_lossy().to_string(),
@@ -1825,6 +2064,17 @@ async fn preview_render_handler(
         // Preview lama yang sudah basi tetap dikirim agar editor bisa langsung menampilkannya
         // sambil merender versi baru di latar.
         if let Some(version) = preview_version() {
+            tracing::info!(
+                target: "clipforge::perf",
+                operation = "motion_preview_lookup",
+                %request_id,
+                session_id = %session_id,
+                %clip_id,
+                cache_hit = false,
+                total_ms = started.elapsed().as_millis() as u64,
+                status = "stale",
+                "[PERF]"
+            );
             return Ok(Json(serde_json::json!({
                 "clip_id": clip_id,
                 "status": "stale",
@@ -1833,6 +2083,17 @@ async fn preview_render_handler(
                 "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
             })));
         }
+        tracing::info!(
+            target: "clipforge::perf",
+            operation = "motion_preview_lookup",
+            %request_id,
+            session_id = %session_id,
+            %clip_id,
+            cache_hit = false,
+            total_ms = started.elapsed().as_millis() as u64,
+            status = "missing",
+            "[PERF]"
+        );
         return Ok(Json(serde_json::json!({
             "clip_id": clip_id,
             "status": "missing",
@@ -1842,42 +2103,63 @@ async fn preview_render_handler(
     let progress_state = state.clone();
     let cid_str = clip_id.to_string();
     let on_progress = move |stage: PreviewStage, frac: f64| {
-        if let Ok(mut m) = progress_state.motion_progress.lock() {
-            let (pct, detail) = match stage {
-                PreviewStage::Prepare => (5.0, "Siapkan render".into()),
-                PreviewStage::Render => (
-                    10.0 + 70.0 * frac,
-                    format!("Bake FFmpeg {:.0}%", frac * 100.0),
-                ),
-                PreviewStage::Behind => (
-                    80.0 + 18.0 * frac,
-                    format!("Person-matte {:.0}%", frac * 100.0),
-                ),
-            };
-            m.insert(
-                cid_str.clone(),
-                serde_json::json!({
-                    "stage": "render",
-                    "percent": pct,
-                    "detail": detail,
-                    "done": false
-                }),
-            );
-        }
-    };
-    let render_res = orchestrator
-        .process_preview_render_with_progress(clip_id, payload.range_s, with_captions, Some(&on_progress))
-        .await;
-    if let Ok(mut m) = state.motion_progress.lock() {
-        m.insert(
-            clip_id.to_string(),
+        let (pct, stage_pct, phase, detail) = match stage {
+            PreviewStage::Prepare => (5.0, 0.0, "preparing", "Menyiapkan render…".into()),
+            PreviewStage::Render => {
+                let p = 10.0 + 70.0 * frac;
+                let sp = (frac * 100.0).clamp(0.0, 100.0);
+                (
+                    p,
+                    sp,
+                    "rendering",
+                    format!("Render FFmpeg {:.0}% (total {:.0}%)", sp, p),
+                )
+            }
+            PreviewStage::Behind => {
+                let p = 80.0 + 18.0 * frac;
+                let sp = (frac * 100.0).clamp(0.0, 100.0);
+                (
+                    p,
+                    sp,
+                    "compositing",
+                    format!("Person-matte {:.0}% (total {:.0}%)", sp, p),
+                )
+            }
+        };
+        progress_state.set_motion_progress_entry(
+            cid_str.clone(),
             serde_json::json!({
-                "stage": if render_res.is_ok() { "done" } else { "error" },
-                "percent": 100.0,
-                "done": true
+                "stage": "render",
+                "phase": phase,
+                "percent": pct,
+                "stage_percent": stage_pct,
+                "detail": detail,
+                "done": false
             }),
         );
-    }
+    };
+    let span = tracing::info_span!(target: "clipforge::perf", "preview_render_req", %request_id, %clip_id);
+    let render_res = orchestrator
+        .process_preview_render_with_progress(clip_id, payload.range_s, with_captions, Some(&on_progress))
+        .instrument(span)
+        .await;
+    state.set_motion_progress_entry(
+        clip_id.to_string(),
+        serde_json::json!({
+            "stage": if render_res.is_ok() { "done" } else { "error" },
+            "percent": 100.0,
+            "done": true
+        }),
+    );
+    tracing::info!(
+        target: "clipforge::perf",
+        operation = "motion_preview_http",
+        %request_id,
+        %clip_id,
+        total_ms = started.elapsed().as_millis() as u64,
+        success = render_res.is_ok(),
+        "[PERF]"
+    );
     match render_res
     {
         Ok(preview_path) => Ok(Json(serde_json::json!({
@@ -1959,19 +2241,39 @@ async fn render_file_name(state: &AppState, clip_id: Uuid, variant: RenderVarian
 
 async fn render_clip_handler(
     State(state): State<Arc<AppState>>,
+    headers: axum::http::HeaderMap,
     Path(clip_id): Path<Uuid>,
     body: Option<Json<RenderRequest>>,
 ) -> Result<impl IntoResponse, ApiError> {
+    let request_id = headers
+        .get("x-request-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| Uuid::parse_str(s.trim()).ok())
+        .unwrap_or_else(Uuid::new_v4);
+    let session_id = headers
+        .get("x-session-id")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
+    let started = std::time::Instant::now();
     let variant = RenderVariant::parse(body.and_then(|b| b.0.variant).as_deref().unwrap_or("motion"));
-    info!("Starting direct {} render for clip {}", variant.as_str(), clip_id);
+    info!(
+        "Starting direct {} render for clip {} (request_id={}, session_id={})",
+        variant.as_str(),
+        clip_id,
+        request_id,
+        session_id
+    );
     let key = render_progress_key(clip_id, variant);
     let set = |stage: &str, percent: f64| {
-        if let Ok(mut m) = state.motion_progress.lock() {
-            m.insert(
-                key.clone(),
-                serde_json::json!({ "stage": stage, "percent": percent, "done": stage == "done" || stage == "error" }),
-            );
-        }
+        state.set_motion_progress_entry(
+            key.clone(),
+            serde_json::json!({
+                "stage": stage,
+                "percent": percent,
+                "done": matches!(stage, "done" | "error" | "cancelled")
+            }),
+        );
     };
     set("prepare", 2.0);
     let on_progress = |stage: PreviewStage, frac: f64| match stage {
@@ -1980,10 +2282,35 @@ async fn render_clip_handler(
         PreviewStage::Behind => set("render", 80.0 + 18.0 * frac),
     };
     let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
+    let span = tracing::info_span!(
+        target: "clipforge::perf",
+        "export_render_req",
+        %request_id,
+        session_id = %session_id,
+        %clip_id,
+        variant = variant.as_str()
+    );
     let result = orchestrator
         .process_render_variant(clip_id, variant, Some(&on_progress))
+        .instrument(span)
         .await;
-    set(if result.is_ok() { "done" } else { "error" }, 100.0);
+    tracing::info!(
+        target: "clipforge::perf",
+        operation = "final_export_http",
+        %request_id,
+        session_id = %session_id,
+        %clip_id,
+        variant = variant.as_str(),
+        total_ms = started.elapsed().as_millis() as u64,
+        success = result.is_ok(),
+        "[PERF]"
+    );
+    let done_stage = match &result {
+        Ok(_) => "done",
+        Err(CoreError::Cancelled(_)) => "cancelled",
+        Err(_) => "error",
+    };
+    set(done_stage, 100.0);
     let output_clip_path = result.map_err(ApiError)?;
     // Path absolut agar klien desktop (cwd ≠ daemon) bisa salin lokal tanpa gagal.
     let render_path_abs = tokio::fs::canonicalize(&output_clip_path)
@@ -2008,6 +2335,17 @@ async fn render_clip_handler(
         "download_url": format!("/media/renders/{}", variant.file_name(clip_id)),
         "api_download_url": format!("/api/v1/clips/{}/download?variant={}", clip_id, variant.as_str()),
         "file_name": file_name,
+    })))
+}
+
+async fn cancel_export_render_handler(
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let epoch = cancel_export_render(clip_id);
+    Ok(Json(serde_json::json!({
+        "clip_id": clip_id,
+        "status": "cancelled",
+        "epoch": epoch,
     })))
 }
 
@@ -2046,19 +2384,24 @@ async fn download_clip_handler(
 
     let file_name = render_file_name(&state, clip_id, variant).await?;
 
-    let bytes = tokio::fs::read(&file_path)
+    // Stream file langsung dari disk agar export besar tidak memakan ratusan MB RAM.
+    let meta = tokio::fs::metadata(&file_path)
         .await
-        .map_err(|e| CoreError::ExternalService(format!("Failed to read rendered clip: {}", e)))?;
-
+        .map_err(|e| CoreError::ExternalService(format!("Failed to stat rendered clip: {}", e)))?;
+    let file = tokio::fs::File::open(&file_path)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to open rendered clip: {}", e)))?;
+    let stream = tokio_util::io::ReaderStream::new(file);
+    let body = axum::body::Body::from_stream(stream);
     let content_disposition = format!("attachment; filename=\"{}\"", file_name);
 
-    Ok((
-        [
-            (axum::http::header::CONTENT_TYPE, "video/mp4".to_string()),
-            (axum::http::header::CONTENT_DISPOSITION, content_disposition),
-        ],
-        bytes,
-    ))
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(axum::http::header::CONTENT_TYPE, "video/mp4")
+        .header(axum::http::header::CONTENT_DISPOSITION, content_disposition)
+        .header(axum::http::header::CONTENT_LENGTH, meta.len())
+        .body(body)
+        .map_err(|e| CoreError::ExternalService(format!("Failed to build download response: {}", e)).into())
 }
 
 #[derive(Deserialize)]
@@ -2125,14 +2468,6 @@ async fn get_clip_thumbnail_handler(
 ) -> Result<impl IntoResponse, ApiError> {
     let thumbs_dir = state.config.work_dir.join("thumbnails");
     tokio::fs::create_dir_all(&thumbs_dir).await.ok();
-    let thumb_path = thumbs_dir.join(format!("{}.jpg", clip_id));
-
-    if thumb_path.exists() {
-        let read_res = tokio::fs::read(&thumb_path).await;
-        if let Ok(bytes) = read_res {
-            return Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], bytes));
-        }
-    }
 
     let clip_row = sqlx::query("SELECT source_id, start_s::float8 as start_s FROM clips WHERE id = $1")
         .bind(clip_id)
@@ -2146,6 +2481,15 @@ async fn get_clip_thumbnail_handler(
 
     let source_id: Uuid = clip.get("source_id");
     let start_s: f64 = clip.get("start_s");
+    // Include quantized start_ms so trimming the clip IN point invalidates stale thumbnails cleanly (§7.3).
+    let start_ms = (start_s * 1000.0).round() as i64;
+    let thumb_path = thumbs_dir.join(format!("{}_{}.jpg", clip_id, start_ms));
+
+    if thumb_path.exists() {
+        if let Ok(bytes) = tokio::fs::read(&thumb_path).await {
+            return Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], bytes));
+        }
+    }
 
     let proxy_path = state.config.work_dir.join("proxies").join(format!("{}_preview.mp4", source_id));
     let video_input = if proxy_path.exists() {
@@ -2170,6 +2514,20 @@ async fn get_clip_thumbnail_handler(
     FfmpegMedia::extract_thumbnail(&video_input, start_s + 0.5, &thumb_path)
         .await
         .map_err(ApiError)?;
+
+    // Prune older stale start_s thumbnails for this clip id cleanly.
+    let prefix = format!("{}_", clip_id);
+    if let Ok(mut rd) = tokio::fs::read_dir(&thumbs_dir).await {
+        while let Ok(Some(entry)) = rd.next_entry().await {
+            let p = entry.path();
+            if p != thumb_path
+                && let Some(name) = p.file_name().and_then(|n| n.to_str())
+                && (name == format!("{clip_id}.jpg") || name.starts_with(&prefix))
+            {
+                let _ = tokio::fs::remove_file(&p).await;
+            }
+        }
+    }
 
     let bytes = tokio::fs::read(&thumb_path)
         .await
@@ -2224,4 +2582,45 @@ async fn get_source_thumbnail_handler(
         .map_err(|e| CoreError::ExternalService(format!("Failed to read thumbnail: {}", e)))?;
 
     Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], bytes))
+}
+
+#[cfg(test)]
+mod phase7_tests {
+    use super::AppState;
+    use std::collections::HashMap;
+
+    #[test]
+    fn motion_progress_map_prunes_stale_done_and_caps_size() {
+        let mut map = HashMap::new();
+        let now = 10_000_000i64;
+        // Stale done entries (age > 30s in test override) + 1 active entry.
+        AppState::insert_bounded_progress(
+            &mut map,
+            "old_done".into(),
+            serde_json::json!({"stage": "done", "done": true, "updated_at_ms": now - 100_000}),
+            now - 100_000,
+            2,
+            30_000,
+        );
+        AppState::insert_bounded_progress(
+            &mut map,
+            "active".into(),
+            serde_json::json!({"stage": "render", "done": false, "updated_at_ms": now - 50_000}),
+            now,
+            2,
+            30_000,
+        );
+        AppState::insert_bounded_progress(
+            &mut map,
+            "newest".into(),
+            serde_json::json!({"stage": "done", "done": true, "updated_at_ms": now}),
+            now,
+            2,
+            30_000,
+        );
+        assert!(map.len() <= 2);
+        assert!(map.contains_key("active"));
+        assert!(map.contains_key("newest"));
+        assert!(!map.contains_key("old_done"));
+    }
 }

@@ -7,10 +7,12 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../../../core/models/clip.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/network/websocket_client.dart';
 import '../../../core/platform/file_saver.dart';
 import '../../../core/providers/clipforge_providers.dart';
 import '../../../core/theme/cf_colors.dart';
 import '../../../core/theme/cf_radius.dart';
+import '../../../core/widgets/task_error_dialog.dart';
 
 /// Varian hasil export.
 enum ExportVariant {
@@ -219,7 +221,7 @@ Future<void> runExportJobs(
   );
 }
 
-enum _JobState { waiting, rendering, downloading, done, failed }
+enum _JobState { waiting, rendering, downloading, done, cancelled, failed }
 
 class _Job {
   _Job(this.variant);
@@ -227,16 +229,18 @@ class _Job {
   _JobState state = _JobState.waiting;
   double renderPct = 0;
   double downloadFrac = 0;
+  String stage = 'waiting';
   String? savedPath;
   String? fileName;
   String? playUrl;
   String? error;
+  TaskFailureReport? failureReport;
 
   double get overall => switch (state) {
         _JobState.waiting => 0,
         _JobState.rendering => renderPct / 100 * 0.9,
         _JobState.downloading => 0.9 + downloadFrac * 0.1,
-        _JobState.done || _JobState.failed => 1,
+        _JobState.done || _JobState.cancelled || _JobState.failed => 1,
       };
 }
 
@@ -254,40 +258,111 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
   late final List<_Job> _jobs = widget.variants.map(_Job.new).toList();
   final Stopwatch _clock = Stopwatch()..start();
   Timer? _poll;
+  StreamSubscription<WsEvent>? _wsSub;
+  int _lastWsSeq = 0;
   bool _finished = false;
+  bool _cancelling = false;
+  bool _cancelled = false;
 
   @override
   void initState() {
     super.initState();
+    _subscribeWs();
     _run();
+  }
+
+  void _subscribeWs() {
+    final ws = ref.read(wsClientProvider);
+    ws.connect();
+    _wsSub = ws.events.listen((ev) {
+      if (!mounted || ev.type != 'progress') return;
+      final seq = ev.eventSequence ?? 0;
+      if (seq > 0 && _lastWsSeq > 0 && seq <= _lastWsSeq) return;
+      final key = ev.payload['key']?.toString();
+      final rawData = ev.payload['data'];
+      if (key == null || rawData is! Map) return;
+      final data = Map<String, dynamic>.from(rawData);
+      for (final j in _jobs) {
+        if (j.state != _JobState.rendering) continue;
+        final expectedKey = 'render:${j.variant.key}:${widget.clip.id}';
+        if (key != expectedKey) continue;
+        if (seq > _lastWsSeq) _lastWsSeq = seq;
+        final pct = (data['percent'] as num?)?.toDouble();
+        final st = data['stage']?.toString();
+        if (st != null && st.isNotEmpty) j.stage = st;
+        if (pct == null) continue;
+        if (data['done'] == true && pct >= 100 && j.renderPct < 5) continue;
+        setState(() => j.renderPct = pct.clamp(j.renderPct, 99));
+      }
+    });
   }
 
   @override
   void dispose() {
+    _wsSub?.cancel();
     _poll?.cancel();
     super.dispose();
   }
 
+  Future<void> _cancelExport() async {
+    if (_finished || _cancelling) return;
+    setState(() {
+      _cancelling = true;
+      _cancelled = true;
+    });
+    await cancelClipRender(ref, widget.clip.id);
+  }
+
   Future<void> _run() async {
+    final clipLabel = widget.clip.title ?? widget.clip.id;
     for (final job in _jobs) {
-      if (!mounted) return;
-      setState(() => job.state = _JobState.rendering);
+      if (!mounted || _cancelled) {
+        if (mounted && job.state == _JobState.waiting) {
+          setState(() => job.state = _JobState.cancelled);
+        }
+        continue;
+      }
+      setState(() {
+        job.state = _JobState.rendering;
+        job.stage = 'prepare';
+        job.error = null;
+        job.failureReport = null;
+      });
       _poll?.cancel();
       _poll = Timer.periodic(const Duration(milliseconds: 500), (_) async {
         final p = await fetchRenderProgress(ref, widget.clip.id, job.variant.key);
+        final seq = (p?['event_sequence'] as num?)?.toInt() ?? 0;
+        if (seq > 0 && _lastWsSeq > 0 && seq < _lastWsSeq) return;
         final pct = (p?['percent'] as num?)?.toDouble();
         if (!mounted || pct == null || job.state != _JobState.rendering) return;
         if (p?['done'] == true && pct >= 100 && job.renderPct < 5) return;
-        setState(() => job.renderPct = pct.clamp(job.renderPct, 99));
+        if (seq > _lastWsSeq) _lastWsSeq = seq;
+        final st = p?['stage']?.toString();
+        setState(() {
+          if (st != null && st.isNotEmpty) job.stage = st;
+          job.renderPct = pct.clamp(job.renderPct, 99);
+        });
       });
 
       final res = await renderClipVideo(ref, widget.clip.id, variant: job.variant.key);
       _poll?.cancel();
       if (!mounted) return;
+      if (_cancelled) {
+        setState(() => job.state = _JobState.cancelled);
+        continue;
+      }
       if (res == null) {
+        final report = TaskFailureReport.fromError(
+          whatFailed: 'Gagal export ${job.variant.title}',
+          clipLabel: clipLabel,
+          stage: job.stage,
+          rawError: 'Render backend mengembalikan respons gagal pada tahap ${job.stage}.',
+          previousPreviewSafe: true,
+        );
         setState(() {
           job.state = _JobState.failed;
-          job.error = 'Render gagal. Periksa koneksi / log backend.';
+          job.failureReport = report;
+          job.error = '${report.reason} Data klip & export sebelumnya tetap aman.';
         });
         continue;
       }
@@ -298,6 +373,7 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
       job.playUrl = resolveMediaUrl(ref.read(dioProvider).options.baseUrl, url);
       setState(() {
         job.renderPct = 100;
+        job.stage = 'downloading';
         job.state = _JobState.downloading;
       });
       final result = await downloadRenderedClip(
@@ -310,15 +386,24 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
         },
       );
       if (!mounted) return;
+      final saveErr = result.error?.isNotEmpty == true
+          ? result.error!
+          : (kIsWeb
+              ? 'Render selesai tetapi browser gagal mengunduh. Coba lagi atau buka lewat Putar.'
+              : 'Render selesai tetapi gagal menyimpan ke folder Downloads.');
       setState(() {
         job.savedPath = result.path;
         job.state = result.path != null ? _JobState.done : _JobState.failed;
         if (result.path == null) {
-          job.error = result.error?.isNotEmpty == true
-              ? result.error!
-              : (kIsWeb
-                  ? 'Render selesai tetapi browser gagal mengunduh. Coba lagi atau buka lewat Putar.'
-                  : 'Render selesai tetapi gagal menyimpan ke folder Downloads.');
+          final report = TaskFailureReport.fromError(
+            whatFailed: 'Gagal menyimpan file ${job.variant.title}',
+            clipLabel: clipLabel,
+            stage: 'save_download',
+            rawError: saveErr,
+            previousPreviewSafe: true,
+          );
+          job.failureReport = report;
+          job.error = saveErr;
         }
       });
     }
@@ -367,7 +452,9 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
             Expanded(
               child: Text(
                 _finished
-                    ? (ok == _jobs.length ? 'Export selesai!' : 'Export selesai sebagian')
+                    ? (_cancelled
+                        ? 'Export dibatalkan'
+                        : (ok == _jobs.length ? 'Export selesai!' : 'Export selesai sebagian'))
                     : 'Mengekspor ${_jobs.length} video...',
                 style: const TextStyle(
                   color: CfColors.textPrimary,
@@ -390,6 +477,14 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
           ),
         ),
         actions: [
+          if (!_finished)
+            TextButton(
+              onPressed: _cancelling ? null : _cancelExport,
+              child: Text(
+                _cancelling ? 'Membatalkan...' : 'Batalkan',
+                style: TextStyle(color: _cancelling ? CfColors.textTertiary : CfColors.error),
+              ),
+            ),
           if (_finished && ok > 0 && canRevealSavedFiles)
             TextButton.icon(
               icon: const Icon(LucideIcons.folderOpen, size: 14),
@@ -417,6 +512,7 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
       _JobState.rendering => ('Merender ${j.renderPct.round()}%', v.color),
       _JobState.downloading => ('Mengunduh ${(j.downloadFrac * 100).round()}%', v.color),
       _JobState.done => ('Tersimpan', Colors.greenAccent),
+      _JobState.cancelled => ('Dibatalkan', Colors.orangeAccent),
       _JobState.failed => (j.error ?? 'Gagal', CfColors.error),
     };
     return Container(
@@ -476,17 +572,41 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
             ),
           ),
           const SizedBox(height: 6),
-          Text(
-            j.state == _JobState.done
-                ? (kIsWeb ? 'Diunduh browser: ${j.savedPath ?? ''}' : (j.savedPath ?? ''))
-                : status,
-            maxLines: 2,
-            overflow: TextOverflow.ellipsis,
-            style: TextStyle(
-              color: j.state == _JobState.done ? CfColors.textTertiary : color,
-              fontSize: 11,
-              fontFamily: j.state == _JobState.done ? 'GeistMono' : null,
-            ),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  j.state == _JobState.done
+                      ? (kIsWeb ? 'Diunduh browser: ${j.savedPath ?? ''}' : (j.savedPath ?? ''))
+                      : status,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: j.state == _JobState.done ? CfColors.textTertiary : color,
+                    fontSize: 11,
+                    fontFamily: j.state == _JobState.done ? 'GeistMono' : null,
+                  ),
+                ),
+              ),
+              if (j.state == _JobState.failed && j.failureReport != null)
+                TextButton(
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    foregroundColor: CfColors.error,
+                    padding: const EdgeInsets.symmetric(horizontal: 6),
+                  ),
+                  onPressed: () {
+                    showTaskFailureDialog(
+                      context,
+                      report: j.failureReport!,
+                      onUseCpuFallback: () async {
+                        await setPerformanceProfile(ref, 'low');
+                      },
+                    );
+                  },
+                  child: const Text('Rincian', style: TextStyle(fontSize: 11)),
+                ),
+            ],
           ),
         ],
       ),

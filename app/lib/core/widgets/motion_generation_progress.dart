@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -101,18 +100,15 @@ class _MotionGenerationProgressState
 
   int get _stepIndex => _steps.indexWhere((s) => s.key == _stage);
 
-  /// Persen tampilan: angka nyata dari server, ditambah perkiraan halus di dalam
-  /// tahap yang tidak punya progres terukur (mis. menunggu jawaban AI).
-  double get _displayPercent {
+  /// Persen tampilan HANYA dari telemetri nyata server (tanpa kurva estimasi palsu).
+  /// Mengembalikan `null` bila tahap sedang menunggu proses yang progresnya belum terukur.
+  double? get _displayPercent {
     if (_stage == 'done') return 100;
-    final i = _stepIndex;
-    if (i < 0) return _serverPercent;
-    final step = _steps[i];
-    if (step.key == 'render') return math.max(_serverPercent, step.from);
-    final tau = step.key == 'director' ? 18.0 : 4.0;
-    final t = _inStage.elapsedMilliseconds / 1000.0;
-    final est = step.from + (step.to - step.from) * 0.92 * (1 - math.exp(-t / tau));
-    return math.max(_serverPercent, est);
+    if (_stage == 'error') return _serverPercent > 0 ? _serverPercent : 0;
+    if (_stage == 'render' || _stage == 'prepare' || _stage == 'layers' || _stage == 'save') {
+      return _serverPercent > 0 ? _serverPercent.clamp(0, 99) : null;
+    }
+    return null;
   }
 
   String _fmtElapsed() {
@@ -127,6 +123,7 @@ class _MotionGenerationProgressState
     final idx = _stage == 'done' ? _steps.length : _stepIndex;
     final current = idx >= 0 && idx < _steps.length ? _steps[idx] : null;
     final accent = failed ? CfColors.error : CfColors.brand;
+    final pctLabel = pct != null ? '${pct.round()}%' : '${_inStage.elapsed.inSeconds}s';
 
     return AnimatedContainer(
       duration: const Duration(milliseconds: 200),
@@ -159,17 +156,13 @@ class _MotionGenerationProgressState
                   ),
                 ),
               ),
-              TweenAnimationBuilder<double>(
-                tween: Tween(end: pct),
-                duration: const Duration(milliseconds: 450),
-                builder: (_, v, _) => Text(
-                  '${v.round()}%',
-                  style: TextStyle(
-                    color: accent,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w800,
-                    fontFamily: 'GeistMono',
-                  ),
+              Text(
+                pctLabel,
+                style: TextStyle(
+                  color: accent,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w800,
+                  fontFamily: 'GeistMono',
                 ),
               ),
               const SizedBox(width: 8),
@@ -186,17 +179,24 @@ class _MotionGenerationProgressState
           const SizedBox(height: 8),
           ClipRRect(
             borderRadius: BorderRadius.circular(3),
-            child: TweenAnimationBuilder<double>(
-              tween: Tween(end: pct / 100),
-              duration: const Duration(milliseconds: 450),
-              curve: Curves.easeOut,
-              builder: (_, v, _) => LinearProgressIndicator(
-                value: v,
-                minHeight: 5,
-                backgroundColor: CfColors.border,
-                valueColor: AlwaysStoppedAnimation(accent),
-              ),
-            ),
+            child: pct == null
+                ? LinearProgressIndicator(
+                    value: null,
+                    minHeight: 5,
+                    backgroundColor: CfColors.border,
+                    valueColor: AlwaysStoppedAnimation(accent),
+                  )
+                : TweenAnimationBuilder<double>(
+                    tween: Tween(end: pct / 100),
+                    duration: const Duration(milliseconds: 300),
+                    curve: Curves.easeOut,
+                    builder: (_, v, _) => LinearProgressIndicator(
+                      value: v,
+                      minHeight: 5,
+                      backgroundColor: CfColors.border,
+                      valueColor: AlwaysStoppedAnimation(accent),
+                    ),
+                  ),
           ),
           if (failed || _detail != null) ...[
             const SizedBox(height: 6),

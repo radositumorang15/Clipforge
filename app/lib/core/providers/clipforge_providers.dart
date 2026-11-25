@@ -360,6 +360,25 @@ final systemHealthProvider = FutureProvider.autoDispose<Map<String, dynamic>>((
   }
 });
 
+/// Ubah profil performa hardware backend (`auto`, `low`, `balanced`, `high`).
+Future<Map<String, dynamic>?> setPerformanceProfile(
+  WidgetRef ref,
+  String profile,
+) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.put<Map<String, dynamic>>(
+      '/settings/profile',
+      data: {'profile': profile},
+    );
+    ref.invalidate(systemHealthProvider);
+    return res.data;
+  } catch (e) {
+    debugPrint('Error updating performance profile $profile: $e');
+    return null;
+  }
+}
+
 /// Provider status kesehatan backend daemon.
 final daemonHealthProvider = FutureProvider.autoDispose<Map<String, dynamic>>((
   ref,
@@ -1253,6 +1272,18 @@ Future<Map<String, dynamic>?> renderClipVideo(
   }
 }
 
+/// Batalkan render export aktif untuk klip ini.
+Future<bool> cancelClipRender(WidgetRef ref, String clipId) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    await api.post('/clips/$clipId/render/cancel');
+    return true;
+  } catch (e) {
+    debugPrint('Error cancelling clip render $clipId: $e');
+    return false;
+  }
+}
+
 /// Progres render final yang sedang berjalan (`stage`, `percent`).
 Future<Map<String, dynamic>?> fetchRenderProgress(
   WidgetRef ref,
@@ -1336,4 +1367,183 @@ Future<({String? path, String? error})> downloadRenderedClip(
 String resolveMediaUrl(String apiBaseUrl, String path) {
   if (path.startsWith('http')) return path;
   return '${apiBaseUrl.replaceAll(RegExp(r'/api/v1/?$'), '')}$path';
+}
+
+/// Status global task background/bake aktif yang terlihat meski pengguna berpindah layar (§14.12),
+/// dengan perlindungan monotonic `event_sequence` agar event stale WebSocket/polling ditolak (§14.10).
+class ActiveBakeTask {
+  const ActiveBakeTask({
+    required this.taskKey,
+    required this.clipId,
+    required this.title,
+    this.stage = 'idle',
+    this.phase,
+    this.detail,
+    this.percent,
+    this.queuePosition,
+    this.waitReason,
+    this.canCancel = true,
+    this.done = false,
+    this.failed = false,
+    this.cancelled = false,
+    this.eventSequence = 0,
+    this.technicalError,
+  });
+
+  final String taskKey;
+  final String clipId;
+  final String title;
+  final String stage;
+  final String? phase;
+  final String? detail;
+  final double? percent;
+  final int? queuePosition;
+  final String? waitReason;
+  final bool canCancel;
+  final bool done;
+  final bool failed;
+  final bool cancelled;
+  final int eventSequence;
+  final String? technicalError;
+
+  bool get isActive => !done;
+
+  ActiveBakeTask copyWith({
+    String? title,
+    String? stage,
+    String? phase,
+    String? detail,
+    double? percent,
+    bool clearPercent = false,
+    int? queuePosition,
+    String? waitReason,
+    bool? canCancel,
+    bool? done,
+    bool? failed,
+    bool? cancelled,
+    int? eventSequence,
+    String? technicalError,
+  }) {
+    return ActiveBakeTask(
+      taskKey: taskKey,
+      clipId: clipId,
+      title: title ?? this.title,
+      stage: stage ?? this.stage,
+      phase: phase ?? this.phase,
+      detail: detail ?? this.detail,
+      percent: clearPercent ? null : (percent ?? this.percent),
+      queuePosition: queuePosition ?? this.queuePosition,
+      waitReason: waitReason ?? this.waitReason,
+      canCancel: canCancel ?? this.canCancel,
+      done: done ?? this.done,
+      failed: failed ?? this.failed,
+      cancelled: cancelled ?? this.cancelled,
+      eventSequence: eventSequence ?? this.eventSequence,
+      technicalError: technicalError ?? this.technicalError,
+    );
+  }
+}
+
+class ActiveBakeTaskNotifier extends Notifier<ActiveBakeTask?> {
+  @override
+  ActiveBakeTask? build() => null;
+
+  void start({
+    required String taskKey,
+    required String clipId,
+    required String title,
+    String? detail,
+  }) {
+    state = ActiveBakeTask(
+      taskKey: taskKey,
+      clipId: clipId,
+      title: title,
+      stage: 'preparing',
+      detail: detail,
+      eventSequence: state?.eventSequence ?? 0,
+    );
+  }
+
+  /// Terapkan pembaruan progres dari `/ws` atau HTTP polling dengan pengecekan
+  /// `event_sequence` monotonik (`seq > lastSeq` saat task sama).
+  bool applyProgressPayload(
+    String key,
+    Map<String, dynamic> data, {
+    int? eventSequence,
+  }) {
+    final cur = state;
+    if (cur == null) return false;
+    if (cur.taskKey != key && key != cur.clipId) return false;
+
+    final incomingSeq =
+        eventSequence ?? (data['event_sequence'] as num?)?.toInt() ?? 0;
+    if (incomingSeq > 0 && cur.eventSequence > 0 && incomingSeq < cur.eventSequence) {
+      return false;
+    }
+
+    final stage = data['stage']?.toString() ?? cur.stage;
+    if (stage == 'idle' && cur.done) return false;
+    final done = data['done'] == true ||
+        stage == 'done' ||
+        stage == 'error' ||
+        stage == 'cancelled';
+    final pct = (data['percent'] as num?)?.toDouble();
+
+    state = cur.copyWith(
+      stage: stage,
+      phase: data['phase']?.toString(),
+      detail: data['detail']?.toString(),
+      percent: stage == 'idle' ? null : pct,
+      clearPercent: stage == 'idle',
+      queuePosition: (data['queue_position'] as num?)?.toInt(),
+      waitReason: data['wait_reason']?.toString(),
+      canCancel: data['can_cancel'] as bool? ?? cur.canCancel,
+      done: done,
+      failed: stage == 'error',
+      cancelled: stage == 'cancelled',
+      eventSequence: incomingSeq > cur.eventSequence ? incomingSeq : cur.eventSequence,
+      technicalError: data['error']?.toString(),
+    );
+    return true;
+  }
+
+  void finish({
+    required bool success,
+    bool cancelled = false,
+    String? detail,
+    String? technicalError,
+  }) {
+    final cur = state;
+    if (cur == null) return;
+    state = cur.copyWith(
+      stage: cancelled ? 'cancelled' : (success ? 'done' : 'error'),
+      percent: success ? 100 : cur.percent,
+      detail: detail ?? cur.detail,
+      done: true,
+      failed: !success && !cancelled,
+      cancelled: cancelled,
+      technicalError: technicalError,
+    );
+  }
+
+  void clear() {
+    state = null;
+  }
+}
+
+final activeBakeTaskProvider =
+    NotifierProvider<ActiveBakeTaskNotifier, ActiveBakeTask?>(
+  ActiveBakeTaskNotifier.new,
+);
+
+/// Ambil paket diagnostik ter-redaksi dari daemon (`GET /api/v1/diagnostics/bundle`, §24.5).
+Future<Map<String, dynamic>?> fetchDiagnosticBundle(WidgetRef ref) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.get<Map<String, dynamic>>('/diagnostics/bundle');
+    return res.data;
+  } catch (e) {
+    debugPrint('Error fetching diagnostics bundle: $e');
+    return null;
+  }
 }

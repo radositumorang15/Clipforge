@@ -30,6 +30,7 @@ import '../../../core/theme/cf_track_colors.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/capcut_caption_overlay.dart';
 import '../../../core/models/timeline_effects.dart';
+import '../../../core/motion/clip_edit_controller.dart';
 import '../../../core/widgets/motion_generation_progress.dart';
 import '../../../core/widgets/motion_preview_player.dart';
 import '../../../core/widgets/motion_beats_timeline_strip.dart';
@@ -54,6 +55,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   VideoPlayerController? _videoController;
   String? _loadedClipId;
   String? _loadedSourceId;
+  int _videoSetupGen = 0;
   bool _isPlayerLoading = false;
   bool _hasPlayerError = false;
   /// Posisi playback di luar setState: hanya widget yang memakainya yang dibangun ulang.
@@ -89,6 +91,69 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
   /// Naik setiap pemutar Live Edit mulai play: pemutar Preview Motion ikut dijeda.
   final ValueNotifier<int> _pauseMotion = ValueNotifier<int>(0);
+
+  /// Antrean PUT terurut per clipId (menjaga edit_rev & mencegah write bertabrakan).
+  late final ClipEditController _editCtl = ClipEditController(
+    (clipId, payload, {required invalidate}) =>
+        updateClipData(ref, clipId, payload, invalidate: invalidate),
+    onMotionStale: (clipId) {
+      if (!mounted) return;
+      ref.invalidate(clipsProvider(ref.read(activeSourceIdProvider)));
+      ref.invalidate(allClipsProvider);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Motion plan di server lebih baru — memuat ulang…'),
+          backgroundColor: CfColors.brand,
+        ),
+      );
+    },
+    onFlushFailed: (confirmed, _) {
+      if (!mounted) return;
+      final prev = _trimOverrides[confirmed.clipId];
+      if (prev != null && confirmed.editSpec != null) {
+        setState(() {
+          _trimOverrides[confirmed.clipId] = prev.copyWith(
+            editSpec: confirmed.editSpec,
+            editRev: confirmed.rev,
+            motionRev: confirmed.motionRev,
+          );
+        });
+      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Gagal menyimpan perubahan timeline'),
+          backgroundColor: CfColors.error,
+        ),
+      );
+    },
+    onFlushSucceeded: (clipId, _) {
+      if (!mounted) return;
+      final snap = _editCtl.confirmedOf(clipId);
+      final prev = _trimOverrides[clipId];
+      if (snap != null && prev != null) {
+        _trimOverrides[clipId] = prev.copyWith(
+          editRev: snap.rev,
+          motionRev: snap.motionRev,
+        );
+      }
+    },
+  );
+
+  void _seedEditConfirmed(Clip clip) {
+    _editCtl.seedConfirmed(
+      ClipEditSnapshot(
+        clipId: clip.id,
+        rev: clip.editRev,
+        motionRev: clip.motionRev,
+        editSpec: clip.editSpec == null
+            ? null
+            : Map<String, dynamic>.from(clip.editSpec!),
+        motionSpec: clip.motionSpec == null
+            ? null
+            : Map<String, dynamic>.from(clip.motionSpec!),
+      ),
+    );
+  }
 
   List<Clip> _candidates = const [];
 
@@ -279,6 +344,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       return;
     }
     setState(() => _motionRendering.add(clip.id));
+    // Pastikan edit pending tersinkron ke DB sebelum backend merender preview motion.
+    await _editCtl.flushNow();
     final urls = await fetchMotionPreview(ref, clip.id, force: force);
     if (!mounted) return;
     final again = _motionRenderQueued.remove(clip.id);
@@ -307,6 +374,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   void _selectIndex(int i) {
     if (i < 0 || i >= _candidates.length) return;
     _videoController?.pause();
+    if (_editCtl.hasPending) {
+      unawaited(_editCtl.flushAll());
+    }
     setState(() => _currentIndex = i);
     ref.read(selectedClipIdProvider.notifier).select(_candidates[i].id);
   }
@@ -365,6 +435,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     _captionMotionTimer?.cancel();
     _proxyRetryTimer?.cancel();
     _angleSaveTimer?.cancel();
+    unawaited(_editCtl.flushAll().whenComplete(_editCtl.dispose));
     _videoController?.dispose();
     _playbackMs.dispose();
     _pauseMotion.dispose();
@@ -405,6 +476,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     if (!forceReload && _loadedClipId == clip.id && _videoController != null) {
       return;
     }
+    final gen = ++_videoSetupGen;
     _loadedClipId = clip.id;
 
     if (!mounted) return;
@@ -422,19 +494,26 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           _videoController!.value.isInitialized) {
         await _videoController!.pause();
         await _videoController!.seekTo(Duration(milliseconds: clip.startMs));
-        if (mounted) {
-          setState(() {
-            _isPlaying = false;
-            _isPlayerLoading = false;
-          });
-          _playbackMs.value = clip.startMs;
-        }
+        if (!mounted || gen != _videoSetupGen) return;
+        setState(() {
+          _isPlaying = false;
+          _isPlayerLoading = false;
+        });
+        _playbackMs.value = clip.startMs;
         return;
       }
 
       final oldController = _videoController;
       _videoController = null;
-      await oldController?.dispose();
+      if (oldController != null) {
+        try {
+          if (oldController.value.isInitialized && oldController.value.isPlaying) {
+            await oldController.pause();
+          }
+          await oldController.dispose();
+        } catch (_) {}
+      }
+      if (!mounted || gen != _videoSetupGen) return;
 
       _loadedSourceId = clip.sourceId;
       final baseUrl = ref.read(dioProvider).options.baseUrl;
@@ -450,7 +529,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         for (final path in [
           'workspace/proxies/${clip.sourceId}_preview.mp4',
           '../workspace/proxies/${clip.sourceId}_preview.mp4',
-          'D:/flutter_project/Clipforge/workspace/proxies/${clip.sourceId}_preview.mp4',
+          'D:/flutterproject/Clipforge/workspace/proxies/${clip.sourceId}_preview.mp4',
         ]) {
           attempts.add((
             label: 'local-proxy',
@@ -538,19 +617,33 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       Object? lastError;
 
       for (final attempt in attempts) {
+        if (!mounted || gen != _videoSetupGen) return;
         final file = attempt.file;
         if (file != null && !file.existsSync()) continue;
+        final ctrl = file != null
+            ? VideoPlayerController.file(file)
+            : VideoPlayerController.networkUrl(Uri.parse(attempt.url!));
         try {
-          final ctrl = file != null
-              ? VideoPlayerController.file(file)
-              : VideoPlayerController.networkUrl(Uri.parse(attempt.url!));
           await ctrl.initialize();
+          if (!mounted || gen != _videoSetupGen) {
+            try {
+              await ctrl.dispose();
+            } catch (_) {}
+            return;
+          }
           newController = ctrl;
           usedClipNative = attempt.clipNative;
           debugPrint('Live preview OK via ${attempt.label} for ${clip.id}');
           break;
         } catch (e) {
           lastError = e;
+          if (ctrl.value.isInitialized) {
+            try {
+              await ctrl.dispose();
+            } catch (_) {}
+          } else {
+            unawaited(ctrl.dispose().catchError((_) {}));
+          }
           debugPrint('Live preview skip ${attempt.label}: $e');
         }
       }
@@ -562,6 +655,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       final seekMs = usedClipNative ? 0 : clip.startMs;
       await newController.seekTo(Duration(milliseconds: seekMs));
       await newController.setLooping(false);
+      if (!mounted || gen != _videoSetupGen) {
+        await newController.dispose();
+        return;
+      }
 
       newController.addListener(() {
         if (!mounted || _videoController != newController) return;
@@ -591,7 +688,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         }
       });
 
-      if (mounted) {
+      if (mounted && gen == _videoSetupGen) {
         setState(() {
           _videoController = newController;
           _videoIsClipNative = usedClipNative;
@@ -604,7 +701,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       }
     } catch (e) {
       debugPrint('Error loading clip video preview: $e');
-      if (mounted) {
+      if (mounted && gen == _videoSetupGen) {
         setState(() {
           _isPlayerLoading = false;
           _hasPlayerError = true;
@@ -674,6 +771,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     if (_isTrimming) return;
     setState(() => _isTrimming = true);
     try {
+      // Flush edit pending sebelum trim agar batas tidak memakai edit_rev usang.
+      await _editCtl.flushNow();
       final trim = await trimClipBoundaries(
         ref,
         clip.id,
@@ -690,6 +789,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           motionRev: trim.motionRev ?? clip.motionRev,
         );
         _boundsClip = updated;
+        _seedEditConfirmed(updated);
         setState(() {
           _trimOverrides[clip.id] = updated;
         });
@@ -705,8 +805,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
   Future<void> _handleTimelineSpecPatch(
     Clip clip,
-    Map<String, dynamic> patch,
-  ) async {
+    Map<String, dynamic> patch, {
+    int debounceMs = 250,
+  }) async {
     // Hanya kirim kunci patch — JSONB || di server menggabungkan tanpa
     // menimpa captions.overrides dari salinan lokal yang usang.
     // hook_headline = kolom klip, bukan isi edit_spec.
@@ -731,27 +832,24 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     }
     final newHook = patch['hook_headline'] as String? ?? clip.hookHeadline;
     final updated = clip.copyWith(hookHeadline: newHook, editSpec: mergedSpec);
+    if (_editCtl.confirmedOf(clip.id) == null) {
+      _seedEditConfirmed(clip);
+    }
     setState(() {
       _localClipOverrides.remove(clip.id);
       _trimOverrides[clip.id] = updated;
     });
-    final put = await updateClipData(ref, clip.id, {
-      if (newHook != null) 'hook_headline': newHook,
-      if (safePatch.isNotEmpty) 'edit_spec': safePatch,
-      'edit_rev': clip.editRev,
-    });
-    final ok = put.ok;
-    if (ok && put.editRev != null) {
-      _trimOverrides[clip.id] = updated.copyWith(editRev: put.editRev);
-    }
-    if (!ok && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Gagal menyimpan perubahan timeline'),
-          backgroundColor: CfColors.error,
-        ),
-      );
-    }
+    // Salurkan via ClipEditController: terurut per clipId, coalesce drag, auto-retry 409 edit_rev.
+    _editCtl.enqueue(
+      clip.id,
+      {
+        if (patch.containsKey('hook_headline') && newHook != null)
+          'hook_headline': newHook,
+        if (safePatch.isNotEmpty) 'edit_spec': safePatch,
+      },
+      invalidate: false,
+      debounceMs: debounceMs,
+    );
   }
 
   /// Angle/Grid di timeline Review → `edit_spec.reframe`.
@@ -766,6 +864,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     };
     final merged = <String, dynamic>{...?clip.editSpec, ...patch};
     final updated = clip.copyWith(editSpec: merged);
+    if (_editCtl.confirmedOf(clip.id) == null) {
+      _seedEditConfirmed(clip);
+    }
     setState(() {
       _localClipOverrides.remove(clip.id);
       _trimOverrides[clip.id] = updated;
@@ -777,7 +878,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     _angleSaveTimer?.cancel();
     _angleSaveTimer = Timer(const Duration(milliseconds: 180), () {
       if (!mounted) return;
-      unawaited(_handleTimelineSpecPatch(updated, patch));
+      unawaited(_handleTimelineSpecPatch(updated, patch, debounceMs: 120));
     });
     // suppressSplitRanges dipakai di Editor untuk buang Grid AI; di Review
     // cukup simpan reframe — outline AI hilang bila angle split menutupinya.

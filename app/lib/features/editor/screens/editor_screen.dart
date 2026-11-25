@@ -17,8 +17,10 @@ import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:video_player/video_player.dart';
 import '../../../core/network/api_client.dart';
+import '../../../core/network/websocket_client.dart';
 import '../../../core/models/caption.dart';
 import '../../../core/models/clip.dart';
+import '../../../core/models/source.dart' as cf_src;
 import '../../../core/models/transcript_word.dart';
 import '../../../core/providers/clipforge_providers.dart';
 import '../../../core/responsive/adaptive_layout.dart';
@@ -28,6 +30,7 @@ import '../../../core/theme/cf_space.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/capcut_caption_overlay.dart';
 import '../../../core/widgets/floating_progress_chip.dart';
+import '../../../core/widgets/task_error_dialog.dart';
 import '../../../core/models/timeline_effects.dart';
 import '../widgets/export_dialog.dart';
 import '../../../core/widgets/motion_preview_player.dart';
@@ -172,7 +175,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   FloatingProgressPhase _workChipPhase = FloatingProgressPhase.running;
   Timer? _workChipPoll;
   Timer? _workChipHide;
+  StreamSubscription<WsEvent>? _wsWorkSub;
+  int _lastWorkWsSeq = 0;
+  int? _workChipQueuePos;
+  String? _workChipWaitReason;
   final Stopwatch _workChipWatch = Stopwatch();
+  double? _lastServerWorkPct;
+  int _lastWorkAdvanceSec = 0;
 
   // --- State Tab 3: Effects (segmen di track Efek timeline, tidak pernah otomatis) ---
   final ClipTimelineController _timelineCtl = ClipTimelineController();
@@ -900,6 +909,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   /// Dipakai agar Preview Motion selalu memuat ulang setelah render angle (mtime Windows kadang sama).
   int _motionPreviewGen = 0;
+
+  /// Monotonic guard untuk mencegah hasil fetch/render preview lama menimpa yang terbaru.
+  int _motionPreviewReqId = 0;
+
+  /// Monotonic guard untuk inisialisasi controller Live Edit (_setupVideoForClip).
+  int _videoSetupGen = 0;
 
   List<ClipAngle> get _angles => _anglesLive.value.isNotEmpty
       ? _anglesLive.value
@@ -3124,6 +3139,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _wmXformSave?.cancel();
     _workChipPoll?.cancel();
     _workChipHide?.cancel();
+    _wsWorkSub?.cancel();
     _liveSfx.dispose();
     super.dispose();
   }
@@ -3325,23 +3341,147 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   bool get _workChipVisible => _workChipTitle != null;
 
+  void _subscribeWorkWs(String? clipId) {
+    _wsWorkSub?.cancel();
+    _wsWorkSub = null;
+    if (clipId == null) return;
+    final ws = ref.read(wsClientProvider);
+    ws.connect();
+    _wsWorkSub = ws.events.listen((ev) {
+      if (!mounted || ev.type != 'progress') return;
+      final key = ev.payload['key']?.toString();
+      final raw = ev.payload['data'];
+      if (key == null || raw is! Map) return;
+      if (key != clipId && key != 'motion:$clipId') return;
+      _applyServerWorkPayload(
+        key,
+        Map<String, dynamic>.from(raw),
+        eventSequence: ev.eventSequence,
+      );
+    });
+  }
+
+  void _applyServerWorkPayload(
+    String key,
+    Map<String, dynamic> res, {
+    int? eventSequence,
+  }) {
+    final seq = eventSequence ?? (res['event_sequence'] as num?)?.toInt() ?? 0;
+    if (seq > 0 && _lastWorkWsSeq > 0 && seq < _lastWorkWsSeq) {
+      return;
+    }
+    if (seq > _lastWorkWsSeq) {
+      _lastWorkWsSeq = seq;
+    }
+    ref.read(activeBakeTaskProvider.notifier).applyProgressPayload(
+          key,
+          res,
+          eventSequence: seq > 0 ? seq : null,
+        );
+    if (!mounted || _workChipTitle == null) return;
+    if (_workChipPhase != FloatingProgressPhase.running) return;
+    if (res['done'] == true) return;
+    final stage = res['stage'] as String?;
+    if (stage == null || stage == 'idle') return;
+
+    final serverPct = (res['percent'] as num?)?.toDouble();
+    final serverPhase = res['phase'] as String?;
+    final serverDetail = res['detail'] as String? ?? stage;
+    final qPos = (res['queue_position'] as num?)?.toInt();
+    final rawWait = res['wait_reason'] as String?;
+    final lowerDetail = serverDetail.toLowerCase();
+    final waitHint = rawWait ??
+        (lowerDetail.contains('matte') || lowerDetail.contains('person')
+            ? 'person-matte'
+            : (lowerDetail.contains('cpu') || lowerDetail.contains('libx264')
+                ? 'CPU fallback'
+                : null));
+
+    final elapsedSec = _workChipWatch.elapsed.inSeconds;
+    final elapsedStr =
+        '${elapsedSec ~/ 60}:${(elapsedSec % 60).toString().padLeft(2, '0')}';
+
+    setState(() {
+      _workChipQueuePos = qPos;
+      _workChipWaitReason = waitHint;
+      if (serverPct != null) {
+        if (_lastServerWorkPct == null ||
+            serverPct > _lastServerWorkPct! + 0.1) {
+          _lastServerWorkPct = serverPct;
+          _lastWorkAdvanceSec = elapsedSec;
+        }
+        _workChipPercent = serverPct.clamp(0, 99);
+        final stalled = elapsedSec - _lastWorkAdvanceSec >= 12;
+        final baseDetail = serverDetail.trim().isNotEmpty
+            ? serverDetail
+            : (serverPhase ?? 'Bake berjalan');
+        _workChipDetail = stalled
+            ? '$baseDetail · lambat/menunggu ($elapsedStr)'
+            : '$baseDetail · $elapsedStr';
+      }
+    });
+  }
+
+  Future<void> _cancelActiveBake() async {
+    final clipId = _currentClip?.id ?? _motionPreviewClipId;
+    if (clipId == null) return;
+    _workChipPoll?.cancel();
+    _wsWorkSub?.cancel();
+    _wsWorkSub = null;
+    await cancelMotionPreview(ref, clipId);
+    ref.read(activeBakeTaskProvider.notifier).finish(
+          success: false,
+          cancelled: true,
+          detail: 'Dibatalkan oleh pengguna',
+        );
+    if (!mounted) return;
+    setState(() {
+      _workChipPhase = FloatingProgressPhase.error;
+      _workChipDetail = 'Bake dibatalkan — edit Live tetap aktif';
+      _workChipWaitReason = null;
+      _workChipQueuePos = null;
+    });
+    _workChipHide?.cancel();
+    _workChipHide = Timer(const Duration(seconds: 2), () {
+      if (!mounted) return;
+      _dismissWorkChip();
+    });
+  }
+
   void _beginWorkChip(
     String title, {
     String? detail,
     double? percent,
-    /// true hanya untuk bake FFmpeg (poll HTTP tiap 450ms).
+    /// true hanya untuk bake FFmpeg (WS push + fallback HTTP poll 450ms).
     bool pollServer = true,
   }) {
     _workChipHide?.cancel();
     _workChipPoll?.cancel();
+    _wsWorkSub?.cancel();
+    _wsWorkSub = null;
+    _lastWorkWsSeq = 0;
+    _workChipQueuePos = null;
+    _workChipWaitReason = null;
+    _lastServerWorkPct = null;
+    _lastWorkAdvanceSec = 0;
     _workChipWatch
       ..reset()
       ..start();
+    final clipId = _currentClip?.id ?? _motionPreviewClipId;
+    if (pollServer && clipId != null) {
+      ref.read(activeBakeTaskProvider.notifier).start(
+            taskKey: clipId,
+            clipId: clipId,
+            title: title,
+            detail: detail,
+          );
+      _subscribeWorkWs(clipId);
+    }
     if (!mounted) return;
     setState(() {
       _workChipTitle = title;
       _workChipDetail = detail;
-      _workChipPercent = percent ?? 4;
+      _workChipPercent = percent;
       _workChipPhase = FloatingProgressPhase.running;
     });
     if (!pollServer) return;
@@ -3358,43 +3498,81 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final clipId = _currentClip?.id ?? _motionPreviewClipId;
     double? serverPct;
     String? serverDetail;
+    String? serverPhase;
     if (baking && clipId != null) {
       final res = await fetchMotionProgress(ref, clipId);
       if (res != null && res['done'] != true) {
+        final seq = (res['event_sequence'] as num?)?.toInt() ?? 0;
+        if (seq > 0 && _lastWorkWsSeq > 0 && seq < _lastWorkWsSeq) {
+          return;
+        }
+        if (seq > _lastWorkWsSeq) _lastWorkWsSeq = seq;
+        ref.read(activeBakeTaskProvider.notifier).applyProgressPayload(
+              clipId,
+              res,
+              eventSequence: seq > 0 ? seq : null,
+            );
         final stage = res['stage'] as String?;
-        // Abaikan 'idle' dari server AI saat sedang me-render FFmpeg,
-        // agar tidak menimpa estimasi persen dengan 0% idle.
+        // Abaikan 'idle' — jangan tampilkan persentase palsu sebelum FFmpeg melapor.
         if (stage != null && stage != 'idle') {
           serverPct = (res['percent'] as num?)?.toDouble();
+          serverPhase = res['phase'] as String?;
           serverDetail = res['detail'] as String? ?? stage;
         }
       }
     }
     if (!mounted) return;
+    final elapsedSec = _workChipWatch.elapsed.inSeconds;
+    final elapsedStr =
+        '${elapsedSec ~/ 60}:${(elapsedSec % 60).toString().padLeft(2, '0')}';
     setState(() {
-      if (serverDetail != null && serverDetail.trim().isNotEmpty) {
-        _workChipDetail = serverDetail;
-      }
       if (serverPct != null) {
+        if (_lastServerWorkPct == null ||
+            serverPct > _lastServerWorkPct! + 0.1) {
+          _lastServerWorkPct = serverPct;
+          _lastWorkAdvanceSec = elapsedSec;
+        }
         _workChipPercent = serverPct.clamp(0, 99);
+        final stalled = elapsedSec - _lastWorkAdvanceSec >= 12;
+        final baseDetail = (serverDetail != null && serverDetail.trim().isNotEmpty)
+            ? serverDetail
+            : (serverPhase ?? 'Bake berjalan');
+        _workChipDetail = stalled
+            ? '$baseDetail · lambat/menunggu ($elapsedStr)'
+            : '$baseDetail · $elapsedStr';
       } else {
-        // Estimasi halus saat server belum kirim persen.
-        final t = _workChipWatch.elapsedMilliseconds / 1000.0;
-        final est = 8 + 72 * (1 - math.exp(-t / 14));
-        final cur = _workChipPercent ?? 0;
-        _workChipPercent = math.max(cur, est).clamp(0, 92);
+        // Tanpa telemetri terukur, biarkan indeterminate (null) — jangan buat kurva palsu.
+        _workChipPercent = null;
+        _workChipDetail = baking
+            ? 'Menyiapkan / menunggu FFmpeg… · $elapsedStr'
+            : 'Menyimpan perubahan… · $elapsedStr';
       }
     });
   }
 
-  void _endWorkChip({bool success = true, String? detail}) {
+  void _endWorkChip({
+    bool success = true,
+    String? detail,
+    bool cancelled = false,
+    String? rawError,
+  }) {
     _workChipPoll?.cancel();
     _workChipPoll = null;
+    _wsWorkSub?.cancel();
+    _wsWorkSub = null;
+    ref.read(activeBakeTaskProvider.notifier).finish(
+          success: success,
+          cancelled: cancelled,
+          detail: detail,
+          technicalError: rawError,
+        );
     if (!mounted || _workChipTitle == null) return;
     setState(() {
       _workChipPhase =
           success ? FloatingProgressPhase.success : FloatingProgressPhase.error;
       _workChipPercent = success ? 100 : (_workChipPercent ?? 0);
+      _workChipWaitReason = null;
+      _workChipQueuePos = null;
       _workChipDetail = detail ??
           (success ? 'Berhasil diterapkan ke preview' : 'Gagal — coba lagi');
     });
@@ -3405,6 +3583,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _workChipTitle = null;
         _workChipDetail = null;
         _workChipPercent = null;
+        _workChipWaitReason = null;
+        _workChipQueuePos = null;
         _workChipPhase = FloatingProgressPhase.running;
       });
     });
@@ -3413,11 +3593,16 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   void _dismissWorkChip() {
     _workChipPoll?.cancel();
     _workChipHide?.cancel();
+    _wsWorkSub?.cancel();
+    _wsWorkSub = null;
+    ref.read(activeBakeTaskProvider.notifier).clear();
     if (!mounted) return;
     setState(() {
       _workChipTitle = null;
       _workChipDetail = null;
       _workChipPercent = null;
+      _workChipWaitReason = null;
+      _workChipQueuePos = null;
       _workChipPhase = FloatingProgressPhase.running;
     });
   }
@@ -3434,6 +3619,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     /// Angle/range/zoom: edit_spec sudah disimpan; lewati update caption + invalidate provider.
     bool skipHeavyApply = false,
   }) async {
+    final reqId = ++_motionPreviewReqId;
     background = background ||
         (render && _motionPreviewUrl != null && _motionPreviewClipId == clip.id);
     if (background) {
@@ -3452,141 +3638,208 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (render) {
       _beginWorkChip(
         background
-            ? 'Bake idle'
+            ? 'Auto-Bake Preview'
             : (skipHeavyApply ? 'Update Bake' : 'Bake Preview'),
         detail: background
-            ? 'FFmpeg di latar — edit Live tetap jalan…'
+            ? 'Menyiapkan FFmpeg — edit Live tetap jalan…'
             : (skipHeavyApply
-                ? 'Angle / layout → FFmpeg…'
-                : 'Watermark, footage, teks → FFmpeg…'),
-        percent: 6,
+                ? 'Menyiapkan Angle / layout → FFmpeg…'
+                : 'Menyiapkan Watermark, footage, teks → FFmpeg…'),
+        percent: null,
         pollServer: true,
       );
     }
     _motionPreviewClipId = clip.id;
-    if (render) {
-      // Pastikan antrean autosave terkirim sebelum FFmpeg membaca DB.
-      if (!skipHeavyApply) {
-      await _handleApplySettings(showToast: false, refreshMotion: false);
-      } else {
-        final editWithoutCaptions =
-            Map<String, dynamic>.from(clip.editSpec ?? {})..remove('captions');
-        _editCtl.enqueue(
-          clip.id,
-          {'edit_spec': editWithoutCaptions},
-          invalidate: false,
-          debounceMs: 0,
-        );
-      }
-      await _editCtl.flushNow();
-    }
-    final urls = await fetchMotionPreview(
-      ref,
-      clip.id,
-      cachedOnly: !render,
-      force: render && !skipHeavyApply,
-    );
-    if (!mounted) return urls.cancelled;
-    if (_motionPreviewClipId != clip.id) {
-      _motionRefreshing = false;
-      return urls.cancelled;
-    }
-    if (render) ref.invalidate(motionTextLayoutProvider(clip.id));
-
-    // Cancel karena edit baru ≠ gagal bake.
-    final failed = render && urls.preview == null && !urls.cancelled;
-    setState(() {
-      final base = urls.base;
-      final baseUrl = base == null ? null : '$_mediaHost$base';
-      if (baseUrl != null || !failed) {
-        // Paksa reload video dasar bila path sama tetapi file diganti (mtime Windows).
-        if (render && baseUrl != null) {
-          _motionPreviewGen++;
-          _motionBaseUrl =
-              '$baseUrl${baseUrl.contains('?') ? '&' : '?'}g=$_motionPreviewGen';
+    try {
+      if (render) {
+        // Pastikan antrean autosave terkirim sebelum FFmpeg membaca DB.
+        if (!skipHeavyApply) {
+          await _handleApplySettings(showToast: false, refreshMotion: false);
         } else {
-          _motionBaseUrl = baseUrl;
+          final editWithoutCaptions =
+              Map<String, dynamic>.from(clip.editSpec ?? {})..remove('captions');
+          _editCtl.enqueue(
+            clip.id,
+            {'edit_spec': editWithoutCaptions},
+            invalidate: false,
+            debounceMs: 0,
+          );
+        }
+        await _editCtl.flushNow();
+        if (!mounted ||
+            reqId != _motionPreviewReqId ||
+            _motionPreviewClipId != clip.id) {
+          return false;
         }
       }
-      final path = urls.preview;
-      if (path != null) {
-        // path dari API sudah punya ?v=; tambah g= untuk paksa reload player (web+desktop).
-        final url = '$_mediaHost$path';
-        if (render) {
-          _motionPreviewGen++;
-          _motionPreviewUrl =
-              '$url${url.contains('?') ? '&' : '?'}g=$_motionPreviewGen';
-        } else {
-          final bare = url.replaceAll(RegExp(r'[&?]g=\d+'), '');
-          final cur = _motionPreviewUrl?.replaceAll(RegExp(r'[&?]g=\d+'), '');
-          if (bare != cur) {
+      final urls = await fetchMotionPreview(
+        ref,
+        clip.id,
+        cachedOnly: !render,
+        force: render && !skipHeavyApply,
+      );
+      if (!mounted) return urls.cancelled;
+      if (reqId != _motionPreviewReqId || _motionPreviewClipId != clip.id) {
+        return urls.cancelled;
+      }
+      if (render) ref.invalidate(motionTextLayoutProvider(clip.id));
+
+      // Cancel karena edit baru ≠ gagal bake. Pertahankan preview valid terakhir saat gagal.
+      final failed = render && urls.preview == null && !urls.cancelled;
+      setState(() {
+        final base = urls.base;
+        final baseUrl = base == null ? null : '$_mediaHost$base';
+        if (baseUrl != null || !failed) {
+          // Paksa reload video dasar bila path sama tetapi file diganti (mtime Windows).
+          if (render && baseUrl != null) {
             _motionPreviewGen++;
-            _motionPreviewUrl =
-                '$bare${bare.contains('?') ? '&' : '?'}g=$_motionPreviewGen';
+            _motionBaseUrl =
+                '$baseUrl${baseUrl.contains('?') ? '&' : '?'}g=$_motionPreviewGen';
+          } else {
+            _motionBaseUrl = baseUrl;
           }
         }
-        _motionPreviewStale = urls.stale;
-      } else if (failed && !background) {
-        _motionPreviewError = 'Render preview motion gagal. Coba lagi.';
+        final path = urls.preview;
+        if (path != null) {
+          // path dari API sudah punya ?v=; tambah g= untuk paksa reload player (web+desktop).
+          final url = '$_mediaHost$path';
+          if (render) {
+            _motionPreviewGen++;
+            _motionPreviewUrl =
+                '$url${url.contains('?') ? '&' : '?'}g=$_motionPreviewGen';
+          } else {
+            final bare = url.replaceAll(RegExp(r'[&?]g=\d+'), '');
+            final cur =
+                _motionPreviewUrl?.replaceAll(RegExp(r'[&?]g=\d+'), '');
+            if (bare != cur) {
+              _motionPreviewGen++;
+              _motionPreviewUrl =
+                  '$bare${bare.contains('?') ? '&' : '?'}g=$_motionPreviewGen';
+            }
+          }
+          _motionPreviewStale = urls.stale;
+        } else if (failed && !background) {
+          _motionPreviewError = 'Render preview motion gagal. Coba lagi.';
+        }
+        _isMotionPreviewLoading = false;
+        _isMotionPreviewRendering = false;
+        _motionRefreshing = false;
+        // Render ini sudah memuat angle terbaru bila tidak ada perubahan baru yang menunggu.
+        if (render &&
+            !failed &&
+            !_motionRefreshQueued &&
+            !(_angleSave?.isActive ?? false) &&
+            !(_motionRefreshTimer?.isActive ?? false)) {
+          _angleDirty = false;
+        }
+        // Watermark/close: setelah bake sukses, tampilkan pane Preview Motion.
+        if (render &&
+            !failed &&
+            _showBakeAfterNextRefresh &&
+            !_motionRefreshQueued) {
+          _showBakeAfterNextRefresh = false;
+          _previewBakeMode = true;
+          _motionPreviewStale = false;
+        } else if (failed) {
+          _showBakeAfterNextRefresh = false;
+        }
+      });
+      if (render) {
+        _endWorkChip(
+          success: !failed && !urls.cancelled,
+          cancelled: urls.cancelled,
+          detail: urls.cancelled
+              ? 'Bake dibatalkan'
+              : (failed
+                  ? 'Bake Preview Motion gagal'
+                  : (urls.stale
+                      ? 'Preview diperbarui (masih menyesuaikan cache)'
+                      : 'Preview Motion siap')),
+          rawError: failed ? 'Preview render mengembalikan status gagal.' : null,
+        );
       }
-      _isMotionPreviewLoading = false;
-      _isMotionPreviewRendering = false;
-      _motionRefreshing = false;
-      // Render ini sudah memuat angle terbaru bila tidak ada perubahan baru yang menunggu.
-      if (render &&
-          !failed &&
-          !_motionRefreshQueued &&
-          !(_angleSave?.isActive ?? false) &&
-          !(_motionRefreshTimer?.isActive ?? false)) {
-        _angleDirty = false;
-      }
-      // Watermark/close: setelah bake sukses, tampilkan pane Preview Motion.
-      if (render &&
-          !failed &&
-          _showBakeAfterNextRefresh &&
-          !_motionRefreshQueued) {
-        _showBakeAfterNextRefresh = false;
-        _previewBakeMode = true;
-        _motionPreviewStale = false;
-      } else if (failed) {
-        _showBakeAfterNextRefresh = false;
-      }
-    });
-    if (render) {
-      _endWorkChip(
-        success: !failed,
-        detail: failed
-            ? 'Bake Preview Motion gagal'
-            : (urls.stale
-                ? 'Preview diperbarui (masih menyesuaikan cache)'
-                : 'Preview Motion siap'),
-      );
-    }
-    if (failed && background && mounted && !urls.cancelled) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text(
-            'Gagal memperbarui Preview Motion; menampilkan versi sebelumnya.',
+      if (failed && background && mounted && !urls.cancelled) {
+        final report = TaskFailureReport.fromError(
+          whatFailed: 'Gagal memperbarui Preview Motion',
+          clipLabel: clip.title ?? clip.id,
+          stage: 'preview_bake',
+          rawError: 'Render preview motion gagal pada background bake.',
+          previousPreviewSafe: true,
+        );
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text(
+              'Gagal memperbarui Preview Motion; preview sebelumnya tetap aman.',
+            ),
+            backgroundColor: CfColors.error,
+            action: SnackBarAction(
+              label: 'Rincian',
+              textColor: Colors.white,
+              onPressed: () {
+                if (!mounted) return;
+                showTaskFailureDialog(
+                  context,
+                  report: report,
+                  onRetry: () => _loadMotionPreview(
+                    clip,
+                    render: true,
+                    background: true,
+                  ),
+                  onUseCpuFallback: () async {
+                    await setPerformanceProfile(ref, 'low');
+                  },
+                );
+              },
+            ),
           ),
-          backgroundColor: CfColors.error,
-        ),
-      );
-    }
-    if (urls.cancelled) {
-      // Bake dibatalkan — tetap stale; idle timer akan mencoba lagi.
-      if (mounted && !_motionPreviewStale) {
-        setState(() => _motionPreviewStale = true);
+        );
+      }
+      if (urls.cancelled) {
+        // Bake dibatalkan — tetap stale; idle timer akan mencoba lagi.
+        if (mounted && !_motionPreviewStale) {
+          setState(() => _motionPreviewStale = true);
+        }
+      }
+      if (background && _motionRefreshQueued) {
+        // Edit baru saat idle-bake: batalkan hasil lama, arm ulang setelah idle.
+        _motionRefreshQueued = false;
+        _markBakeStale();
+      } else if (!render && urls.stale) {
+        _markBakeStale();
+      }
+      if (mounted) _syncLiveProxyVolume();
+      return urls.cancelled;
+    } catch (e, st) {
+      debugPrint('Error in _loadMotionPreview(${clip.id}): $e\n$st');
+      if (mounted && reqId == _motionPreviewReqId) {
+        setState(() {
+          if (render && !background) {
+            _motionPreviewError = 'Gagal memuat Preview Motion: $e';
+          }
+        });
+        if (render) {
+          _endWorkChip(success: false, detail: 'Bake Preview Motion gagal');
+        }
+      }
+      return false;
+    } finally {
+      // Pastikan flag render/loading selalu dilepas bahkan bila dibatalkan atau exception.
+      if (mounted && reqId == _motionPreviewReqId) {
+        if (_isMotionPreviewLoading ||
+            _isMotionPreviewRendering ||
+            _motionRefreshing) {
+          setState(() {
+            _isMotionPreviewLoading = false;
+            _isMotionPreviewRendering = false;
+            _motionRefreshing = false;
+          });
+        }
+      } else {
+        _isMotionPreviewLoading = false;
+        _isMotionPreviewRendering = false;
+        _motionRefreshing = false;
       }
     }
-    if (background && _motionRefreshQueued) {
-      // Edit baru saat idle-bake: batalkan hasil lama, arm ulang setelah idle.
-      _motionRefreshQueued = false;
-      _markBakeStale();
-    } else if (!render && urls.stale) {
-      _markBakeStale();
-    }
-    if (mounted) _syncLiveProxyVolume();
-    return urls.cancelled;
   }
 
   Future<void> _generateTextFromSpokenWords(Clip? clip) async {
@@ -3628,7 +3881,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
-  void _setupVideoForClip(Clip clip, {bool forceReload = false}) {
+  Future<void> _setupVideoForClip(Clip clip, {bool forceReload = false}) async {
     final baseUrl = ref.read(dioProvider).options.baseUrl;
     final mediaHost = baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
     // Web: cache-bust proxy agar browser tidak menahan frame/audio lama.
@@ -3640,7 +3893,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (!forceReload &&
         _loadedVideoUrl == previewUrl &&
         _loadedClipId == clip.id &&
-        _videoController != null) {
+        _videoController != null &&
+        _videoController!.value.isInitialized) {
       final pos = _videoController!.value.position.inMilliseconds;
       if (pos < clip.startMs || pos >= clip.endMs) {
         _videoController!.seekTo(Duration(milliseconds: clip.startMs));
@@ -3648,12 +3902,24 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       return;
     }
 
+    final gen = ++_videoSetupGen;
     _loadedVideoUrl = previewUrl;
     _loadedClipId = clip.id;
     _loadedStartMs = clip.startMs;
     _loadedEndMs = clip.endMs;
-    _videoController?.removeListener(_onVideoTick);
-    _videoController?.dispose();
+
+    final old = _videoController;
+    _videoController = null;
+    old?.removeListener(_onVideoTick);
+    if (old != null) {
+      try {
+        if (old.value.isInitialized && old.value.isPlaying) {
+          await old.pause();
+        }
+        await old.dispose();
+      } catch (_) {}
+    }
+    if (!mounted || gen != _videoSetupGen) return;
 
     setState(() {
       _isPlayerLoading = true;
@@ -3661,51 +3927,98 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _isPlaying = false;
     });
 
-    final localFileCandidates = kIsWeb
-        ? const <File>[]
-        : [
-      File('workspace/proxies/${clip.sourceId}_preview.mp4'),
-      File('../workspace/proxies/${clip.sourceId}_preview.mp4'),
-      File(
-        'D:/flutter_project/Clipforge/workspace/proxies/${clip.sourceId}_preview.mp4',
-      ),
-    ];
-    File? foundLocalFile;
-    for (final f in localFileCandidates) {
-      if (f.existsSync()) {
-        foundLocalFile = f;
+    final mixOpts = VideoPlayerOptions(mixWithOthers: true);
+    final attempts = <({String label, File? file, String? url})>[];
+    if (!kIsWeb) {
+      for (final path in [
+        'workspace/proxies/${clip.sourceId}_preview.mp4',
+        '../workspace/proxies/${clip.sourceId}_preview.mp4',
+        'D:/flutterproject/Clipforge/workspace/proxies/${clip.sourceId}_preview.mp4',
+      ]) {
+        attempts.add((label: 'local-proxy', file: File(path), url: null));
+      }
+    }
+    attempts.add((label: 'proxy', file: null, url: previewUrl));
+
+    // Fallback ke file sumber di downloads/ jika proxy belum tersedia.
+    final sources = ref.read(sourcesProvider).value ?? const <cf_src.Source>[];
+    cf_src.Source? src;
+    for (final s in sources) {
+      if (s.id == clip.sourceId) {
+        src = s;
         break;
       }
     }
+    if (src != null && src.filePath.isNotEmpty) {
+      if (!kIsWeb) {
+        attempts.add((
+          label: 'local-source',
+          file: File(src.filePath),
+          url: null,
+        ));
+      }
+      final norm = src.filePath.replaceAll('\\', '/');
+      final idx = norm.toLowerCase().indexOf('/workspace/');
+      final rel = norm.replaceFirst(RegExp(r'^\./'), '');
+      final srcUrl = idx >= 0
+          ? '$mediaHost${norm.substring(idx)}'
+          : (rel.startsWith('workspace/') ? '$mediaHost/$rel' : null);
+      if (srcUrl != null) {
+        attempts.add((label: 'source', file: null, url: '$srcUrl$bust'));
+      }
+    }
 
-    final mixOpts = VideoPlayerOptions(mixWithOthers: true);
-    final controller = foundLocalFile != null
-        ? VideoPlayerController.file(foundLocalFile, videoPlayerOptions: mixOpts)
-        : VideoPlayerController.networkUrl(
-            Uri.parse(previewUrl),
-            videoPlayerOptions: mixOpts,
-          );
+    VideoPlayerController? controller;
+    for (final attempt in attempts) {
+      if (!mounted || gen != _videoSetupGen) return;
+      final file = attempt.file;
+      if (file != null && !file.existsSync()) continue;
+      final candidate = file != null
+          ? VideoPlayerController.file(file, videoPlayerOptions: mixOpts)
+          : VideoPlayerController.networkUrl(
+              Uri.parse(attempt.url!),
+              videoPlayerOptions: mixOpts,
+            );
+      try {
+        await candidate.initialize();
+        if (!mounted || gen != _videoSetupGen) {
+          try {
+            await candidate.dispose();
+          } catch (_) {}
+          return;
+        }
+        controller = candidate;
+        break;
+      } catch (e) {
+        if (candidate.value.isInitialized) {
+          try {
+            await candidate.dispose();
+          } catch (_) {}
+        } else {
+          unawaited(candidate.dispose().catchError((_) {}));
+        }
+        debugPrint('Editor live preview skip ${attempt.label}: $e');
+      }
+    }
+
+    if (!mounted || gen != _videoSetupGen) return;
+    if (controller == null) {
+      setState(() {
+        _isPlayerLoading = false;
+        _hasPlayerError = true;
+      });
+      return;
+    }
+
     _videoController = controller;
-
-    controller
-        .initialize()
-        .then((_) {
-          if (!mounted) return;
-          controller.addListener(_onVideoTick);
-          controller.seekTo(Duration(milliseconds: clip.startMs));
-          setState(() {
-            _isPlayerLoading = false;
-            _hasPlayerError = false;
-          });
-          _playbackMs.value = clip.startMs;
-        })
-        .catchError((err) {
-          if (!mounted) return;
-          setState(() {
-            _isPlayerLoading = false;
-            _hasPlayerError = true;
-          });
-        });
+    controller.addListener(_onVideoTick);
+    await controller.seekTo(Duration(milliseconds: clip.startMs));
+    if (!mounted || gen != _videoSetupGen) return;
+    setState(() {
+      _isPlayerLoading = false;
+      _hasPlayerError = false;
+    });
+    _playbackMs.value = clip.startMs;
   }
 
   /// Saat Preview Motion (bake) aktif, audio dari file bake — jangan mix SFX proxy.
@@ -4282,6 +4595,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   detail: _workChipDetail,
                   percent: _workChipPercent,
                   phase: _workChipPhase,
+                  waitReason: _workChipWaitReason,
+                  queuePosition: _workChipQueuePos,
+                  onCancel: _workChipPhase == FloatingProgressPhase.running &&
+                          (_currentClip?.id ?? _motionPreviewClipId) != null
+                      ? _cancelActiveBake
+                      : null,
                   initialOffset: const Offset(16, 72),
                   onDismiss: _dismissWorkChip,
                 ),
@@ -4993,67 +5312,71 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       'white_bg',
       'black_bg',
     }.contains(_effectiveCropMode);
-    // Mulai ~52% lebar → tepi (pow≈0.5: cepat pekat mid-right, mirip geq bake ref).
+    Widget buildShadowBox(double s) {
+      if (s < 0.01) return const SizedBox.shrink();
+      return LayoutBuilder(
+        builder: (context, box) {
+          final w = box.maxWidth;
+          final h = box.maxHeight;
+          if (!w.isFinite || !h.isFinite || w <= 0 || h <= 0) {
+            return const SizedBox.shrink();
+          }
+          final band = w * 0.32;
+          final gradient = DecoratedBox(
+            decoration: BoxDecoration(
+              gradient: LinearGradient(
+                begin: Alignment.centerLeft,
+                end: Alignment.centerRight,
+                colors: [
+                  Colors.black.withValues(alpha: 0.0),
+                  Colors.black.withValues(alpha: (0.22 * s).clamp(0.0, 1.0)),
+                  Colors.black.withValues(alpha: (0.42 * s).clamp(0.0, 1.0)),
+                  Colors.black.withValues(alpha: (0.62 * s).clamp(0.0, 1.0)),
+                  Colors.black.withValues(alpha: (0.78 * s).clamp(0.0, 1.0)),
+                ],
+                stops: const [0.0, 0.25, 0.50, 0.75, 1.0],
+              ),
+            ),
+          );
+          if (!letterbox16x9) {
+            return Align(
+              alignment: Alignment.centerRight,
+              child: SizedBox(width: band, height: h, child: gradient),
+            );
+          }
+          // Kanvas 9:16 → bingkai video 16:9 di tengah.
+          final frameH = (w * 9 / 16).clamp(1.0, h);
+          final top = ((h - frameH) / 2).clamp(0.0, h);
+          return Stack(
+            children: [
+              Positioned(
+                left: w - band,
+                top: top,
+                width: band,
+                height: frameH,
+                child: gradient,
+              ),
+            ],
+          );
+        },
+      );
+    }
+
+    // Jika fadeMs == 0, shadow statis — jangan rebuild 60fps dari _playbackMs.
     return Positioned.fill(
       child: IgnorePointer(
-        child: ValueListenableBuilder<int>(
-          valueListenable: _playbackMs,
-          builder: (_, ms, __) {
-            final local = (ms - clipStartMs).clamp(0, 1 << 30);
-            final fade = fadeMs <= 0
-                ? 1.0
-                : (local / fadeMs).clamp(0.0, 1.0);
-            // Samakan bake geq: mulai ~68% lebar, soft ramp (hindari banding).
-            final s = (strength * 0.85 * fade).clamp(0.0, 0.92);
-            if (s < 0.01) return const SizedBox.shrink();
-            return LayoutBuilder(
-              builder: (context, box) {
-                final w = box.maxWidth;
-                final h = box.maxHeight;
-                if (!w.isFinite || !h.isFinite || w <= 0 || h <= 0) {
-                  return const SizedBox.shrink();
-                }
-                final band = w * 0.32;
-                final gradient = DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: [
-                        Colors.black.withValues(alpha: 0.0),
-                        Colors.black.withValues(alpha: (0.22 * s).clamp(0.0, 1.0)),
-                        Colors.black.withValues(alpha: (0.42 * s).clamp(0.0, 1.0)),
-                        Colors.black.withValues(alpha: (0.62 * s).clamp(0.0, 1.0)),
-                        Colors.black.withValues(alpha: (0.78 * s).clamp(0.0, 1.0)),
-                      ],
-                      stops: const [0.0, 0.25, 0.50, 0.75, 1.0],
-                    ),
-                  ),
-                );
-                if (!letterbox16x9) {
-                  return Align(
-                    alignment: Alignment.centerRight,
-                    child: SizedBox(width: band, height: h, child: gradient),
-                  );
-                }
-                // Kanvas 9:16 → bingkai video 16:9 di tengah.
-                final frameH = (w * 9 / 16).clamp(1.0, h);
-                final top = ((h - frameH) / 2).clamp(0.0, h);
-                return Stack(
-                  children: [
-                    Positioned(
-                      left: w - band,
-                      top: top,
-                      width: band,
-                      height: frameH,
-                      child: gradient,
-                    ),
-                  ],
-                );
-              },
-            );
-          },
-        ),
+        child: fadeMs <= 0
+            ? buildShadowBox((strength * 0.85).clamp(0.0, 0.92))
+            : ValueListenableBuilder<int>(
+                valueListenable: _playbackMs,
+                builder: (_, ms, _) {
+                  final local = (ms - clipStartMs).clamp(0, 1 << 30);
+                  final fade = (local / fadeMs).clamp(0.0, 1.0);
+                  // Samakan bake geq: mulai ~68% lebar, soft ramp (hindari banding).
+                  final s = (strength * 0.85 * fade).clamp(0.0, 0.92);
+                  return buildShadowBox(s);
+                },
+              ),
       ),
     );
   }
@@ -7198,7 +7521,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         '${safe.isEmpty ? 'audio' : safe}_${DateTime.now().millisecondsSinceEpoch}.$ext';
     // Utamakan workspace daemon (repo root), bukan app/workspace.
     for (final root in [
-      Directory('D:/flutter_project/Clipforge/workspace/media/$clipId'),
+      Directory('D:/flutterproject/Clipforge/workspace/media/$clipId'),
       Directory('../workspace/media/$clipId'),
       Directory('../../workspace/media/$clipId'),
       Directory('workspace/media/$clipId'),
@@ -10027,9 +10350,9 @@ class _LiveSfxMixer {
         }
         final roots = <String>[
           file,
-          'D:/flutter_project/Clipforge/app/$assetKey',
-          'D:/flutter_project/Clipforge/assets/$assetRel',
-          'D:/flutter_project/Clipforge/$assetKey',
+          'D:/flutterproject/Clipforge/app/$assetKey',
+          'D:/flutterproject/Clipforge/assets/$assetRel',
+          'D:/flutterproject/Clipforge/$assetKey',
           assetKey,
           '../$assetKey',
           '../../$assetKey',

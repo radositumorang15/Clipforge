@@ -12,13 +12,24 @@ pub mod caption;
 pub mod caption_build;
 pub mod caption_lockup;
 mod font_widths;
+pub mod hw_profile;
 pub mod motion_ass;
 pub mod motion_scene;
 pub mod overlay;
+pub mod resource_monitor;
 pub mod text_layout;
 pub mod transform;
+mod win_job;
 
 pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
+pub use hw_profile::{
+    acquire_media_permit, hardware_capabilities, is_nvenc_runtime_failed,
+    mark_nvenc_runtime_failed, CapabilityStatus, HardwareCapabilities, PerformanceProfile,
+};
+pub use resource_monitor::{
+    current_pressure_level, latest_resource_snapshot, sample_resource_pressure,
+    ResourcePressureLevel, ResourceSnapshot,
+};
 pub use motion_scene::MotionScene;
 pub use transform::{
     behind_media_span, behind_media_spans, close_footage_tail, cold_open_range, edit_has_behind_media,
@@ -94,11 +105,28 @@ fn video_quality_args(vcodec: &str) -> &'static [&'static str] {
             "-spatial-aq", "1", "-temporal-aq", "1", "-aq-strength", "8",
             "-profile:v", "high", "-bf", "2", "-g", "60",
         ],
+        "h264_qsv" => &[
+            "-preset", "medium", "-global_quality", "16", "-look_ahead", "0",
+            "-profile:v", "high", "-bf", "2", "-g", "60",
+        ],
+        "h264_amf" => &[
+            "-quality", "quality", "-rc", "cqp", "-qp_i", "15", "-qp_p", "16",
+            "-profile:v", "high", "-g", "60",
+        ],
         _ => &[
             "-preset", "medium", "-crf", "15", "-profile:v", "high",
             "-x264-params", "keyint=60:min-keyint=60:scenecut=0:ref=4:bframes=2",
             "-maxrate", "28M", "-bufsize", "56M",
         ],
+    }
+}
+
+fn draft_video_quality_args(vcodec: &str) -> &'static [&'static str] {
+    match vcodec {
+        "h264_nvenc" => &["-preset", "p2", "-rc", "vbr", "-cq", "23", "-b:v", "0"],
+        "h264_qsv" => &["-preset", "veryfast", "-global_quality", "23"],
+        "h264_amf" => &["-quality", "speed", "-rc", "cqp", "-qp_i", "23", "-qp_p", "24"],
+        _ => &["-preset", "veryfast", "-crf", "22"],
     }
 }
 
@@ -117,13 +145,25 @@ async fn run_ffmpeg(
     use std::process::Stdio;
     use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 
+    let started = std::time::Instant::now();
     cmd.kill_on_drop(true);
     let Some(cb) = progress else {
         let out = cmd.output().await?;
-        return Ok((out.status.success(), String::from_utf8_lossy(&out.stderr).into_owned()));
+        let success = out.status.success();
+        tracing::info!(
+            target: "clipforge::perf",
+            operation = "ffmpeg_exec",
+            duration_s,
+            elapsed_ms = started.elapsed().as_millis() as u64,
+            has_progress = false,
+            success,
+            "[PERF]"
+        );
+        return Ok((success, String::from_utf8_lossy(&out.stderr).into_owned()));
     };
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
+    let _job_guard = win_job::ChildJobGuard::attach(child.id());
     let stdout = child.stdout.take().expect("stdout piped");
     let mut stderr = child.stderr.take().expect("stderr piped");
     let err_task = tokio::spawn(async move {
@@ -148,7 +188,17 @@ async fn run_ffmpeg(
     }
     let status = child.wait().await?;
     let err = err_task.await.unwrap_or_default();
-    Ok((status.success(), err))
+    let success = status.success();
+    tracing::info!(
+        target: "clipforge::perf",
+        operation = "ffmpeg_exec",
+        duration_s,
+        elapsed_ms = started.elapsed().as_millis() as u64,
+        has_progress = true,
+        success,
+        "[PERF]"
+    );
+    Ok((success, err))
 }
 
 /// Akhiran filter `ass=` dengan fontsdir ke font bundel (assets/fonts) bila ada.
@@ -178,87 +228,7 @@ pub struct FfmpegCapabilities {
 impl FfmpegMedia {
 
     pub async fn check_capabilities() -> FfmpegCapabilities {
-
-        let version_out = Command::new("ffmpeg")
-
-            .args(["-nostdin", "-hide_banner", "-version"])
-
-            .output()
-
-            .await;
-
-        let available = version_out.is_ok();
-
-        let version = version_out.ok().and_then(|o| {
-
-            let s = String::from_utf8_lossy(&o.stdout);
-
-            s.lines().next().map(|l| l.to_string())
-
-        });
-
-        let mut has_libass = false;
-
-        let mut has_nvenc = false;
-
-        if available {
-
-            // PRD M3: Periksa nama filter persis agar tidak false positive dengan lowpass/highpass
-
-            if let Ok(filter_out) = Command::new("ffmpeg")
-
-                .args(["-nostdin", "-hide_banner", "-filters"])
-
-                .output()
-
-                .await
-
-            {
-
-                let s = String::from_utf8_lossy(&filter_out.stdout);
-
-                has_libass = s.lines().any(|l| {
-
-                    let parts: Vec<&str> = l.split_whitespace().collect();
-
-                    parts.get(1).map_or(false, |&name| name == "ass" || name == "subtitles")
-
-                });
-
-            }
-
-            // Check encoders for nvenc (h264_nvenc, hevc_nvenc)
-
-            if let Ok(enc_out) = Command::new("ffmpeg")
-
-                .args(["-nostdin", "-hide_banner", "-encoders"])
-
-                .output()
-
-                .await
-
-            {
-
-                let s = String::from_utf8_lossy(&enc_out.stdout);
-
-                has_nvenc = s.contains("nvenc");
-
-            }
-
-        }
-
-        FfmpegCapabilities {
-
-            available,
-
-            has_libass,
-
-            has_nvenc,
-
-            version,
-
-        }
-
+        hw_profile::hardware_capabilities().await.ffmpeg.clone()
     }
 
     /// Deteksi durasi video nyata (dalam detik) via ffprobe
@@ -557,8 +527,9 @@ impl FfmpegMedia {
 
     }
 
-    /// Proxy pratinjau 720p: NVENC bila tersedia (jauh lebih cepat untuk video panjang), fallback libx264.
-    /// `progress` menerima fraksi 0..1 dari `-progress` FFmpeg.
+    /// Proxy pratinjau adaptif (540p Low / 720p Balanced / 1080p High):
+    /// gunakan HW encoder teruji bila tersedia (NVENC/QSV/AMF), fallback libx264.
+    /// Memakai prioritas Background agar tidak memblok preview/export interaktif.
     pub async fn generate_proxy_video_with_progress(
         input_path: &Path,
         output_path: &Path,
@@ -566,28 +537,46 @@ impl FfmpegMedia {
         progress: Option<&(dyn Fn(f64) + Send + Sync)>,
     ) -> Result<(), CoreError> {
         info!("Generating video preview proxy (progress): {:?} -> {:?}", input_path, output_path);
-        let encoders: [&[&str]; 2] = [
-            &["-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr", "-cq", "28", "-b:v", "0"],
-            &["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"],
-        ];
+        let _permit = hw_profile::acquire_prioritized_permit(hw_profile::MediaPriority::Background).await;
+        let hw = hw_profile::hardware_capabilities().await;
+        let profile = hw_profile::effective_profile(hw);
+        let max_h = hw_profile::proxy_max_height(profile);
+        let vf = format!("scale=-2:'min({max_h},ih)'");
+        let codec_order = hw_profile::active_codec_chain(true, hw);
         let mut last_err = String::new();
-        for enc in encoders {
+        let noop = |_: f64| {};
+        let cb: &(dyn Fn(f64) + Send + Sync) = progress.unwrap_or(&noop);
+
+        // NOTE: Measured benchmark on GTX 1650 Ti shows CPU decode + CPU scale + h264_nvenc
+        // runs in 4,304 ms vs 10,221 ms with `-hwaccel cuda` (due to GPU->CPU frame download).
+        for vcodec in codec_order {
+            let enc: &[&str] = match vcodec {
+                "h264_nvenc" => &[
+                    "-c:v", "h264_nvenc", "-preset", "p1", "-rc", "vbr", "-cq", "28", "-b:v", "0",
+                ],
+                "h264_qsv" => &["-c:v", "h264_qsv", "-preset", "veryfast", "-global_quality", "26"],
+                "h264_amf" => &["-c:v", "h264_amf", "-quality", "speed", "-rc", "cqp", "-qp_i", "26", "-qp_p", "28"],
+                _ => &["-c:v", "libx264", "-preset", "veryfast", "-crf", "28"],
+            };
+
             let mut cmd = Command::new("ffmpeg");
             cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", "-i"])
                 .arg(input_path.as_os_str())
-                .args(["-vf", "scale=-2:'min(720,ih)'", "-fpsmax", "30"])
+                .args(["-vf", &vf, "-fpsmax", "30"])
                 .args(enc)
                 .args(["-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-movflags", "+faststart"])
                 .arg(output_path.as_os_str());
-            let noop = |_: f64| {};
-            let cb: &(dyn Fn(f64) + Send + Sync) = progress.unwrap_or(&noop);
             match run_ffmpeg(cmd, duration_s, Some(cb)).await {
                 Ok((true, _)) => return Ok(()),
                 Ok((false, err)) => {
-                    warn!("Proxy encoder {} gagal, mencoba fallback: {}", enc[1], err.trim());
+                    hw_profile::mark_codec_runtime_failed(vcodec);
+                    warn!("Proxy encoder {} gagal, mencoba fallback: {}", vcodec, err.trim());
                     last_err = err;
                 }
-                Err(e) => last_err = e.to_string(),
+                Err(e) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
+                    last_err = e.to_string();
+                }
             }
         }
         Err(CoreError::ExternalService(format!("FFmpeg proxy video creation failed: {}", last_err)))
@@ -614,82 +603,30 @@ impl FfmpegMedia {
         }
     }
 
-    /// Buat proxy video 720p/1080p untuk pratinjau Studio
-
+    /// Buat proxy video 720p untuk pratinjau Studio secara atomik (.tmp.mp4 -> rename) + HW/SW fallback.
     pub async fn generate_proxy_video(
-
         input_path: &Path,
-
         output_path: &Path,
-
     ) -> Result<(), CoreError> {
-
-        info!(
-
-            "Generating video preview proxy: {:?} -> {:?}",
-
-            input_path, output_path
-
-        );
-
-        let output = Command::new("ffmpeg")
-
-            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
-
-            .arg(input_path.as_os_str())
-
-            .args([
-
-                "-vf",
-
-                "scale=-2:720",
-
-                "-c:v",
-
-                "libx264",
-
-                "-preset",
-
-                "fast",
-
-                "-crf",
-
-                "28",
-
-                "-c:a",
-
-                "aac",
-
-                "-b:a",
-
-                "96k",
-
-            ])
-
-            .arg(output_path.as_os_str())
-
-            .output()
-
-            .await
-
-            .map_err(|e| CoreError::ExternalService(format!("Failed to run ffmpeg: {}", e)))?;
-
-        if !output.status.success() {
-
-            let err_text = String::from_utf8_lossy(&output.stderr);
-
-            return Err(CoreError::ExternalService(format!(
-
-                "FFmpeg proxy video creation failed: {}",
-
-                err_text
-
-            )));
-
+        let duration_s = Self::probe_duration(input_path).await.unwrap_or(0.0);
+        let tmp = output_path.with_extension("tmp.mp4");
+        let res = Self::generate_proxy_video_with_progress(input_path, &tmp, duration_s, None).await;
+        match res {
+            Ok(()) => {
+                if let Err(e) = tokio::fs::rename(&tmp, output_path).await {
+                    let _ = tokio::fs::remove_file(&tmp).await;
+                    return Err(CoreError::ExternalService(format!(
+                        "Failed to finalize proxy video: {}",
+                        e
+                    )));
+                }
+                Ok(())
+            }
+            Err(e) => {
+                let _ = tokio::fs::remove_file(&tmp).await;
+                Err(e)
+            }
         }
-
-        Ok(())
-
     }
 
     /// Ekstraksi profil RMS audio per hop (detik) dari file WAV mono 16kHz PCM (PRD Bagian 6 & 16.1)
@@ -1008,23 +945,18 @@ impl FfmpegMedia {
 
         };
 
+        let _permit = hw_profile::acquire_media_permit().await;
+        let hw = hw_profile::hardware_capabilities().await;
+
         let start_str = format!("{:.3}", start_s);
 
         let duration_str = format!("{:.3}", duration);
 
-        let codecs = if try_nvenc {
-
-            vec!["h264_nvenc", "libx264"]
-
-        } else {
-
-            vec!["libx264"]
-
-        };
+        let codecs = hw_profile::active_codec_chain(try_nvenc, hw);
 
         let mut last_err = String::new();
 
-        for vcodec in codecs {
+        for &vcodec in codecs.iter() {
 
             let mut base_cmd = Command::new("ffmpeg");
 
@@ -1055,6 +987,7 @@ impl FfmpegMedia {
                 Ok(out) if out.status.success() => return Ok(()),
 
                 Ok(out) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
 
                     let err_text = String::from_utf8_lossy(&out.stderr);
 
@@ -1065,6 +998,7 @@ impl FfmpegMedia {
                 }
 
                 Err(e) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
 
                     warn!("FFmpeg render with {} failed to start: {}", vcodec, e);
 
@@ -1226,17 +1160,16 @@ impl FfmpegMedia {
             target_h
         );
 
+        let _permit = hw_profile::acquire_media_permit().await;
+        let hw = hw_profile::hardware_capabilities().await;
+
         let start_str = format!("{:.3}", start_s);
         let duration_str = format!("{:.3}", duration);
         let loop_str = format!("{:.3}", duration + opts.time_offset_s.max(0.0) + 0.5);
-        let codecs = if try_nvenc {
-            vec!["h264_nvenc", "libx264"]
-        } else {
-            vec!["libx264"]
-        };
+        let codecs = hw_profile::active_codec_chain(try_nvenc, hw);
 
         let mut last_err = String::new();
-        for vcodec in codecs {
+        for &vcodec in codecs.iter() {
             let mut cmd = Command::new("ffmpeg");
             cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-ss", &start_str, "-t", &duration_str, "-i"])
                 .arg(input_path.as_os_str());
@@ -1253,10 +1186,7 @@ impl FfmpegMedia {
             cmd.args(["-map", "[vout]", "-map", if graph.has_audio_mix { "[aout]" } else { "0:a?" }]);
             cmd.args(["-c:v", vcodec]);
             if opts.draft {
-                cmd.args(match vcodec {
-                    "h264_nvenc" => &["-preset", "p2", "-rc", "vbr", "-cq", "23", "-b:v", "0"][..],
-                    _ => &["-preset", "veryfast", "-crf", "22"][..],
-                });
+                cmd.args(draft_video_quality_args(vcodec));
             } else {
                 cmd.args(video_quality_args(vcodec));
             }
@@ -1270,6 +1200,8 @@ impl FfmpegMedia {
             if let Some(base) = opts.base_output {
                 let quality: &[&str] = match vcodec {
                     "h264_nvenc" => &["-preset", "p4", "-rc", "vbr", "-cq", "27", "-b:v", "0"],
+                    "h264_qsv" => &["-preset", "veryfast", "-global_quality", "26"],
+                    "h264_amf" => &["-quality", "speed", "-rc", "cqp", "-qp_i", "26", "-qp_p", "27"],
                     _ => &["-preset", "veryfast", "-crf", "26"],
                 };
                 cmd.args(["-map", "[vbase]", "-an", "-c:v", vcodec])
@@ -1280,10 +1212,7 @@ impl FfmpegMedia {
             if let (Some(clean), true) = (opts.clean_output, graph.has_clean) {
                 cmd.args(["-map", "[vclean]", "-an", "-c:v", vcodec]);
                 if opts.draft {
-                    cmd.args(match vcodec {
-                        "h264_nvenc" => &["-preset", "p2", "-rc", "vbr", "-cq", "23", "-b:v", "0"][..],
-                        _ => &["-preset", "veryfast", "-crf", "22"][..],
-                    });
+                    cmd.args(draft_video_quality_args(vcodec));
                 } else {
                     cmd.args(video_quality_args(vcodec));
                 }
@@ -1299,10 +1228,12 @@ impl FfmpegMedia {
                     return Ok(());
                 }
                 Ok((false, err_text)) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
                     warn!("FFmpeg motion render with {} failed: {}", vcodec, err_text);
                     last_err = err_text.trim().to_string();
                 }
                 Err(e) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
                     last_err = e.to_string();
                 }
             }
@@ -1385,10 +1316,12 @@ impl FfmpegMedia {
                 return Ok(());
             }
         };
+        let _permit = hw_profile::acquire_media_permit().await;
+        let hw = hw_profile::hardware_capabilities().await;
         let tmp = video.with_extension("behind.tmp.mp4");
-        let codecs: &[&str] = if try_nvenc { &["h264_nvenc", "libx264"] } else { &["libx264"] };
+        let codecs = hw_profile::active_codec_chain(try_nvenc, hw);
         let mut last_err = String::new();
-        for vcodec in codecs {
+        for &vcodec in codecs.iter() {
             let mut cmd = Command::new("ffmpeg");
             cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
                 .args(&inputs)
@@ -1402,10 +1335,14 @@ impl FfmpegMedia {
                     return Ok(());
                 }
                 Ok((false, err)) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
                     warn!("Composite judul belakang subjek dengan {} gagal: {}", vcodec, err);
                     last_err = err.trim().to_string();
                 }
-                Err(e) => last_err = e.to_string(),
+                Err(e) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
+                    last_err = e.to_string();
+                }
             }
         }
         let _ = tokio::fs::remove_file(&tmp).await;
@@ -1430,6 +1367,8 @@ impl FfmpegMedia {
             return Ok(());
         }
         let has_audio = Self::probe_has_audio(path).await;
+        let _permit = hw_profile::acquire_media_permit().await;
+        let hw = hw_profile::hardware_capabilities().await;
         let mut graph = String::new();
         let mut concat_in = String::new();
         for (i, (a, b)) in keep.iter().enumerate() {
@@ -1448,9 +1387,9 @@ impl FfmpegMedia {
         }
 
         let tmp = path.with_extension("cut.tmp.mp4");
-        let codecs = if try_nvenc { vec!["h264_nvenc", "libx264"] } else { vec!["libx264"] };
+        let codecs = hw_profile::active_codec_chain(try_nvenc, hw);
         let mut last_err = String::new();
-        for vcodec in codecs {
+        for &vcodec in codecs.iter() {
             let mut cmd = Command::new("ffmpeg");
             cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
                 .arg(path.as_os_str())
@@ -1469,10 +1408,14 @@ impl FfmpegMedia {
                     return Ok(());
                 }
                 Ok(out) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
                     last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                     warn!("FFmpeg cut with {} failed: {}", vcodec, last_err);
                 }
-                Err(e) => last_err = e.to_string(),
+                Err(e) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
+                    last_err = e.to_string();
+                }
             }
         }
         let _ = tokio::fs::remove_file(&tmp).await;
@@ -1550,18 +1493,16 @@ impl FfmpegMedia {
             graph.push_str("[vm][am][vo][ao]concat=n=2:v=1:a=1[vout][aout]");
         }
 
+        let _permit = hw_profile::acquire_media_permit().await;
+        let hw = hw_profile::hardware_capabilities().await;
         let tmp = main.with_extension(if prepend {
             "hook.tmp.mp4"
         } else {
             "outro.tmp.mp4"
         });
-        let codecs = if try_nvenc {
-            vec!["h264_nvenc", "libx264"]
-        } else {
-            vec!["libx264"]
-        };
+        let codecs = hw_profile::active_codec_chain(try_nvenc, hw);
         let mut last_err = String::new();
-        for vcodec in codecs {
+        for &vcodec in codecs.iter() {
             let mut cmd = Command::new("ffmpeg");
             cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
             cmd.arg("-i").arg(main.as_os_str());
@@ -1593,10 +1534,14 @@ impl FfmpegMedia {
                     return Ok(());
                 }
                 Ok(out) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
                     last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
                     warn!("FFmpeg bookend with {} failed: {}", vcodec, last_err);
                 }
-                Err(e) => last_err = e.to_string(),
+                Err(e) => {
+                    hw_profile::mark_codec_runtime_failed(vcodec);
+                    last_err = e.to_string();
+                }
             }
         }
         let _ = tokio::fs::remove_file(&tmp).await;

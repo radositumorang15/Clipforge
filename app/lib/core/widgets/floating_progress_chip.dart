@@ -20,6 +20,9 @@ class FloatingProgressChip extends StatefulWidget {
     this.onDismiss,
     this.onOpen,
     this.openTooltip = 'Buka',
+    this.onCancel,
+    this.waitReason,
+    this.queuePosition,
   });
 
   final bool visible;
@@ -35,6 +38,9 @@ class FloatingProgressChip extends StatefulWidget {
   /// Aksi sekunder (mis. buka Studio / Review) — tombol terpisah agar tidak bentrok drag.
   final VoidCallback? onOpen;
   final String openTooltip;
+  final VoidCallback? onCancel;
+  final String? waitReason;
+  final int? queuePosition;
 
   @override
   State<FloatingProgressChip> createState() => _FloatingProgressChipState();
@@ -206,6 +212,27 @@ class _FloatingProgressChipState extends State<FloatingProgressChip> {
                           ),
                         ),
                       ),
+                    if (widget.phase == FloatingProgressPhase.running &&
+                        widget.onCancel != null)
+                      Semantics(
+                        button: true,
+                        label: 'Batalkan proses',
+                        child: IconButton(
+                          key: const Key('floating_chip_cancel_btn'),
+                          icon: const Icon(
+                            LucideIcons.square,
+                            size: 12,
+                            color: CfColors.error,
+                          ),
+                          onPressed: widget.onCancel,
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 26,
+                            minHeight: 26,
+                          ),
+                        ),
+                      ),
                     if (widget.onDismiss != null ||
                         widget.phase != FloatingProgressPhase.running)
                       Semantics(
@@ -228,6 +255,24 @@ class _FloatingProgressChipState extends State<FloatingProgressChip> {
                       ),
                   ],
                 ),
+                if (widget.phase == FloatingProgressPhase.running &&
+                    (widget.queuePosition != null ||
+                        (widget.waitReason != null &&
+                            widget.waitReason!.isNotEmpty))) ...[
+                  const SizedBox(height: 4),
+                  Text(
+                    widget.queuePosition != null
+                        ? 'Antre #${widget.queuePosition}${widget.waitReason != null ? ' · ${widget.waitReason}' : ''}'
+                        : widget.waitReason!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: CfColors.warning,
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ],
                 if (widget.detail != null && widget.detail!.trim().isNotEmpty) ...[
                   const SizedBox(height: 4),
                   Text(

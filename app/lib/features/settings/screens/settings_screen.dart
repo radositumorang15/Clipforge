@@ -1,7 +1,10 @@
 // Layar Pengaturan & Kesehatan Sistem (System Health / Doctor).
 // Disinkronkan langsung dengan konfigurasi nyata backend ClipForge.
 
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../../../core/providers/clipforge_providers.dart';
@@ -113,6 +116,10 @@ class SettingsScreen extends ConsumerWidget {
                 ),
               ],
             ),
+            const SizedBox(height: CfSpace.s4),
+
+            // 2b. Profil Performa & Akselerasi Hardware (PRD Phase 5)
+            _HardwareProfileSection(health: health, ref: ref),
             const SizedBox(height: CfSpace.s4),
 
             // 3. Status Kesehatan Sistem (Doctor Check)
@@ -258,6 +265,179 @@ class _SettingsTile extends StatelessWidget {
             ),
           ),
           ?trailing,
+        ],
+      ),
+    );
+  }
+}
+
+class _HardwareProfileSection extends StatelessWidget {
+  const _HardwareProfileSection({
+    required this.health,
+    required this.ref,
+  });
+
+  final Map<String, dynamic> health;
+  final WidgetRef ref;
+
+  @override
+  Widget build(BuildContext context) {
+    final hw = (health['hardware'] as Map<String, dynamic>?) ?? const {};
+    final storage = (health['storage'] as Map<String, dynamic>?) ?? const {};
+    final pressure =
+        (health['resource_pressure'] as Map<String, dynamic>?) ?? const {};
+    final pressureLevel = pressure['level']?.toString() ?? 'normal';
+    final freeRamMb = (pressure['free_ram_mb'] as num?)?.toInt() ?? 0;
+    final freeDiskMb = (pressure['free_disk_mb'] as num?)?.toInt() ?? 0;
+    final detected = hw['profile']?.toString() ?? 'balanced';
+    final effective = hw['effective_profile']?.toString() ?? detected;
+    final overrideVal = hw['override']?.toString() ?? 'auto';
+    final gpuName = hw['gpu_name']?.toString() ?? 'Terdeteksi otomatis / CPU';
+    final cpuThreads = hw['cpu_threads']?.toString() ?? '-';
+    final ramMb = (hw['ram_mb'] as num?)?.toInt() ?? 0;
+    final vramMb = (hw['vram_mb'] as num?)?.toInt() ?? 0;
+    final maxJobs = hw['max_concurrent_ffmpeg']?.toString() ?? '-';
+    final nvenc = hw['nvenc']?.toString() ?? 'unknown';
+    final qsv = hw['qsv']?.toString() ?? 'unknown';
+    final amf = hw['amf']?.toString() ?? 'unknown';
+    final previewsMb = (((storage['previews_bytes'] as num?)?.toDouble() ?? 0) / (1024 * 1024)).toStringAsFixed(0);
+    final mattesMb = (((storage['mattes_bytes'] as num?)?.toDouble() ?? 0) / (1024 * 1024)).toStringAsFixed(0);
+
+    const choices = <(String, String)>[
+      ('auto', 'Auto'),
+      ('low', 'Low (Hemat)'),
+      ('balanced', 'Balanced'),
+      ('high', 'High'),
+    ];
+
+    return _SettingsGroup(
+      title: 'Profil Performa & Akselerasi Hardware',
+      children: [
+        _SettingsTile(
+          icon: LucideIcons.cpu,
+          title: 'Profil Aktif: ${effective.toUpperCase()}',
+          subtitle: 'Terdeteksi: $detected · CPU $cpuThreads thread · '
+              'RAM ${ramMb > 0 ? '${(ramMb / 1024).toStringAsFixed(1)} GB' : '-'} · '
+              'Batas FFmpeg: $maxJobs job',
+        ),
+        _SettingsTile(
+          icon: LucideIcons.activity,
+          title: 'Tekanan Resource: ${pressureLevel.toUpperCase()}',
+          subtitle: freeRamMb > 0 || freeDiskMb > 0
+              ? 'RAM bebas: $freeRamMb MB · Disk bebas: ${(freeDiskMb / 1024).toStringAsFixed(1)} GB'
+              : 'Pemantauan memori & disk aktif di background',
+        ),
+        _SettingsTile(
+          icon: LucideIcons.monitor,
+          title: gpuName,
+          subtitle: 'VRAM ${vramMb > 0 ? '$vramMb MB' : 'Auto'} · '
+              'NVENC: $nvenc · QSV: $qsv · AMF: $amf',
+        ),
+        _SettingsTile(
+          icon: LucideIcons.database,
+          title: 'Cache Sementara Disk (Terikat LRU)',
+          subtitle: 'Previews: $previewsMb MB · Mattes: $mattesMb MB (media sumber aman)',
+        ),
+        const SizedBox(height: CfSpace.s2),
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            for (final (value, label) in choices)
+              ChoiceChip(
+                label: Text(label, style: const TextStyle(fontSize: 11.5)),
+                selected: overrideVal == value,
+                selectedColor: CfColors.brand.withValues(alpha: 0.25),
+                side: BorderSide(
+                  color: overrideVal == value ? CfColors.brand : CfColors.border,
+                ),
+                onSelected: (_) async {
+                  await setPerformanceProfile(ref, value);
+                },
+              ),
+          ],
+        ),
+        const SizedBox(height: CfSpace.s3),
+        Align(
+          alignment: Alignment.centerLeft,
+          child: OutlinedButton.icon(
+            icon: const Icon(LucideIcons.fileCode, size: 14),
+            label: const Text('Diagnostik Sistem & Paket Dukungan'),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: CfColors.textPrimary,
+              side: const BorderSide(color: CfColors.border),
+            ),
+            onPressed: () => _openDiagnosticsDialog(context, ref),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Future<void> _openDiagnosticsDialog(BuildContext context, WidgetRef ref) async {
+    final bundle = await fetchDiagnosticBundle(ref);
+    if (!context.mounted) return;
+    if (bundle == null) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Gagal mengambil paket diagnostik dari backend daemon.'),
+          backgroundColor: CfColors.error,
+        ),
+      );
+      return;
+    }
+    final pretty = const JsonEncoder.withIndent('  ').convert(bundle);
+    await showDialog<void>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CfColors.surface,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(14),
+          side: const BorderSide(color: CfColors.border),
+        ),
+        title: const Text(
+          'Paket Diagnostik Sistem (Ter-redaksi)',
+          style: TextStyle(color: CfColors.textPrimary, fontSize: 15, fontWeight: FontWeight.w700),
+        ),
+        content: SizedBox(
+          width: 540,
+          height: 360,
+          child: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: CfColors.bg,
+              borderRadius: BorderRadius.circular(8),
+              border: Border.all(color: CfColors.border),
+            ),
+            child: SingleChildScrollView(
+              child: SelectableText(
+                pretty,
+                style: const TextStyle(
+                  color: CfColors.textSecondary,
+                  fontSize: 11,
+                  fontFamily: 'GeistMono',
+                ),
+              ),
+            ),
+          ),
+        ),
+        actions: [
+          TextButton.icon(
+            icon: const Icon(LucideIcons.copy, size: 14),
+            label: const Text('Salin JSON'),
+            onPressed: () async {
+              await Clipboard.setData(ClipboardData(text: pretty));
+              if (ctx.mounted) {
+                ScaffoldMessenger.of(context).showSnackBar(
+                  const SnackBar(content: Text('Paket diagnostik disalin ke clipboard')),
+                );
+              }
+            },
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('Tutup'),
+          ),
         ],
       ),
     );
