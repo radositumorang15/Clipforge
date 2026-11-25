@@ -195,6 +195,90 @@ class ClipAngle {
     );
   }
 
+  /// Pastikan ada angle yang bisa diedit di sekitar [ms].
+  ///
+  /// - Playhead di luar klip (mis. blok Hook sebelum IN) → jepit ke isi klip /
+  ///   pakai `angle_hook_*` bila ada.
+  /// - Tidak ada gap → belah angle yang menutupi playhead.
+  /// Null hanya bila klip lebih pendek dari [minLengthMs].
+  static (List<ClipAngle>, ClipAngle)? ensureEditable(
+    List<ClipAngle> angles,
+    int ms,
+    int clipStart,
+    int clipEnd, {
+    int lengthMs = defaultLengthMs,
+  }) {
+    if (clipEnd - clipStart < minLengthMs) return null;
+
+    // Hook footage duduk sebelum IN — edit angle pembuka / angle_hook.
+    if (ms < clipStart) {
+      final hook = angles
+          .where((a) => a.id.startsWith('angle_hook_'))
+          .followedBy(
+            angles.where((a) =>
+                a.startMs <= clipStart + 50 &&
+                a.endMs > clipStart &&
+                a.endMs - a.startMs <= 6000),
+          )
+          .firstOrNull;
+      if (hook != null) return (angles, hook);
+      ms = clipStart;
+    } else if (ms >= clipEnd) {
+      ms = clipEnd - 1;
+    }
+
+    final hit = activeAt(angles, ms);
+    if (hit != null) return (angles, hit);
+
+    final created = newAt(angles, ms, clipStart, clipEnd, lengthMs: lengthMs);
+    if (created != null) {
+      return ([...angles, created], created);
+    }
+
+    // Penuh di playhead — belah angle penutup jadi sebelum + jendela edit.
+    final cover = angles.where((a) => a.contains(ms)).firstOrNull;
+    if (cover == null) {
+      // Celah terlalu kecil antar tetangga: perluas ke gap sempit / pakai tetangga.
+      final (gs, ge) = gapAt(angles, ms, clipStart, clipEnd);
+      if (ge - gs >= minLengthMs) {
+        final forced = ClipAngle(
+          id: newId(),
+          startMs: gs,
+          endMs: math.min(ge, gs + lengthMs),
+        );
+        return ([...angles, forced], forced);
+      }
+      final near = angles.where((a) => a.endMs <= ms).lastOrNull ??
+          angles.where((a) => a.startMs >= ms).firstOrNull;
+      if (near != null) return (angles, near);
+      return null;
+    }
+
+    final winEnd = math.min(cover.endMs, math.max(ms + lengthMs, ms + minLengthMs));
+    final winStart = ms.clamp(cover.startMs, winEnd - minLengthMs);
+    final edit = cover.copyWith(
+      id: newId(),
+      startMs: winStart,
+      endMs: winEnd,
+    );
+    final out = <ClipAngle>[];
+    for (final a in angles) {
+      if (a.id != cover.id) {
+        out.add(a);
+        continue;
+      }
+      if (winStart - a.startMs >= minLengthMs) {
+        out.add(a.copyWith(endMs: winStart));
+      }
+      out.add(edit);
+      if (a.endMs - winEnd >= minLengthMs) {
+        out.add(a.copyWith(id: newId(), startMs: winEnd));
+      }
+    }
+    out.sort((a, b) => a.startMs.compareTo(b.startMs));
+    return (out, edit);
+  }
+
   /// Batas geser segmen [a]: akhir tetangga sebelumnya .. awal tetangga sesudahnya.
   static (int, int) rangeBounds(
     List<ClipAngle> angles,
@@ -337,4 +421,107 @@ class ClipAngle {
   }
 
   static String newId() => 'angle_${DateTime.now().microsecondsSinceEpoch}';
+
+  /// Jendela Hook tunggal untuk timeline, Live, dan bake.
+  ///
+  /// - Prepend sungguhan (`hook_footage` file / `cold_open.enabled`): sebelum IN.
+  /// - Default (timeline_only / gaming / headline): detik pembuka `[IN, IN+dur]`.
+  static HookWindow resolveHookWindow(
+    Map<String, dynamic>? editSpec,
+    int clipStart,
+    int clipEnd, {
+    int? preferredDurMs,
+  }) {
+    final spec = editSpec ?? const <String, dynamic>{};
+    final hf = spec['hook_footage'];
+    final co = spec['cold_open'];
+
+    final hfFile = hf is Map ? (hf['file'] as String?)?.trim() ?? '' : '';
+    final hfOn = hf is Map && hf['enabled'] == true && hfFile.isNotEmpty;
+    final coOn = co is Map && co['enabled'] == true;
+    final prepend = hfOn || coOn;
+
+    int dur;
+    int srcStart;
+    int srcEnd;
+    if (hfOn) {
+      dur = ((hf['duration_ms'] as num?)?.toInt() ?? preferredDurMs ?? 3000)
+          .clamp(500, 12000);
+      srcStart = 0;
+      srcEnd = dur;
+    } else if (co is Map &&
+        (co['enabled'] == true || co['timeline_only'] == true)) {
+      srcStart = (co['start_ms'] as num?)?.toInt() ?? clipStart;
+      final rawEnd = (co['end_ms'] as num?)?.toInt() ?? (srcStart + 2500);
+      dur = (rawEnd - srcStart).clamp(1500, 5000);
+      srcEnd = srcStart + dur;
+    } else {
+      dur = (preferredDurMs ?? 2500).clamp(1500, 5000);
+      srcStart = clipStart;
+      srcEnd = math.min(clipEnd, clipStart + dur);
+    }
+
+    if (prepend) {
+      final endAbs = clipStart;
+      final startAbs = math.max(0, clipStart - dur);
+      return HookWindow(
+        startMs: startAbs,
+        endMs: endAbs,
+        prepend: true,
+        srcStartMs: srcStart,
+        srcEndMs: srcEnd,
+      );
+    }
+    final startAbs = clipStart;
+    final endAbs = math.min(clipEnd, clipStart + dur);
+    return HookWindow(
+      startMs: startAbs,
+      endMs: endAbs,
+      prepend: false,
+      srcStartMs: startAbs,
+      srcEndMs: endAbs,
+    );
+  }
+}
+
+/// Hasil [ClipAngle.resolveHookWindow].
+class HookWindow {
+  const HookWindow({
+    required this.startMs,
+    required this.endMs,
+    required this.prepend,
+    required this.srcStartMs,
+    required this.srcEndMs,
+  });
+
+  /// Posisi blok Hook di timeline (ms absolut sumber).
+  final int startMs;
+  final int endMs;
+
+  /// True = footage/cold-open sungguhan sebelum IN.
+  final bool prepend;
+
+  /// Rentang sumber yang diputar / di-reframe.
+  final int srcStartMs;
+  final int srcEndMs;
+
+  int get durationMs => math.max(0, endMs - startMs);
+
+  /// Rentang `angle_hook_*` di timeline.
+  /// Prepend mandiri (seperti Close): duduk di blok Hook sebelum IN —
+  /// tidak menempati / menyatu dengan detik pembuka clip utama.
+  (int, int) angleRange(int clipStart, int clipEnd) {
+    if (prepend) {
+      final lo = startMs;
+      final hi = endMs;
+      if (hi - lo >= ClipAngle.minLengthMs) return (lo, hi);
+      // Cadangan: tetap sebelum IN.
+      final dur = durationMs.clamp(ClipAngle.minLengthMs, 5000);
+      return (math.max(0, clipStart - dur), clipStart);
+    }
+    final dur = durationMs.clamp(ClipAngle.minLengthMs, 5000);
+    final aStart = clipStart;
+    final aEnd = math.min(clipEnd, clipStart + dur);
+    return (aStart, aEnd);
+  }
 }

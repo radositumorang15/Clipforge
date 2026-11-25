@@ -1,0 +1,68 @@
+{
+  "id": "podcast_kinetik_grid_v2",
+  "name": "Podcast Kinetik Grid 2",
+  "description": "Kinetik Grid + flash cut jarang (tiap cut ke-3, lembut). Sama pill merah zoom_text & word_blur, plus kilatan putih tipis antar potongan.",
+  "source": "custom",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": false
+  },
+  "camera": {
+    "mode": "push_cut",
+    "punch_zoom": 1.22,
+    "cut_min_ms": 1800,
+    "cut_max_ms": 6000,
+    "framing": "crop",
+    "split_screen": true,
+    "split_every": 3
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Montserrat ExtraBold",
+    "support_font": "Crimson Text",
+    "emphasis_size": 120.0,
+    "support_size": 45.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFD700",
+    "uppercase": false,
+    "emphasis_uppercase": true,
+    "position_y": 0.65,
+    "shadow": 0.3,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "build",
+    "accent_color": null,
+    "accent_style": "color",
+    "accent_font": "Montserrat ExtraBold",
+    "accent_label": null,
+    "accent_every": 3,
+    "glow": 0.5,
+    "glow_color": null,
+    "hook_title": true,
+    "hook_behind": true,
+    "palette": [
+      "#FFD700",
+      "#FFFFFF"
+    ],
+    "align": "auto",
+    "reveal_scale": 0.0,
+    "text_anim": "word_blur"
+  },
+  "grade": {
+    "preset": "dark_moody",
+    "intensity": 0.45,
+    "vignette": 0.3,
+    "grain": 0.1
+  },
+  "effects": {
+    "hit_frames": 3,
+    "hit_style": "zoom_text",
+    "text_card_every_s": 14,
+    "cut_flash_every": 3
+  },
+  "director_notes": "Sama seperti Kinetik Grid 1, plus flash putih tipis tiap cut ke-3 (bukan strobo tiap potongan). Pill merah zoom_text tetap di frasa kunci. Split-screen atas-bawah sesekali; caption word_blur kuning.",
+  "reference": "d:\\flutter_project\\Clipforge\\workspace\\references\\ksatria_result_crop.mp4"
+}

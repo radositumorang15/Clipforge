@@ -48,7 +48,8 @@
       "#FFFFFF"
     ],
     "align": "auto",
-    "reveal_scale": 0.35
+    "reveal_scale": 0.0,
+    "text_anim": "word_blur"
   },
   "grade": {
     "preset": "clean_bright",
@@ -59,7 +60,8 @@
   "effects": {
     "hit_frames": 3,
     "hit_style": "zoom_text",
-    "text_card_every_s": 14
+    "text_card_every_s": 14,
+    "cut_flash_every": 0
   },
   "director_notes": "Gunakan potongan cepat 1.5-6 detik dengan dorongan zoom pelan di setiap potongan. Pada frasa kunci, zoom ekstrem ke wajah pembicara dengan kilatan cahaya oranye dan frasa di pill merah. Kata penekanan kuning bercahaya dengan layout build, muncul per kata dengan blur. Sesekali kartu teks hitam satu kalimat penuh.",
   "reference": "d:\\flutter_project\\Clipforge\\workspace\\references\\ksatria_result_crop.mp4"

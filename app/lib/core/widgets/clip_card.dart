@@ -14,6 +14,31 @@ import 'score_bar.dart';
 import 'cf_thumbnail.dart';
 import 'score_bar_group.dart';
 
+/// Hook generik dari pipeline audiovisual lama — jangan ditampilkan sebagai judul kartu.
+const _kGenericHooks = {
+  'WAJIB LIHAT!',
+  'WAJIB LIHAT',
+  'JANGAN SKIP!',
+  'JANGAN SKIP',
+  'WAJIB NONTON!',
+  'WAJIB NONTON',
+  'JANGAN SKIP INI!',
+  'MUST WATCH',
+  "DON'T SKIP",
+};
+
+String _displayHeadline(Clip clip) {
+  final hook = clip.hookHeadline?.trim();
+  if (hook != null &&
+      hook.isNotEmpty &&
+      !_kGenericHooks.contains(hook.toUpperCase())) {
+    return hook;
+  }
+  final title = clip.title?.trim();
+  if (title != null && title.isNotEmpty) return title;
+  return 'Kandidat klip';
+}
+
 class ClipCard extends StatelessWidget {
   const ClipCard({
     super.key,
@@ -180,11 +205,9 @@ class ClipCard extends StatelessWidget {
                           ],
                         ),
                         const SizedBox(height: CfSpace.s1),
-                        // Hook headline
+                        // Hook headline — skip frasa generik massal (mis. WAJIB LIHAT!).
                         Text(
-                          (clip.hookHeadline != null && clip.hookHeadline!.isNotEmpty)
-                              ? clip.hookHeadline!
-                              : (clip.title ?? 'Kandidat klip'),
+                          _displayHeadline(clip),
                           style: const TextStyle(
                             color: CfColors.textPrimary,
                             fontSize: 14,

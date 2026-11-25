@@ -102,6 +102,231 @@ impl OllamaLlm {
             model: model.to_string(),
         }
     }
+
+    /// Metadata untuk klip aksi (gaming/olahraga) yang minim/tidak ada transkrip di jendela.
+    /// Wajib menghasilkan hook_headline unik per konteks waktu — jangan frasa generik berulang.
+    pub async fn generate_metadata_action_clip(
+        &self,
+        language: &str,
+        platform: &str,
+        max_title_len: usize,
+        clip_index: usize,
+        total_clips: usize,
+        start_s: f64,
+        end_s: f64,
+        niche: &str,
+        energy: f32,
+        spike: f32,
+        nearby_speech: &str,
+        reason: &str,
+    ) -> Result<ClipMetadata, CoreError> {
+        let speech_block = if nearby_speech.trim().is_empty() {
+            "(tidak ada ucapan di dekat momen ini — fokus pada aksi/audio)".to_string()
+        } else {
+            format!("Ucapan terdekat:\n\"{}\"", nearby_speech.trim())
+        };
+
+        let prompt = format!(
+            r#"Buat judul & hook unik untuk klip aksi video pendek ({platform}).
+Bahasa: {language}
+Niche: {niche}
+Klip ke-{clip_index} dari {total_clips}
+Rentang waktu: {start_s:.0}s – {end_s:.0}s (durasi {dur:.0}s)
+Energi audio: {energy:.0}% | Lonjakan: {spike:.0}%
+Alasan deteksi: {reason}
+{speech_block}
+
+Keluarkan JSON:
+- title: judul spesifik untuk MOMEN INI (sebut aksi/waktu/konteks; maks {max_title_len} karakter). JANGAN ulang judul klip lain.
+- description: 1 kalimat spesifik untuk momen ini
+- hashtags: 3-5 hashtag
+- hook_headline: 2-5 kata HURUF KAPITAL yang UNIK untuk momen ini (boleh sebut detik/aksi). LARANGAN KERAS: jangan pakai "WAJIB LIHAT", "JANGAN SKIP", "WAJIB NONTON", atau frasa generik yang sama untuk semua klip."#,
+            platform = platform,
+            language = language,
+            niche = niche,
+            clip_index = clip_index,
+            total_clips = total_clips,
+            start_s = start_s,
+            end_s = end_s,
+            dur = (end_s - start_s).max(1.0),
+            energy = energy * 100.0,
+            spike = spike * 100.0,
+            reason = reason,
+            speech_block = speech_block,
+            max_title_len = max_title_len,
+        );
+
+        let json_schema = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "title": { "type": "string" },
+                "description": { "type": "string" },
+                "hashtags": { "type": "array", "items": { "type": "string" } },
+                "hook_headline": { "type": "string" }
+            },
+            "required": ["title", "description", "hashtags", "hook_headline"]
+        });
+
+        let req = OllamaGenerateRequest {
+            model: &self.model,
+            prompt: &prompt,
+            stream: false,
+            format: json_schema,
+            options: serde_json::json!({
+                "temperature": 0.55,
+                "num_ctx": 4096,
+            }),
+            keep_alive: Some(300),
+        };
+
+        let res = self
+            .client
+            .post(format!("{}/api/generate", self.base_url))
+            .json(&req)
+            .send()
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Ollama connection error: {}", e)))?;
+
+        let status = res.status();
+        if !status.is_success() {
+            let err_text = res.text().await.unwrap_or_default();
+            return Err(CoreError::ExternalService(format!(
+                "Ollama HTTP error: {}",
+                err_text
+            )));
+        }
+
+        let resp_body: OllamaGenerateResponse = res.json().await.map_err(|e| {
+            CoreError::ExternalService(format!("Failed to parse Ollama response: {}", e))
+        })?;
+
+        let mut meta: ClipMetadata = serde_json::from_str(&resp_body.response)
+            .map_err(|e| CoreError::Validation(format!("Invalid metadata JSON: {}", e)))?;
+
+        if meta.title.len() > max_title_len {
+            meta.title = meta
+                .title
+                .chars()
+                .take(max_title_len)
+                .collect::<String>()
+                .trim()
+                .to_string();
+        }
+        if meta.title.is_empty() {
+            meta.title = format!("Aksi #{} · {:.0}s", clip_index, start_s);
+        }
+
+        let banned = [
+            "WAJIB LIHAT",
+            "JANGAN SKIP",
+            "WAJIB NONTON",
+            "MUST WATCH",
+            "DON'T SKIP",
+        ];
+        let hook_raw = meta
+            .hook_headline
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_uppercase();
+        let hook_banned =
+            hook_raw.is_empty() || banned.iter().any(|b| hook_raw.contains(b));
+        if hook_banned {
+            meta.hook_headline =
+                Some(unique_action_hook(clip_index, start_s, end_s, energy, spike));
+        } else {
+            meta.hook_headline = Some(hook_raw);
+        }
+
+        meta.hashtags = meta
+            .hashtags
+            .into_iter()
+            .take(5)
+            .map(|t| {
+                let clean = t.trim();
+                if clean.starts_with('#') {
+                    clean.to_string()
+                } else {
+                    format!("#{}", clean)
+                }
+            })
+            .collect();
+        if meta.hashtags.is_empty() {
+            meta.hashtags = vec![
+                "#Shorts".to_string(),
+                "#Gaming".to_string(),
+                "#ClipForge".to_string(),
+            ];
+        }
+
+        Ok(meta)
+    }
+}
+
+/// Hook unik berbasis waktu/sinyal — dipakai fallback agar 25 klip tidak sama semua.
+pub fn unique_action_hook(
+    clip_index: usize,
+    start_s: f64,
+    end_s: f64,
+    energy: f32,
+    spike: f32,
+) -> String {
+    let templates = [
+        "AKSI DETIK {t}!",
+        "CLUTCH {t}s",
+        "EPIC #{n}",
+        "FULL SEND {t}",
+        "PEAK {t}s",
+        "INSANE {t}!",
+        "HIGHLIGHT #{n}",
+        "COMBO {t}s",
+        "FIGHT {t}!",
+        "MOMEN {t}s",
+        "RUSH #{n}",
+        "CHAOS {t}",
+    ];
+    let pick = (clip_index
+        .wrapping_mul(17)
+        .wrapping_add(start_s as usize)
+        .wrapping_add((energy * 100.0) as usize)
+        .wrapping_add((spike * 50.0) as usize))
+        % templates.len();
+    templates[pick]
+        .replace("{t}", &format!("{:.0}", start_s))
+        .replace("{n}", &(clip_index).to_string())
+        .replace("{e}", &format!("{:.0}", end_s))
+}
+
+/// Metadata fallback unik tanpa LLM (gaming / audiovisual).
+pub fn fallback_action_metadata(
+    clip_index: usize,
+    start_s: f64,
+    end_s: f64,
+    energy: f32,
+    spike: f32,
+) -> ClipMetadata {
+    let hook = unique_action_hook(clip_index, start_s, end_s, energy, spike);
+    ClipMetadata {
+        title: format!(
+            "Aksi #{} · {:.0}–{:.0}s (energi {:.0}%)",
+            clip_index,
+            start_s,
+            end_s,
+            energy * 100.0
+        ),
+        description: format!(
+            "Sorotan aksi {:.0}–{:.0}s · lonjakan audio {:.0}%.",
+            start_s,
+            end_s,
+            spike * 100.0
+        ),
+        hashtags: vec![
+            "#Shorts".to_string(),
+            "#Gaming".to_string(),
+            "#ClipForge".to_string(),
+        ],
+        hook_headline: Some(hook),
+    }
 }
 
 #[derive(Serialize)]

@@ -2,7 +2,9 @@ use clipforge_core::{ClipSignals, Niche, TranscriptWord};
 use std::collections::{HashMap, HashSet};
 
 pub mod niche;
-pub use niche::{build_windows, window_text, MediaFacts, NicheProfile, WindowStrategy};
+pub use niche::{
+    build_windows, nearest_window_text, window_text, MediaFacts, NicheProfile, WindowStrategy,
+};
 
 #[derive(Debug, Clone)]
 pub struct CandidateWindow {

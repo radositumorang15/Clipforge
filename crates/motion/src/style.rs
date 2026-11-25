@@ -114,13 +114,21 @@ pub struct EffectRules {
     /// Kartu teks hitam: satu kalimat utuh disusun di layar hitam polos, kira-kira tiap N detik (0 = tidak ada).
     #[serde(default)]
     pub text_card_every_s: u32,
+    /// Flash putih di hard cut: 0 = off (Kinetik Grid 1 klasik); 2–6 = tiap cut ke-N (Grid 2).
+    #[serde(default)]
+    pub cut_flash_every: u32,
 }
 
 fn glitch_rec() -> String { "glitch_rec".into() }
 
 impl Default for EffectRules {
     fn default() -> Self {
-        Self { hit_frames: 0, hit_style: glitch_rec(), text_card_every_s: 0 }
+        Self {
+            hit_frames: 0,
+            hit_style: glitch_rec(),
+            text_card_every_s: 0,
+            cut_flash_every: 0,
+        }
     }
 }
 
@@ -204,6 +212,13 @@ pub struct TypographyRules {
     /// Build/lockup: skala awal reveal kata besar (0 = hanya blur/fade; 0.25–0.45 = pop membesar ala judul Poins).
     #[serde(default)]
     pub reveal_scale: f32,
+    /// Animasi teks layout `build` (satu gaya ≠ semua template):
+    /// - `"calm_rise"`: naik+blur-fade + exit geser (Podcast Calm Blur-Fade saja)
+    /// - `"word_blur"`: reveal per kata blur→tajam (Podcast Kinetik bawaan)
+    /// - `"pop"`: membesar + blur (ikut `reveal_scale`)
+    /// - `""`: legacy — calm hanya bila `id == podcast_calm_blurfade`
+    #[serde(default)]
+    pub text_anim: String,
 }
 
 fn fixed() -> String { "fixed".into() }
@@ -322,9 +337,22 @@ impl Default for TypographyRules {
             palette: Vec::new(),
             align: auto(),
             reveal_scale: 0.0,
+            text_anim: String::new(),
         }
     }
 }
+
+impl ClipStyle {
+    /// True hanya untuk jalur ASS rise+blur-fade+exit (Podcast Calm). Kinetik/AE/dll tidak ikut.
+    pub fn uses_calm_text_motion(&self) -> bool {
+        match self.typography.text_anim.as_str() {
+            "calm_rise" | "blurfade" => true,
+            "word_blur" | "pop" | "kinetic" => false,
+            _ => self.id == "podcast_calm_blurfade",
+        }
+    }
+}
+
 impl Default for GradeRules {
     fn default() -> Self {
         Self {
@@ -374,6 +402,11 @@ impl ClipStyle {
         self.effects.hit_style == "zoom_text"
     }
 
+    /// Flash putih jarang di hard cut (Kinetik Grid 2). 0 = klasik tanpa cut-flash.
+    pub fn cut_flash_every(&self) -> u32 {
+        self.effects.cut_flash_every
+    }
+
     /// Paksa nilai ke rentang yang bisa dirender (penting untuk gaya hasil Gemini).
     pub fn sanitize(&mut self) {
         self.id = slug(if self.id.trim().is_empty() { &self.name } else { &self.id });
@@ -391,7 +424,8 @@ impl ClipStyle {
         if c.mode != "jump_cut" && c.mode != "push_cut" {
             c.mode = "smooth".into();
         }
-        c.punch_zoom = finite_or(c.punch_zoom, 1.12).clamp(1.0, 1.22);
+        // Kinetik Grid 1 klasik memakai 1.25; jangan clamp ke 1.22 (itu yang meratakan v1).
+        c.punch_zoom = finite_or(c.punch_zoom, 1.12).clamp(1.0, 1.28);
         c.opening_zoom = finite_or(c.opening_zoom, 1.0).clamp(1.0, 1.35);
         c.opening_ms = if c.opening_zoom <= 1.02 { 0 } else { c.opening_ms.clamp(0, 3500) };
         c.cut_min_ms = c.cut_min_ms.clamp(1200, 6000);
@@ -450,6 +484,10 @@ impl ClipStyle {
             t.align = auto();
         }
         t.reveal_scale = finite_or(t.reveal_scale, 0.0).clamp(0.0, 0.6);
+        const TEXT_ANIM_OK: &[&str] = &["", "calm_rise", "blurfade", "word_blur", "pop", "kinetic"];
+        if !TEXT_ANIM_OK.contains(&t.text_anim.as_str()) {
+            t.text_anim.clear();
+        }
 
         let fx = &mut self.effects;
         fx.hit_frames = fx.hit_frames.min(4);
@@ -460,6 +498,9 @@ impl ClipStyle {
             fx.hit_style = "none".into();
         } else if !HIT_OK.contains(&fx.hit_style.as_str()) {
             fx.hit_style = glitch_rec();
+        }
+        if fx.cut_flash_every > 0 {
+            fx.cut_flash_every = fx.cut_flash_every.clamp(2, 6);
         }
         if fx.text_card_every_s > 0 {
             fx.text_card_every_s = fx.text_card_every_s.clamp(6, 60);
@@ -655,8 +696,9 @@ Field (pakai HANYA nilai yang diizinkan):
 - "typography": {{"mode": "karaoke"|"lockup", "emphasis_font": {fonts}, "support_font": {fonts}, "emphasis_size": 70-200 (px pada lebar 1080), "support_size": 30-90, "color": "#RRGGBB", "emphasis_color": "#RRGGBB", "uppercase": bool, "emphasis_uppercase": bool, "position_y": 0.3-0.85 (pusat vertikal caption), "shadow": 0-1, "outline": 0-8, "layout": "fixed"|"kinetic"|"stacked"|"build", "palette": ["#RRGGBB", ...], "align": "auto"|"left"|"center"|"right", "accent_color": null|"#RRGGBB", "accent_style": "color"|"box"|"serif", "accent_font": null|{fonts}, "accent_label": null|string, "accent_every": 2-8, "glow": 0-1, "glow_color": null|"#RRGGBB", "hook_title": bool, "hook_behind": bool, "caption_behind": bool}}
 - "grade": {{"preset": {grades}, "intensity": 0-1, "vignette": 0-1, "grain": 0-1, "right_shadow": 0-1, "right_shadow_fade_ms": 0-2500, "side_vignette": 0-1, "top_shadow": 0-1, "top_shadow_fade_ms": 0-2500, "text_side_shadow": 0-1}}
   (right_shadow = gradasi gelap kanan Poins. text_side_shadow = panel gelap sisi caption (ikuti align). side_vignette = gelap simetris kiri+kanan. top_shadow = gelap dari tepi atas. Jangan campur right_shadow dengan side_vignette/text_side_shadow.)
-- "typography.reveal_scale": 0 = fade/blur saja; 0.25–0.45 = kata besar muncul membesar (judul "JAGO NGECLIP" ≈ 0.35 dalam ±0.4s).
-- "effects": {{"hit_frames": 0-4, "hit_style": "glitch_rec"|"flash"|"flash_orange"|"orange_glitch"|"zoom_text"|"none", "text_card_every_s": 0|6-60}}
+- "typography.reveal_scale": 0 = tanpa pop scale; 0.25–0.45 = kata besar muncul membesar (judul "JAGO NGECLIP" ≈ 0.35 dalam ±0.4s).
+- "typography.text_anim": "calm_rise" (Podcast Calm naik+blur+exit) | "word_blur" (Kinetik reveal per kata) | "pop" | biarkan kosong.
+- "effects": {{"hit_frames": 0-4, "hit_style": "glitch_rec"|"flash"|"flash_orange"|"orange_glitch"|"zoom_text"|"none", "text_card_every_s": 0|6-60, "cut_flash_every": 0|2-6}}
 - "director_notes": 2-4 kalimat arahan kreatif untuk sutradara AI: ritme, kapan punch-in, kata apa yang ditekankan, apa yang harus dihindari.
 - camera.punch_zoom ≤ 1.02 + mode "smooth" = kamera praktis statis setelah opening (tanpa Ken Burns berkelanjutan).
 - camera.opening_zoom > 1.02 + opening_ms ≥ 300 = zoom-in sekali di 0–N ms lalu tahan (Poins ≈ 1.18 / 800ms), walau punch_zoom 1.0.
@@ -717,7 +759,8 @@ pub fn learn_style_response_schema() -> serde_json::Value {
                 "glow_color": { "type": "STRING", "nullable": true },
                 "palette": { "type": "ARRAY", "items": s(None) }, "align": s(Some(ALIGNS)),
                 "uppercase": b(), "emphasis_uppercase": b(), "position_y": n(), "shadow": n(), "outline": n(),
-                "reveal_scale": n()
+                "reveal_scale": n(),
+                "text_anim": s(Some(&["calm_rise", "word_blur", "pop", "kinetic"]))
             }},
             "grade": { "type": "OBJECT", "properties": {
                 "preset": s(Some(GRADE_PRESETS)), "intensity": n(), "vignette": n(), "grain": n(),
@@ -726,7 +769,8 @@ pub fn learn_style_response_schema() -> serde_json::Value {
             }},
             "effects": { "type": "OBJECT", "properties": {
                 "hit_frames": { "type": "INTEGER" }, "hit_style": s(Some(&["glitch_rec", "flash", "flash_orange", "orange_glitch", "zoom_text", "none"])),
-                "text_card_every_s": { "type": "INTEGER" }
+                "text_card_every_s": { "type": "INTEGER" },
+                "cut_flash_every": { "type": "INTEGER" }
             }}
         },
         "required": ["name", "description", "director_notes", "graphics", "camera", "typography", "grade", "effects"]
@@ -1181,9 +1225,9 @@ fn hit_beats(hits: &[HitMoment], style: &ClipStyle) -> Vec<MotionBeat> {
     let zoom_text = style.zoom_text_hits();
     let locked = style.camera.punch_zoom <= 1.02 && style.camera.opening_zoom <= 1.02;
     let (z_from, z_to, ease_ms) = if zoom_text {
-        // Zoom-text tenang: cukup terasa, tidak mendekati wajah ekstrem.
-        let z = (style.camera.punch_zoom + 0.12).clamp(1.12, 1.28);
-        (z * 0.94, z, Some(ZOOM_TEXT_SNAP_MS))
+        // Kinetik zoom_text: close-up ekstrem ke wajah/mulut (bukan zoom AE yang dilunakkan).
+        let z = (style.camera.punch_zoom + 0.9).clamp(2.0, 2.4);
+        (z * 0.82, z, Some(ZOOM_TEXT_SNAP_MS))
     } else if locked || is_hook_flash_style(&style.effects.hit_style) {
         // Kamera terkunci (Poins body) / flash-glitch: jangan Ken Burns di beat hit.
         (1.0, 1.0, Some(100))
@@ -1409,14 +1453,14 @@ fn camera_cut_beats(words: &[WordTimestamp], total_ms: u32, style: &ClipStyle) -
 }
 
 /// Framing per potongan (jump cut).
-/// Podcast calm (`layout=build` + `reveal_scale≈0`): scale tetap overscan (~1.10) —
+/// Podcast calm (`text_anim=calm_rise`): scale tetap overscan (~1.10) —
 /// variasi komposisi lewat pan teks, bukan step zoom 0.90↔1.08.
-/// Style lain: wide ↔ punch bergantian.
+/// Style lain (kinetik, AE, …): wide ↔ punch bergantian.
 /// `hold_z` = lantai zoom setelah opening. `push_cut` = dorongan pelan di dalam potongan.
 fn cut_composition(k: usize, style: &ClipStyle, dur_ms: u32, hold_z: f32) -> CustomComposition {
     let hold = hold_z.clamp(1.0, 1.35);
     let p = style.camera.punch_zoom.clamp(1.0, 1.15);
-    let calm_pan = style.typography.layout == "build" && style.typography.reveal_scale <= 0.05;
+    let calm_pan = style.uses_calm_text_motion();
     let (z_from, z_to, ease_ms, ease) = if calm_pan {
         // Overscan konstan agar pan ±4.6% tidak membuka tepi; tanpa step zoom.
         // Bila hold dari opening_zoom (>1.12), tahan di lantai itu — jangan clamp
@@ -1683,7 +1727,7 @@ mod tests {
         s.sanitize();
         assert_eq!(s.id, "gaya_podcast_gelap");
         assert_eq!(s.camera.mode, "smooth");
-        assert_eq!(s.camera.punch_zoom, 1.22);
+        assert_eq!(s.camera.punch_zoom, 1.28);
         assert_eq!(s.camera.framing, None);
         assert_eq!(s.typography.emphasis_font, "Montserrat Black");
         assert_eq!(s.typography.emphasis_size, 200.0);
@@ -1821,21 +1865,33 @@ mod tests {
     }
 
     #[test]
-    fn podcast_kinetik_styles_use_pop_reveal_not_calm_blurfade() {
+    fn podcast_text_anim_is_unique_per_template() {
         let lib = StyleLibrary::new(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles"));
-        for id in ["podcast_kinetik_grid", "podcast_kinetik_result"] {
+        let mut calm = lib.get("podcast_calm_blurfade").expect("calm");
+        calm.sanitize();
+        assert_eq!(calm.typography.text_anim, "calm_rise");
+        assert!(calm.uses_calm_text_motion(), "calm → rise+blur-fade+exit");
+
+        for id in ["podcast_kinetik_grid", "podcast_kinetik_grid_v2", "podcast_kinetik_result"] {
             let mut s = lib.get(id).unwrap_or_else(|| panic!("template {id}"));
             s.sanitize();
-            assert_eq!(s.typography.layout, "build");
+            assert_eq!(s.typography.text_anim, "word_blur", "{id}");
             assert!(
-                s.typography.reveal_scale > 0.05,
-                "{id}: reveal_scale={} harus pop per-kata, bukan calm blur-fade",
-                s.typography.reveal_scale
+                !s.uses_calm_text_motion(),
+                "{id}: harus word_blur bawaan, bukan calm_rise"
             );
-            assert!((s.typography.reveal_scale - 0.35).abs() < 1e-4, "{id}");
+            assert!(s.typography.reveal_scale < 0.05, "{id}: tanpa pop scale");
         }
-        let calm = lib.get("podcast_calm_blurfade").expect("calm");
-        assert!(calm.typography.reveal_scale < 0.05, "calm tetap blur-fade");
+        let mut g1 = lib.get("podcast_kinetik_grid").unwrap();
+        g1.sanitize();
+        assert_eq!(g1.name, "Podcast Kinetik Grid 1");
+        assert_eq!(g1.cut_flash_every(), 0, "Grid 1 klasik: tanpa cut flash");
+        assert!(g1.zoom_text_hits());
+        let mut g2 = lib.get("podcast_kinetik_grid_v2").unwrap();
+        g2.sanitize();
+        assert_eq!(g2.name, "Podcast Kinetik Grid 2");
+        assert_eq!(g2.cut_flash_every(), 3, "Grid 2: flash tiap cut ke-3");
+        assert!(g2.zoom_text_hits());
     }
 
     #[test]
@@ -2016,7 +2072,12 @@ mod tests {
         assert!(plan.hit_moments.iter().all(|h| h.word == "dikisah penghasilan"));
         let hit = plan.beats.iter().find(|b| b.beat_id.starts_with("hit_")).unwrap();
         let vt = &hit.custom.as_ref().unwrap().video;
-        assert!(vt.scale_to <= 1.28 && vt.scale_from < vt.scale_to);
+        assert!(
+            vt.scale_to >= 2.0 && vt.scale_to <= 2.4 && vt.scale_from < vt.scale_to,
+            "zoom_text harus close-up keras, got {}→{}",
+            vt.scale_from,
+            vt.scale_to
+        );
         let cut = plan.beats.iter().find(|b| b.beat_id.starts_with("cut_")).unwrap();
         let cv = &cut.custom.as_ref().unwrap().video;
         assert!(cv.scale_to > cv.scale_from);

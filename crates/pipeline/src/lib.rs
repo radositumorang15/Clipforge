@@ -6,7 +6,7 @@ use clipforge_core::{
 
 use clipforge_db::DbPool;
 
-use clipforge_llm::{Llm, OllamaLlm};
+use clipforge_llm::{fallback_action_metadata, Llm, OllamaLlm};
 
 use clipforge_media::caption::{
 
@@ -77,6 +77,61 @@ impl PreparedMotion {
     }
 }
 
+/// Samakan bake dengan Live: di mode gaming, isi celah tanpa angle split
+/// memakai default facecam/game (Live memakai fallback yang sama).
+fn ensure_gaming_split_angles(
+    angles: &mut Vec<ManualAngle>,
+    edit_spec: &serde_json::Value,
+    clip_dur_s: f64,
+) {
+    let crop = edit_spec
+        .get("crop_mode")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if crop != "gaming" || clip_dur_s < 0.1 {
+        return;
+    }
+    // Angle non-split di gaming → paksa panel bawah default (Live juga memaksa split).
+    for a in angles.iter_mut() {
+        if a.split.is_none() {
+            a.split = Some((0.5, 0.55, a.zoom.max(1.12)));
+        }
+    }
+    // Celah waktu tanpa angle → default split full (0.5 / 0.36 + game 0.55).
+    let mut covered: Vec<(f64, f64)> = angles
+        .iter()
+        .filter(|a| a.split.is_some())
+        .map(|a| (a.start_s.max(0.0), a.end_s.min(clip_dur_s)))
+        .filter(|(a, b)| b - a > 0.05)
+        .collect();
+    covered.sort_by(|p, q| p.0.partial_cmp(&q.0).unwrap_or(std::cmp::Ordering::Equal));
+    let mut gaps: Vec<(f64, f64)> = Vec::new();
+    let mut cursor = 0.0;
+    for (a, b) in covered {
+        if a > cursor + 0.05 {
+            gaps.push((cursor, a.min(clip_dur_s)));
+        }
+        cursor = cursor.max(b);
+    }
+    if cursor < clip_dur_s - 0.05 {
+        gaps.push((cursor, clip_dur_s));
+    }
+    for (gs, ge) in gaps {
+        if ge - gs < 0.05 {
+            continue;
+        }
+        angles.push(ManualAngle {
+            start_s: gs,
+            end_s: ge,
+            x: 0.5,
+            y: 0.36,
+            zoom: 1.9,
+            split: Some((0.5, 0.55, 1.12)),
+        });
+    }
+    angles.sort_by(|p, q| p.start_s.partial_cmp(&q.start_s).unwrap_or(std::cmp::Ordering::Equal));
+}
+
 /// Baca `edit_spec.gaming_layout` ke opsi split FFmpeg — hanya bila crop_mode = gaming.
 fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_json::Value) {
     let crop = edit_spec.get("crop_mode").and_then(|v| v.as_str()).unwrap_or("");
@@ -102,9 +157,10 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
     opts.split_face_first = if swap { !face_first } else { face_first };
 }
 
-/// Naikkan bila logika bake teks berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
-/// v9: kinetik grid/result reveal_scale 0.35 — animasi pop terpisah dari calm blur-fade.
-const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-pop-v9";
+/// Naikkan bila logika bake berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
+/// v13: Hook mandiri seperti Close — cold_open enabled selalu di-prepend.
+/// v16: Kinetik Grid 1 (klasik) vs Grid 2 (cut_flash_every=3).
+const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v16";
 
 /// Sidik jari input preview penuh. Versi crate ikut agar preview lama tidak dipakai setelah kode render berubah.
 fn preview_cache_key(
@@ -450,7 +506,7 @@ use clipforge_scoring::{
     CandidateWindow, adaptive_min_gap_s, apply_climax_boost, apply_finishing_margins,
     compute_percentile_ranks, build_windows, compute_composite_score_advanced,
     estimate_conversation_interest, select_diverse_shortlist, select_final_clips,
-    window_text, MediaFacts, NicheProfile,
+    nearest_window_text, window_text, MediaFacts, NicheProfile,
 
 };
 
@@ -1230,7 +1286,13 @@ impl PipelineOrchestrator {
             } else {
                 0.0
             };
-            let text = window_text(&all_words, w_start, w_end);
+            let mut text = window_text(&all_words, w_start, w_end);
+            // Gaming/event peaks sering tanpa VO tepat di tengah — ambil ucapan terdekat.
+            if text.trim().is_empty()
+                && (is_audiovisual_mode || brief.niche.is_event_centric())
+            {
+                text = nearest_window_text(&all_words, w_start, w_end, 12.0);
+            }
             // Proxy text_hook sebelum LLM: jaga obrolan penting masuk shortlist
             let talk_interest = estimate_conversation_interest(&text);
             let signals = ClipSignals {
@@ -1409,11 +1471,16 @@ impl PipelineOrchestrator {
                 }
 
             } else {
-
                 cand.signals.text_hook = None;
-
-                cand.reason = "Momen aksi audio-visual epik".to_string();
-
+                let energy = cand.signals.audio_energy.unwrap_or(0.0);
+                let spike = cand.signals.energy_spike.unwrap_or(0.0);
+                cand.reason = format!(
+                    "Puncak aksi {:.0}–{:.0}s (energi {:.0}%, lonjakan {:.0}%)",
+                    cand.start_s,
+                    cand.end_s,
+                    energy * 100.0,
+                    spike * 100.0
+                );
             }
 
 
@@ -1492,65 +1559,92 @@ impl PipelineOrchestrator {
 
 
 
-            let meta = if !clip_text.trim().is_empty() {
-
-                llm.generate_metadata(&clip_text, brief.language.as_str(), "youtube", 75)
-
-                    .await
-
-                    .unwrap_or_else(|_| {
-
-                        let sample_title = clip_text
-
-                            .split_whitespace()
-
-                            .take(6)
-
-                            .collect::<Vec<_>>()
-
-                            .join(" ");
-
-                        let clean_title = if sample_title.is_empty() {
-
-                            format!("Klip Momen #{}", idx + 1)
-
-                        } else {
-
-                            sample_title
-
-                        };
-
-                        clipforge_llm::ClipMetadata {
-
-                            title: clean_title,
-
-                            description: format!("Sorotan pilihan ClipForge AI:\n\"{}\"", clip_text),
-
-                            hashtags: vec!["#Shorts".to_string(), "#ClipForge".to_string()],
-
-                            hook_headline: Some("JANGAN SKIP!".to_string()),
-
-                        }
-
-                    })
-
+            let nearby = if clip_text.trim().is_empty() {
+                nearest_window_text(&all_words, finished_start, finished_end, 15.0)
             } else {
-
-                clipforge_llm::ClipMetadata {
-
-                    title: format!("Momen Epik #{}: {:.0}s - {:.0}s", idx + 1, finished_start, finished_end),
-
-                    description: "Sorotan aksi video pilihan ClipForge AI".to_string(),
-
-                    hashtags: vec!["#Shorts".to_string(), "#ClipForge".to_string()],
-
-                    hook_headline: Some("WAJIB LIHAT!".to_string()),
-
-                }
-
+                String::new()
+            };
+            let meta_text = if !clip_text.trim().is_empty() {
+                clip_text.clone()
+            } else {
+                nearby.clone()
             };
 
+            let energy = clip.signals.audio_energy.unwrap_or(0.5);
+            let spike = clip.signals.energy_spike.unwrap_or(0.0);
+            let total_clips = selected_clips.len();
+            let niche_label = brief.niche.as_str();
 
+            let meta = if !meta_text.trim().is_empty()
+                && !is_audiovisual_mode
+                && !brief.niche.is_event_centric()
+            {
+                llm.generate_metadata(&meta_text, brief.language.as_str(), "youtube", 75)
+                    .await
+                    .unwrap_or_else(|_| {
+                        let sample_title = meta_text
+                            .split_whitespace()
+                            .take(6)
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let clean_title = if sample_title.is_empty() {
+                            format!("Klip Momen #{}", idx + 1)
+                        } else {
+                            sample_title
+                        };
+                        clipforge_llm::ClipMetadata {
+                            title: clean_title,
+                            description: format!(
+                                "Sorotan pilihan ClipForge AI:\n\"{}\"",
+                                meta_text
+                            ),
+                            hashtags: vec!["#Shorts".to_string(), "#ClipForge".to_string()],
+                            hook_headline: Some(format!("MOMEN #{}", idx + 1)),
+                        }
+                    })
+            } else if is_audiovisual_mode
+                || brief.niche.is_event_centric()
+                || meta_text.trim().is_empty()
+            {
+                // Gaming / aksi: selalu buat hook unik per klip (hindari "WAJIB LIHAT!" massal).
+                llm.generate_metadata_action_clip(
+                    brief.language.as_str(),
+                    "youtube",
+                    75,
+                    idx + 1,
+                    total_clips,
+                    finished_start,
+                    finished_end,
+                    niche_label,
+                    energy,
+                    spike,
+                    &meta_text,
+                    &clip.reason,
+                )
+                .await
+                .unwrap_or_else(|e| {
+                    warn!("Action metadata LLM gagal klip {}: {e}", idx + 1);
+                    fallback_action_metadata(
+                        idx + 1,
+                        finished_start,
+                        finished_end,
+                        energy,
+                        spike,
+                    )
+                })
+            } else {
+                llm.generate_metadata(&meta_text, brief.language.as_str(), "youtube", 75)
+                    .await
+                    .unwrap_or_else(|_| {
+                        fallback_action_metadata(
+                            idx + 1,
+                            finished_start,
+                            finished_end,
+                            energy,
+                            spike,
+                        )
+                    })
+            };
 
             let mut features = ClipFeatures::default();
 
@@ -1918,6 +2012,9 @@ impl PipelineOrchestrator {
 
     /// Prepend hook footage / cold-open di depan isi video.
     /// Prioritas: `hook_footage` (file eksternal) → `cold_open` (potongan dari sumber).
+    ///
+    /// Hook `timeline_only` / `enabled:false` = detik pembuka di render utama (angle/grid).
+    /// Jangan prepend mentah — itu yang membuat bake letterbox tanpa grid + durasi lebih panjang.
     async fn prepend_hook_if_any(
         &self,
         clip_id: Uuid,
@@ -1925,7 +2022,30 @@ impl PipelineOrchestrator {
         edit_spec: &serde_json::Value,
         source_path: Option<&Path>,
         size: (u32, u32),
+        clip_start_s: f64,
     ) {
+        // Guard eksplisit: penanda timeline Hook bukan cold-open sungguhan.
+        let co = edit_spec.get("cold_open");
+        let co_timeline_only = co
+            .and_then(|c| c.get("timeline_only"))
+            .and_then(|v| v.as_bool())
+            == Some(true);
+        let co_enabled = co
+            .and_then(|c| c.get("enabled"))
+            .and_then(|v| v.as_bool())
+            == Some(true);
+        if co_timeline_only || (co.is_some() && !co_enabled) {
+            // Masih boleh prepend file hook_footage eksternal bila enabled+file.
+            let media_dir = self.config.work_dir.join("media").join(clip_id.to_string());
+            if let Some((head, dur_s)) = hook_footage_head(edit_spec, &media_dir) {
+                if let Err(e) =
+                    FfmpegMedia::prepend_head_video(video, &head, dur_s, size, true).await
+                {
+                    warn!("Hook footage gagal di-prepend ke {:?}: {}", video, e);
+                }
+            }
+            return;
+        }
         let media_dir = self.config.work_dir.join("media").join(clip_id.to_string());
         if let Some((head, dur_s)) = hook_footage_head(edit_spec, &media_dir) {
             if let Err(e) = FfmpegMedia::prepend_head_video(video, &head, dur_s, size, true).await {
@@ -1936,6 +2056,9 @@ impl PipelineOrchestrator {
         let Some((start_s, end_s)) = cold_open_range(edit_spec) else {
             return;
         };
+        // Cold open enabled (bukan timeline_only) = Hook mandiri seperti Close:
+        // prepend selalu, termasuk start ≈ IN bila user memilih rentang itu.
+        let _ = clip_start_s;
         let Some(src) = source_path.filter(|p| p.is_file()) else {
             warn!("Cold open aktif tetapi path sumber tidak ada untuk klip {clip_id}");
             return;
@@ -2469,14 +2592,17 @@ impl PipelineOrchestrator {
 
         let mut effects = TimedEffect::from_style_grade(motion_spec, end_s - start_s);
         let mut face_bias_schedule = Vec::new();
-        // Cut Teks: shadow panel pulse + jadwal reframe kamera mengikuti sisi teks.
+        // Build layouts: calm = pan+flash tiap cut; Grid 2 = flash jarang via cut_flash_every.
         if let Some(style) = clipforge_media::caption_lockup::lockup_style(Some(&fixed_spec)) {
             let strength = style.grade.text_side_shadow as f64;
-            if style.typography.layout == "build" && !caption_pages.is_empty() {
+            let calm = style.uses_calm_text_motion();
+            let cut_flash_every = style.cut_flash_every();
+            let want_build_cam = style.typography.layout == "build" && !caption_pages.is_empty();
+            if want_build_cam && (calm || cut_flash_every > 0 || strength > 0.01) {
                 let hits = clipforge_media::transform::hit_ranges(&fixed_spec);
                 let cards = clipforge_media::transform::card_ranges(&fixed_spec);
                 let muted = |mid_s: f64| scene.as_ref().is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
-                let crossfade = if style.typography.reveal_scale <= 0.05 {
+                let crossfade = if calm {
                     clipforge_media::caption_build::CALM_CROSSFADE_S
                 } else {
                     0.0
@@ -2508,18 +2634,29 @@ impl PipelineOrchestrator {
                             .collect()
                     })
                     .unwrap_or_default();
-                let cam = clipforge_media::camera_director::plan_camera(
-                    &stanzas,
-                    &sides,
-                    &cut_times,
-                    face.as_ref(),
-                );
-                face_bias_schedule = cam.pan;
-                if !cam.flashes.is_empty() {
-                    effects = TimedEffect::with_cut_flashes(
+                if calm {
+                    let cam = clipforge_media::camera_director::plan_camera(
+                        &stanzas,
+                        &sides,
+                        &cut_times,
+                        face.as_ref(),
+                    );
+                    face_bias_schedule = cam.pan;
+                    if !cam.flashes.is_empty() {
+                        effects = TimedEffect::with_cut_flashes(
+                            effects,
+                            &cam.flashes,
+                            end_s - start_s,
+                        );
+                    }
+                } else if cut_flash_every > 0 && !cut_times.is_empty() {
+                    // Grid 2+: flash jarang (cut_flash_every) + gain 0.55 — Grid 1 klasik = 0 (off).
+                    effects = TimedEffect::with_cut_flashes_thinned(
                         effects,
-                        &cam.flashes,
+                        &cut_times,
                         end_s - start_s,
+                        cut_flash_every as usize,
+                        0.55,
                     );
                 }
                 if strength > 0.01 {
@@ -2553,7 +2690,25 @@ impl PipelineOrchestrator {
             effects.len(),
             media.len()
         );
-        let angles = ManualAngle::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
+        let mut angles = ManualAngle::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
+        // Live gaming selalu split; bake harus sama di celah tanpa angle `layout: split`.
+        ensure_gaming_split_angles(
+            &mut angles,
+            raw_edit_spec,
+            (end_s - start_s).max(0.1),
+        );
+        let crop_mode_log = raw_edit_spec
+            .get("crop_mode")
+            .and_then(|v| v.as_str())
+            .unwrap_or(crop_mode);
+        info!(
+            "prep clip {clip_id}: crop_mode={} angles={} split_angles={} cold_open={:?} hook_footage={:?}",
+            crop_mode_log,
+            angles.len(),
+            angles.iter().filter(|a| a.split.is_some()).count(),
+            raw_edit_spec.get("cold_open"),
+            raw_edit_spec.get("hook_footage"),
+        );
         let timeline_sfx = TimelineSfx::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
         Ok(PreparedMotion {
             plan,
@@ -2866,6 +3021,7 @@ impl PipelineOrchestrator {
             &raw_edit_spec,
             Some(source_path.as_path()),
             (target_w, target_h),
+            start_s,
         )
         .await;
         self.append_close_footage_if_any(clip_id, &output_tmp, &raw_edit_spec, (target_w, target_h))
@@ -3133,6 +3289,7 @@ impl PipelineOrchestrator {
             &raw_edit_spec,
             Some(source_path.as_path()),
             (target_w, target_h),
+            start_s,
         )
         .await;
         self.append_close_footage_if_any(

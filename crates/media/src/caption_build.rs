@@ -650,8 +650,9 @@ pub fn events(
     let frame_h = if framed { (w / FRAME34_ASPECT).min(h) } else { h * 0.8 };
     let frame_top = (h - frame_h) / 2.0;
     let margin = 0.08 * w;
-    // Calm Blur-Fade (reveal_scale 0): naik kuadrat+blur, keluar blur+geser menjauh.
-    let calm = t.reveal_scale <= 0.05;
+    // Calm Blur-Fade hanya bila style meminta `text_anim=calm_rise` (atau id calm).
+    // Kinetik/AE/build lain → reveal per kata (`word_blur`), bukan rise+exit yang sama.
+    let calm = style.uses_calm_text_motion();
     let mut out = String::new();
     let mut next_color = 0usize;
     let sides = assign_stanza_sides(stanzas, t.align.as_str(), custom.is_some(), face_cx);
@@ -992,11 +993,38 @@ mod tests {
     }
 
     #[test]
+    fn kinetik_word_blur_is_not_calm_rise_ass() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles");
+        let mut kin = StyleLibrary::new(&dir).get("podcast_kinetik_grid").unwrap();
+        kin.sanitize();
+        assert!(!kin.uses_calm_text_motion());
+        let p = [
+            page("karena lu udah pasti rugi", 5.0),
+            page("tapi tetap maju terus saja", 8.0),
+        ];
+        let st = plan_stanzas(&p, &[], &[], &[], |_| false, 0.0);
+        let ev = events(&st, &kin, &[], 1080, 1920, None, Some(0.62));
+        // Bawaan kinetik: reveal per kata blur→tajam, tanpa segmen rise/move enter calm.
+        assert!(ev.contains("\\blur4"), "word blur reveal: {ev}");
+        assert!(
+            !ev.contains("\\move("),
+            "kinetik tidak boleh pakai calm rise/exit move: {ev}"
+        );
+        let mut calm = StyleLibrary::new(&dir).get("podcast_calm_blurfade").unwrap();
+        calm.sanitize();
+        let st_c = plan_stanzas(&p, &[], &[], &[], |_| false, CALM_CROSSFADE_S);
+        let ev_c = events(&st_c, &calm, &[], 1080, 1920, None, Some(0.62));
+        assert!(ev_c.contains("\\move("), "calm tetap rise/exit");
+        assert_ne!(ev, ev_c, "ASS kinetik dan calm harus berbeda");
+    }
+
+    #[test]
     fn cut_teks_crossfade_blur_out_and_shadow_windows() {
         let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../seed/styles");
         let mut s = StyleLibrary::new(dir).get("podcast_calm_blurfade").unwrap();
         s.sanitize();
-        assert!(s.typography.reveal_scale <= 0.05);
+        assert!(s.uses_calm_text_motion());
+        assert_eq!(s.typography.text_anim, "calm_rise");
         let p = [
             page("karena lu udah pasti rugi", 5.0),
             page("tapi tetap maju terus saja", 8.0),

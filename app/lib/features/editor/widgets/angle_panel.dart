@@ -30,6 +30,8 @@ class AnglePanel extends StatelessWidget {
     required this.onChanged,
     this.onLiveChanged,
     required this.onSeek,
+    this.editAngleId,
+    this.onClearEditAngleId,
   });
 
   final Clip clip;
@@ -50,6 +52,10 @@ class AnglePanel extends StatelessWidget {
   final ValueChanged<List<ClipAngle>>? onLiveChanged;
   final ValueChanged<int> onSeek;
 
+  /// Id angle yang dikunci dari klik timeline (Hook/Grid) — jangan ikut playhead.
+  final String? editAngleId;
+  final VoidCallback? onClearEditAngleId;
+
   static const double targetAspect = 9 / 16;
   static const double panelAspect = targetAspect * 2;
 
@@ -65,18 +71,41 @@ class AnglePanel extends StatelessWidget {
     return null;
   }
 
-  /// Segmen yang diedit = yang aktif di playhead; dibuat (5 detik) di playhead bila belum ada.
+  /// Segmen yang diedit = id terkunci dari timeline, else aktif di playhead.
   (List<ClipAngle>, ClipAngle)? _target() {
-    final sel = ClipAngle.activeAt(angles, playbackMs.value);
-    if (sel != null) return (angles, sel);
-    final created = ClipAngle.newAt(
+    final id = editAngleId;
+    if (id != null) {
+      final hit = angles.where((a) => a.id == id).firstOrNull;
+      if (hit != null) return (angles, hit);
+    }
+    return ClipAngle.ensureEditable(
       angles,
       playbackMs.value,
       clip.startMs,
       clip.endMs,
     );
-    if (created == null) return null;
-    return ([...angles, created], created);
+  }
+
+  /// Hanya untuk tampilan — jangan belah/buat angle di build.
+  ClipAngle? _activeForUi(int ms) {
+    final id = editAngleId;
+    if (id != null) {
+      final locked = angles.where((a) => a.id == id).firstOrNull;
+      if (locked != null) return locked;
+    }
+    final hook =
+        angles.where((a) => a.id.startsWith('angle_hook_')).firstOrNull;
+    // Playhead di blok Hook (sebelum IN) → prioritaskan Hook.
+    // Grid di detik pembuka clip utama tetap milik clip utama.
+    if (hook != null &&
+        (ms < clip.startMs ||
+            (ms >= hook.startMs && ms < hook.endMs))) {
+      return hook;
+    }
+    final hit = ClipAngle.activeAt(angles, ms);
+    if (hit != null && !hit.id.startsWith('angle_hook_')) return hit;
+    if (ms < clip.startMs) return hook;
+    return hit?.id.startsWith('angle_hook_') == true ? null : hit;
   }
 
   void _emit(List<ClipAngle> next, {required bool live}) {
@@ -96,15 +125,28 @@ class AnglePanel extends StatelessWidget {
   }
 
   void _setRange(ClipAngle a, int startMs, int endMs) {
-    // Editor langsung update Live Edit via _anglesLive; Preview Motion di-debounce ringan.
+    // Hook mandiri: jepit ke blok Hook sebelum IN, bukan ke IN–OUT clip utama.
+    var lo = clip.startMs;
+    var hi = clip.endMs;
+    if (a.id.startsWith('angle_hook_')) {
+      final win = ClipAngle.resolveHookWindow(
+        clip.editSpec,
+        clip.startMs,
+        clip.endMs,
+      );
+      if (win.prepend) {
+        lo = win.startMs;
+        hi = win.endMs;
+      }
+    }
     onChanged(
       ClipAngle.withRange(
         angles,
         a.id,
         startMs,
         endMs,
-        clip.startMs,
-        clip.endMs,
+        lo,
+        hi,
       ),
     );
   }
@@ -135,27 +177,54 @@ class AnglePanel extends StatelessWidget {
   }
 
   void _splitOrAdd() {
-    final ms = playbackMs.value;
-    final cur = ClipAngle.activeAt(angles, ms);
+    final ms = playbackMs.value < clip.startMs
+        ? clip.startMs
+        : playbackMs.value;
+    final cur = ClipAngle.activeAt(angles, ms) ?? _activeForUi(playbackMs.value);
     if (cur != null) {
-      if (ms - cur.startMs < 300 || cur.endMs - ms < 300) return;
-      final second = cur.copyWith(id: ClipAngle.newId(), startMs: ms);
+      final cut = ms.clamp(cur.startMs + 300, cur.endMs - 300);
+      if (cut <= cur.startMs || cut >= cur.endMs) {
+        // Di Hook / ujung segmen: jangan potong — biarkan _target mengedit.
+        return;
+      }
+      final second = cur.copyWith(id: ClipAngle.newId(), startMs: cut);
       onChanged([
         for (final a in angles)
-          if (a.id == cur.id) a.copyWith(endMs: ms) else a,
+          if (a.id == cur.id) a.copyWith(endMs: cut) else a,
         second,
       ]);
       return;
     }
-    final created = ClipAngle.newAt(angles, ms, clip.startMs, clip.endMs);
-    if (created != null) onChanged([...angles, created]);
+    final ensured = ClipAngle.ensureEditable(
+      angles,
+      ms,
+      clip.startMs,
+      clip.endMs,
+    );
+    if (ensured != null) onChanged(ensured.$1);
   }
 
-  String _fmt(int ms) {
-    final rel = (ms - clip.startMs).clamp(0, 1 << 31) / 1000;
-    final m = rel ~/ 60;
-    final s = rel - m * 60;
-    return '${m.toString().padLeft(2, '0')}:${s.toStringAsFixed(1).padLeft(4, '0')}';
+  String _fmt(int ms, {int? originMs}) {
+    final origin = originMs ?? clip.startMs;
+    final rel = (ms - origin) / 1000.0;
+    final sign = rel < 0 ? '-' : '';
+    final abs = rel.abs();
+    final m = abs ~/ 60;
+    final s = abs - m * 60;
+    return '$sign${m.toString().padLeft(2, '0')}:${s.toStringAsFixed(1).padLeft(4, '0')}';
+  }
+
+  String _fmtAngle(ClipAngle a) {
+    if (a.id.startsWith('angle_hook_')) {
+      final win = ClipAngle.resolveHookWindow(
+        clip.editSpec,
+        clip.startMs,
+        clip.endMs,
+      );
+      final origin = win.prepend ? win.startMs : clip.startMs;
+      return 'Hook ${_fmt(a.startMs, originMs: origin)} – ${_fmt(a.endMs, originMs: origin)}';
+    }
+    return '${_fmt(a.startMs)} – ${_fmt(a.endMs)}';
   }
 
   @override
@@ -167,7 +236,7 @@ class AnglePanel extends StatelessWidget {
           child: ValueListenableBuilder<int>(
             valueListenable: playbackMs,
             builder: (context, ms, _) {
-              final active = ClipAngle.activeAt(angles, ms);
+              final active = _activeForUi(ms);
               final aiSplit = active == null ? _splitMomentAt(ms) : null;
               final panelIdx = active?.split == true ? editPanel : 0;
               final view = active?.panel(panelIdx);
@@ -217,7 +286,9 @@ class AnglePanel extends StatelessWidget {
                   _sectionTitle(
                     active == null
                         ? 'Atur angle (membuat segmen 5 dtk di playhead)'
-                        : 'Angle ${_fmt(active.startMs)} – ${_fmt(active.endMs)}',
+                        : active.id.startsWith('angle_hook_')
+                            ? _fmtAngle(active)
+                            : 'Angle ${_fmt(active.startMs)} – ${_fmt(active.endMs)}',
                   ),
                   if (active != null) ...[
                     const SizedBox(height: 8),
@@ -292,7 +363,10 @@ class AnglePanel extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 6),
                             minimumSize: Size.zero,
                           ),
-                          onPressed: () => onChanged(const []),
+                          onPressed: () {
+                            onClearEditAngleId?.call();
+                            onChanged(const []);
+                          },
                           icon: const Icon(LucideIcons.rotateCcw, size: 12),
                           label: const Text(
                             'Kembali otomatis',
@@ -387,9 +461,20 @@ class AnglePanel extends StatelessWidget {
     );
   }
 
-  /// Rentang segmen dalam detik (relatif awal klip): ketik langsung atau ambil dari playhead.
+  /// Rentang segmen dalam detik (relatif awal klip / blok Hook).
   Widget _rangeEditor(ClipAngle a, int ms) {
-    final rel = clip.startMs;
+    final isHook = a.id.startsWith('angle_hook_');
+    final win = isHook
+        ? ClipAngle.resolveHookWindow(
+            clip.editSpec,
+            clip.startMs,
+            clip.endMs,
+          )
+        : null;
+    // Hook prepend: relatif ke awal blok Hook; clip utama: relatif IN.
+    final rel = (isHook && win != null && win.prepend)
+        ? win.startMs
+        : clip.startMs;
     return Container(
       padding: const EdgeInsets.all(8),
       decoration: BoxDecoration(
@@ -400,6 +485,18 @@ class AnglePanel extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          if (isHook)
+            const Padding(
+              padding: EdgeInsets.only(bottom: 6),
+              child: Text(
+                'Grid Hook mandiri (sebelum IN) — tidak menyatu dengan clip utama.',
+                style: TextStyle(
+                  color: Color(0xFFE11D48),
+                  fontSize: 10.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
           Row(
             children: [
               Expanded(
@@ -829,7 +926,7 @@ class AnglePanel extends StatelessWidget {
               ),
               const SizedBox(width: 8),
               Text(
-                '${_fmt(a.startMs)} – ${_fmt(a.endMs)}',
+                _fmtAngle(a),
                 style: const TextStyle(
                   color: CfColors.textPrimary,
                   fontSize: 11,

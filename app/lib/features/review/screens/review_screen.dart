@@ -3,6 +3,7 @@
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io' show File;
 import 'dart:ui' as ui;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
@@ -13,6 +14,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:video_player/video_player.dart';
 import '../../../core/models/caption.dart';
 import '../../../core/models/clip.dart';
+import '../../../core/models/clip_angle.dart';
 import '../../../core/models/gaming_layout.dart';
 import '../../../core/models/paragraph_overrides.dart';
 import '../../../core/models/source.dart';
@@ -72,6 +74,18 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   final Set<String> _motionRendering = {};
   final Set<String> _motionRenderQueued = {};
   Timer? _captionMotionTimer;
+  Timer? _proxyRetryTimer;
+  Timer? _angleSaveTimer;
+  int _proxyRetryAttempt = 0;
+  String? _proxyRetryClipId;
+
+  /// True bila Live Edit memutar `clip_cuts` (sudah terpotong) — seek relatif 0.
+  bool _videoIsClipNative = false;
+
+  /// Batch apply gaya motion ke semua kandidat.
+  bool _isBatchMotion = false;
+  int _batchMotionDone = 0;
+  int _batchMotionTotal = 0;
 
   /// Naik setiap pemutar Live Edit mulai play: pemutar Preview Motion ikut dijeda.
   final ValueNotifier<int> _pauseMotion = ValueNotifier<int>(0);
@@ -138,6 +152,104 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     ref.invalidate(allClipsProvider);
   }
 
+  /// Terapkan gaya edit terpilih (mis. Gaming) ke semua kandidat secara berurutan.
+  Future<void> _applyMotionStyleToAll() async {
+    if (_isBatchMotion || _candidates.isEmpty) return;
+
+    final styleId = ref.read(selectedClipStyleProvider);
+    final styles = ref.read(clipStylesProvider).value ?? const [];
+    final styleName = styles
+            .where((s) => s['id'] == styleId)
+            .map((s) => (s['name'] as String?) ?? styleId)
+            .firstOrNull ??
+        styleId;
+    final gamingMode = styleId == 'gaming'
+        ? ref.read(selectedGamingTranscriptModeProvider)
+        : null;
+
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: CfColors.surface,
+        title: const Text('Terapkan gaya ke semua klip?'),
+        content: Text(
+          'Gaya "$styleName" akan digenerate untuk ${_candidates.length} klip '
+          'secara berurutan. Proses ini bisa lama (AI per klip).',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Batal'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Mulai'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+
+    setState(() {
+      _isBatchMotion = true;
+      _batchMotionDone = 0;
+      _batchMotionTotal = _candidates.length;
+    });
+
+    var success = 0;
+    var failed = 0;
+    String? lastError;
+
+    for (var i = 0; i < _candidates.length; i++) {
+      if (!mounted) break;
+      final clip = _candidates[i];
+      setState(() => _batchMotionDone = i);
+      try {
+        final res = await generateClipMotionPlan(
+          ref,
+          clip.id,
+          styleId: styleId,
+          gamingTranscriptMode: gamingMode,
+        );
+        if (res != null && res['plan'] is Map<String, dynamic>) {
+          final plan = res['plan'] as Map<String, dynamic>;
+          final previewPath = res['preview_url'] as String?;
+          _handleMotionPlanUpdated(clip.id, plan, previewPath);
+          success++;
+        } else {
+          failed++;
+          lastError = 'Respons kosong untuk klip ${i + 1}';
+        }
+      } catch (e) {
+        failed++;
+        lastError = e is ApiException ? e.message : e.toString();
+        debugPrint('Batch motion gagal untuk ${clip.id}: $e');
+      }
+    }
+
+    if (!mounted) return;
+    setState(() {
+      _isBatchMotion = false;
+      _batchMotionDone = _batchMotionTotal;
+    });
+
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        backgroundColor: failed == 0 ? CfColors.brand : CfColors.surfaceRaised,
+        duration: const Duration(seconds: 5),
+        content: Text(
+          failed == 0
+              ? 'Gaya "$styleName" diterapkan ke $success klip.'
+              : 'Selesai: $success berhasil, $failed gagal'
+                  '${lastError != null ? ' — $lastError' : ''}',
+          style: TextStyle(
+            color: failed == 0 ? Colors.black : CfColors.textPrimary,
+          ),
+        ),
+      ),
+    );
+  }
+
   /// Sig override caption terakhir per klip — deteksi edit tanpa bergantung prev.value.
   final Map<String, String> _captionOverrideSig = {};
 
@@ -199,10 +311,21 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     ref.read(selectedClipIdProvider.notifier).select(_candidates[i].id);
   }
 
+  /// Seek ke posisi absolut klip (startMs-based). Clip-cuts memakai offset relatif 0.
+  void _seekAbsolute(Clip clip, int absoluteMs) {
+    final c = _videoController;
+    if (c == null || !c.value.isInitialized) return;
+    final ms = _videoIsClipNative
+        ? (absoluteMs - clip.startMs).clamp(0, clip.durationMs)
+        : absoluteMs;
+    c.seekTo(Duration(milliseconds: ms));
+  }
+
   void _replay(Clip clip) {
     final c = _videoController;
     if (c == null || !c.value.isInitialized) return;
-    c.seekTo(Duration(milliseconds: clip.startMs)).then((_) => c.play());
+    final start = _videoIsClipNative ? 0 : clip.startMs;
+    c.seekTo(Duration(milliseconds: start)).then((_) => c.play());
   }
 
   /// Koreksi transkrip (override kata) ikut ke subtitle & teks motion: preview motion dirender
@@ -240,10 +363,41 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   @override
   void dispose() {
     _captionMotionTimer?.cancel();
+    _proxyRetryTimer?.cancel();
+    _angleSaveTimer?.cancel();
     _videoController?.dispose();
     _playbackMs.dispose();
     _pauseMotion.dispose();
     super.dispose();
+  }
+
+  /// Ubah path absolut di bawah `workspace/` → URL `/workspace/...`.
+  String? _workspaceUrlFromAbs(String absPath, String mediaHost) {
+    final norm = absPath.replaceAll('\\', '/');
+    final idx = norm.toLowerCase().indexOf('/workspace/');
+    if (idx >= 0) {
+      return '$mediaHost${norm.substring(idx)}';
+    }
+    final rel = norm.replaceFirst(RegExp(r'^\./'), '');
+    if (rel.startsWith('workspace/')) {
+      return '$mediaHost/$rel';
+    }
+    return null;
+  }
+
+  void _scheduleProxyRetry(Clip clip) {
+    if (_proxyRetryClipId != clip.id) {
+      _proxyRetryClipId = clip.id;
+      _proxyRetryAttempt = 0;
+    }
+    if (_proxyRetryAttempt >= 12) return; // ~60s @ 5s
+    _proxyRetryTimer?.cancel();
+    _proxyRetryTimer = Timer(const Duration(seconds: 5), () {
+      if (!mounted) return;
+      if (_loadedClipId != clip.id || !_hasPlayerError) return;
+      _proxyRetryAttempt++;
+      _setupVideoForClip(clip, forceReload: true);
+    });
   }
 
   Future<void> _setupVideoForClip(Clip clip, {bool forceReload = false}) async {
@@ -260,8 +414,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     });
 
     try {
-      // Jika source_id sama dan controller sudah terinisialisasi, cukup seek ke startMs
+      // Proxy penuh (bukan clip_cuts): boleh reuse controller antar-klip sumber sama.
       if (!forceReload &&
+          !_videoIsClipNative &&
           _videoController != null &&
           _loadedSourceId == clip.sourceId &&
           _videoController!.value.isInitialized) {
@@ -277,7 +432,6 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         return;
       }
 
-      // Dispose controller lama jika berganti sumber video
       final oldController = _videoController;
       _videoController = null;
       await oldController?.dispose();
@@ -285,29 +439,139 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       _loadedSourceId = clip.sourceId;
       final baseUrl = ref.read(dioProvider).options.baseUrl;
       final mediaHost = baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
-      // Web: bust cache proxy agar frame/audio tidak tertahan browser.
       final bust = kIsWeb
           ? '?v=${clip.id.hashCode.abs()}_${clip.motionSchemaVersion ?? 0}'
           : '';
-      final videoUrl =
-          '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4$bust';
 
-      final newController = VideoPlayerController.networkUrl(
-        Uri.parse(videoUrl),
-      );
+      // Urutan: proxy lokal → proxy HTTP → clip_cuts → video sumber (downloads).
+      final attempts = <({String label, File? file, String? url, bool clipNative})>[];
 
-      await newController.initialize();
-      await newController.seekTo(Duration(milliseconds: clip.startMs));
+      if (!kIsWeb) {
+        for (final path in [
+          'workspace/proxies/${clip.sourceId}_preview.mp4',
+          '../workspace/proxies/${clip.sourceId}_preview.mp4',
+          'D:/flutter_project/Clipforge/workspace/proxies/${clip.sourceId}_preview.mp4',
+        ]) {
+          attempts.add((
+            label: 'local-proxy',
+            file: File(path),
+            url: null,
+            clipNative: false,
+          ));
+        }
+      }
+
+      attempts.add((
+        label: 'proxy',
+        file: null,
+        url: '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4$bust',
+        clipNative: false,
+      ));
+
+      final cutRel = clip.clipCutUrl ??
+          (clip.hasClipCut ? '/workspace/clip_cuts/${clip.id}.mp4' : null);
+      if (!kIsWeb) {
+        final localCut = clip.renderPath;
+        if (localCut != null && localCut.isNotEmpty) {
+          attempts.add((
+            label: 'local-cut',
+            file: File(localCut),
+            url: null,
+            clipNative: true,
+          ));
+        }
+        // File lokal: aman di-skip bila tidak ada (existsSync).
+        attempts.add((
+          label: 'local-cut-rel',
+          file: File('workspace/clip_cuts/${clip.id}.mp4'),
+          url: null,
+          clipNative: true,
+        ));
+        attempts.add((
+          label: 'local-cut-rel-parent',
+          file: File('../workspace/clip_cuts/${clip.id}.mp4'),
+          url: null,
+          clipNative: true,
+        ));
+      }
+      // Network clip_cuts hanya bila API mengonfirmasi (hindari HTTP hang 404).
+      if (cutRel != null) {
+        attempts.add((
+          label: 'clip-cut',
+          file: null,
+          url: cutRel.startsWith('http') ? cutRel : '$mediaHost$cutRel$bust',
+          clipNative: true,
+        ));
+      }
+
+      // Fallback terakhir: file sumber penuh di downloads (seek ke startMs).
+      final sources = ref.read(sourcesProvider).value ?? const <Source>[];
+      Source? src;
+      for (final s in sources) {
+        if (s.id == clip.sourceId) {
+          src = s;
+          break;
+        }
+      }
+      if (src != null && src.filePath.isNotEmpty) {
+        if (!kIsWeb) {
+          attempts.add((
+            label: 'local-source',
+            file: File(src.filePath),
+            url: null,
+            clipNative: false,
+          ));
+        }
+        final srcUrl = _workspaceUrlFromAbs(src.filePath, mediaHost);
+        if (srcUrl != null) {
+          attempts.add((
+            label: 'source',
+            file: null,
+            url: '$srcUrl$bust',
+            clipNative: false,
+          ));
+        }
+      }
+
+      VideoPlayerController? newController;
+      var usedClipNative = false;
+      Object? lastError;
+
+      for (final attempt in attempts) {
+        final file = attempt.file;
+        if (file != null && !file.existsSync()) continue;
+        try {
+          final ctrl = file != null
+              ? VideoPlayerController.file(file)
+              : VideoPlayerController.networkUrl(Uri.parse(attempt.url!));
+          await ctrl.initialize();
+          newController = ctrl;
+          usedClipNative = attempt.clipNative;
+          debugPrint('Live preview OK via ${attempt.label} for ${clip.id}');
+          break;
+        } catch (e) {
+          lastError = e;
+          debugPrint('Live preview skip ${attempt.label}: $e');
+        }
+      }
+
+      if (newController == null) {
+        throw lastError ?? Exception('Tidak ada sumber video preview');
+      }
+
+      final seekMs = usedClipNative ? 0 : clip.startMs;
+      await newController.seekTo(Duration(milliseconds: seekMs));
       await newController.setLooping(false);
 
       newController.addListener(() {
         if (!mounted || _videoController != newController) return;
         final c = _boundsClip ?? clip;
-        final pos = newController.value.position;
-        final start = Duration(milliseconds: c.startMs);
-        final end = Duration(milliseconds: c.endMs);
+        final pos = newController!.value.position;
+        final start = Duration(milliseconds: _videoIsClipNative ? 0 : c.startMs);
+        final end = _videoIsClipNative
+            ? Duration(milliseconds: c.durationMs)
+            : Duration(milliseconds: c.endMs);
 
-        // Ulang otomatis (looping) hanya di dalam rentang klip [startMs .. endMs]
         if (pos >= end) {
           newController.seekTo(start);
         }
@@ -315,21 +579,26 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         if (newController.value.isPlaying != _isPlaying) {
           if (newController.value.isPlaying) _pauseMotion.value++;
           setState(() {
-            _isPlaying = newController.value.isPlaying;
+            _isPlaying = newController!.value.isPlaying;
           });
         }
 
-        if ((pos.inMilliseconds - _playbackMs.value).abs() > 15) {
-          _playbackMs.value = pos.inMilliseconds;
+        final displayMs = _videoIsClipNative
+            ? c.startMs + pos.inMilliseconds
+            : pos.inMilliseconds;
+        if ((displayMs - _playbackMs.value).abs() > 15) {
+          _playbackMs.value = displayMs;
         }
       });
 
       if (mounted) {
         setState(() {
           _videoController = newController;
+          _videoIsClipNative = usedClipNative;
           _isPlayerLoading = false;
           _hasPlayerError = false;
           _isPlaying = false;
+          _proxyRetryAttempt = 0;
         });
         _playbackMs.value = clip.startMs;
       }
@@ -340,7 +609,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           _isPlayerLoading = false;
           _hasPlayerError = true;
           _isPlaying = false;
+          _videoIsClipNative = false;
         });
+        _scheduleProxyRetry(clip);
       }
     }
   }
@@ -355,8 +626,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       setState(() => _isPlaying = false);
     } else {
       final pos = _videoController!.value.position;
-      final start = Duration(milliseconds: clip.startMs);
-      final end = Duration(milliseconds: clip.endMs);
+      final start = Duration(milliseconds: _videoIsClipNative ? 0 : clip.startMs);
+      final end = _videoIsClipNative
+          ? Duration(milliseconds: clip.durationMs)
+          : Duration(milliseconds: clip.endMs);
       if (pos < start || pos >= end) {
         _videoController!.seekTo(start).then((_) {
           _videoController!.play();
@@ -436,7 +709,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   ) async {
     // Hanya kirim kunci patch — JSONB || di server menggabungkan tanpa
     // menimpa captions.overrides dari salinan lokal yang usang.
-    final safePatch = Map<String, dynamic>.from(patch)..remove('captions');
+    // hook_headline = kolom klip, bukan isi edit_spec.
+    final safePatch = Map<String, dynamic>.from(patch)
+      ..remove('captions')
+      ..remove('hook_headline');
     final mergedSpec = <String, dynamic>{...?clip.editSpec, ...safePatch};
     // Pertahankan captions dari server bila salinan lokal tidak punya overrides terbaru.
     final serverCaps = clip.editSpec?['captions'];
@@ -461,7 +737,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     });
     final put = await updateClipData(ref, clip.id, {
       if (newHook != null) 'hook_headline': newHook,
-      'edit_spec': safePatch,
+      if (safePatch.isNotEmpty) 'edit_spec': safePatch,
       'edit_rev': clip.editRev,
     });
     final ok = put.ok;
@@ -476,6 +752,69 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         ),
       );
     }
+  }
+
+  /// Angle/Grid di timeline Review → `edit_spec.reframe`.
+  void _handleAnglesChanged(
+    Clip clip,
+    List<ClipAngle> angles, {
+    required bool live,
+    List<(int, int)> suppressSplitRanges = const [],
+  }) {
+    final patch = <String, dynamic>{
+      'reframe': ClipAngle.toEditSpec(angles),
+    };
+    final merged = <String, dynamic>{...?clip.editSpec, ...patch};
+    final updated = clip.copyWith(editSpec: merged);
+    setState(() {
+      _localClipOverrides.remove(clip.id);
+      _trimOverrides[clip.id] = updated;
+    });
+    if (live) {
+      _angleSaveTimer?.cancel();
+      return;
+    }
+    _angleSaveTimer?.cancel();
+    _angleSaveTimer = Timer(const Duration(milliseconds: 180), () {
+      if (!mounted) return;
+      unawaited(_handleTimelineSpecPatch(updated, patch));
+    });
+    // suppressSplitRanges dipakai di Editor untuk buang Grid AI; di Review
+    // cukup simpan reframe — outline AI hilang bila angle split menutupinya.
+    if (suppressSplitRanges.isNotEmpty) {
+      // no-op: marker AI tetap bisa di-seed ulang via drag di timeline
+    }
+  }
+
+  Future<void> _handleAngleTap(Clip clip, ClipAngle angle) async {
+    _seekAbsolute(clip, angle.startMs);
+    final current = ClipAngle.fromEditSpec(
+      _resolveDisplayedClip(clip).editSpec,
+    );
+    final merged = ClipAngle.mergeSplitMoments(
+      current,
+      clip.motionSpec,
+      clip.startMs,
+    );
+    final known = merged.any((a) => a.id == angle.id);
+    var list = known ? merged : [...merged, angle];
+    var target = list.firstWhere(
+      (a) => a.id == angle.id,
+      orElse: () => angle,
+    );
+    if (!known) {
+      _handleAnglesChanged(clip, list, live: false);
+    }
+
+    final result = await showDialog<ClipAngle>(
+      context: context,
+      builder: (ctx) => _ReviewAngleDialog(angle: target),
+    );
+    if (result == null || !mounted) return;
+    final next = [
+      for (final a in list) a.id == result.id ? result : a,
+    ];
+    _handleAnglesChanged(clip, next, live: false);
   }
 
   /// Setelah filter "Suara gamer saja": Live ikut drop_word_idxs, bake ulang Motion/export.
@@ -1082,12 +1421,23 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             onApprove: () => _handleApprove(clip, candidates.length),
             onReject: () => _handleReject(clip, candidates.length),
             onTrim: (s, e) => _handleTrim(clip, startMs: s, endMs: e),
-            onSeek: (value) =>
-                _videoController?.seekTo(Duration(milliseconds: value)),
+            onSeek: (value) => _seekAbsolute(clip, value),
             onEditSpecChanged: (patch) => _handleTimelineSpecPatch(clip, patch),
+            onAngleTap: (a) => _handleAngleTap(clip, a),
+            onAnglesChanged: (angles, {required live, suppressSplitRanges = const []}) =>
+                _handleAnglesChanged(
+                  clip,
+                  angles,
+                  live: live,
+                  suppressSplitRanges: suppressSplitRanges,
+                ),
             onMotionPlanUpdated: (plan, previewPath) => _handleMotionPlanUpdated(clip.id, plan, previewPath),
             onGamingTranscriptApplied: (spec) =>
                 _handleGamingTranscriptApplied(clip, spec),
+            onApplyStyleToAll: _applyMotionStyleToAll,
+            isBatchMotion: _isBatchMotion,
+            batchMotionDone: _batchMotionDone,
+            batchMotionTotal: _batchMotionTotal,
           ),
           expanded: (ctx) => _ReviewDesktopView(
             clip: clip,
@@ -1102,12 +1452,23 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
               _setupVideoForClip(candidates[i]);
             },
             onTrim: (s, e) => _handleTrim(clip, startMs: s, endMs: e),
-            onSeek: (value) =>
-                _videoController?.seekTo(Duration(milliseconds: value)),
+            onSeek: (value) => _seekAbsolute(clip, value),
             onEditSpecChanged: (patch) => _handleTimelineSpecPatch(clip, patch),
+            onAngleTap: (a) => _handleAngleTap(clip, a),
+            onAnglesChanged: (angles, {required live, suppressSplitRanges = const []}) =>
+                _handleAnglesChanged(
+                  clip,
+                  angles,
+                  live: live,
+                  suppressSplitRanges: suppressSplitRanges,
+                ),
             onMotionPlanUpdated: (plan, previewPath) => _handleMotionPlanUpdated(clip.id, plan, previewPath),
             onGamingTranscriptApplied: (spec) =>
                 _handleGamingTranscriptApplied(clip, spec),
+            onApplyStyleToAll: _applyMotionStyleToAll,
+            isBatchMotion: _isBatchMotion,
+            batchMotionDone: _batchMotionDone,
+            batchMotionTotal: _batchMotionTotal,
           ),
         ),
       ),
@@ -1816,8 +2177,14 @@ class _ReviewCompactView extends StatelessWidget {
     required this.onTrim,
     this.onSeek,
     this.onEditSpecChanged,
+    this.onAngleTap,
+    this.onAnglesChanged,
     this.onMotionPlanUpdated,
     this.onGamingTranscriptApplied,
+    this.onApplyStyleToAll,
+    this.isBatchMotion = false,
+    this.batchMotionDone = 0,
+    this.batchMotionTotal = 0,
   });
 
   final Clip clip;
@@ -1832,8 +2199,18 @@ class _ReviewCompactView extends StatelessWidget {
   final Future<void> Function(int startMs, int endMs) onTrim;
   final ValueChanged<int>? onSeek;
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
+  final ValueChanged<ClipAngle>? onAngleTap;
+  final void Function(
+    List<ClipAngle> angles, {
+    required bool live,
+    List<(int, int)> suppressSplitRanges,
+  })? onAnglesChanged;
   final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
   final ValueChanged<Map<String, dynamic>>? onGamingTranscriptApplied;
+  final VoidCallback? onApplyStyleToAll;
+  final bool isBatchMotion;
+  final int batchMotionDone;
+  final int batchMotionTotal;
 
   @override
   Widget build(BuildContext context) {
@@ -1899,6 +2276,8 @@ class _ReviewCompactView extends StatelessWidget {
                   onTrackTap: (tabIdx) =>
                       context.go('/editor?clipId=${clip.id}', extra: clip),
                   onEditSpecChanged: onEditSpecChanged,
+                  onAngleTap: onAngleTap,
+                  onAnglesChanged: onAnglesChanged,
                 ),
                 const SizedBox(height: CfSpace.s4),
 
@@ -1934,6 +2313,11 @@ class _ReviewCompactView extends StatelessWidget {
                   clip: clip,
                   onMotionPlanUpdated: onMotionPlanUpdated,
                   onGamingTranscriptApplied: onGamingTranscriptApplied,
+                  onApplyStyleToAll: onApplyStyleToAll,
+                  candidateCount: candidates.length,
+                  isBatchMotion: isBatchMotion,
+                  batchMotionDone: batchMotionDone,
+                  batchMotionTotal: batchMotionTotal,
                 ),
                 const SizedBox(height: CfSpace.s4),
 
@@ -1947,9 +2331,9 @@ class _ReviewCompactView extends StatelessWidget {
                   builder: (ms) => _ClipTranscriptCard(
                     clip: clip,
                     currentPlaybackMs: ms,
-                    onSeekWord: (ms) =>
-                        videoController?.seekTo(Duration(milliseconds: ms)),
+                    onSeekWord: onSeek,
                     onMotionPlanUpdated: onMotionPlanUpdated,
+                    onEditSpecChanged: onEditSpecChanged,
                   ),
                 ),
                 const SizedBox(height: CfSpace.s5),
@@ -1974,8 +2358,14 @@ class _ReviewDesktopView extends StatelessWidget {
     required this.onTrim,
     this.onSeek,
     this.onEditSpecChanged,
+    this.onAngleTap,
+    this.onAnglesChanged,
     this.onMotionPlanUpdated,
     this.onGamingTranscriptApplied,
+    this.onApplyStyleToAll,
+    this.isBatchMotion = false,
+    this.batchMotionDone = 0,
+    this.batchMotionTotal = 0,
   });
 
   final Clip clip;
@@ -1989,8 +2379,18 @@ class _ReviewDesktopView extends StatelessWidget {
   final Future<void> Function(int startMs, int endMs) onTrim;
   final ValueChanged<int>? onSeek;
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
+  final ValueChanged<ClipAngle>? onAngleTap;
+  final void Function(
+    List<ClipAngle> angles, {
+    required bool live,
+    List<(int, int)> suppressSplitRanges,
+  })? onAnglesChanged;
   final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
   final ValueChanged<Map<String, dynamic>>? onGamingTranscriptApplied;
+  final VoidCallback? onApplyStyleToAll;
+  final bool isBatchMotion;
+  final int batchMotionDone;
+  final int batchMotionTotal;
 
   @override
   Widget build(BuildContext context) {
@@ -2134,6 +2534,8 @@ class _ReviewDesktopView extends StatelessWidget {
                       onTrackTap: (tabIdx) =>
                           context.go('/editor?clipId=${clip.id}', extra: clip),
                       onEditSpecChanged: onEditSpecChanged,
+                      onAngleTap: onAngleTap,
+                      onAnglesChanged: onAnglesChanged,
                     ),
                   ),
                 ],
@@ -2203,6 +2605,11 @@ class _ReviewDesktopView extends StatelessWidget {
                   clip: clip,
                   onMotionPlanUpdated: onMotionPlanUpdated,
                   onGamingTranscriptApplied: onGamingTranscriptApplied,
+                  onApplyStyleToAll: onApplyStyleToAll,
+                  candidateCount: candidates.length,
+                  isBatchMotion: isBatchMotion,
+                  batchMotionDone: batchMotionDone,
+                  batchMotionTotal: batchMotionTotal,
                 ),
                 const SizedBox(height: CfSpace.s3),
                 _ClipCaptionSettingsCard(clip: clip),
@@ -2212,9 +2619,9 @@ class _ReviewDesktopView extends StatelessWidget {
                   builder: (ms) => _ClipTranscriptCard(
                     clip: clip,
                     currentPlaybackMs: ms,
-                    onSeekWord: (ms) =>
-                        videoController?.seekTo(Duration(milliseconds: ms)),
+                    onSeekWord: onSeek,
                     onMotionPlanUpdated: onMotionPlanUpdated,
+                    onEditSpecChanged: onEditSpecChanged,
                   ),
                 ),
                 const SizedBox(height: CfSpace.s3),
@@ -2296,6 +2703,170 @@ class _ActiveWordListenableState extends State<_ActiveWordListenable> {
 
   @override
   Widget build(BuildContext context) => widget.builder(_ms);
+}
+
+/// Dialog sederhana atur kamera angle di Review (X / Y / Zoom / Split).
+class _ReviewAngleDialog extends StatefulWidget {
+  const _ReviewAngleDialog({required this.angle});
+
+  final ClipAngle angle;
+
+  @override
+  State<_ReviewAngleDialog> createState() => _ReviewAngleDialogState();
+}
+
+class _ReviewAngleDialogState extends State<_ReviewAngleDialog> {
+  late ClipAngle _a;
+
+  @override
+  void initState() {
+    super.initState();
+    _a = widget.angle;
+  }
+
+  Widget _slider({
+    required String label,
+    required double value,
+    required double min,
+    required double max,
+    required ValueChanged<double> onChanged,
+  }) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Row(
+          children: [
+            Text(
+              label,
+              style: const TextStyle(
+                color: CfColors.textSecondary,
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const Spacer(),
+            Text(
+              value.toStringAsFixed(2),
+              style: const TextStyle(
+                color: CfColors.textPrimary,
+                fontSize: 12,
+                fontFamily: 'GeistMono',
+              ),
+            ),
+          ],
+        ),
+        Slider(
+          value: value.clamp(min, max),
+          min: min,
+          max: max,
+          onChanged: (v) => setState(() => onChanged(v)),
+        ),
+      ],
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AlertDialog(
+      backgroundColor: CfColors.surface,
+      shape: RoundedRectangleBorder(
+        borderRadius: CfRadius.bLg,
+        side: const BorderSide(color: CfColors.border),
+      ),
+      title: Row(
+        children: [
+          Icon(
+            _a.split ? LucideIcons.layoutGrid : LucideIcons.video,
+            color: CfColors.brand,
+            size: 18,
+          ),
+          const SizedBox(width: 8),
+          Text(
+            _a.split ? 'Atur Grid kamera' : 'Atur Angle kamera',
+            style: const TextStyle(
+              color: CfColors.textPrimary,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+      content: SizedBox(
+        width: 340,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                'Split atas–bawah',
+                style: TextStyle(color: CfColors.textPrimary, fontSize: 13),
+              ),
+              value: _a.split,
+              activeThumbColor: CfColors.brand,
+              onChanged: (v) => setState(() => _a = _a.copyWith(split: v)),
+            ),
+            _slider(
+              label: _a.split ? 'X atas' : 'X (pan)',
+              value: _a.x,
+              min: 0,
+              max: 1,
+              onChanged: (v) => _a = _a.copyWith(x: v),
+            ),
+            _slider(
+              label: _a.split ? 'Y atas' : 'Y (tilt)',
+              value: _a.y,
+              min: 0,
+              max: 1,
+              onChanged: (v) => _a = _a.copyWith(y: v),
+            ),
+            _slider(
+              label: _a.split ? 'Zoom atas' : 'Zoom',
+              value: _a.zoom,
+              min: 1,
+              max: ClipAngle.maxZoom,
+              onChanged: (v) => _a = _a.copyWith(zoom: v),
+            ),
+            if (_a.split) ...[
+              const Divider(color: CfColors.border),
+              _slider(
+                label: 'X bawah',
+                value: _a.x2,
+                min: 0,
+                max: 1,
+                onChanged: (v) => _a = _a.copyWith(x2: v),
+              ),
+              _slider(
+                label: 'Y bawah',
+                value: _a.y2,
+                min: 0,
+                max: 1,
+                onChanged: (v) => _a = _a.copyWith(y2: v),
+              ),
+              _slider(
+                label: 'Zoom bawah',
+                value: _a.zoom2,
+                min: 1,
+                max: ClipAngle.maxZoom,
+                onChanged: (v) => _a = _a.copyWith(zoom2: v),
+              ),
+            ],
+          ],
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.of(context).pop(),
+          child: const Text('Batal', style: TextStyle(color: CfColors.textSecondary)),
+        ),
+        FilledButton(
+          style: FilledButton.styleFrom(backgroundColor: CfColors.brand),
+          onPressed: () => Navigator.of(context).pop(_a),
+          child: const Text('Simpan', style: TextStyle(color: Colors.black)),
+        ),
+      ],
+    );
+  }
 }
 
 /// Editor Judul & Metadata Klip (Hook Headline, Judul, Deskripsi) dengan controller persisten (PRD §5.2).
@@ -3145,6 +3716,11 @@ class _ClipMotionDirectorCard extends ConsumerStatefulWidget {
     required this.clip,
     this.onMotionPlanUpdated,
     this.onGamingTranscriptApplied,
+    this.onApplyStyleToAll,
+    this.candidateCount = 0,
+    this.isBatchMotion = false,
+    this.batchMotionDone = 0,
+    this.batchMotionTotal = 0,
   });
 
   final Clip clip;
@@ -3152,6 +3728,13 @@ class _ClipMotionDirectorCard extends ConsumerStatefulWidget {
 
   /// Setelah filter transcript gaming: update Live + bake ulang Preview Motion.
   final void Function(Map<String, dynamic> editSpec)? onGamingTranscriptApplied;
+
+  /// Satu klik: generate gaya terpilih untuk semua kandidat.
+  final VoidCallback? onApplyStyleToAll;
+  final int candidateCount;
+  final bool isBatchMotion;
+  final int batchMotionDone;
+  final int batchMotionTotal;
 
   @override
   ConsumerState<_ClipMotionDirectorCard> createState() =>
@@ -3443,9 +4026,47 @@ class _ClipMotionDirectorCardState
             ),
             const SizedBox(height: CfSpace.s3),
             ClipStylePicker(
-              enabled: !_isGenerating && !_isFilteringTranscript,
+              enabled: !_isGenerating &&
+                  !_isFilteringTranscript &&
+                  !widget.isBatchMotion,
               onGamingTranscriptModeChanged: _handleGamingTranscriptMode,
             ),
+            if (widget.onApplyStyleToAll != null &&
+                widget.candidateCount > 1) ...[
+              const SizedBox(height: CfSpace.s2),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: CfColors.brand,
+                    side: const BorderSide(color: CfColors.brand),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: CfRadius.bMd),
+                  ),
+                  icon: widget.isBatchMotion
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(LucideIcons.layers, size: 15),
+                  label: Text(
+                    widget.isBatchMotion
+                        ? 'Menerapkan ke semua… ${widget.batchMotionDone + 1}/${widget.batchMotionTotal}'
+                        : 'Terapkan gaya ke semua (${widget.candidateCount} klip)',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                    ),
+                  ),
+                  onPressed: (_isGenerating ||
+                          _isFilteringTranscript ||
+                          widget.isBatchMotion)
+                      ? null
+                      : widget.onApplyStyleToAll,
+                ),
+              ),
+            ],
             const SizedBox(height: CfSpace.s3),
             SizedBox(
               width: double.infinity,
@@ -3472,7 +4093,9 @@ class _ClipMotionDirectorCardState
                       : 'Generate AI Motion',
                   style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
                 ),
-                onPressed: _isGenerating ? null : _handleGenerateMotion,
+                onPressed: (_isGenerating || widget.isBatchMotion)
+                    ? null
+                    : _handleGenerateMotion,
               ),
             ),
             if (_isGenerating) ...[
@@ -3684,14 +4307,54 @@ class _ClipMotionDirectorCardState
             ),
             const SizedBox(height: CfSpace.s3),
             ClipStylePicker(
-              enabled: !_isGenerating && !_isFilteringTranscript,
+              enabled: !_isGenerating &&
+                  !_isFilteringTranscript &&
+                  !widget.isBatchMotion,
               onGamingTranscriptModeChanged: _handleGamingTranscriptMode,
             ),
+            if (widget.onApplyStyleToAll != null &&
+                widget.candidateCount > 1) ...[
+              const SizedBox(height: CfSpace.s2),
+              SizedBox(
+                width: double.infinity,
+                child: OutlinedButton.icon(
+                  style: OutlinedButton.styleFrom(
+                    foregroundColor: CfColors.brand,
+                    side: const BorderSide(color: CfColors.brand),
+                    padding: const EdgeInsets.symmetric(vertical: 10),
+                    shape: RoundedRectangleBorder(borderRadius: CfRadius.bMd),
+                  ),
+                  icon: widget.isBatchMotion
+                      ? const SizedBox(
+                          width: 14,
+                          height: 14,
+                          child: CircularProgressIndicator(strokeWidth: 2),
+                        )
+                      : const Icon(LucideIcons.layers, size: 15),
+                  label: Text(
+                    widget.isBatchMotion
+                        ? 'Menerapkan ke semua… ${widget.batchMotionDone + 1}/${widget.batchMotionTotal}'
+                        : 'Terapkan gaya ke semua (${widget.candidateCount} klip)',
+                    style: const TextStyle(
+                      fontWeight: FontWeight.bold,
+                      fontSize: 12,
+                    ),
+                  ),
+                  onPressed: (_isGenerating ||
+                          _isFilteringTranscript ||
+                          widget.isBatchMotion)
+                      ? null
+                      : widget.onApplyStyleToAll,
+                ),
+              ),
+            ],
             const SizedBox(height: CfSpace.s3),
             CfButton.secondary(
               label: _isGenerating ? 'Memperbarui...' : 'Generate Ulang',
               icon: LucideIcons.refreshCw,
-              onPressed: _isGenerating ? null : _handleGenerateMotion,
+              onPressed: (_isGenerating || widget.isBatchMotion)
+                  ? null
+                  : _handleGenerateMotion,
             ),
             if (_isGenerating) ...[
               const SizedBox(height: CfSpace.s3),
@@ -4157,12 +4820,14 @@ class _ClipTranscriptCard extends ConsumerStatefulWidget {
     required this.currentPlaybackMs,
     this.onSeekWord,
     this.onMotionPlanUpdated,
+    this.onEditSpecChanged,
   });
 
   final Clip clip;
   final int currentPlaybackMs;
   final ValueChanged<int>? onSeekWord;
   final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
+  final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
 
   @override
   ConsumerState<_ClipTranscriptCard> createState() =>
@@ -4251,6 +4916,13 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
       // 1. Generate Teks Judul & Hook Headline
       final textRes = await generateClipText(ref, widget.clip.id);
       if (mounted) setState(() => _isGeneratingText = false);
+
+      final newHook = textRes?['hook_headline'] as String? ??
+          textRes?['title'] as String?;
+      if (newHook != null && newHook.trim().isNotEmpty && mounted) {
+        // Segera tampilkan penanda HOOK di timeline (jangan tunggu refresh provider).
+        widget.onEditSpecChanged?.call({'hook_headline': newHook.trim()});
+      }
 
       // 2. Generate Semantic Motion Plan (Framing Kamera 1.22x, Tipografi Kinetic Slam, Foley SFX, Primitif Rive)
       final motionRes = await generateClipMotionPlan(ref, widget.clip.id);
@@ -4865,7 +5537,8 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
             )
           else if (words.isEmpty)
             const Text(
-              'Belum ada transkrip kata untuk klip ini.',
+              'Tidak ada ucapan Whisper di rentang klip ini. '
+              'Video gaming sering minim dialog — klip dipilih dari peak audio, bukan teks.',
               style: TextStyle(color: CfColors.textTertiary, fontSize: 12),
             )
           else if (_isParagraphMode) ...[

@@ -1077,6 +1077,8 @@ pub async fn import_pack_handler(
             "clip_count": imported_clips.len(),
             "cut_count": cuts_restored,
             "status": "ready",
+            // Proxy FFmpeg masih di latar — Review harus fallback ke clip_cuts / retry.
+            "proxy_pending": true,
             "video_path": video_path_str,
             "includes_video": true,
             "includes_clip_cuts": cuts_restored > 0,

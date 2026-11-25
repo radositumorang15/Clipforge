@@ -621,7 +621,8 @@ async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoR
     let rows = sqlx::query(
         r#"
         SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec, motion_spec, motion_schema_version,
-               COALESCE(edit_rev, 0)::bigint AS edit_rev, COALESCE(motion_rev, 0)::bigint AS motion_rev
+               COALESCE(edit_rev, 0)::bigint AS edit_rev, COALESCE(motion_rev, 0)::bigint AS motion_rev,
+               render_path
         FROM clips
         ORDER BY created_at DESC
         "#,
@@ -630,49 +631,7 @@ async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoR
     .await
     .map_err(|e| CoreError::ExternalService(format!("Failed to get all clips: {}", e)))?;
 
-    let items: Vec<serde_json::Value> = rows
-        .into_iter()
-        .map(|r| {
-            let id: Uuid = r.get("id");
-            let src_id: Uuid = r.get("source_id");
-            let start_s: f64 = r.get("start_s");
-            let end_s: f64 = r.get("end_s");
-            let score: f32 = r.get("score");
-            let features: serde_json::Value = r.get("features");
-            let reason: Option<String> = r.get("reason");
-            let clip_state: String = r.get("state");
-            let title: Option<String> = r.get("title");
-            let description: Option<String> = r.get("description");
-            let hashtags: Option<Vec<String>> = r.get("hashtags");
-            let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
-            let edit_spec: serde_json::Value = r.get("edit_spec");
-            let motion_spec: serde_json::Value = r.try_get("motion_spec").unwrap_or(serde_json::Value::Null);
-            let motion_schema_version: Option<String> = r.try_get("motion_schema_version").ok();
-            let edit_rev: i64 = r.try_get("edit_rev").unwrap_or(0);
-            let motion_rev: i64 = r.try_get("motion_rev").unwrap_or(0);
-
-            serde_json::json!({
-                "id": id,
-                "source_id": src_id,
-                "start_s": start_s,
-                "end_s": end_s,
-                "score": score,
-                "features": features.clone(),
-                "hook_headline": features.get("hook_headline").cloned().unwrap_or(serde_json::Value::Null),
-                "reason": reason,
-                "state": clip_state,
-                "title": title,
-                "description": description,
-                "hashtags": hashtags,
-                "created_at": created_at,
-                "edit_spec": edit_spec,
-                "motion_spec": motion_spec,
-                "motion_schema_version": motion_schema_version,
-                "edit_rev": edit_rev,
-                "motion_rev": motion_rev
-            })
-        })
-        .collect();
+    let items: Vec<serde_json::Value> = rows.into_iter().map(clip_row_to_json).collect();
 
     Ok(Json(items))
 }
@@ -706,6 +665,54 @@ async fn get_analytics(State(state): State<Arc<AppState>>) -> Result<impl IntoRe
     })))
 }
 
+/// Serialisasi baris klip → JSON API (termasuk render_path / clip_cut_url untuk Live preview).
+fn clip_row_to_json(r: sqlx::postgres::PgRow) -> serde_json::Value {
+    let id: Uuid = r.get("id");
+    let src_id: Uuid = r.get("source_id");
+    let start_s: f64 = r.get("start_s");
+    let end_s: f64 = r.get("end_s");
+    let score: f32 = r.get("score");
+    let features: serde_json::Value = r.get("features");
+    let reason: Option<String> = r.get("reason");
+    let clip_state: String = r.get("state");
+    let title: Option<String> = r.get("title");
+    let description: Option<String> = r.get("description");
+    let hashtags: Option<Vec<String>> = r.get("hashtags");
+    let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
+    let edit_spec: serde_json::Value = r.get("edit_spec");
+    let motion_spec: serde_json::Value = r.try_get("motion_spec").unwrap_or(serde_json::Value::Null);
+    let motion_schema_version: Option<String> = r.try_get("motion_schema_version").ok();
+    let edit_rev: i64 = r.try_get("edit_rev").unwrap_or(0);
+    let motion_rev: i64 = r.try_get("motion_rev").unwrap_or(0);
+    let render_path: Option<String> = r.try_get("render_path").ok().flatten();
+    let clip_cut_url = render_path
+        .as_ref()
+        .map(|_| format!("/workspace/clip_cuts/{id}.mp4"));
+
+    serde_json::json!({
+        "id": id,
+        "source_id": src_id,
+        "start_s": start_s,
+        "end_s": end_s,
+        "score": score,
+        "features": features.clone(),
+        "hook_headline": features.get("hook_headline").cloned().unwrap_or(serde_json::Value::Null),
+        "reason": reason,
+        "state": clip_state,
+        "title": title,
+        "description": description,
+        "hashtags": hashtags,
+        "created_at": created_at,
+        "edit_spec": edit_spec,
+        "motion_spec": motion_spec,
+        "motion_schema_version": motion_schema_version,
+        "edit_rev": edit_rev,
+        "motion_rev": motion_rev,
+        "render_path": render_path,
+        "clip_cut_url": clip_cut_url,
+    })
+}
+
 async fn get_source_clips(
     State(state): State<Arc<AppState>>,
     Path(source_id): Path<Uuid>,
@@ -713,7 +720,8 @@ async fn get_source_clips(
     let rows = sqlx::query(
         r#"
         SELECT id, source_id, start_s::float8 as start_s, end_s::float8 as end_s, score::float4 as score, features, reason, state, title, description, hashtags, created_at, edit_spec, motion_spec, motion_schema_version,
-               COALESCE(edit_rev, 0)::bigint AS edit_rev, COALESCE(motion_rev, 0)::bigint AS motion_rev
+               COALESCE(edit_rev, 0)::bigint AS edit_rev, COALESCE(motion_rev, 0)::bigint AS motion_rev,
+               render_path
         FROM clips
         WHERE source_id = $1
         ORDER BY score DESC
@@ -724,49 +732,7 @@ async fn get_source_clips(
     .await
     .map_err(|e| CoreError::ExternalService(format!("Failed to get clips: {}", e)))?;
 
-    let items: Vec<serde_json::Value> = rows
-        .into_iter()
-        .map(|r| {
-            let id: Uuid = r.get("id");
-            let src_id: Uuid = r.get("source_id");
-            let start_s: f64 = r.get("start_s");
-            let end_s: f64 = r.get("end_s");
-            let score: f32 = r.get("score");
-            let features: serde_json::Value = r.get("features");
-            let reason: Option<String> = r.get("reason");
-            let clip_state: String = r.get("state");
-            let title: Option<String> = r.get("title");
-            let description: Option<String> = r.get("description");
-            let hashtags: Option<Vec<String>> = r.get("hashtags");
-            let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
-            let edit_spec: serde_json::Value = r.get("edit_spec");
-            let motion_spec: serde_json::Value = r.try_get("motion_spec").unwrap_or(serde_json::Value::Null);
-            let motion_schema_version: Option<String> = r.try_get("motion_schema_version").ok();
-            let edit_rev: i64 = r.try_get("edit_rev").unwrap_or(0);
-            let motion_rev: i64 = r.try_get("motion_rev").unwrap_or(0);
-
-            serde_json::json!({
-                "id": id,
-                "source_id": src_id,
-                "start_s": start_s,
-                "end_s": end_s,
-                "score": score,
-                "features": features.clone(),
-                "hook_headline": features.get("hook_headline").cloned().unwrap_or(serde_json::Value::Null),
-                "reason": reason,
-                "state": clip_state,
-                "title": title,
-                "description": description,
-                "hashtags": hashtags,
-                "created_at": created_at,
-                "edit_spec": edit_spec,
-                "motion_spec": motion_spec,
-                "motion_schema_version": motion_schema_version,
-                "edit_rev": edit_rev,
-                "motion_rev": motion_rev
-            })
-        })
-        .collect();
+    let items: Vec<serde_json::Value> = rows.into_iter().map(clip_row_to_json).collect();
 
     Ok(Json(items))
 }
@@ -1534,35 +1500,20 @@ async fn get_clip_transcript(
         })
         .collect();
 
-    if words.is_empty() {
-        let sample_sentence = format!(
-            "{} {}",
-            clip_title.unwrap_or_else(|| "Halo semua di video kali ini kita akan bahas tips penting".to_string()),
-            clip_reason.unwrap_or_else(|| "yang sangat bermanfaat dan jangan sampai kalian lewatkan".to_string())
-        );
-        let raw_tokens: Vec<&str> = sample_sentence.split_whitespace().collect();
-        let dur = (end_s - start_s).max(5.0);
-        let step = dur / (raw_tokens.len() as f64).max(1.0);
-
-        for (i, tok) in raw_tokens.into_iter().enumerate() {
-            let w_start = start_s + (i as f64 * step);
-            let w_end = (w_start + step * 0.9).min(end_s);
-            words.push(serde_json::json!({
-                "idx": i as i32,
-                "start_s": w_start,
-                "end_s": w_end,
-                "start_ms": (w_start * 1000.0) as i64,
-                "end_ms": (w_end * 1000.0) as i64,
-                "word": tok
-            }));
-        }
-    }
+    // Jangan mengarang kata dari title/reason — UI harus tahu bila Whisper kosong
+    // (sering di gaming audiovisual: peak audio tanpa VO di jendela klip).
+    let _ = (clip_title, clip_reason);
 
     Ok(Json(serde_json::json!({
         "clip_id": clip_id,
         "source_id": source_id,
         "total_words": words.len(),
-        "words": words
+        "words": words,
+        "empty_reason": if words.is_empty() {
+            Some("Tidak ada kata Whisper di rentang klip ini. Video mungkin minim ucapan (mode audio-visual) atau transkripsi belum lengkap.")
+        } else {
+            None
+        },
     })))
 }
 

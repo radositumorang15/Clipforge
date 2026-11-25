@@ -16,7 +16,6 @@ import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/cf_chip.dart';
-import '../../../core/widgets/floating_progress_chip.dart';
 import '../../../core/widgets/pipeline_card.dart';
 
 class StudioScreen extends ConsumerStatefulWidget {
@@ -113,13 +112,6 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   CfStatusType _renderStatus = CfStatusType.queued;
   double _renderProgress = 0.0;
 
-  // Chip progres mengambang (sinkron stage pipeline)
-  String? _workChipTitle;
-  String? _workChipDetail;
-  double? _workChipPercent;
-  FloatingProgressPhase _workChipPhase = FloatingProgressPhase.running;
-  Timer? _workChipHide;
-
   @override
   void initState() {
     super.initState();
@@ -140,13 +132,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             prev?.stage == next.stage) {
           return;
         }
-        final wasProcessing = prev?.isProcessing == true;
         _applySessionSnapshot(next);
-        if (wasProcessing &&
-            next.stage == 'done' &&
-            next.isProcessing == false) {
-          _onJobFinished();
-        }
+        // Notifikasi selesai ditangani StudioJobOverlayHost (global) —
+        // agar tetap muncul saat user di Review/Editor.
       });
       // Bila session sudah memproses, cukup apply; else cek backend.
       final s = ref.read(studioSessionProvider);
@@ -171,7 +159,6 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   void dispose() {
     // Jangan hentikan polling — itu milik studioSessionProvider (survive navigasi).
     _sessionSub = null;
-    _workChipHide?.cancel();
     _urlController.dispose();
     _localPathController.dispose();
     _audienceController.dispose();
@@ -245,69 +232,8 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         _jobLogs = List<Map<String, dynamic>>.from(s.logs);
       }
       _updateStageUI(s.stage, s.progress, s.stageLabel ?? s.statusMessage);
-      if (s.stage == 'done' &&
-          (s.statusMessage?.contains('Berhasil') == true ||
-              s.stageLabel?.contains('Berhasil') == true)) {
-        // Snackbar hanya sekali saat baru selesai — deteksi via prev di listener.
-      }
     });
     _scrollToBottomLogs();
-    if (s.stage == 'done' || s.stage == 'failed' || s.stage == 'cancelled') {
-      _scheduleWorkChipHide();
-    }
-  }
-
-  bool get _workChipVisible => _workChipTitle != null;
-
-  String _chipTitleForStage(String stage) {
-    switch (stage) {
-      case 'transcribe':
-        return 'Transcribe Audio';
-      case 'analyze':
-      case 'scoring':
-        return 'Analyze Highlights';
-      case 'render':
-        return 'Generate Clips';
-      case 'ingest':
-      case 'queued':
-      default:
-        return 'Ingest Footage';
-    }
-  }
-
-  /// Dipanggil dari dalam setState / bersama update stage (tanpa setState sendiri).
-  void _applyWorkChipRunning(String stage, double progress, String? stageLabel) {
-    _workChipHide?.cancel();
-    _workChipTitle = _chipTitleForStage(stage);
-    _workChipDetail = (stageLabel != null && stageLabel.trim().isNotEmpty)
-        ? stageLabel
-        : _statusMessage;
-    _workChipPercent = (progress * 100).clamp(0, 99);
-    _workChipPhase = FloatingProgressPhase.running;
-  }
-
-  void _scheduleWorkChipHide([Duration delay = const Duration(seconds: 3)]) {
-    _workChipHide?.cancel();
-    _workChipHide = Timer(delay, () {
-      if (!mounted) return;
-      setState(() {
-        _workChipTitle = null;
-        _workChipDetail = null;
-        _workChipPercent = null;
-        _workChipPhase = FloatingProgressPhase.running;
-      });
-    });
-  }
-
-  void _dismissWorkChip() {
-    _workChipHide?.cancel();
-    if (!mounted) return;
-    setState(() {
-      _workChipTitle = null;
-      _workChipDetail = null;
-      _workChipPercent = null;
-      _workChipPhase = FloatingProgressPhase.running;
-    });
   }
 
   /// Samakan label Studio dengan id snake_case dari backend (`podcast_talk`, dll).
@@ -424,27 +350,6 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     if (stageLabel != null && stageLabel.isNotEmpty) {
       _statusMessage = stageLabel;
     }
-    if (stage == 'done') {
-      _workChipHide?.cancel();
-      _workChipTitle = 'Pipeline Selesai';
-      _workChipDetail =
-          stageLabel ?? 'Kandidat klip siap direview';
-      _workChipPercent = 100;
-      _workChipPhase = FloatingProgressPhase.success;
-    } else if (stage == 'failed' || stage == 'cancelled') {
-      _workChipHide?.cancel();
-      _workChipTitle =
-          stage == 'cancelled' ? 'Pipeline Dibatalkan' : 'Pipeline Gagal';
-      _workChipDetail = stageLabel ?? _statusMessage;
-      _workChipPercent = (_workChipPercent ?? progress * 100).clamp(0, 100);
-      _workChipPhase = FloatingProgressPhase.error;
-    } else {
-      _applyWorkChipRunning(
-        stage == 'queued' ? 'ingest' : stage,
-        progress,
-        stageLabel,
-      );
-    }
   }
 
   /// Memeriksa ke backend apakah ada background job yang sedang berjalan.
@@ -551,11 +456,6 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         [0, 0, 0, 0],
       );
       _jobLogs = initialLogs;
-      _applyWorkChipRunning(
-        'ingest',
-        0.02,
-        'Menghubungi backend ClipForge...',
-      );
     });
     ref.read(studioSessionProvider.notifier).markProcessing(
           jobId: null,
@@ -601,9 +501,8 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         jobId = data['job_id'] as String?;
       }
 
-      if (sourceId != null) {
-        ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
-      }
+      // sourceId disimpan di studioSession saja — jangan timpa proyek yang
+      // sedang diedit di Review/Editor. User adopt via "Buka Review".
 
       if (jobId != null) {
         final currentJobId = jobId;
@@ -645,10 +544,6 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         _transcribeStatus = CfStatusType.queued;
         _analyzeStatus = CfStatusType.queued;
         _statusMessage = 'Error: $errText';
-        _workChipTitle = 'Pipeline Gagal';
-        _workChipDetail = errText;
-        _workChipPercent = _workChipPercent ?? 0;
-        _workChipPhase = FloatingProgressPhase.error;
         _jobLogs.add({
           'timestamp': DateTime.now().toIso8601String(),
           'stage': 'ERROR',
@@ -661,8 +556,8 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             stageLabel: errText,
             statusMessage: 'Error: $errText',
             logs: _jobLogs,
+            emitCompletion: true,
           );
-      _scheduleWorkChipHide();
       _scrollToBottomLogs();
 
       if (!mounted) return;
@@ -679,29 +574,14 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     }
   }
 
-  void _onJobFinished() {
-    if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: CfColors.brand,
-        content: Text(
-          '$_clipCount kandidat klip berhasil dibuat! Buka Layar Review.',
-          style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
-        ),
-        action: SnackBarAction(
-          label: 'Buka Review',
-          textColor: Colors.black,
-          onPressed: _openReview,
-        ),
-        persist: false,
-        duration: const Duration(seconds: 6),
-      ),
-    );
-  }
-
   /// ScaffoldMessenger berada di root, jadi snackbar Studio harus ditutup sebelum pindah layar.
   void _openReview() {
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
+    // Pastikan Review membuka source job ini (bukan proyek lain yang sedang diedit).
+    final sid = ref.read(studioSessionProvider).sourceId;
+    if (sid != null) {
+      ref.read(activeSourceIdProvider.notifier).setSourceId(sid);
+    }
     context.go('/review');
   }
 
@@ -1763,16 +1643,8 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         ),
       ),
     ),
-        if (_workChipVisible)
-          FloatingProgressChip(
-            visible: true,
-            title: _workChipTitle ?? '',
-            detail: _workChipDetail,
-            percent: _workChipPercent,
-            phase: _workChipPhase,
-            initialOffset: const Offset(16, 72),
-            onDismiss: _dismissWorkChip,
-          ),
+        // Chip pipeline dipindah ke StudioJobOverlayHost (global) agar
+        // tetap terlihat di Review/Editor saat download berjalan.
       ],
     );
   }

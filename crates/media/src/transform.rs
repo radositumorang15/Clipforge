@@ -1061,10 +1061,10 @@ impl TimedEffect {
         for (hi, h) in hit_ranges(motion_spec).into_iter().enumerate() {
             let end = h.1.min(clip_dur_s);
             if hit_style == Some("zoom_text") {
-                // Kilatan light leak oranye yang meredup di awal zoom
-                let (a, b) = ((h.0 + 0.16).min(end), (h.0 + 0.42).min(end));
-                out.push(Self { preset: "hit_leak".into(), intensity: 1.0, start_s: h.0, end_s: a });
-                out.push(Self { preset: "hit_leak".into(), intensity: 0.45, start_s: a, end_s: b });
+                // Light leak singkat di awal zoom (lebih pendek/lembut supaya tidak “flash terus”).
+                let (a, b) = ((h.0 + 0.10).min(end), (h.0 + 0.28).min(end));
+                out.push(Self { preset: "hit_leak".into(), intensity: 0.72, start_s: h.0, end_s: a });
+                out.push(Self { preset: "hit_leak".into(), intensity: 0.28, start_s: a, end_s: b });
                 continue;
             }
             // Poins: flash oranye ~270ms (tint→puncak putih→wash); orange_glitch hit ke-2+ = glitch RGB ~100ms.
@@ -1112,14 +1112,32 @@ impl TimedEffect {
         out
     }
 
-    /// Flash putih di tiap hard cut: envelope kurva 5 frame (bukan kotak strobo).
-    /// `intensity` = white_mix langsung dari `FLASH_ENVELOPE` (0.06…0.24…0.06).
-    pub fn with_cut_flashes(mut effects: Vec<Self>, cut_times_s: &[f64], clip_dur_s: f64) -> Vec<Self> {
+    /// Flash putih di hard cut: envelope kurva 5 frame (bukan kotak strobo).
+    /// `every` = tiap cut ke-N (1 = semua cut; 3 = jarang). `gain` menskala intensitas envelope.
+    pub fn with_cut_flashes(effects: Vec<Self>, cut_times_s: &[f64], clip_dur_s: f64) -> Vec<Self> {
+        Self::with_cut_flashes_thinned(effects, cut_times_s, clip_dur_s, 1, 1.0)
+    }
+
+    /// Seperti [`with_cut_flashes`], tapi jarangkan kemunculan + opsional soften.
+    pub fn with_cut_flashes_thinned(
+        mut effects: Vec<Self>,
+        cut_times_s: &[f64],
+        clip_dur_s: f64,
+        every: usize,
+        gain: f64,
+    ) -> Vec<Self> {
         use crate::camera_director::{FLASH_ENVELOPE, FLASH_FRAME_S};
-        for &t in cut_times_s {
-            if t <= 0.25 || t >= clip_dur_s {
-                continue;
-            }
+        let every = every.max(1);
+        let gain = gain.clamp(0.15, 1.0);
+        let thinned: Vec<f64> = cut_times_s
+            .iter()
+            .copied()
+            .filter(|&t| t > 0.25 && t < clip_dur_s)
+            .enumerate()
+            .filter(|(i, _)| i % every == 0)
+            .map(|(_, t)| t)
+            .collect();
+        for t in thinned {
             for (i, &mix) in FLASH_ENVELOPE.iter().enumerate() {
                 // Frame −2..+2 relatif cut (puncak di frame 0).
                 let start = t + (i as f64 - 2.0) * FLASH_FRAME_S;
@@ -1129,7 +1147,7 @@ impl TimedEffect {
                 }
                 effects.push(Self {
                     preset: "cut_flash".into(),
-                    intensity: mix,
+                    intensity: mix * gain,
                     start_s: start.max(0.0),
                     end_s: end.min(clip_dur_s),
                 });
@@ -1651,9 +1669,15 @@ pub fn hook_footage_head(spec: &serde_json::Value, media_dir: &Path) -> Option<(
 
 /// Cold open dari potongan transkrip di sumber: `edit_spec.cold_open` {enabled, start_ms, end_ms}.
 /// Mengembalikan (start_s, end_s) absolut di video sumber.
+///
+/// `timeline_only` / `enabled != true` = penanda Hook di detik pembuka (angle/grid),
+/// bukan intro mentah yang di-prepend.
 pub fn cold_open_range(spec: &serde_json::Value) -> Option<(f64, f64)> {
     let co = spec.get("cold_open")?;
     if co.get("enabled").and_then(|v| v.as_bool()) != Some(true) {
+        return None;
+    }
+    if co.get("timeline_only").and_then(|v| v.as_bool()) == Some(true) {
         return None;
     }
     let start_ms = co.get("start_ms").and_then(|v| v.as_f64())?;
@@ -4377,6 +4401,23 @@ mod tests {
             !f.contains("text_side_shadow_left_band_"),
             "jangan banding di full canvas: {f}"
         );
+    }
+
+    #[test]
+    fn cut_flash_thinned_keeps_every_nth_softer() {
+        let cuts = [1.0, 3.0, 5.0, 7.0, 9.0, 11.0];
+        let full = TimedEffect::with_cut_flashes(Vec::new(), &cuts, 20.0);
+        let thin = TimedEffect::with_cut_flashes_thinned(Vec::new(), &cuts, 20.0, 3, 0.55);
+        let n_full = full.iter().filter(|e| e.preset == "cut_flash").count();
+        let n_thin = thin.iter().filter(|e| e.preset == "cut_flash").count();
+        assert_eq!(n_full, 6 * 5);
+        assert_eq!(n_thin, 2 * 5, "every 3rd of 6 → 2 flashes × 5 frames");
+        let peak = thin
+            .iter()
+            .filter(|e| e.preset == "cut_flash")
+            .map(|e| e.intensity)
+            .fold(0.0_f64, f64::max);
+        assert!((peak - 0.24 * 0.55).abs() < 1e-9, "gain 0.55: {peak}");
     }
 
     #[test]

@@ -870,7 +870,7 @@ pub fn generate_caption_behind_ass(
     let muted = |mid_s: f64| scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
     let events = if style.typography.layout == "build" {
         let cards = motion_spec.map(crate::transform::card_ranges).unwrap_or_default();
-        let crossfade = if style.typography.reveal_scale <= 0.05 {
+        let crossfade = if style.uses_calm_text_motion() {
             crate::caption_build::CALM_CROSSFADE_S
         } else {
             0.0
@@ -1053,7 +1053,7 @@ pub fn generate_ass_full(
             let muted = |mid_s: f64| scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
             if style.typography.layout == "build" {
                 let cards = motion_spec.map(crate::transform::card_ranges).unwrap_or_default();
-                let crossfade = if style.typography.reveal_scale <= 0.05 {
+                let crossfade = if style.uses_calm_text_motion() {
                     crate::caption_build::CALM_CROSSFADE_S
                 } else {
                     0.0

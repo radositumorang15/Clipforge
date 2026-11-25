@@ -56,6 +56,8 @@ class Clip {
     this.motionSchemaVersion,
     this.editRev = 0,
     this.motionRev = 0,
+    this.renderPath,
+    this.clipCutUrl,
     required this.createdAt,
   });
 
@@ -131,8 +133,19 @@ class Clip {
   /// Rev `motion_spec` dari server (optimistic concurrency).
   final int motionRev;
 
+  /// Path absolut potongan MP4 di disk (dari pack import / render).
+  final String? renderPath;
+
+  /// URL relatif potongan klip, mis. `/workspace/clip_cuts/{id}.mp4`.
+  final String? clipCutUrl;
+
   /// Waktu pembuatan record.
   final DateTime createdAt;
+
+  /// True jika ada file potongan klip siap diputar (tanpa menunggu proxy sumber).
+  bool get hasClipCut =>
+      (clipCutUrl != null && clipCutUrl!.isNotEmpty) ||
+      (renderPath != null && renderPath!.isNotEmpty);
 
   /// Membuat [Clip] dari Map JSON.
   factory Clip.fromJson(Map<String, dynamic> json) {
@@ -227,6 +240,11 @@ class Clip {
       motionSchemaVersion: json['motion_schema_version'] as String?,
       editRev: (json['edit_rev'] as num?)?.toInt() ?? 0,
       motionRev: (json['motion_rev'] as num?)?.toInt() ?? 0,
+      renderPath: json['render_path'] as String?,
+      clipCutUrl: json['clip_cut_url'] as String? ??
+          (json['render_path'] != null
+              ? '/workspace/clip_cuts/${json['id']}.mp4'
+              : null),
       createdAt: json['created_at'] != null
           ? DateTime.tryParse(json['created_at'].toString()) ?? DateTime.now()
           : DateTime.now(),
@@ -260,6 +278,8 @@ class Clip {
       if (motionSchemaVersion != null) 'motion_schema_version': motionSchemaVersion,
       'edit_rev': editRev,
       'motion_rev': motionRev,
+      if (renderPath != null) 'render_path': renderPath,
+      if (clipCutUrl != null) 'clip_cut_url': clipCutUrl,
       'created_at': createdAt.toIso8601String(),
     };
   }
@@ -293,6 +313,8 @@ class Clip {
     Object? motionSchemaVersion = _unset,
     int? editRev,
     int? motionRev,
+    Object? renderPath = _unset,
+    Object? clipCutUrl = _unset,
     DateTime? createdAt,
   }) {
     return Clip(
@@ -326,6 +348,12 @@ class Clip {
           : motionSchemaVersion as String?,
       editRev: editRev ?? this.editRev,
       motionRev: motionRev ?? this.motionRev,
+      renderPath: identical(renderPath, _unset)
+          ? this.renderPath
+          : renderPath as String?,
+      clipCutUrl: identical(clipCutUrl, _unset)
+          ? this.clipCutUrl
+          : clipCutUrl as String?,
       createdAt: createdAt ?? this.createdAt,
     );
   }

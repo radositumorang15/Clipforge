@@ -47,7 +47,8 @@
     "hook_behind": false,
     "palette": ["#FFFFFF", "#F5F5F5", "#EEEEEE"],
     "align": "auto",
-    "reveal_scale": 0.0
+    "reveal_scale": 0.0,
+    "text_anim": "calm_rise"
   },
   "grade": {
     "preset": "dark_moody",

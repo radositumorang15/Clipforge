@@ -766,10 +766,11 @@ fn zoom_text_pill(phrase: &str, upper: bool, s: f64, e: f64, w: f64, h: f64, k: 
     let dur = ((e - s) * 1000.0).round().max(1.0) as u32;
     let (start, end) = (format_ass_time(s), format_ass_time(e));
     let mv = format!("\\move({x0:.0},{y:.0},{x1:.0},{y:.0},0,{dur})");
-    let pop = "\\fscx118\\fscy118\\t(0,180,\\fscx100\\fscy100)\\fad(90,110)";
+    // Pop singkat: sinkron snap zoom (~280 ms), jangan blur lama yang membuat pill “telat”.
+    let pop = "\\fscx118\\fscy118\\t(0,120,\\fscx100\\fscy100)\\fad(40,90)";
     format!(
         "Dialogue: 20,{start},{end},HitW,,0,0,0,,{{\\an5{mv}{pop}\\bord0\\shad{:.1}\\1c{PILL_RED}\\p1}}{pill}{{\\p0}}\n\
-         Dialogue: 21,{start},{end},HitW,,0,0,0,,{{\\an5{mv}{pop}\\fs{fs:.0}\\bord0\\shad0\\blur8\\t(0,200,\\blur0)}}{text}\n",
+         Dialogue: 21,{start},{end},HitW,,0,0,0,,{{\\an5{mv}{pop}\\fs{fs:.0}\\bord0\\shad0\\blur5\\t(0,90,\\blur0)}}{text}\n",
         4.0 * k
     )
 }

@@ -265,6 +265,42 @@ pub fn window_text(words: &[TranscriptWord], start_s: f64, end_s: f64) -> String
         .join(" ")
 }
 
+/// Ambil teks terdekat di sekitar jendela (untuk puncak aksi gaming tanpa VO tepat di tengah).
+/// Cari kata dalam `[start-pad, end+pad]`; bila tetap kosong, ambil segmen terdekat di video.
+pub fn nearest_window_text(
+    words: &[TranscriptWord],
+    start_s: f64,
+    end_s: f64,
+    pad_s: f64,
+) -> String {
+    let padded = window_text(words, (start_s - pad_s).max(0.0), end_s + pad_s);
+    if !padded.trim().is_empty() {
+        return padded;
+    }
+    if words.is_empty() {
+        return String::new();
+    }
+    let mid = (start_s + end_s) * 0.5;
+    let mut best_i = 0usize;
+    let mut best_dist = f64::MAX;
+    for (i, w) in words.iter().enumerate() {
+        let wmid = (w.start_s + w.end_s) * 0.5;
+        let d = (wmid - mid).abs();
+        if d < best_dist {
+            best_dist = d;
+            best_i = i;
+        }
+    }
+    // Ambil ±8 kata di sekitar kata terdekat agar metadata punya konteks.
+    let from = best_i.saturating_sub(8);
+    let to = (best_i + 9).min(words.len());
+    words[from..to]
+        .iter()
+        .map(|w| w.word.as_str())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// Helper: buat CandidateWindow kosong-skor dari rentang.
 pub fn draft_candidate(start_s: f64, end_s: f64, text: String) -> CandidateWindow {
     CandidateWindow {

@@ -18,6 +18,8 @@ class FloatingProgressChip extends StatefulWidget {
     this.phase = FloatingProgressPhase.running,
     this.initialOffset = const Offset(16, 96),
     this.onDismiss,
+    this.onOpen,
+    this.openTooltip = 'Buka',
   });
 
   final bool visible;
@@ -29,6 +31,10 @@ class FloatingProgressChip extends StatefulWidget {
   final FloatingProgressPhase phase;
   final Offset initialOffset;
   final VoidCallback? onDismiss;
+
+  /// Aksi sekunder (mis. buka Studio / Review) — tombol terpisah agar tidak bentrok drag.
+  final VoidCallback? onOpen;
+  final String openTooltip;
 
   @override
   State<FloatingProgressChip> createState() => _FloatingProgressChipState();
@@ -179,21 +185,45 @@ class _FloatingProgressChipState extends State<FloatingProgressChip> {
                         ),
                       ),
                     ),
+                    // Tanpa Tooltip: chip bisa dipasang di MaterialApp.builder
+                    // (di luar Overlay Navigator) — Tooltip memicu "No Overlay widget found".
+                    if (widget.onOpen != null)
+                      Semantics(
+                        button: true,
+                        label: widget.openTooltip,
+                        child: IconButton(
+                          iconSize: 14,
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
+                          onPressed: widget.onOpen,
+                          icon: Icon(
+                            LucideIcons.externalLink,
+                            color: _accent,
+                          ),
+                        ),
+                      ),
                     if (widget.onDismiss != null ||
                         widget.phase != FloatingProgressPhase.running)
-                      IconButton(
-                        tooltip: 'Tutup',
-                        iconSize: 14,
-                        visualDensity: VisualDensity.compact,
-                        padding: EdgeInsets.zero,
-                        constraints: const BoxConstraints(
-                          minWidth: 28,
-                          minHeight: 28,
-                        ),
-                        onPressed: widget.onDismiss,
-                        icon: const Icon(
-                          LucideIcons.x,
-                          color: CfColors.textTertiary,
+                      Semantics(
+                        button: true,
+                        label: 'Tutup',
+                        child: IconButton(
+                          iconSize: 14,
+                          visualDensity: VisualDensity.compact,
+                          padding: EdgeInsets.zero,
+                          constraints: const BoxConstraints(
+                            minWidth: 28,
+                            minHeight: 28,
+                          ),
+                          onPressed: widget.onDismiss,
+                          icon: const Icon(
+                            LucideIcons.x,
+                            color: CfColors.textTertiary,
+                          ),
                         ),
                       ),
                   ],

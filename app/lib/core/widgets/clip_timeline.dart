@@ -417,6 +417,59 @@ class _ClipTimelineState extends State<ClipTimeline>
     return (h != null && h.trim().isNotEmpty) ? h : 'Hook Headline';
   }
 
+  /// True bila hook AI/manual sudah ada (bukan placeholder generik).
+  bool get _hasRealHook {
+    final h = widget.clip.hookHeadline?.trim() ?? '';
+    if (h.isEmpty) return false;
+    const generic = {
+      'WAJIB LIHAT!',
+      'WAJIB LIHAT',
+      'JANGAN SKIP!',
+      'JANGAN SKIP',
+      'WAJIB NONTON!',
+      'WAJIB NONTON',
+      'JANGAN SKIP INI!',
+      'HOOK HEADLINE',
+      'MUST WATCH',
+      "DON'T SKIP",
+    };
+    return !generic.contains(h.toUpperCase());
+  }
+
+  /// Judul bermakna dipakai sebagai label Hook bila headline kosong.
+  String get _hookDisplayName {
+    if (_hasRealHook) return _hookLabel;
+    final t = widget.clip.title?.trim() ?? '';
+    if (t.isNotEmpty) return t;
+    return 'Hook depan';
+  }
+
+  /// Blok Hook mandiri di depan IN — mirror Close di belakang OUT.
+  /// Hanya Hook yang benar-benar digenerate/aktif (bukan headline kosong,
+  /// bukan timeline_only, bukan sisa segmen lokal).
+  bool get _shouldShowHookBlock {
+    final spec = widget.clip.editSpec ?? {};
+    final hf = spec['hook_footage'];
+    if (hf is Map &&
+        hf['enabled'] == true &&
+        ((hf['file'] as String?)?.trim().isNotEmpty ?? false)) {
+      return true;
+    }
+    final co = spec['cold_open'];
+    if (co is Map &&
+        co['enabled'] == true &&
+        co['timeline_only'] != true) {
+      final a = (co['start_ms'] as num?)?.toInt() ?? 0;
+      final b = (co['end_ms'] as num?)?.toInt() ?? 0;
+      return b > a;
+    }
+    return false;
+  }
+
+  ClipAngle? get _hookAngle => _anglesDisplayed()
+      .where((a) => a.id.startsWith('angle_hook_'))
+      .firstOrNull;
+
   String get _captionLabel {
     final cap =
         widget.clip.editSpec?['captions'] as Map<String, dynamic>? ?? {};
@@ -454,10 +507,25 @@ class _ClipTimelineState extends State<ClipTimeline>
     });
   }
 
+  /// Awal timeline: Hook di depan IN bila Hook aktif (mirror Close di belakang OUT).
+  int get _timelineIntroStartMs {
+    if (!_shouldShowHookBlock) return widget.clip.startMs;
+    final hook = (_segs[_Track.media] ?? const <_Seg>[])
+        .where(_isHookFootageSeg)
+        .firstOrNull;
+    if (hook != null && hook.start < widget.clip.startMs) return hook.start;
+    return widget.clip.startMs;
+  }
+
   int _initialPlayhead() {
     final p = widget.currentPlaybackMs;
-    if (p >= widget.clip.startMs && p <= widget.clip.endMs) return p;
-    return widget.clip.startMs;
+    final intro = _timelineIntroStartMs;
+    final close = (_segs[_Track.media] ?? const <_Seg>[])
+        .where(_isCloseFootageSeg)
+        .firstOrNull;
+    final outroEnd = close?.end ?? widget.clip.endMs;
+    if (p >= intro && p <= outroEnd) return p;
+    return intro;
   }
 
   @override
@@ -568,6 +636,32 @@ class _ClipTimelineState extends State<ClipTimeline>
       _playhead.value = _ci(_playhead.value, c.startMs, c.endMs);
     }
 
+    // Headline berubah → update label track teks saja.
+    // Blok Media Hook hanya bila Hook benar-benar aktif (mirror Close).
+    final oldHook = old.clip.hookHeadline?.trim() ?? '';
+    final newHook = widget.clip.hookHeadline?.trim() ?? '';
+    if (oldHook != newHook && newHook.isNotEmpty) {
+      final texts = _segs[_Track.text];
+      if (texts != null && texts.isNotEmpty) {
+        texts.first.label = newHook;
+      } else if (_textVisible) {
+        _segs[_Track.text] = [
+          _Seg(
+            id: _newId('text'),
+            label: newHook,
+            start: widget.clip.startMs,
+            end: widget.clip.endMs,
+          ),
+        ];
+      }
+      if (_shouldShowHookBlock) {
+        _ensureBrandOverlaysFromEditSpec();
+      } else {
+        (_segs[_Track.media] ?? []).removeWhere(_isHookFootageSeg);
+      }
+      if (mounted) setState(() {});
+    }
+
     if (!_scrubbing &&
         !_dragging &&
         old.currentPlaybackMs != widget.currentPlaybackMs &&
@@ -616,16 +710,27 @@ class _ClipTimelineState extends State<ClipTimeline>
     final cfKey = cf is Map
         ? '${cf['enabled']}|${cf['file']}|${cf['duration_ms']}'
         : '$cf';
+    final hf = spec['hook_footage'];
+    final hfKey = hf is Map
+        ? '${hf['enabled']}|${hf['file']}|${hf['duration_ms']}'
+        : '$hf';
+    final co = spec['cold_open'];
+    final coKey = co is Map
+        ? '${co['enabled']}|${co['start_ms']}|${co['end_ms']}'
+        : '$co';
+    final hookHead = clip.hookHeadline?.trim() ?? '';
     return 'v${count('video')}|m${count('media')}|a${count('audio')}|'
         't${count('text')}|e${count('effect')}|c${count('caption')}|'
         'en:${spec['effects_enabled']}|me:${spec['media_enabled']}|'
-        'mot:${clip.hasMotionPlan}|wm:$wmKey|cf:$cfKey';
+        'mot:${clip.hasMotionPlan}|wm:$wmKey|cf:$cfKey|hf:$hfKey|co:$coKey|'
+        'hh:$hookHead';
   }
 
   static bool _isWatermarkSeg(_Seg s) => s.id.startsWith('__wm_');
   static bool _isCloseFootageSeg(_Seg s) => s.id.startsWith('__close_');
+  static bool _isHookFootageSeg(_Seg s) => s.id.startsWith('__hook_');
 
-  /// Pastikan watermark / close footage dari edit_spec muncul sebagai segmen track Media.
+  /// Pastikan watermark / close / hook footage dari edit_spec muncul sebagai segmen track Media.
   void _ensureBrandOverlaysFromEditSpec() {
     final spec = widget.clip.editSpec ?? {};
     final media = _segs[_Track.media]!;
@@ -740,6 +845,110 @@ class _ClipTimelineState extends State<ClipTimeline>
     } else {
       media.removeWhere(_isCloseFootageSeg);
     }
+
+    // Hook footage di depan IN (mirror Close di belakang OUT).
+    _ensureHookFootageSeg(media, clipStart, clipEnd);
+  }
+
+  /// Blok Hook di track Media — mandiri seperti Close:
+  /// duduk SEBELUM IN, bebas diatur, bake prepend saat enabled.
+  void _ensureHookFootageSeg(
+    List<_Seg> media,
+    int clipStart,
+    int clipEnd,
+  ) {
+    final spec = widget.clip.editSpec ?? {};
+    final hf = spec['hook_footage'];
+    final co = spec['cold_open'];
+
+    String? file;
+    String label;
+    int durMs;
+    final data = <String, dynamic>{
+      'kind': 'video',
+      'mode': 'full',
+      'look': 'none',
+      'transition': 'flash_blur',
+      'bg': 'black',
+      'src_in_ms': 0,
+      'x': 0.5,
+      'y': 0.5,
+      'scale': 1.0,
+      'brand': 'hook_footage',
+    };
+    if (hf is Map &&
+        hf['enabled'] == true &&
+        ((hf['file'] as String?)?.trim().isNotEmpty ?? false)) {
+      file = (hf['file'] as String).trim();
+      durMs = ((hf['duration_ms'] as num?)?.toInt() ?? 3000).clamp(500, 12000);
+      final labelRaw = (hf['label'] as String?)?.trim();
+      label = labelRaw?.isNotEmpty == true ? labelRaw! : file;
+      data
+        ..['file'] = file
+        ..['src_in_ms'] = 0;
+      final url = hf['url'] as String?;
+      if (url != null) {
+        data['url'] = url;
+        data['thumb_url'] = hf['thumb_url'] ?? url;
+      }
+    } else if (co is Map &&
+        co['enabled'] == true &&
+        co['timeline_only'] != true) {
+      // Cold open mandiri: potongan sumber (bisa dari tengah) → blok sebelum IN.
+      final srcStart = (co['start_ms'] as num?)?.toInt() ?? clipStart;
+      final srcEnd = (co['end_ms'] as num?)?.toInt() ?? (srcStart + 2500);
+      if (srcEnd <= srcStart) {
+        media.removeWhere(_isHookFootageSeg);
+        return;
+      }
+      durMs = (srcEnd - srcStart).clamp(1500, 4000);
+      final text = (co['text'] as String?)?.trim();
+      label = text?.isNotEmpty == true ? text! : _hookDisplayName;
+      data
+        ..['cold_open'] = true
+        ..['timeline_only'] = false
+        ..['src_start_ms'] = srcStart
+        ..['src_end_ms'] = srcStart + durMs
+        ..remove('file');
+    } else {
+      // Tidak ada Hook digenerate → jangan tampilkan blok pink palsu.
+      media.removeWhere(_isHookFootageSeg);
+      return;
+    }
+
+    final fullLabel = 'Hook · $label';
+
+    if (durMs < 500) {
+      media.removeWhere(_isHookFootageSeg);
+      return;
+    }
+
+    // Mirror Close: Hook SEBELUM IN (Close SETELAH OUT).
+    final endAbs = clipStart;
+    final startAbs = math.max(0, clipStart - durMs);
+    // Jangan timpa src_* cold_open — itu rentang sumber yang di-prepend bake.
+    final idx = media.indexWhere(_isHookFootageSeg);
+    if (idx >= 0) {
+      final s = media[idx];
+      s
+        ..start = startAbs
+        ..end = endAbs
+        ..label = fullLabel;
+      s.data
+        ..clear()
+        ..addAll(data);
+    } else {
+      media.add(
+        _Seg(
+          id: '__hook_footage',
+          label: fullLabel,
+          start: startAbs,
+          end: endAbs,
+          data: Map<String, dynamic>.from(data),
+        ),
+      );
+    }
+    if (!_mediaEnabled) _mediaEnabled = true;
   }
 
   /// True bila [clip] masuk punya lebih sedikit media/audio terisi daripada state lokal
@@ -807,6 +1016,38 @@ class _ClipTimelineState extends State<ClipTimeline>
       });
     }
     if (localClose && !incomingClose()) return false;
+
+    final localHook = localMedia.any(_isHookFootageSeg);
+    bool incomingHookSeg() {
+      if (tl is! Map) return false;
+      final v = tl['media'];
+      if (v is! List) return false;
+      return v.whereType<Map>().any((m) {
+        final id = m['id']?.toString() ?? '';
+        return id.startsWith('__hook_');
+      });
+    }
+    bool incomingHookEnabled() {
+      final hf = clip.editSpec?['hook_footage'];
+      if (hf is Map &&
+          hf['enabled'] == true &&
+          ((hf['file'] as String?)?.trim().isNotEmpty ?? false)) {
+        return true;
+      }
+      final co = clip.editSpec?['cold_open'];
+      if (co is Map &&
+          co['enabled'] == true &&
+          co['timeline_only'] != true) {
+        final a = (co['start_ms'] as num?)?.toInt() ?? 0;
+        final b = (co['end_ms'] as num?)?.toInt() ?? 0;
+        return b > a;
+      }
+      return false;
+    }
+    // Mirror Close: Hook mati di edit_spec → paksa reload agar blok pink lokal hilang.
+    if (localHook && !incomingHookEnabled()) return false;
+    // Hook aktif tapi segmen belum ke parent → jangan reload yang menghapus.
+    if (localHook && incomingHookEnabled() && !incomingHookSeg()) return true;
 
     if (localFilled > filledIncomingMedia()) return true;
     if (localMedia.length > incomingCount('media') && localMedia.isNotEmpty) {
@@ -974,9 +1215,17 @@ class _ClipTimelineState extends State<ClipTimeline>
     if (removed.isEmpty || video.isEmpty) return;
     bool overlaps(int s, int e, int a, int b) => s < b && e > a;
     for (final t in const [_Track.media, _Track.text, _Track.effect]) {
-      _segs[t]!.removeWhere((o) =>
-          removed.any((r) => overlaps(o.start, o.end, r.$1, r.$2)) &&
-          !video.any((v) => overlaps(o.start, o.end, v.start, v.end)));
+      _segs[t]!.removeWhere((o) {
+        // Hook/Close/WM duduk di luar IN–OUT — jangan ikut dibuang.
+        if (t == _Track.media &&
+            (_isHookFootageSeg(o) ||
+                _isCloseFootageSeg(o) ||
+                _isWatermarkSeg(o))) {
+          return false;
+        }
+        return removed.any((r) => overlaps(o.start, o.end, r.$1, r.$2)) &&
+            !video.any((v) => overlaps(o.start, o.end, v.start, v.end));
+      });
     }
   }
 
@@ -1081,6 +1330,71 @@ class _ClipTimelineState extends State<ClipTimeline>
     patch['media_enabled'] = _mediaEnabled;
     // Filter global lama dinonaktifkan: efek hanya dari segmen track Efek
     patch['filter'] = 'Normal';
+    // Durasi Hook / Close dari segmen brand → edit_spec.
+    // Tanpa Hook aktif: buang segmen pink palsu agar tidak ikut tersimpan.
+    final mediaList = _segs[_Track.media] ?? <_Seg>[];
+    if (!_shouldShowHookBlock) {
+      mediaList.removeWhere(_isHookFootageSeg);
+      final tlMap = patch['timeline_segments'];
+      if (tlMap is Map) {
+        final raw = tlMap['media'];
+        if (raw is List) {
+          tlMap['media'] = raw.where((e) {
+            if (e is! Map) return true;
+            final id = e['id']?.toString() ?? '';
+            return !id.startsWith('__hook_');
+          }).toList();
+        }
+      }
+    }
+    final mediaSegs = mediaList;
+    final hookSeg = mediaSegs.where(_isHookFootageSeg).firstOrNull;
+    if (hookSeg != null && _shouldShowHookBlock) {
+      final file = (hookSeg.data['file'] as String?)?.trim() ?? '';
+      if (file.isNotEmpty) {
+        patch['hook_footage'] = {
+          'enabled': true,
+          'file': file,
+          if (hookSeg.data['label'] != null) 'label': hookSeg.data['label'],
+          'duration_ms': hookSeg.dur.clamp(500, 12000),
+          if (hookSeg.data['url'] != null) 'url': hookSeg.data['url'],
+          if (hookSeg.data['thumb_url'] != null)
+            'thumb_url': hookSeg.data['thumb_url'],
+        };
+      } else {
+        // Cold open mandiri (mirror Close) — pertahankan enabled dari edit_spec.
+        final srcStart = (hookSeg.data['src_start_ms'] as num?)?.toInt() ??
+            widget.clip.startMs;
+        final existingCo = widget.clip.editSpec?['cold_open'];
+        final enabled = existingCo is Map
+            ? existingCo['enabled'] == true &&
+                existingCo['timeline_only'] != true
+            : hookSeg.data['cold_open'] == true;
+        final text = existingCo is Map
+            ? (existingCo['text'] as String?) ?? _hookLabel
+            : _hookLabel;
+        patch['cold_open'] = {
+          'enabled': enabled,
+          'timeline_only': false,
+          'start_ms': srcStart,
+          'end_ms': srcStart + hookSeg.dur.clamp(1500, 4000),
+          'text': text,
+        };
+        patch['hook_footage'] = {'enabled': false, 'duration_ms': 0};
+      }
+    }
+    final closeSeg = mediaSegs.where(_isCloseFootageSeg).firstOrNull;
+    if (closeSeg != null) {
+      final file = (closeSeg.data['file'] as String?)?.trim() ?? '';
+      if (file.isNotEmpty) {
+        patch['close_footage'] = {
+          'enabled': true,
+          'file': file,
+          'label': closeSeg.label,
+          'duration_ms': closeSeg.dur.clamp(500, 120000),
+        };
+      }
+    }
     _syncingOut = true;
     cb(patch);
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -2524,13 +2838,23 @@ class _ClipTimelineState extends State<ClipTimeline>
       return KeyEventResult.handled;
     }
     if (k == LogicalKeyboardKey.home) {
-      _seek(_activeStart, force: true);
-      _follow(_activeStart);
+      // Mulai dari Hook intro bila ada (mirror Close di End).
+      final intro = _timelineIntroStartMs;
+      final src = (_segs[_Track.media] ?? const <_Seg>[])
+          .where(_isHookFootageSeg)
+          .map((s) => (s.data['src_start_ms'] as num?)?.toInt())
+          .firstOrNull;
+      _seek(src ?? intro, force: true);
+      _follow(intro);
       return KeyEventResult.handled;
     }
     if (k == LogicalKeyboardKey.end) {
-      _seek(_activeEnd, force: true);
-      _follow(_activeEnd);
+      final close = (_segs[_Track.media] ?? const <_Seg>[])
+          .where(_isCloseFootageSeg)
+          .firstOrNull;
+      final end = close?.end ?? _activeEnd;
+      _seek(close != null ? _activeEnd : end, force: true);
+      _follow(end);
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
@@ -2777,6 +3101,17 @@ class _ClipTimelineState extends State<ClipTimeline>
             const SizedBox(width: 8),
             _chip(Icons.add, 'Teks', const Color(0xFF22B866),
                 () => _showAddDialog(_Track.text)),
+            if (widget.onAnglesChanged != null) ...[
+              const SizedBox(width: 5),
+              _chip(
+                Icons.videocam_outlined,
+                'Angle',
+                CfColors.brand,
+                _addAngleAtPlayhead,
+                bg: CfColors.brand.withValues(alpha: 0.16),
+                border: CfColors.brand.withValues(alpha: 0.55),
+              ),
+            ],
             const SizedBox(width: 5),
             _chip(Icons.add, 'Media', CfTrackColors.standard.overlay, () {
               // Buka tab Media — slot AI / B-roll diisi dari panel, bukan dialog kosong.
@@ -3080,6 +3415,8 @@ class _ClipTimelineState extends State<ClipTimeline>
                       else
                         ..._orderedSegs(t).map((s) => _segWidget(t, s)),
                     ],
+                    // Hook di depan (selalu digambar di atas track Media) + Grid di bawahnya.
+                    ..._hookFrontBlocks(),
                     ..._angleMarkers(),
                     ..._flashBlurMarkers(),
                     if (_visibleTracks.contains(_Track.video)) ..._gapMarkers(),
@@ -3183,7 +3520,12 @@ class _ClipTimelineState extends State<ClipTimeline>
   }
 
   List<_Seg> _orderedSegs(_Track t) {
-    final l = [..._segs[t]!];
+    var l = [..._segs[t]!];
+    // Hook hanya lewat _hookFrontBlocks saat aktif — jangan lukis segmen
+    // __hook_* sebagai blok Media biasa (itu yang bikin pink palsu).
+    if (t == _Track.media) {
+      l = l.where((s) => !_isHookFootageSeg(s)).toList();
+    }
     // Audio Master di belakang, SFX (punya file/sfx_id) di atas; selected paling atas.
     int rank(_Seg s) {
       final sfx = t == _Track.audio &&
@@ -3281,6 +3623,206 @@ class _ClipTimelineState extends State<ClipTimeline>
     setState(() {});
   }
 
+  /// Tambah segmen angle baru di playhead (5 dtk / gap kosong).
+  void _addAngleAtPlayhead() {
+    if (widget.onAnglesChanged == null) return;
+    final angles = _anglesDisplayed();
+    final created = ClipAngle.newAt(
+      angles,
+      _playhead.value,
+      _activeStart,
+      _activeEnd,
+    );
+    if (created == null) {
+      _toast('Tidak ada ruang kosong di playhead untuk Angle.');
+      return;
+    }
+    final next = [...angles, created]
+      ..sort((a, b) => a.startMs.compareTo(b.startMs));
+    setState(() {
+      _anglePreview = next;
+      _selectedAngleId = created.id;
+    });
+    widget.onAnglesChanged!(
+      next,
+      live: false,
+      suppressSplitRanges: const [],
+    );
+    widget.onAngleTap?.call(created);
+    _toast('Angle ditambah · klik untuk atur kamera');
+  }
+
+  /// Klik / seed blok Hook → Grid/Angle milik Hook saja (mirror Close).
+  /// Tidak menempati / mencaplok detik pembuka clip utama.
+  /// [silent] true = hanya sync reframe (auto-seed), tanpa seek / buka panel.
+  void _openAngleForHookSeg(_Seg seg, {bool silent = false}) {
+    if (widget.onAnglesChanged == null && widget.onAngleTap == null) {
+      if (!silent) widget.onTrackTap?.call(6);
+      return;
+    }
+    final clipStart = _activeStart;
+    final clipEnd = _activeEnd;
+    final win = ClipAngle.resolveHookWindow(
+      widget.clip.editSpec,
+      clipStart,
+      clipEnd,
+      preferredDurMs: seg.dur > 0 ? seg.dur : null,
+    );
+    final (aStart, aEnd) = win.angleRange(clipStart, clipEnd);
+    if (aEnd - aStart < ClipAngle.minLengthMs) {
+      if (!silent) _toast('Rentang Hook terlalu pendek untuk Angle.');
+      return;
+    }
+
+    final hookId = 'angle_hook_$clipStart';
+    final before = _anglesDisplayed();
+    final prev = before
+        .where((a) => a.id == hookId || a.id.startsWith('angle_hook_'))
+        .firstOrNull;
+    // Warisi setelan Grid Hook sebelumnya; default gaming = split.
+    final inheritSplit = prev?.split == true ||
+        widget.clip.editSpec?['crop_mode'] == 'gaming';
+
+    // Hook mandiri: jangan carve angle clip utama — hanya ganti angle_hook_*.
+    var list = before
+        .where((a) => !a.id.startsWith('angle_hook_'))
+        .toList();
+
+    final target = ClipAngle(
+      id: hookId,
+      startMs: aStart,
+      endMs: aEnd,
+      x: prev?.x ??
+          (inheritSplit ? 0.30 : (seg.data['x'] as num?)?.toDouble() ?? 0.5),
+      y: prev?.y ??
+          (inheritSplit ? 0.42 : (seg.data['y'] as num?)?.toDouble() ?? 0.5),
+      zoom: (prev?.zoom ??
+              (inheritSplit
+                  ? 1.6
+                  : ((seg.data['scale'] as num?)?.toDouble() ?? 1.2)))
+          .clamp(1.0, ClipAngle.maxZoom),
+      split: inheritSplit || (prev?.split ?? false),
+      x2: prev?.x2 ?? 0.70,
+      y2: prev?.y2 ?? 0.45,
+      zoom2: prev?.zoom2 ?? 1.6,
+    );
+    list = [...list, target]..sort((a, b) => a.startMs.compareTo(b.startMs));
+
+    setState(() {
+      _anglePreview = list;
+      if (!silent) _selectedAngleId = target.id;
+    });
+    widget.onAnglesChanged?.call(
+      list,
+      live: false,
+      suppressSplitRanges: const [],
+    );
+    if (silent) return;
+    // Viewport ke blok Hook; onAngleTap: playhead di Hook, video ke sumber.
+    _jumpTo(_xOf(win.startMs) - _viewportW * 0.08);
+    widget.onAngleTap?.call(target);
+  }
+
+  /// True bila angle ini milik blok Hook mandiri — jangan tempel di footage utama.
+  bool _isHookWindowAngle(ClipAngle a) {
+    if (a.id.startsWith('angle_hook_')) return true;
+    // Hook prepend aktif: hanya angle_hook_* yang milik Hook.
+    // Grid di detik pembuka clip utama = milik clip utama (bukan Hook).
+    if (_shouldShowHookBlock) return false;
+    final hs = _activeStart;
+    final he = hs + _hookDurMs;
+    if (a.startMs > hs + 120) return false;
+    final overlap = math.min(a.endMs, he) - math.max(a.startMs, hs);
+    if (overlap <= 0) return false;
+    if (a.split && (a.endMs - a.startMs) <= 5500) return true;
+    return false;
+  }
+
+  int get _hookDurMs {
+    final existing = _hookAngle;
+    if (existing != null) {
+      return (existing.endMs - existing.startMs).clamp(1500, 5000);
+    }
+    return 2500;
+  }
+
+  /// Blok Hook mandiri di depan IN (mirror Close) — klik = pilih + seek ke sumber Hook.
+  /// Tanpa segmen Hook yang digenerate: jangan gambar stub pink.
+  List<Widget> _hookFrontBlocks() {
+    if (!_shouldShowHookBlock) return const [];
+    final seg = (_segs[_Track.media] ?? const <_Seg>[])
+        .where(_isHookFootageSeg)
+        .firstOrNull;
+    if (seg == null) return const [];
+    final s = seg.start;
+    final e = seg.end;
+    final w = math.max((e - s) / 1000.0 * _pps, 56.0);
+    final top = _topOf(_Track.media);
+    final h = _heightOf(_Track.media);
+    final selected = _isSel(seg.id);
+    final label = seg.label;
+
+    return [
+      Positioned(
+        key: const ValueKey('hook_front_block'),
+        left: _xOf(s),
+        top: top,
+        width: w,
+        height: h,
+        child: Material(
+          color: Colors.transparent,
+          child: InkWell(
+            onTap: () {
+              setState(() => _selectOnly(seg.id));
+              // Seek ke sumber Hook (cold_open) atau ke awal blok.
+              final src = (seg.data['src_start_ms'] as num?)?.toInt() ??
+                  widget.clip.startMs;
+              _seek(src, force: true);
+              _jumpTo(_xOf(seg.start) - _viewportW * 0.08);
+            },
+            borderRadius: BorderRadius.all(CfRadius.sm),
+            child: Container(
+              decoration: BoxDecoration(
+                color: const Color(0xFFE11D48)
+                    .withValues(alpha: selected ? 1.0 : 0.92),
+                borderRadius: BorderRadius.all(CfRadius.sm),
+                border: Border.all(
+                  color: selected ? CfColors.selection : const Color(0xFFFB7185),
+                  width: selected ? 2 : 1.2,
+                ),
+              ),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+              alignment: Alignment.centerLeft,
+              child: Row(
+                children: [
+                  const Icon(
+                    Icons.local_fire_department,
+                    size: 12,
+                    color: Colors.black87,
+                  ),
+                  const SizedBox(width: 4),
+                  Flexible(
+                    child: Text(
+                      label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        color: Colors.black87,
+                        fontSize: 10.5,
+                        fontWeight: FontWeight.w800,
+                        height: 1.1,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ),
+    ];
+  }
+
   /// Blok Grid/Angle di dasar track video: klik = edit; seret / handle = geser & panjangkan.
   List<Widget> _angleMarkers() {
     if (widget.onAngleTap == null && widget.onAnglesChanged == null) {
@@ -3293,8 +3835,10 @@ class _ClipTimelineState extends State<ClipTimeline>
     final seenAngleKeys = <String>{};
     final markers = <Widget>[
       for (var ai = 0; ai < angles.length; ai++)
+        if (!_isHookWindowAngle(angles[ai]))
         () {
           final a = angles[ai];
+          // Jendela Hook digambar di _hookFrontBlocks — bukan di footage utama.
           final w = math.max((a.endMs - a.startMs) / 1000.0 * _pps, 14.0);
           final color = a.split ? const Color(0xFFF59E0B) : CfColors.brand;
           final selected =
@@ -3320,6 +3864,18 @@ class _ClipTimelineState extends State<ClipTimeline>
                       child: GestureDetector(
                         behavior: HitTestBehavior.opaque,
                         onTap: () {
+                          // Hanya angle_hook_* yang dialihkan ke blok Hook.
+                          // Grid clip utama di dekat IN tetap milik clip utama.
+                          if (_isHookWindowAngle(a)) {
+                            final hook = (_segs[_Track.media] ?? const <_Seg>[])
+                                .where(_isHookFootageSeg)
+                                .firstOrNull;
+                            if (hook != null) {
+                              setState(() => _selectOnly(hook.id));
+                              _openAngleForHookSeg(hook);
+                              return;
+                            }
+                          }
                           _selectAngle(a.id);
                           widget.onAngleTap?.call(a);
                         },
@@ -3401,8 +3957,13 @@ class _ClipTimelineState extends State<ClipTimeline>
     final seenAi = <String>{};
     for (var i = 0; i < ai.length; i++) {
       final (s, e) = ai[i];
+      // Outline di jendela Hook → milik blok Hook depan.
+      if (s <= _activeStart + 120 && (e - s) <= 5500) {
+        continue;
+      }
       final covered = angles.any((a) =>
           a.split &&
+          !a.id.startsWith('angle_hook_') &&
           a.startMs < e &&
           a.endMs > s &&
           (math.min(a.endMs, e) - math.max(a.startMs, s)) > (e - s) * 0.4);
@@ -3891,12 +4452,16 @@ class _ClipTimelineState extends State<ClipTimeline>
     final isAudioMaster = t == _Track.audio && !isSfx;
     final isWm = t == _Track.media && _isWatermarkSeg(seg);
     final isClose = t == _Track.media && _isCloseFootageSeg(seg);
+    final isHook = t == _Track.media && _isHookFootageSeg(seg);
     // SFX pendek (80–500 ms) tetap terlihat; Audio Master full-span di belakang.
     final w = math.max(seg.dur / 1000.0 * _pps, isSfx ? 36.0 : 24.0);
     final hw = _cd(w / 4, 10.0, 18.0);
     final fxFilter = seg.data['filter'];
-    final isSlot =
-        t == _Track.media && (seg.data['file'] as String? ?? '').isEmpty;
+    final isSlot = t == _Track.media &&
+        (seg.data['file'] as String? ?? '').isEmpty &&
+        !isHook &&
+        !isWm &&
+        !isClose;
     final thumb = t == _Track.media ? seg.data['thumb_url'] as String? : null;
     final base = t == _Track.effect && fxFilter is String
         ? effectPreset(fxFilter).color
@@ -3904,28 +4469,42 @@ class _ClipTimelineState extends State<ClipTimeline>
             ? const Color(0xFF0D9488)
             : isClose
                 ? const Color(0xFF4F46E5)
-                : isSlot
-                    ? _trackColor(t).withValues(alpha: 0.22)
-                    : isSfx
-                        ? const Color(0xFFC4B5FD)
-                        : isAudioMaster
-                            ? _trackColor(t).withValues(alpha: 0.45)
-                            : _trackColor(t);
-    final textColor = isVideo || thumb != null || isWm || isClose
+                : isHook
+                    ? (_hookAngle?.split == true ||
+                            widget.clip.editSpec?['crop_mode'] == 'gaming'
+                        ? const Color(0xFFF59E0B) // Grid milik Hook
+                        : const Color(0xFFE11D48))
+                    : isSlot
+                        ? _trackColor(t).withValues(alpha: 0.22)
+                        : isSfx
+                            ? const Color(0xFFC4B5FD)
+                            : isAudioMaster
+                                ? _trackColor(t).withValues(alpha: 0.45)
+                                : _trackColor(t);
+    final textColor = isVideo || thumb != null || isWm || isClose || isHook
         ? Colors.white
         : isSlot
             ? CfTrackColors.standard.overlay
             : CfColors.onAccent;
+    final hookIsGrid = isHook &&
+        (_hookAngle?.split == true ||
+            widget.clip.editSpec?['crop_mode'] == 'gaming');
     final segIcon = isWm
         ? Icons.branding_watermark_outlined
         : isClose
             ? Icons.movie_filter_outlined
-            : _trackIcon(t);
+            : isHook
+                ? (hookIsGrid
+                    ? Icons.grid_view_rounded
+                    : Icons.local_fire_department)
+                : _trackIcon(t);
     final displayLabel = isWm && !seg.label.toUpperCase().startsWith('WM')
         ? 'WM · ${seg.label}'
         : isClose && !seg.label.toLowerCase().startsWith('close')
             ? 'Close · ${seg.label}'
-            : seg.label;
+            : isHook && !seg.label.toLowerCase().startsWith('hook')
+                ? (hookIsGrid ? 'Hook · Grid · ${seg.label}' : 'Hook · ${seg.label}')
+                : seg.label;
     final trailing = _trailingIcon(t);
     final trackH = _heightOf(t);
     // SFX di setengah atas track agar tidak tertutup Audio Master.
@@ -3959,6 +4538,10 @@ class _ClipTimelineState extends State<ClipTimeline>
                   final kb = HardwareKeyboard.instance;
                   if (kb.isShiftPressed || kb.isControlPressed || kb.isMetaPressed) return;
                   if (_multi.isNotEmpty) setState(() => _selectOnly(seg.id));
+                  if (isHook) {
+                    _openAngleForHookSeg(seg);
+                    return;
+                  }
                   final tab = _tabOf(t);
                   if (tab != null) widget.onTrackTap?.call(tab);
                 },
@@ -3989,11 +4572,15 @@ class _ClipTimelineState extends State<ClipTimeline>
                               ? const Color(0xFF5EEAD4)
                               : isClose
                                   ? const Color(0xFFA5B4FC)
-                                  : isSlot
-                                      ? CfTrackColors.standard.overlay
-                                      : (isVideo
-                                          ? Colors.white54
-                                          : Colors.white24),
+                                  : isHook
+                                      ? (hookIsGrid
+                                          ? const Color(0xFFFBBF24)
+                                          : const Color(0xFFFB7185))
+                                      : isSlot
+                                          ? CfTrackColors.standard.overlay
+                                          : (isVideo
+                                              ? Colors.white54
+                                              : Colors.white24),
                       width: sel ? 2.0 : 1.0,
                     ),
                   ),
@@ -4150,6 +4737,42 @@ class _ClipTimelineState extends State<ClipTimeline>
               ),
             ),
           ),
+          // Grid milik Hook — bar di bawah blok Hook (bukan di footage video utama).
+          if (isHook && hookIsGrid)
+            Positioned(
+              left: 2,
+              right: 2,
+              bottom: 2,
+              height: 13,
+              child: IgnorePointer(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 4),
+                  decoration: BoxDecoration(
+                    color: const Color(0xFFF59E0B),
+                    borderRadius: BorderRadius.circular(3),
+                  ),
+                  child: const Row(
+                    children: [
+                      Icon(Icons.grid_view_rounded, size: 10, color: Colors.black87),
+                      SizedBox(width: 3),
+                      Flexible(
+                        child: Text(
+                          'Grid',
+                          maxLines: 1,
+                          overflow: TextOverflow.clip,
+                          style: TextStyle(
+                            color: Colors.black87,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w800,
+                            height: 1.1,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
           if (sel) _handle(t, seg, left: true, w: hw),
           if (sel) _handle(t, seg, left: false, w: hw),
         ],

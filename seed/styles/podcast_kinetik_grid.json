@@ -1,7 +1,7 @@
 {
   "id": "podcast_kinetik_grid",
-  "name": "Podcast Kinetik Grid",
-  "description": "Podcast Kinetik Result + grid sinematik ala Podcast Sorotan: sesekali split-screen atas-bawah dua pembicara dengan grade gelap bervignette.",
+  "name": "Podcast Kinetik Grid 1",
+  "description": "Versi klasik (Minggu / sebelum flash cut): grid split, push cut, pill merah zoom_text, caption word_blur. Tanpa flash putih tiap potongan.",
   "source": "custom",
   "graphics": {
     "enabled": false,
@@ -12,7 +12,7 @@
   },
   "camera": {
     "mode": "push_cut",
-    "punch_zoom": 1.22,
+    "punch_zoom": 1.25,
     "cut_min_ms": 1800,
     "cut_max_ms": 6000,
     "framing": "crop",
@@ -48,7 +48,8 @@
       "#FFFFFF"
     ],
     "align": "auto",
-    "reveal_scale": 0.35
+    "reveal_scale": 0.0,
+    "text_anim": "word_blur"
   },
   "grade": {
     "preset": "dark_moody",
@@ -59,8 +60,9 @@
   "effects": {
     "hit_frames": 3,
     "hit_style": "zoom_text",
-    "text_card_every_s": 14
+    "text_card_every_s": 14,
+    "cut_flash_every": 0
   },
-  "director_notes": "Gunakan potongan cepat 1.8-6 detik dengan dorongan zoom pelan di setiap potongan, bergantian antara close-up satu pembicara dan split-screen atas-bawah saat lawan bicara bereaksi. Pada frasa kunci, zoom ekstrem ke wajah pembicara dengan kilatan cahaya oranye dan frasa di pill merah. Kata penekanan kuning bercahaya dengan layout build, muncul per kata dengan blur. Nuansa gelap sinematik; sesekali kartu teks hitam satu kalimat penuh.",
+  "director_notes": "Gunakan potongan cepat 1.8-6 detik dengan dorongan zoom pelan di setiap potongan, bergantian antara close-up satu pembicara dan split-screen atas-bawah saat lawan bicara bereaksi. Pada frasa kunci, zoom ekstrem ke wajah pembicara dengan kilatan cahaya oranye dan frasa di pill merah. Kata penekanan kuning bercahaya dengan layout build, muncul per kata dengan blur. Nuansa gelap sinematik; sesekali kartu teks hitam satu kalimat penuh. Tanpa flash putih di setiap hard cut.",
   "reference": "d:\\flutter_project\\Clipforge\\workspace\\references\\ksatria_result_crop.mp4"
 }

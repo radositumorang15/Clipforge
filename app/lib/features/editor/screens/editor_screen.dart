@@ -602,10 +602,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       clip,
     );
 
+    // Hook/Close mandiri: state UI menang. Jangan paksa timeline_only di sini.
+    final coPrev = clip.editSpec?['cold_open'];
+
     final liveEditSpec = {
       ...?clip.editSpec,
       'aspect_ratio': _selectedAspectRatio,
       'crop_mode': _selectedCropMode,
+      // Bersihkan sisa Black/Blur BG supaya bake tidak letterbox hitam.
+      'background_mode': _selectedCropMode == 'blur_bg'
+          ? 'blur_fill'
+          : _selectedCropMode,
       if (_selectedCropMode == 'gaming')
         'gaming_layout': _gamingLayout.toJson(),
       'hook_template': _hookTemplate,
@@ -626,14 +633,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       'timeline_segments': syncedTl,
       if (_imageWatermarkActive) 'media_enabled': true,
       'timer_bar': _showTimerBar,
+      // Jangan timpa membabi buta — pertahankan timeline_only / field dari patch timeline.
       'hook_footage': {
+        if (clip.editSpec?['hook_footage'] is Map)
+          ...Map<String, dynamic>.from(clip.editSpec!['hook_footage'] as Map),
         'enabled': _hookFootageEnabled,
         if (_hookFootageFile != null) 'file': _hookFootageFile,
         if (_hookFootageLabel != null) 'label': _hookFootageLabel,
         'duration_ms': _hookFootageDurationMs,
       },
+      // Mirror Close: Hook/cold_open mandiri — enabled ikut toggle Overlay.
       'cold_open': {
+        if (coPrev is Map) ...Map<String, dynamic>.from(coPrev),
         'enabled': _coldOpenEnabled,
+        // User mengaktifkan Hook depan → buang penanda timeline_only.
+        if (_coldOpenEnabled) 'timeline_only': false,
         'start_ms': _coldOpenStartMs,
         'end_ms': _coldOpenEndMs,
         if (_coldOpenText != null) 'text': _coldOpenText,
@@ -875,6 +889,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Panel split yang sedang diedit (0 = atas, 1 = bawah).
   int _angleEditPanel = 0;
 
+  /// Angle dikunci dari klik timeline (Hook/Grid) — AnglePanel edit id ini, bukan playhead.
+  String? _angleEditId;
+
   bool get _isAngleTab => _activeTabIndex == _angleTab && _showToolPanel;
 
   /// Angle sudah diubah tetapi video motion belum dirender ulang: Live Edit menampilkan
@@ -1001,7 +1018,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// Blur/White/Black/Square = video 16:9 asli + motion (tanpa split facecam).
   Future<void> _setCropMode(String id) async {
     if (id == 'gaming') {
-      _activateGamingMode();
+      await _activateGamingMode();
       return;
     }
     final clip = _currentClip;
@@ -1554,18 +1571,27 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       };
 
   Map<String, dynamic> _hookFootageJson() => {
+        if (_currentClip?.editSpec?['hook_footage'] is Map)
+          ...Map<String, dynamic>.from(
+              _currentClip!.editSpec!['hook_footage'] as Map),
         'enabled': _hookFootageEnabled,
         if (_hookFootageFile != null) 'file': _hookFootageFile,
         if (_hookFootageLabel != null) 'label': _hookFootageLabel,
         'duration_ms': _hookFootageDurationMs,
       };
 
-  Map<String, dynamic> _coldOpenJson() => {
-        'enabled': _coldOpenEnabled,
-        'start_ms': _coldOpenStartMs,
-        'end_ms': _coldOpenEndMs,
-        if (_coldOpenText != null) 'text': _coldOpenText,
-      };
+  /// Mirror `_closeFootageJson`: Hook/cold_open mandiri, state UI menang.
+  Map<String, dynamic> _coldOpenJson() {
+    final prev = _currentClip?.editSpec?['cold_open'];
+    return {
+      if (prev is Map) ...Map<String, dynamic>.from(prev),
+      'enabled': _coldOpenEnabled,
+      if (_coldOpenEnabled) 'timeline_only': false,
+      'start_ms': _coldOpenStartMs,
+      'end_ms': _coldOpenEndMs,
+      if (_coldOpenText != null) 'text': _coldOpenText,
+    };
+  }
 
   /// Pasang / lepas close footage setelah video habis (append di bake/export).
   Future<void> _syncCloseFootage({bool toast = false}) async {
@@ -1877,11 +1903,24 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         {'edit_spec': patch},
         invalidate: false,
       );
-      if (_hookFootageEnabled && _hookFootageFile != null) {
-        _playbackMs.value = clip.startMs;
+      // Mirror Close (peek sebelum outro): loncat ke awal blok Hook di depan IN.
+      final hookOn = (_hookFootageEnabled && _hookFootageFile != null) ||
+          _coldOpenEnabled;
+      if (hookOn) {
+        final dur = (_hookFootageEnabled && _hookFootageFile != null)
+            ? (_hookFootageDurationMs > 0 ? _hookFootageDurationMs : 3000)
+                .clamp(500, 12000)
+            : (_coldOpenEndMs > _coldOpenStartMs
+                    ? _coldOpenEndMs - _coldOpenStartMs
+                    : 2500)
+                .clamp(1500, 4000);
+        final hookStart = math.max(0, clip.startMs - dur);
+        _playbackMs.value = hookStart;
+        final seekSrc =
+            _coldOpenEnabled ? _coldOpenStartMs : clip.startMs;
         final vc = _videoController;
         if (vc != null && vc.value.isInitialized) {
-          unawaited(vc.seekTo(Duration(milliseconds: clip.startMs)));
+          unawaited(vc.seekTo(Duration(milliseconds: seekSrc)));
         }
       }
       _timelineCtl.reloadFromClip();
@@ -1889,8 +1928,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _preferLiveForGamingEdit();
       _endWorkChip(
         success: true,
-        detail: _hookFootageEnabled && _hookFootageFile != null
-            ? 'Hook di Live (ikut export)'
+        detail: hookOn
+            ? 'Hook depan aktif (bake prepend, seperti Close append)'
             : 'Hook footage dilepas',
       );
       if (toast && mounted) {
@@ -2085,13 +2124,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       invalidate: false,
     );
     await _syncHookFootage(toast: false);
+    // Loncat ke blok Hook di depan IN (mirror Close → loncat ke akhir sebelum outro).
+    final hookStart = math.max(0, clip.startMs - durMs);
+    _playbackMs.value = hookStart;
+    final vc = _videoController;
+    if (vc != null && vc.value.isInitialized) {
+      unawaited(vc.seekTo(Duration(milliseconds: startMs)));
+    }
+    _timelineCtl.reloadFromClip();
     _markBakeStale();
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
           content: Text(
-            'Hook diterapkan: "${_headlineController.text}" '
-            '(${(durMs / 1000).toStringAsFixed(1)}s cold open + flash_blur)',
+            'Hook depan diterapkan: "${_headlineController.text}" '
+            '(${(durMs / 1000).toStringAsFixed(1)}s sebelum isi + flash_blur)',
           ),
           backgroundColor: CfColors.brand,
         ),
@@ -2415,7 +2462,9 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   /// Aktifkan Gaming: layout facecam+game + seed angle split full-klip.
-  void _activateGamingMode({bool reseedsAngles = false}) {
+  /// Membersihkan sisa Black/Blur BG (`background_mode`, framing letterbox) agar
+  /// bake tidak letterbox hitam sementara Live sudah split.
+  Future<void> _activateGamingMode({bool reseedsAngles = false}) async {
     final clip = _currentClip;
     setState(() => _selectedCropMode = 'gaming');
     if (clip == null) return;
@@ -2457,24 +2506,51 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           .toList();
       _setAngles([seeded, ...kept], live: false);
     }
+
+    // Pulihkan split_moments + framing crop setelah letterbox Black/Blur BG.
+    final rawMotion = clip.motionSpec;
+    final restored = rawMotion == null
+        ? null
+        : _restoreMotionGridAfterLetterbox(
+            Map<String, dynamic>.from(rawMotion),
+            framing: 'crop',
+          );
+    _letterboxRulesForClipId = null;
+    _seededGridForClipId = null;
+
+    // Jangan sentuh Hook/cold_open — mandiri seperti Close/outro.
     final spec = {
       ...?_currentClip?.editSpec,
       'crop_mode': 'gaming',
+      'background_mode': 'gaming',
       'gaming_layout': _gamingLayout.toJson(),
       'reframe': ClipAngle.toEditSpec(_angles),
     };
-    _currentClip = clip.copyWith(editSpec: spec);
+    _currentClip = clip.copyWith(
+      editSpec: spec,
+      motionSpec: restored ?? clip.motionSpec,
+    );
     _preferLiveForGamingEdit();
     setState(() {
       _activeTabIndex = _angleTab;
       _showToolPanel = true;
       _angleEditPanel = 0;
     });
-    _editCtl.enqueue(
+    await _editCtl.flushNow();
+    final okEdit = await _editCtl.enqueueAndFlush(
       clip.id,
       {'edit_spec': spec},
-      debounceMs: 400,
+      invalidate: false,
     );
+    if (!okEdit || !mounted) return;
+    if (restored != null) {
+      await _editCtl.enqueueAndFlush(
+        clip.id,
+        {'motion_spec': restored},
+        invalidate: false,
+      );
+    }
+    if (!mounted) return;
     _markBakeStale();
   }
 
@@ -2516,6 +2592,26 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }) {
     final clip = _currentClip;
     if (clip == null) return;
+    // Gaming / Grid: angle Hook harus `layout: split` agar bake = Live
+    // (Live selalu menggambar split di mode gaming meski reframe belum split).
+    if (_isGamingMode) {
+      angles = [
+        for (final a in angles)
+          if (!a.split &&
+              (a.id.startsWith('angle_hook_') ||
+                  (a.endMs - a.startMs <= 6000 &&
+                      a.startMs <= clip.startMs + 50)))
+            a.copyWith(
+              split: true,
+              x: a.x == 0.5 ? 0.30 : a.x,
+              y: a.y == 0.5 ? 0.42 : a.y,
+              zoom: math.max(a.zoom, 1.6),
+              zoom2: math.max(a.zoom2, 1.6),
+            )
+          else
+            a,
+      ];
+    }
     if (!live) {
       _pushEditUndo('angle');
     }
@@ -2576,22 +2672,22 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     });
   }
 
-  /// Ubah angle di playhead; bila playhead belum punya angle, buat segmen di rentang kosongnya.
+  /// Ubah angle di playhead; bila playhead belum punya angle, buat/belah segmen.
+  /// Playhead di blok Hook (sebelum IN) tetap mengedit angle pembuka — tidak stuck.
   void _editAngleAtPlayhead(
     ClipAngle Function(ClipAngle a) fn, {
     bool live = false,
   }) {
     final clip = _currentClip;
     if (clip == null) return;
-    final angles = _angles;
-    final ms = _playbackMs.value;
-    var target = ClipAngle.activeAt(angles, ms);
-    var list = angles;
-    if (target == null) {
-      target = ClipAngle.newAt(angles, ms, clip.startMs, clip.endMs);
-      if (target == null) return;
-      list = [...angles, target];
-    }
+    final ensured = ClipAngle.ensureEditable(
+      _angles,
+      _playbackMs.value,
+      clip.startMs,
+      clip.endMs,
+    );
+    if (ensured == null) return;
+    final (list, target) = ensured;
     final next = fn(target);
     _setAngles(
       [for (final a in list) a.id == target.id ? next : a],
@@ -2620,7 +2716,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         }
 
         void pickPanel(Offset local) {
-          final a = ClipAngle.activeAt(_angles, _playbackMs.value);
+          final a = _liveAngleAt(_angles, _playbackMs.value);
           if (a == null || !a.split) return;
           final g = _gamingLayout;
           final faceFirst = g.faceIndex == 0;
@@ -2694,7 +2790,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             behavior: HitTestBehavior.opaque,
             onScaleStart: (d) {
               pickPanel(d.localFocalPoint);
-              final a = ClipAngle.activeAt(_angles, _playbackMs.value);
+              final a = _liveAngleAt(_angles, _playbackMs.value);
               _angleGestureZoom = a == null
                   ? 1.0
                   : (a.split ? a.panel(_angleEditPanel) : a).zoom;
@@ -2712,7 +2808,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               listenable: Listenable.merge([_playbackMs, _anglesLive]),
               builder: (_, _) {
                 final ms = _playbackMs.value;
-                final a = ClipAngle.activeAt(_angles, ms);
+                final a = _liveAngleAt(_angles, ms);
                 final split = a != null && a.split;
                 final hint = Container(
                   decoration: BoxDecoration(
@@ -2739,6 +2835,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     child: Text(
                       a == null
                           ? 'Angle otomatis · seret untuk atur'
+                          : a.id.startsWith('angle_hook_')
+                          ? 'Hook · panel ${_angleEditPanel == 0 ? 'atas' : 'bawah'} · seret = geser · scroll = zoom ${a.panel(_angleEditPanel).zoom.toStringAsFixed(1)}×'
                           : split
                           ? 'Panel ${_angleEditPanel == 0 ? 'atas' : 'bawah'} · seret = geser · scroll = zoom ${a.panel(_angleEditPanel).zoom.toStringAsFixed(1)}×'
                           : 'Seret = geser · scroll = zoom ${a.zoom.toStringAsFixed(1)}×',
@@ -4276,14 +4374,109 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
+  /// Angle aktif di Live: Hook mandiri (sebelum IN / sumber Hook) terpisah dari clip utama.
+  ClipAngle? _liveAngleAt(List<ClipAngle> angles, int ms) {
+    final id = _angleEditId;
+    if (id != null) {
+      final locked = angles.where((a) => a.id == id).firstOrNull;
+      if (locked != null) {
+        // Saat mengedit Hook: selalu pakai angle Hook (video di sumber cold_open).
+        if (locked.id.startsWith('angle_hook_')) return locked;
+        if (locked.contains(ms)) return locked;
+      }
+    }
+    final clip = _currentClip;
+    final hook = angles.where((a) => a.id.startsWith('angle_hook_')).firstOrNull;
+    if (clip != null && hook != null) {
+      final win = ClipAngle.resolveHookWindow(
+        clip.editSpec,
+        clip.startMs,
+        clip.endMs,
+      );
+      // Playhead di blok Hook / sumber Hook → Grid Hook, bukan clip utama.
+      if (ms < clip.startMs ||
+          (ms >= hook.startMs && ms < hook.endMs) ||
+          (win.prepend &&
+              ms >= win.srcStartMs &&
+              ms < win.srcEndMs &&
+              _angleEditId == hook.id)) {
+        return hook;
+      }
+    }
+    final hit = ClipAngle.activeAt(angles, ms);
+    if (hit != null && !hit.id.startsWith('angle_hook_')) return hit;
+    if (hit != null && clip != null && ms >= clip.startMs) {
+      // angle_hook lama yang masih di detik pembuka: abaikan untuk clip utama
+      // bila Hook prepend aktif (sudah punya blok sendiri).
+      final win = ClipAngle.resolveHookWindow(
+        clip.editSpec,
+        clip.startMs,
+        clip.endMs,
+      );
+      if (win.prepend && hit.id.startsWith('angle_hook_')) {
+        return ClipAngle.activeAt(
+          angles.where((a) => !a.id.startsWith('angle_hook_')).toList(),
+          ms,
+        );
+      }
+    }
+    return hit;
+  }
+
   /// Video Live Edit dengan angle manual pada [ms] (sama seperti hasil render).
   Widget _buildVideoLayer(VideoPlayerController controller, int ms) {
     return ValueListenableBuilder<List<ClipAngle>>(
       valueListenable: _anglesLive,
       builder: (_, angles, _) {
-        final angle = ClipAngle.activeAt(angles, ms);
+        // Fallback ke edit_spec bila live list masih kosong (baru buka klip).
+        final list = angles.isNotEmpty
+            ? angles
+            : ClipAngle.fromEditSpec(_currentClip?.editSpec);
+        final angle = _liveAngleAt(list, ms);
         if (angle == null) {
           if (_isGamingMode) {
+            final clip = _currentClip;
+            // Detik pembuka gaming → Hook split (bukan "Angle otomatis" generik).
+            final win = clip == null
+                ? null
+                : ClipAngle.resolveHookWindow(
+                    clip.editSpec,
+                    clip.startMs,
+                    clip.endMs,
+                  );
+            // Fallback Grid Hook hanya saat playhead di blok/sumber Hook —
+            // jangan ambil alih detik pembuka clip utama.
+            final editingHook = _angleEditId?.startsWith('angle_hook_') == true;
+            if (clip != null &&
+                win != null &&
+                (editingHook ||
+                    ms < clip.startMs ||
+                    (ms >= win.startMs && ms < win.endMs))) {
+              final (aStart, aEnd) = win.angleRange(clip.startMs, clip.endMs);
+              final hookFallback = ClipAngle(
+                id: 'angle_hook_${clip.startMs}',
+                startMs: aStart,
+                endMs: aEnd,
+                split: true,
+                x: 0.30,
+                y: 0.42,
+                zoom: 1.6,
+                x2: 0.70,
+                y2: 0.45,
+                zoom2: 1.6,
+              );
+              return GamingSplitView(
+                controller: controller,
+                angle: hookFallback,
+                layout: _gamingLayout,
+                editPanel: _angleEditPanel,
+                onFaceFracChanged: (f) => _setGamingLayout(
+                    _gamingLayout.copyWith(faceFrac: f),
+                    live: true),
+                onFaceFracCommit: (f) =>
+                    _setGamingLayout(_gamingLayout.copyWith(faceFrac: f)),
+              );
+            }
             // Belum ada angle: tampilkan grid gaming default lalu user bisa atur.
             final fallback = ClipAngle(
               id: 'gaming_preview',
@@ -5092,7 +5285,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       child: ValueListenableBuilder<int>(
         valueListenable: _playbackMs,
         builder: (_, ms, _) {
-          final angle = ClipAngle.activeAt(_angles, ms);
+          final angle = _liveAngleAt(_angles, ms);
           final gridMedia = TimelineMedia.activeAt(timelineMedia, ms);
           final aiSplit = ClipAngle.splitMoments(
             clip?.motionSpec,
@@ -5455,7 +5648,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       return ValueListenableBuilder<int>(
         valueListenable: _playbackMs,
         builder: (_, ms, child) {
-          final angle = ClipAngle.activeAt(_angles, ms);
+          final angle = _liveAngleAt(_angles, ms);
           // Saat edit angle manual, framing angle menang; selain itu kamera MotionPlan.
           if (angle != null && (_isAngleTab || _angleDirty)) {
             return child!;
@@ -6141,9 +6334,35 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             header: _panelHeader('Angle Kamera', isDesktop: isDesktop),
             editPanel: _angleEditPanel,
             onEditPanel: (i) => setState(() => _angleEditPanel = i),
-            onChanged: _setAngles,
+            editAngleId: _angleEditId,
+            onClearEditAngleId: () => setState(() => _angleEditId = null),
+            onChanged: (a) {
+              if (a.isEmpty) _angleEditId = null;
+              _setAngles(a);
+            },
             onLiveChanged: (a) => _setAngles(a, live: true),
             onSeek: (ms) {
+              final hook = _angles
+                  .where((a) => a.id.startsWith('angle_hook_'))
+                  .firstOrNull;
+              final win = ClipAngle.resolveHookWindow(
+                clip.editSpec,
+                clip.startMs,
+                clip.endMs,
+              );
+              // Seek ke blok Hook (sebelum IN) → kunci Grid Hook + video ke sumber.
+              if (hook != null &&
+                  win.prepend &&
+                  ms >= hook.startMs &&
+                  ms < hook.endMs) {
+                setState(() => _angleEditId = hook.id);
+                _playbackMs.value = ms;
+                final off = (ms - hook.startMs).clamp(0, win.durationMs);
+                _videoController?.seekTo(
+                  Duration(milliseconds: win.srcStartMs + off),
+                );
+                return;
+              }
               _videoController?.seekTo(Duration(milliseconds: ms));
               _playbackMs.value = ms;
             },
@@ -6571,7 +6790,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ),
         const SizedBox(height: 10),
         OutlinedButton.icon(
-          onPressed: () => _activateGamingMode(reseedsAngles: true),
+          onPressed: () => unawaited(_activateGamingMode(reseedsAngles: true)),
           icon: const Icon(LucideIcons.refreshCw, size: 14),
           label: const Text('Reset angle Gaming (full klip)', style: TextStyle(fontSize: 12)),
           style: OutlinedButton.styleFrom(
@@ -9301,29 +9520,65 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             onTrackTap: (tabIdx) => setState(() {
               _activeTabIndex = tabIdx;
               _showToolPanel = true;
+              if (tabIdx != _angleTab) _angleEditId = null;
             }),
             onAngleTap: (a) {
               final c = _currentClip ?? clip;
-              // Marker Grid AI → pastikan angle split tersimpan agar bisa diedit.
-              final merged = ClipAngle.mergeSplitMoments(
-                _angles,
-                c.motionSpec,
-                c.startMs,
-              );
-              final known = merged.any((x) => x.id == a.id);
-              if (!known || merged.length != _angles.length) {
-                _setAngles(merged, live: false);
-              } else if (a.split &&
-                  ClipAngle.activeAt(_angles, a.startMs)?.split != true) {
-                _setAngles(merged, live: false);
+              // Hook / angle dari timeline: pastikan [a] ada di daftar (jangan
+              // tertimpa Grid full-klip atau merge split AI).
+              var list = List<ClipAngle>.from(_angles);
+              final idx = list.indexWhere((x) => x.id == a.id);
+              if (idx < 0) {
+                list = [...list, a]
+                  ..sort((x, y) => x.startMs.compareTo(y.startMs));
+                _setAngles(list, live: false);
+              } else {
+                final cur = list[idx];
+                if (cur.startMs != a.startMs ||
+                    cur.endMs != a.endMs ||
+                    cur.x != a.x ||
+                    cur.y != a.y ||
+                    cur.zoom != a.zoom ||
+                    cur.split != a.split) {
+                  list[idx] = a;
+                  _setAngles(list, live: false);
+                } else if (!a.id.startsWith('angle_hook_')) {
+                  // Marker Grid AI → pastikan angle split tersimpan agar bisa diedit.
+                  final merged = ClipAngle.mergeSplitMoments(
+                    list,
+                    c.motionSpec,
+                    c.startMs,
+                  );
+                  if (merged.length != list.length ||
+                      (a.split &&
+                          ClipAngle.activeAt(list, a.startMs)?.split != true)) {
+                    _setAngles(merged, live: false);
+                  }
+                }
               }
               setState(() {
                 _activeTabIndex = _angleTab;
                 _showToolPanel = true;
                 _angleEditPanel = 0;
+                // Kunci edit ke angle yang diklik (Hook tetap Hook meski playhead bergerak).
+                _angleEditId = a.id;
               });
-              _videoController?.seekTo(Duration(milliseconds: a.startMs));
-              _playbackMs.value = a.startMs;
+              // Hook mandiri: playhead di blok sebelum IN, video ke sumber Hook.
+              // Clip utama: playhead = video = start angle.
+              if (a.id.startsWith('angle_hook_')) {
+                final win = ClipAngle.resolveHookWindow(
+                  c.editSpec,
+                  c.startMs,
+                  c.endMs,
+                );
+                _playbackMs.value = a.startMs;
+                _videoController?.seekTo(
+                  Duration(milliseconds: win.srcStartMs),
+                );
+              } else {
+                _videoController?.seekTo(Duration(milliseconds: a.startMs));
+                _playbackMs.value = a.startMs;
+              }
             },
             onAnglesChanged: (angles, {
               required live,
@@ -9375,10 +9630,47 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   _volumeLevel = (patch['volume'] as num).toDouble();
                   _syncLiveProxyVolume();
                 }
+                // Sinkron state lokal — jangan biarkan liveEditSpec menimpa
+                // cold_open/hook dari patch timeline (enabled:false, timeline_only).
+                if (patch['cold_open'] is Map) {
+                  final co = patch['cold_open'] as Map;
+                  _coldOpenEnabled = co['enabled'] == true;
+                  if (co['start_ms'] is num) {
+                    _coldOpenStartMs = (co['start_ms'] as num).toInt();
+                  }
+                  if (co['end_ms'] is num) {
+                    _coldOpenEndMs = (co['end_ms'] as num).toInt();
+                  }
+                  if (co.containsKey('text')) {
+                    _coldOpenText = co['text'] as String?;
+                  }
+                }
+                if (patch['hook_footage'] is Map) {
+                  final hf = patch['hook_footage'] as Map;
+                  _hookFootageEnabled = hf['enabled'] == true;
+                  if (hf['file'] != null) {
+                    _hookFootageFile = hf['file'] as String?;
+                  }
+                  if (hf['duration_ms'] is num) {
+                    _hookFootageDurationMs =
+                        (hf['duration_ms'] as num).toInt();
+                  }
+                  if (hf.containsKey('label')) {
+                    _hookFootageLabel = hf['label'] as String?;
+                  }
+                }
+                _showIntroOutro = _closeFootageEnabled ||
+                    _hookFootageEnabled ||
+                    _coldOpenEnabled;
                 // Selalu merge ke edit_spec lokal (pertahankan media/SFX/efek).
                 final mergedSpec = {...?_currentClip?.editSpec, ...patch};
                 _currentClip = _currentClip?.copyWith(editSpec: mergedSpec);
               });
+              // cold_open/hook berubah → bake lama (prepend mentah) harus invalid.
+              if (patch.containsKey('cold_open') ||
+                  patch.containsKey('hook_footage')) {
+                _markBakeStale();
+              }
               // Media/B-roll: simpan edit_spec saja (jangan kirim motion_spec +
               // invalidate tiap tick — itu yang membuat segmen media hilang).
               if (mediaChanged) {

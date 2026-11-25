@@ -35,6 +35,8 @@ class StudioSession {
     this.statusMessage,
     this.logs = const [],
     this.pollTick = 0,
+    this.completionTick = 0,
+    this.completionOutcome,
   });
 
   final int clipCount;
@@ -54,6 +56,7 @@ class StudioSession {
   final bool isProcessing;
   final bool isCancelling;
   final String? activeJobId;
+  /// Source milik job pipeline (boleh berbeda dari [activeSourceIdProvider]).
   final String? sourceId;
   final String stage;
   final double progress;
@@ -63,6 +66,12 @@ class StudioSession {
 
   /// Naik tiap update poll — UI Studio listen & apply stage cards.
   final int pollTick;
+
+  /// Naik tiap job selesai/gagal/batal — overlay global menampilkan notifikasi sekali.
+  final int completionTick;
+
+  /// `done` | `failed` | `cancelled`, atau null bila belum ada event.
+  final String? completionOutcome;
 
   StudioSession copyWith({
     int? clipCount,
@@ -88,6 +97,8 @@ class StudioSession {
     Object? statusMessage = _unset,
     List<Map<String, dynamic>>? logs,
     int? pollTick,
+    int? completionTick,
+    Object? completionOutcome = _unset,
   }) {
     return StudioSession(
       clipCount: clipCount ?? this.clipCount,
@@ -120,6 +131,10 @@ class StudioSession {
           : statusMessage as String?,
       logs: logs ?? this.logs,
       pollTick: pollTick ?? this.pollTick,
+      completionTick: completionTick ?? this.completionTick,
+      completionOutcome: identical(completionOutcome, _unset)
+          ? this.completionOutcome
+          : completionOutcome as String?,
     );
   }
 
@@ -257,7 +272,11 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
     String? stageLabel,
     String? statusMessage,
     List<Map<String, dynamic>>? logs,
+    bool emitCompletion = false,
   }) {
+    final outcome = stage == 'done' || stage == 'failed' || stage == 'cancelled'
+        ? stage
+        : null;
     state = state.copyWith(
       isProcessing: false,
       isCancelling: false,
@@ -268,7 +287,20 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
       statusMessage: statusMessage,
       logs: logs,
       pollTick: state.pollTick + 1,
+      completionTick: emitCompletion && outcome != null
+          ? state.completionTick + 1
+          : null,
+      completionOutcome: emitCompletion ? outcome : null,
     );
+  }
+
+  /// Pindahkan fokusatan Review/Editor ke source hasil job (opsional, dari notifikasi).
+  void adoptJobSourceAsActive() {
+    final sid = state.sourceId;
+    if (sid == null) return;
+    ref.read(activeSourceIdProvider.notifier).setSourceId(sid);
+    ref.invalidate(clipsProvider(sid));
+    ref.invalidate(sourcesProvider);
   }
 
   void setCancelling(bool v) {
@@ -308,11 +340,7 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
 
       applyOptionsMap(options);
 
-      if (sourceId != null) {
-        ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
-        // Jangan paksa "done" hanya karena sudah ada sebagian klip —
-        // job aktif tetap dipantau sampai backend bilang selesai.
-      }
+      // Jangan paksa activeSourceId — user mungkin sedang edit proyek lain di Review/Editor.
 
       if (jobId == null) return;
 
@@ -384,9 +412,8 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
           : null;
       if (options != null) applyOptionsMap(options);
 
-      if (sourceId != null && sourceId != ref.read(activeSourceIdProvider)) {
-        ref.read(activeSourceIdProvider.notifier).setSourceId(sourceId);
-      }
+      // Simpan sourceId job di session saja — jangan timpa activeSourceId
+      // agar Review/Editor tidak loncat ke proyek yang sedang di-download.
 
       switch (jobState) {
         case 'running':
@@ -419,9 +446,11 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
             statusMessage: 'Pipeline Berhasil! Kandidat klip siap direview.',
             logs: logs,
             pollTick: state.pollTick + 1,
+            completionTick: state.completionTick + 1,
+            completionOutcome: 'done',
           );
           ref.invalidate(sourcesProvider);
-          final sid = sourceId ?? ref.read(activeSourceIdProvider);
+          final sid = sourceId ?? state.sourceId;
           if (sid != null) ref.invalidate(clipsProvider(sid));
           return;
         case 'cancelled':
@@ -435,6 +464,8 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
             statusMessage: 'Proses dibatalkan.',
             logs: logs,
             pollTick: state.pollTick + 1,
+            completionTick: state.completionTick + 1,
+            completionOutcome: 'cancelled',
           );
           return;
         case 'failed':
@@ -450,6 +481,8 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
             statusMessage: 'Job gagal: $lastErr',
             logs: logs,
             pollTick: state.pollTick + 1,
+            completionTick: state.completionTick + 1,
+            completionOutcome: 'failed',
           );
           return;
       }
