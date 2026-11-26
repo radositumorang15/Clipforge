@@ -329,6 +329,10 @@ fn ensure_export_not_cancelled(
 
 /// Validasi file MP4 hasil render sebelum dipublikasikan secara atomik.
 async fn validate_rendered_video(path: &Path) -> Result<(), CoreError> {
+    validate_rendered_video_with_audio(path, false).await
+}
+
+async fn validate_rendered_video_with_audio(path: &Path, expect_audio: bool) -> Result<(), CoreError> {
     let meta = tokio::fs::metadata(path).await.map_err(|e| {
         CoreError::ExternalService(format!("Output render tidak ditemukan ({}): {}", path.display(), e))
     })?;
@@ -349,6 +353,12 @@ async fn validate_rendered_video(path: &Path) -> Result<(), CoreError> {
     if w == 0 || h == 0 {
         return Err(CoreError::ExternalService(format!(
             "Stream video output render tidak valid ({w}x{h}): {}",
+            path.display()
+        )));
+    }
+    if expect_audio && !FfmpegMedia::probe_has_audio(path).await {
+        return Err(CoreError::ExternalService(format!(
+            "Stream audio hilang pada output render: {}",
             path.display()
         )));
     }
@@ -554,6 +564,26 @@ mod phase4_tests {
         assert_eq!(preserved, b"existing-valid-sentinel");
         let _ = tokio::fs::remove_dir_all(&dir).await;
     }
+
+    #[tokio::test]
+    async fn validate_rendered_video_with_audio_rejects_silent_mp4_when_audio_expected() {
+        let dir = std::env::temp_dir().join(format!("clipforge_audio_val_{}", Uuid::new_v4()));
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let silent = dir.join("silent.mp4");
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "color=c=black:s=320x240:d=0.4:r=25",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-an",
+        ])
+        .arg(&silent);
+        let (ok, err) = clipforge_media::run_ffmpeg_tracked(cmd, 0.4, None).await.unwrap();
+        assert!(ok, "silent mp4 gen failed: {err}");
+
+        assert!(validate_rendered_video_with_audio(&silent, false).await.is_ok());
+        assert!(validate_rendered_video_with_audio(&silent, true).await.is_err());
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
 }
 
 /// Bagian edit_spec yang hanya memengaruhi teks ASS; tidak ikut kunci video dasar (tanpa teks).
@@ -664,26 +694,29 @@ impl RenderVariant {
     }
 }
 
-/// Tahap render preview yang dilaporkan ke pemanggil (mis. UI progres).
+/// Tahap render preview/export yang dilaporkan ke pemanggil (mis. UI progres).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewStage {
+    /// Antre menunggu lock klip atau slot encoder FFmpeg (`queue_position`).
+    WaitingForResource(usize),
     /// Analisis wajah, ASS, scene motion.
     Prepare,
     /// Encode FFmpeg; fraksi 0..1 nyata dari `-progress`.
     Render,
     /// Person-matte + composite caption/media behind (setelah encode).
     Behind,
+    /// Validasi stream output & publikasi atomik.
+    Finalizing,
 }
 
 use clipforge_queue::JobQueue;
 
 use clipforge_scoring::{
-
-    CandidateWindow, adaptive_min_gap_s, apply_climax_boost, apply_finishing_margins,
-    compute_percentile_ranks, build_windows, compute_composite_score_advanced,
-    estimate_conversation_interest, select_diverse_shortlist, select_final_clips,
-    nearest_window_text, window_text, MediaFacts, NicheProfile,
-
+    CandidateWindow, ExistingClipRef, MediaFacts, NicheProfile, adaptive_min_gap_s,
+    apply_climax_boost, apply_finishing_margins, build_windows, clip_fingerprint,
+    compute_composite_score_advanced, compute_percentile_ranks, estimate_conversation_interest,
+    filter_non_duplicate_candidates, nearest_window_text, select_diverse_shortlist,
+    select_incremental_clips, window_text,
 };
 
 use sqlx::Row;
@@ -1405,133 +1438,386 @@ impl PipelineOrchestrator {
 
 
 
-        // Ambil semua kata transkrip dari database
+        let batch_id = self
+            .create_generation_batch(
+                source_id,
+                main_job_id,
+                "initial",
+                brief.clip_count as i32,
+                0,
+                brief.clip_count as i32,
+            )
+            .await
+            .ok();
 
-        let word_rows = sqlx::query(
-
-            r#"
-
-            SELECT idx, start_s::float8 as start_s, end_s::float8 as end_s, word
-
-            FROM transcript_words
-
-            WHERE source_id = $1
-
-            ORDER BY idx ASC
-
-            "#
-
+        self.run_scoring_and_insert(
+            source_id,
+            Some(audio_proxy),
+            duration_s,
+            &brief,
+            main_job_id,
+            batch_id,
+            "initial",
+            0.70,
         )
+        .await?;
 
+        Ok(())
+    }
+
+    async fn create_generation_batch(
+        &self,
+        source_id: Uuid,
+        job_id: Option<Uuid>,
+        mode: &str,
+        target_count: i32,
+        existing_count: i32,
+        requested_delta: i32,
+    ) -> Result<Uuid, CoreError> {
+        let id: Uuid = sqlx::query_scalar(
+            r#"
+            INSERT INTO clip_generation_batches (
+                source_id, job_id, mode, target_count, existing_count, requested_delta, status
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, 'running')
+            RETURNING id
+            "#,
+        )
         .bind(source_id)
-
-        .fetch_all(&self.pool)
-
+        .bind(job_id)
+        .bind(mode)
+        .bind(target_count)
+        .bind(existing_count)
+        .bind(requested_delta)
+        .fetch_one(&self.pool)
         .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to create generation batch: {}", e)))?;
+        Ok(id)
+    }
 
-        .map_err(|e| CoreError::ExternalService(format!("Failed to query transcript words: {}", e)))?;
+    async fn finish_generation_batch(
+        &self,
+        batch_id: Option<Uuid>,
+        generated_count: i32,
+        status: &str,
+        reason: Option<&str>,
+    ) {
+        let Some(id) = batch_id else { return };
+        let _ = sqlx::query(
+            r#"
+            UPDATE clip_generation_batches
+            SET generated_count = $2,
+                status = $3,
+                reason = $4,
+                completed_at = now()
+            WHERE id = $1
+            "#,
+        )
+        .bind(id)
+        .bind(generated_count)
+        .bind(status)
+        .bind(reason)
+        .execute(&self.pool)
+        .await;
+    }
 
+    /// Generate klip tambahan secara inkremental tanpa menghapus/mengubah klip yang sudah ada.
+    pub async fn process_incremental_analyze(
+        &self,
+        source_id: Uuid,
+        target_count: usize,
+        mode: &str,
+        batch_id: Option<Uuid>,
+        main_job_id: Option<Uuid>,
+    ) -> Result<(), CoreError> {
+        info!(
+            "Starting incremental {} clip generation for source {} (target={})",
+            mode, source_id, target_count
+        );
 
+        let source_row = sqlx::query(
+            "SELECT duration_s::float8 as duration_s, proxy_audio_path, proxy_video_path, path, options FROM sources WHERE id = $1",
+        )
+        .bind(source_id)
+        .fetch_one(&self.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to fetch source: {}", e)))?;
 
-        let all_words: Vec<TranscriptWord> = word_rows
+        let mut duration_s: f64 = source_row.get::<Option<f64>, _>("duration_s").unwrap_or(0.0);
+        let proxy_audio_opt: Option<String> = source_row.get("proxy_audio_path");
+        let proxy_video_opt: Option<String> = source_row.get("proxy_video_path");
+        let source_path_str: String = source_row.get("path");
+        let raw_options: serde_json::Value = source_row.get("options");
 
-            .into_iter()
+        let mut brief = Brief::from_options(&raw_options)?;
+        brief.clip_count = target_count.clamp(1, 50) as u8;
 
-            .map(|r| TranscriptWord {
+        let media_source_path = [
+            proxy_video_opt.as_deref(),
+            (!source_path_str.is_empty()).then_some(source_path_str.as_str()),
+        ]
+        .into_iter()
+        .flatten()
+        .map(PathBuf::from)
+        .find(|p| p.is_file());
 
-                idx: r.get("idx"),
-
-                start_s: r.get("start_s"),
-
-                end_s: r.get("end_s"),
-
-                word: r.get("word"),
-
-                interpolated: false,
-
-            })
-
-            .collect();
-
-
-
-        // PRD OPT-13 & Bagian 5: Hitung speech_ratio untuk mendeteksi mode audio-visual
-
-        let total_speech_s: f64 = all_words.iter().map(|w| (w.end_s - w.start_s).max(0.0)).sum();
-
-        let speech_ratio = if duration_s > 0.0 { (total_speech_s / duration_s) as f32 } else { 0.0 };
-
-        let is_audiovisual_mode = speech_ratio < 0.25;
-
-
-
-        if is_audiovisual_mode && brief.niche.is_speech_centric() {
-
-            warn!(
-
-                "speech_ratio rendah ({:.1}%). Niche ucapan dialihkan ke mode audio-visual adaptif.",
-
-                speech_ratio * 100.0
-
-            );
-
+        if duration_s <= 0.0 {
+            if let Some(ref media_path) = media_source_path {
+                if let Ok(probed) = FfmpegMedia::probe_duration(media_path).await {
+                    if probed > 0.0 {
+                        duration_s = probed;
+                        let _ = sqlx::query("UPDATE sources SET duration_s = $1::numeric WHERE id = $2")
+                            .bind(duration_s)
+                            .bind(source_id)
+                            .execute(&self.pool)
+                            .await;
+                    }
+                }
+            }
+        }
+        if duration_s <= 0.0 {
+            let msg = "Durasi video tidak valid atau 0 detik";
+            self.finish_generation_batch(batch_id, 0, "failed", Some(msg)).await;
+            return Err(CoreError::Validation(msg.into()));
         }
 
+        // Gunakan audio proxy yang sudah ada; jika hilang, ekstrak cepat dari video lokal/proxy bila tersedia.
+        let proxies_dir = self.config.work_dir.join("proxies");
+        let fallback_audio = proxies_dir.join(format!("{}_audio.wav", source_id));
+        let mut resolved_audio: Option<PathBuf> = proxy_audio_opt
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| fallback_audio.is_file().then_some(fallback_audio.clone()));
 
+        if resolved_audio.is_none() {
+            if let Some(ref media_path) = media_source_path {
+                self.log_step(
+                    main_job_id,
+                    "analyze",
+                    0.05,
+                    "Menyiapkan Audio Analisis",
+                    "Audio proxy belum ada, mengekstrak audio 16 kHz cepat...",
+                )
+                .await;
+                let _ = tokio::fs::create_dir_all(&proxies_dir).await;
+                if self.build_audio_proxy(media_path, &fallback_audio, main_job_id).await.is_ok() {
+                    let _ = sqlx::query("UPDATE sources SET proxy_audio_path = $1 WHERE id = $2")
+                        .bind(fallback_audio.to_string_lossy().to_string())
+                        .bind(source_id)
+                        .execute(&self.pool)
+                        .await;
+                    resolved_audio = Some(fallback_audio);
+                }
+            }
+        }
+
+        let word_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM transcript_words WHERE source_id = $1",
+        )
+        .bind(source_id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(0);
+
+        // Jika proyek lama sama sekali belum memiliki transkrip maupun klip, jalankan jalur transkripsi penuh.
+        let existing_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*)::bigint FROM clips WHERE source_id = $1",
+        )
+        .bind(source_id)
+        .fetch_one(&self.pool)
+        .await
+        .unwrap_or(0);
+
+        if word_count == 0 && existing_count == 0 {
+            if let Some(ref audio) = resolved_audio {
+                return self.process_transcribe_and_analyze(source_id, audio, main_job_id).await;
+            }
+        }
+
+        let effective_batch = match batch_id {
+            Some(id) => Some(id),
+            None => self
+                .create_generation_batch(
+                    source_id,
+                    main_job_id,
+                    mode,
+                    brief.clip_count as i32,
+                    existing_count as i32,
+                    (brief.clip_count as i32 - existing_count as i32).max(0),
+                )
+                .await
+                .ok(),
+        };
+
+        let res = self
+            .run_scoring_and_insert(
+                source_id,
+                resolved_audio.as_deref(),
+                duration_s,
+                &brief,
+                main_job_id,
+                effective_batch,
+                mode,
+                0.12,
+            )
+            .await;
+
+        if let Err(ref e) = res {
+            self.finish_generation_batch(effective_batch, 0, "failed", Some(&e.to_string())).await;
+        }
+        res.map(|_| ())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn run_scoring_and_insert(
+        &self,
+        source_id: Uuid,
+        audio_proxy: Option<&Path>,
+        duration_s: f64,
+        brief: &Brief,
+        main_job_id: Option<Uuid>,
+        batch_id: Option<Uuid>,
+        mode: &str,
+        progress_base: f32,
+    ) -> Result<usize, CoreError> {
+        let map_p = |frac: f32| -> f32 {
+            (progress_base + frac.clamp(0.0, 1.0) * (0.98 - progress_base)).clamp(0.01, 0.99)
+        };
+
+        // Ambil semua kata transkrip dari database
+        let word_rows = sqlx::query(
+            r#"
+            SELECT idx, start_s::float8 as start_s, end_s::float8 as end_s, word
+            FROM transcript_words
+            WHERE source_id = $1
+            ORDER BY idx ASC
+            "#,
+        )
+        .bind(source_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to query transcript words: {}", e)))?;
+
+        let all_words: Vec<TranscriptWord> = word_rows
+            .into_iter()
+            .map(|r| TranscriptWord {
+                idx: r.get("idx"),
+                start_s: r.get("start_s"),
+                end_s: r.get("end_s"),
+                word: r.get("word"),
+                interpolated: false,
+            })
+            .collect();
+
+        // Ambil klip yang sudah ada agar klip lama & edit user tetap aman dan tidak terduplikasi
+        if mode == "regenerate" {
+            let _ = sqlx::query("DELETE FROM clips WHERE source_id = $1")
+                .bind(source_id)
+                .execute(&self.pool)
+                .await;
+        }
+
+        let existing_rows = sqlx::query(
+            r#"
+            SELECT start_s::float8 as start_s, end_s::float8 as end_s, fingerprint
+            FROM clips
+            WHERE source_id = $1
+            ORDER BY start_s ASC
+            "#,
+        )
+        .bind(source_id)
+        .fetch_all(&self.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to query existing clips: {}", e)))?;
+
+        let existing_refs: Vec<ExistingClipRef> = existing_rows
+            .into_iter()
+            .map(|r| {
+                let s: f64 = r.get("start_s");
+                let e: f64 = r.get("end_s");
+                let fp: Option<String> = r.try_get("fingerprint").ok().flatten();
+                ExistingClipRef {
+                    start_s: s,
+                    end_s: e,
+                    text: window_text(&all_words, s, e),
+                    fingerprint: fp,
+                }
+            })
+            .collect();
+
+        let existing_count = existing_refs.len();
+        let target_total = brief.clip_count as usize;
+        let needed_count = if mode == "append" || !existing_refs.is_empty() {
+            target_total.saturating_sub(existing_count)
+        } else {
+            target_total
+        };
+
+        if needed_count == 0 {
+            let msg = format!(
+                "Proyek sudah memiliki {} klip (target: {}). Klip sebelumnya tetap dipertahankan.",
+                existing_count, target_total
+            );
+            self.finish_generation_batch(batch_id, 0, "done", Some(&msg)).await;
+            let _ = sqlx::query("UPDATE sources SET status = 'ready' WHERE id = $1")
+                .bind(source_id)
+                .execute(&self.pool)
+                .await;
+            self.log_step(main_job_id, "done", 1.0, "Target Klip Terpenuhi", &msg).await;
+            return Ok(0);
+        }
+
+        // PRD OPT-13 & Bagian 5: Hitung speech_ratio untuk mendeteksi mode audio-visual
+        let total_speech_s: f64 = all_words.iter().map(|w| (w.end_s - w.start_s).max(0.0)).sum();
+        let speech_ratio = if duration_s > 0.0 { (total_speech_s / duration_s) as f32 } else { 0.0 };
+        let is_audiovisual_mode = speech_ratio < 0.25;
+
+        if is_audiovisual_mode && brief.niche.is_speech_centric() {
+            warn!(
+                "speech_ratio rendah ({:.1}%). Niche ucapan dialihkan ke mode audio-visual adaptif.",
+                speech_ratio * 100.0
+            );
+        }
 
         self.log_step(
-
             main_job_id,
-
-            "transcribe",
-
-            0.70,
-
-            "Transkripsi Siap",
-
+            "analyze",
+            map_p(0.05),
+            if existing_count > 0 {
+                "Memindai Kandidat Tambahan"
+            } else {
+                "Transkripsi Siap"
+            },
             &format!(
-
-                "Memuat {} kata transkrip (kepadatan bicara: {:.1}%). Mengekstrak profil audio RMS...",
-
+                "Memuat {} kata transkrip (sudah ada {} klip, target {} klip -> cari +{}). Mengekstrak profil audio RMS...",
                 all_words.len(),
-
-                speech_ratio * 100.0
-
+                existing_count,
+                target_total,
+                needed_count
             ),
-
-        ).await;
-
-
+        )
+        .await;
 
         // Ekstraksi profil energi audio RMS (PRD OPT-02)
-
-        let rms_profile = FfmpegMedia::extract_audio_rms_profile(audio_proxy, 1.0)
-
-            .await
-
-            .unwrap_or_default();
+        let rms_profile = match audio_proxy.filter(|p| p.is_file()) {
+            Some(audio) => FfmpegMedia::extract_audio_rms_profile(audio, 1.0)
+                .await
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
 
         self.log_step(
-
             main_job_id,
-
             "analyze",
-
-            0.75,
-
+            map_p(0.20),
             "Pemindaian Momen Seluruh Video",
-
             &format!(
-
-                "Membangun kandidat momen epik di seluruh durasi video ({:.0} detik)...",
-
-                duration_s
-
+                "Membangun kandidat momen di seluruh durasi video ({:.0} detik) sambil menyaring {} klip yang sudah ada...",
+                duration_s,
+                existing_count
             ),
-
-        ).await;
-
-
+        )
+        .await;
 
         // Bangun window kandidat sesuai niche (kalimat / peristiwa / sliding)
         let (min_duration, max_duration) = brief.duration_preset.min_max_duration();
@@ -1660,161 +1946,119 @@ impl PipelineOrchestrator {
         }
 
         // PRD Bagian 6 Langkah 3: Konversi semua sinyal mentah ke peringkat persentil (0 s.d. 1) per video
-
         if !candidate_windows.is_empty() {
-
             let raw_speech: Vec<f32> = candidate_windows.iter().map(|c| c.signals.speech_density.unwrap_or(0.0)).collect();
-
             let raw_audio: Vec<f32> = candidate_windows.iter().map(|c| c.signals.audio_energy.unwrap_or(0.0)).collect();
-
             let raw_spike: Vec<f32> = candidate_windows.iter().map(|c| c.signals.energy_spike.unwrap_or(0.0)).collect();
-
             let raw_talk: Vec<f32> = candidate_windows.iter().map(|c| c.signals.text_hook.unwrap_or(0.0)).collect();
 
-
-
             let pr_speech = compute_percentile_ranks(&raw_speech);
-
             let pr_audio = compute_percentile_ranks(&raw_audio);
-
             let pr_spike = compute_percentile_ranks(&raw_spike);
-
             let pr_talk = compute_percentile_ranks(&raw_talk);
 
-
-
             for (i, cand) in candidate_windows.iter_mut().enumerate() {
-
                 cand.signals.speech_density = Some(pr_speech[i]);
-
                 cand.signals.audio_energy = Some(pr_audio[i]);
-
                 cand.signals.energy_spike = Some(pr_spike[i]);
-
                 cand.signals.text_hook = Some(pr_talk[i]);
-
                 cand.score = compute_composite_score_advanced(
-
                     &cand.signals,
-
                     &weights.pre_llm_weights(),
-
                     is_best_highlights,
-
                 );
-
             }
             // Naikkan kandidat berlonjakan energi agar masuk shortlist LLM
             apply_climax_boost(&mut candidate_windows);
-
         }
-
-
 
         info!("Total candidate windows generated across video: {}", candidate_windows.len());
 
-
-
-        // Shortlist lebar + beragam: skor energi + slot khusus obrolan penting
-        let k1 = (brief.clip_count as usize * 4).clamp(20, 80);
-        let shortlist = select_diverse_shortlist(candidate_windows, k1, 0.45);
-
-
-
-        self.log_step(
-
-            main_job_id,
-
-            "analyze",
-
-            0.82,
-
-            "Evaluasi AI Hook (Ollama LLM)",
-
-            &format!(
-
-                "Ollama {} sedang menganalisis transkrip ucapan pada {} kandidat shortlist...",
-
-                self.config.ollama_model,
-
-                shortlist.len()
-
-            ),
-
-        ).await;
-
-
-
-        let llm = OllamaLlm::new(&self.config.ollama_url, &self.config.ollama_model);
-
-        let goal_multiplier = match brief.video_goal {
-
-            Goal::Viral => 1.25,
-
-            Goal::BestHighlights => 1.15,
-
-            Goal::Entertainment => 1.10,
-
-            Goal::Education => 1.05,
-
-        };
-
-
-
-        let brief_context = format!(
-
-            "Niche: {}. Video Goal: {}. Target Audience: {}. Custom Prompt: {}",
-
-            brief.niche.as_str(),
-
-            brief.video_goal.as_str(),
-
-            brief.target_audience,
-
-            brief.custom_prompt
-
+        // Saring kandidat yang duplikat/tumpang tindih dengan klip lama sebelum shortlist LLM
+        let fresh_candidates = filter_non_duplicate_candidates(candidate_windows, &existing_refs, 0.35, 0.40);
+        info!(
+            "Fresh non-duplicate candidates after filtering {} existing clips: {}",
+            existing_count,
+            fresh_candidates.len()
         );
 
+        if fresh_candidates.is_empty() {
+            let msg = format!(
+                "Tidak ada kandidat klip baru yang tidak tumpang tindih dengan {} klip yang sudah ada (durasi video {:.0}s).",
+                existing_count, duration_s
+            );
+            let status = if existing_count > 0 { "partial" } else { "done" };
+            self.finish_generation_batch(batch_id, 0, status, Some(&msg)).await;
+            let _ = sqlx::query("UPDATE sources SET status = 'ready' WHERE id = $1")
+                .bind(source_id)
+                .execute(&self.pool)
+                .await;
+            self.log_step(main_job_id, "done", 1.0, "Kandidat Habis", &msg).await;
+            return Ok(0);
+        }
 
+        // Shortlist lebar + beragam dari kandidat yang belum terpakai
+        let k1 = (needed_count * 4).clamp(20, 160);
+        let shortlist = select_diverse_shortlist(fresh_candidates, k1, 0.45);
+
+        self.log_step(
+            main_job_id,
+            "analyze",
+            map_p(0.40),
+            "Evaluasi AI Hook (Ollama LLM)",
+            &format!(
+                "Ollama {} sedang menganalisis {} kandidat baru untuk target +{} klip...",
+                self.config.ollama_model,
+                shortlist.len(),
+                needed_count
+            ),
+        )
+        .await;
+
+        let goal_multiplier = match brief.video_goal {
+            Goal::Viral => 1.25,
+            Goal::BestHighlights => 1.15,
+            Goal::Entertainment => 1.10,
+            Goal::Education => 1.05,
+        };
+
+        let brief_context = format!(
+            "Niche: {}. Video Goal: {}. Target Audience: {}. Custom Prompt: {}",
+            brief.niche.as_str(),
+            brief.video_goal.as_str(),
+            brief.target_audience,
+            brief.custom_prompt
+        );
 
         let mut evaluated_windows = Vec::new();
-
-
-
-        for mut cand in shortlist {
-
+        let shortlist_len = shortlist.len().max(1);
+        for (i, mut cand) in shortlist.into_iter().enumerate() {
+            if i % 4 == 0 {
+                let frac = 0.40 + 0.35 * (i as f32 / shortlist_len as f32);
+                self.set_progress(
+                    main_job_id,
+                    "analyze",
+                    map_p(frac),
+                    &format!("Evaluasi kandidat baru {}/{}...", i + 1, shortlist_len),
+                )
+                .await;
+            }
             if !cand.text.trim().is_empty() {
-
                 match llm
-
                     .evaluate_window_text(&cand.text, &brief_context, brief.language.as_str())
-
                     .await
-
                 {
-
                     Ok(eval) => {
-
                         let tx_score = eval.composite_text_hook_with_goal(goal_multiplier);
-
                         cand.signals.text_hook = Some(tx_score);
-
                         cand.reason = eval.reason;
-
                     }
-
                     Err(e) => {
-
                         warn!("LLM evaluation failed for window [{:.1}-{:.1}]: {}", cand.start_s, cand.end_s, e);
-
                         cand.signals.text_hook = None;
-
                         cand.reason = "Momen terdeteksi dari lonjakan energi audio dan kepadatan bicara".to_string();
-
                     }
-
                 }
-
             } else {
                 cand.signals.text_hook = None;
                 let energy = cand.signals.audio_energy.unwrap_or(0.0);
@@ -1828,48 +2072,52 @@ impl PipelineOrchestrator {
                 );
             }
 
-
-
             cand.score = compute_composite_score_advanced(&cand.signals, &weights, is_best_highlights);
-
             evaluated_windows.push(cand);
-
         }
-
-
 
         // Klimaks audio dinaikkan sebelum seleksi akhir
         apply_climax_boost(&mut evaluated_windows);
 
         let (min_dur, max_dur) = brief.duration_preset.min_max_duration();
         let avg_clip = ((min_dur + max_dur) / 2.0).clamp(15.0, 90.0);
-        let min_gap = adaptive_min_gap_s(duration_s, brief.clip_count as usize, avg_clip);
+        let min_gap = adaptive_min_gap_s(duration_s, target_total, avg_clip);
         info!(
-            "Seleksi akhir: target={} gap_adaptif={:.1}s (durasi video {:.0}s, rata klip {:.0}s)",
-            brief.clip_count, min_gap, duration_s, avg_clip
+            "Seleksi akhir: target_total={} existing={} needed={} gap_adaptif={:.1}s (durasi video {:.0}s, rata klip {:.0}s)",
+            target_total, existing_count, needed_count, min_gap, duration_s, avg_clip
         );
 
-        let selected_clips = select_final_clips(
+        let selected_clips = select_incremental_clips(
             evaluated_windows,
-            brief.clip_count as usize,
+            &existing_refs,
+            needed_count,
             min_gap,
-            0.32, // ambang lebih longgar; fill-pass akan mengisi sisa
+            0.32,
         );
         selected_clips
         };
 
-
         self.log_step(
             main_job_id,
             "analyze",
-            0.92,
+            map_p(0.80),
             "Menghasilkan Metadata Klip",
-            &format!("Membuat judul cerdas untuk {} klip terpilih...", selected_clips.len()),
-        ).await;
+            &format!(
+                "Membuat judul cerdas untuk {} klip tambahan (total menjadi {}/{})...",
+                selected_clips.len(),
+                existing_count + selected_clips.len(),
+                target_total
+            ),
+        )
+        .await;
 
+        let mut inserted_count = 0usize;
+        let total_after = existing_count + selected_clips.len();
+        let niche_label = brief.niche.as_str();
         let mut v2_accepted_finished: Vec<(f64, f64)> = Vec::new();
 
         for (idx, clip) in selected_clips.iter().enumerate() {
+            let ordinal = existing_count + idx + 1;
             // Terapkan finishing margin (0.3s sebelum, 0.4s setelah) + V2 post-finishing guard
             let (raw_fin_start, raw_fin_end) = apply_finishing_margins(clip.start_s, clip.end_s, duration_s);
             let matched_prov = v2_provenance
@@ -1907,29 +2155,16 @@ impl PipelineOrchestrator {
                 (raw_fin_start, raw_fin_end)
             };
 
-
-
             let clip_text = if !clip.text.trim().is_empty() {
-
                 clip.text.clone()
-
             } else {
-
                 all_words
-
                     .iter()
-
                     .filter(|w| w.end_s > finished_start && w.start_s < finished_end)
-
                     .map(|w| w.word.as_str())
-
                     .collect::<Vec<_>>()
-
                     .join(" ")
-
             };
-
-
 
             let nearby = if clip_text.trim().is_empty() {
                 nearest_window_text(&all_words, finished_start, finished_end, 15.0)
@@ -1944,8 +2179,6 @@ impl PipelineOrchestrator {
 
             let energy = clip.signals.audio_energy.unwrap_or(0.5);
             let spike = clip.signals.energy_spike.unwrap_or(0.0);
-            let total_clips = selected_clips.len();
-            let niche_label = brief.niche.as_str();
 
             let meta = if !meta_text.trim().is_empty()
                 && !is_audiovisual_mode
@@ -1960,7 +2193,7 @@ impl PipelineOrchestrator {
                             .collect::<Vec<_>>()
                             .join(" ");
                         let clean_title = if sample_title.is_empty() {
-                            format!("Klip Momen #{}", idx + 1)
+                            format!("Klip Momen #{}", ordinal)
                         } else {
                             sample_title
                         };
@@ -1971,20 +2204,19 @@ impl PipelineOrchestrator {
                                 meta_text
                             ),
                             hashtags: vec!["#Shorts".to_string(), "#ClipForge".to_string()],
-                            hook_headline: Some(format!("MOMEN #{}", idx + 1)),
+                            hook_headline: Some(format!("MOMEN #{}", ordinal)),
                         }
                     })
             } else if is_audiovisual_mode
                 || brief.niche.is_event_centric()
                 || meta_text.trim().is_empty()
             {
-                // Gaming / aksi: selalu buat hook unik per klip (hindari "WAJIB LIHAT!" massal).
                 llm.generate_metadata_action_clip(
                     brief.language.as_str(),
                     "youtube",
                     75,
-                    idx + 1,
-                    total_clips,
+                    ordinal,
+                    total_after,
                     finished_start,
                     finished_end,
                     niche_label,
@@ -1995,9 +2227,9 @@ impl PipelineOrchestrator {
                 )
                 .await
                 .unwrap_or_else(|e| {
-                    warn!("Action metadata LLM gagal klip {}: {e}", idx + 1);
+                    warn!("Action metadata LLM gagal klip {}: {e}", ordinal);
                     fallback_action_metadata(
-                        idx + 1,
+                        ordinal,
                         finished_start,
                         finished_end,
                         energy,
@@ -2009,7 +2241,7 @@ impl PipelineOrchestrator {
                     .await
                     .unwrap_or_else(|_| {
                         fallback_action_metadata(
-                            idx + 1,
+                            ordinal,
                             finished_start,
                             finished_end,
                             energy,
@@ -2019,13 +2251,9 @@ impl PipelineOrchestrator {
             };
 
             let mut features = ClipFeatures::default();
-
             features.signals = clip.signals.clone();
-
             if let Some(hh) = &meta.hook_headline {
-
                 features.extra.insert("hook_headline".to_string(), serde_json::json!(hh));
-
             }
             features.extra.insert(
                 "selection_engine".to_string(),
@@ -2045,128 +2273,93 @@ impl PipelineOrchestrator {
             }
             let features_val = serde_json::to_value(&features).unwrap_or_default();
 
-
-
-            // Simpan edit_spec dengan pilihan mode crop dan aspek rasio dari Brief (PRD P5, OPT-21)
-
             let edit_spec = serde_json::json!({
-
                 "crop_mode": brief.crop_mode.as_str(),
-
                 "aspect_ratio": brief.aspect_ratio.as_str(),
-
                 "hook_headline": meta.hook_headline,
-
                 "captions": {
-
                     "preset": brief.caption_preset.as_str(),
-
                     "active_word_color": "#FFE600",
-
                     "words_per_page": 3,
-
                     "position_y": 0.72,
-
                     "uppercase": true,
-
                     "animation": "pop",
-
                     "overrides": []
-
                 }
-
             });
 
-
+            let fp = clip_fingerprint(finished_start, finished_end, &clip_text);
 
             sqlx::query(
-
                 r#"
-
                 INSERT INTO clips (
-
-                    source_id, start_s, end_s, score, features, reason, title, description, hashtags, state, edit_spec, created_at
-
+                    source_id, start_s, end_s, score, features, reason, title, description, hashtags,
+                    state, edit_spec, generation_batch_id, fingerprint, created_at
                 )
-
-                VALUES ($1, $2::numeric, $3::numeric, $4, $5, $6, $7, $8, $9, 'candidate', $10, now())
-
+                VALUES ($1, $2::numeric, $3::numeric, $4, $5, $6, $7, $8, $9, 'candidate', $10, $11, $12, now())
                 "#,
-
             )
-
             .bind(source_id)
-
             .bind(finished_start)
-
             .bind(finished_end)
-
             .bind(clip.score)
-
             .bind(features_val)
-
             .bind(&clip.reason)
-
             .bind(&meta.title)
-
             .bind(&meta.description)
-
             .bind(&meta.hashtags)
-
             .bind(edit_spec)
-
+            .bind(batch_id)
+            .bind(fp)
             .execute(&self.pool)
-
             .await
-
             .map_err(|e| CoreError::ExternalService(format!("Failed to insert clip: {}", e)))?;
 
+            inserted_count += 1;
         }
-
-
 
         let _ = llm.unload_model().await;
 
-
-
         sqlx::query("UPDATE sources SET status = 'ready' WHERE id = $1")
-
             .bind(source_id)
-
             .execute(&self.pool)
-
             .await
-
             .map_err(|e| CoreError::ExternalService(format!("Failed to update source status: {}", e)))?;
 
-
-
-        self.log_step(
-
-            main_job_id,
-
-            "done",
-
-            1.0,
-
-            "Pipeline Selesai",
-
-            &format!(
-
+        let (batch_status, batch_reason, done_msg) = if inserted_count < needed_count {
+            let reason = format!(
+                "Berhasil menambah +{} dari +{} klip yang diminta (total sekarang {}/{}). Sisa durasi video ({:.0}s) atau kandidat non-duplikat tidak mencukupi.",
+                inserted_count, needed_count, total_after, target_total, duration_s
+            );
+            ("partial", Some(reason.clone()), reason)
+        } else if existing_count > 0 {
+            let msg = format!(
+                "Berhasil menambahkan +{} klip baru! Total sekarang {} klip (target {}).",
+                inserted_count, total_after, target_total
+            );
+            ("done", None, msg)
+        } else {
+            let msg = format!(
                 "Berhasil memilih {} momen epik dari seluruh durasi video!",
+                inserted_count
+            );
+            ("done", None, msg)
+        };
 
-                selected_clips.len()
+        self.finish_generation_batch(
+            batch_id,
+            inserted_count as i32,
+            batch_status,
+            batch_reason.as_deref(),
+        )
+        .await;
 
-            ),
+        self.log_step(main_job_id, "done", 1.0, "Pipeline Selesai", &done_msg)
+            .await;
 
-        ).await;
+        info!("AI analysis completed for source {} (+{} clips)", source_id, inserted_count);
 
-
-
-        info!("AI analysis completed for source {}", source_id);
-
-        Ok(())
-
+        Ok(inserted_count)
     }
 
 
@@ -3283,6 +3476,7 @@ impl PipelineOrchestrator {
                     "Preview clip {} sedang dirender, menunggu (bisa dibatalkan)",
                     clip_id
                 );
+                report(PreviewStage::WaitingForResource(1), 0.0);
                 loop {
                     tokio::select! {
                         g = lock.lock() => {
@@ -3313,6 +3507,8 @@ impl PipelineOrchestrator {
             }
         };
         ensure_preview_not_cancelled(&cancel, epoch, clip_id)?;
+        clipforge_media::ensure_sufficient_disk_space(&self.config.work_dir, 256)
+            .map_err(CoreError::Validation)?;
         info!("Starting preview render for clip {}", clip_id);
 
 
@@ -3563,6 +3759,8 @@ impl PipelineOrchestrator {
         let hook_close_ms = hook_close_started.elapsed().as_millis() as u64;
 
         // Render ke file sementara lalu ganti, agar pemutar yang sedang memutar versi lama tidak rusak
+        report(PreviewStage::Finalizing, 0.5);
+        validate_rendered_video(&output_tmp).await?;
         replace_file(&output_tmp, &output_path).await?;
         info!("Preview render successfully saved to {:?}", output_path);
         tracing::info!(
@@ -3738,6 +3936,9 @@ impl PipelineOrchestrator {
         let cancel_epoch = cancel.epoch.load(std::sync::atomic::Ordering::SeqCst);
         let _ = tokio::fs::remove_file(&output_tmp).await;
         ensure_export_not_cancelled(&cancel, cancel_epoch, clip_id)?;
+        clipforge_media::ensure_sufficient_disk_space(&self.config.work_dir, 512)
+            .map_err(CoreError::Validation)?;
+        let source_has_audio = FfmpegMedia::probe_has_audio(&source_path).await;
 
         let (_, _, edit_spec) = self.get_clip_captions(clip_id).await?;
 
@@ -3913,8 +4114,9 @@ impl PipelineOrchestrator {
             let _ = tokio::fs::remove_file(&output_tmp).await;
             return Err(e);
         }
+        report(PreviewStage::Finalizing, 0.5);
         // Validasi sebelum publikasi atomik agar output korup tidak menimpa hasil lama yang valid.
-        if let Err(e) = validate_rendered_video(&output_tmp).await {
+        if let Err(e) = validate_rendered_video_with_audio(&output_tmp, source_has_audio).await {
             let _ = tokio::fs::remove_file(&output_tmp).await;
             return Err(e);
         }

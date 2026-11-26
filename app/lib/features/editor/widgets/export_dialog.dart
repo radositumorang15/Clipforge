@@ -139,42 +139,48 @@ Future<Set<ExportVariant>> showExportChoiceDialog(
           ),
           content: SizedBox(
             width: 440,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                const Text(
-                  'Pilih hasil yang ingin diunduh. Pilih keduanya untuk mendapat 2 file sekaligus.',
-                  style: TextStyle(color: CfColors.textSecondary, fontSize: 12.5),
-                ),
-                const SizedBox(height: 12),
-                option(
-                  ExportVariant.motion,
-                  disabledReason: hasMotion
-                      ? null
-                      : 'Belum ada motion plan. Generate AI Motion di halaman Review dulu.',
-                ),
-                option(ExportVariant.plain),
-                const Divider(color: CfColors.border, height: 18),
-                for (final (k, v) in summary)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 2.5),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Text(k, style: const TextStyle(color: CfColors.textTertiary, fontSize: 12)),
-                        Text(
-                          v,
-                          style: const TextStyle(
-                            color: CfColors.textPrimary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.bold,
-                          ),
-                        ),
-                      ],
-                    ),
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const Text(
+                    'Pilih hasil yang ingin diunduh. Pilih keduanya untuk mendapat 2 file sekaligus.',
+                    style: TextStyle(color: CfColors.textSecondary, fontSize: 12.5),
                   ),
-              ],
+                  const SizedBox(height: 12),
+                  option(
+                    ExportVariant.motion,
+                    disabledReason: hasMotion
+                        ? null
+                        : 'Belum ada motion plan. Generate AI Motion di halaman Review dulu.',
+                  ),
+                  option(ExportVariant.plain),
+                  const Divider(color: CfColors.border, height: 18),
+                  for (final (k, v) in summary)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2.5),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(k, style: const TextStyle(color: CfColors.textTertiary, fontSize: 12)),
+                          Flexible(
+                            child: Text(
+                              v,
+                              textAlign: TextAlign.end,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                color: CfColors.textPrimary,
+                                fontSize: 12,
+                                fontWeight: FontWeight.bold,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
+              ),
             ),
           ),
           actions: [
@@ -230,6 +236,11 @@ class _Job {
   double renderPct = 0;
   double downloadFrac = 0;
   String stage = 'waiting';
+  String? phase;
+  int? etaSeconds;
+  int? queuePosition;
+  bool stalled = false;
+  String? waitReason;
   String? savedPath;
   String? fileName;
   String? playUrl;
@@ -258,6 +269,7 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
   late final List<_Job> _jobs = widget.variants.map(_Job.new).toList();
   final Stopwatch _clock = Stopwatch()..start();
   Timer? _poll;
+  Timer? _uiTick;
   StreamSubscription<WsEvent>? _wsSub;
   int _lastWsSeq = 0;
   bool _finished = false;
@@ -267,8 +279,33 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
   @override
   void initState() {
     super.initState();
+    _uiTick = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (mounted && !_finished) setState(() {});
+    });
     _subscribeWs();
     _run();
+  }
+
+  void _applyProgressPayload(_Job j, Map<String, dynamic> data) {
+    final pct = (data['percent'] as num?)?.toDouble();
+    final st = data['stage']?.toString();
+    final ph = data['phase']?.toString();
+    final eta = (data['eta_s'] as num?)?.toInt();
+    final qPos = (data['queue_position'] as num?)?.toInt();
+    final isStalled = data['stalled'] == true || ph == 'stalled';
+    final reason = data['wait_reason']?.toString();
+    if (st != null && st.isNotEmpty) j.stage = st;
+    if (ph != null && ph.isNotEmpty) j.phase = ph;
+    j.etaSeconds = eta;
+    j.queuePosition = qPos;
+    j.stalled = isStalled;
+    j.waitReason = reason;
+    if (pct == null) {
+      if (mounted) setState(() {});
+      return;
+    }
+    if (data['done'] == true && pct >= 100 && j.renderPct < 5) return;
+    setState(() => j.renderPct = pct.clamp(j.renderPct, 99));
   }
 
   void _subscribeWs() {
@@ -287,12 +324,7 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
         final expectedKey = 'render:${j.variant.key}:${widget.clip.id}';
         if (key != expectedKey) continue;
         if (seq > _lastWsSeq) _lastWsSeq = seq;
-        final pct = (data['percent'] as num?)?.toDouble();
-        final st = data['stage']?.toString();
-        if (st != null && st.isNotEmpty) j.stage = st;
-        if (pct == null) continue;
-        if (data['done'] == true && pct >= 100 && j.renderPct < 5) continue;
-        setState(() => j.renderPct = pct.clamp(j.renderPct, 99));
+        _applyProgressPayload(j, data);
       }
     });
   }
@@ -301,6 +333,7 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
   void dispose() {
     _wsSub?.cancel();
     _poll?.cancel();
+    _uiTick?.cancel();
     super.dispose();
   }
 
@@ -331,17 +364,11 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
       _poll?.cancel();
       _poll = Timer.periodic(const Duration(milliseconds: 500), (_) async {
         final p = await fetchRenderProgress(ref, widget.clip.id, job.variant.key);
-        final seq = (p?['event_sequence'] as num?)?.toInt() ?? 0;
+        if (!mounted || p == null || job.state != _JobState.rendering) return;
+        final seq = (p['event_sequence'] as num?)?.toInt() ?? 0;
         if (seq > 0 && _lastWsSeq > 0 && seq < _lastWsSeq) return;
-        final pct = (p?['percent'] as num?)?.toDouble();
-        if (!mounted || pct == null || job.state != _JobState.rendering) return;
-        if (p?['done'] == true && pct >= 100 && job.renderPct < 5) return;
         if (seq > _lastWsSeq) _lastWsSeq = seq;
-        final st = p?['stage']?.toString();
-        setState(() {
-          if (st != null && st.isNotEmpty) job.stage = st;
-          job.renderPct = pct.clamp(job.renderPct, 99);
-        });
+        _applyProgressPayload(job, p);
       });
 
       final res = await renderClipVideo(ref, widget.clip.id, variant: job.variant.key);
@@ -471,9 +498,11 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
         ),
         content: SizedBox(
           width: 440,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [for (final j in _jobs) _jobTile(j)],
+          child: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [for (final j in _jobs) _jobTile(j)],
+            ),
           ),
         ),
         actions: [
@@ -490,8 +519,18 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
               icon: const Icon(LucideIcons.folderOpen, size: 14),
               label: const Text('Buka Folder'),
               style: TextButton.styleFrom(foregroundColor: CfColors.textSecondary),
-              onPressed: () =>
-                  revealSavedFile(_jobs.firstWhere((j) => j.savedPath != null).savedPath!),
+              onPressed: () {
+                try {
+                  revealSavedFile(_jobs.firstWhere((j) => j.savedPath != null).savedPath!);
+                } catch (e) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    SnackBar(
+                      backgroundColor: CfColors.error,
+                      content: Text('Gagal membuka folder hasil ekspor: $e'),
+                    ),
+                  );
+                }
+              },
             ),
           TextButton(
             onPressed: _finished ? () => Navigator.pop(context) : null,
@@ -507,9 +546,33 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
 
   Widget _jobTile(_Job j) {
     final v = j.variant;
+    final phaseKey = j.phase ?? j.stage;
+    final phaseLabel = switch (phaseKey) {
+      'queued' => 'Menunggu antrean',
+      'waiting_for_resource' || 'waiting' => 'Menunggu resource',
+      'preparing' || 'prepare' => 'Menyiapkan',
+      'encoding' => 'Encoding video',
+      'compositing' => 'Person-matte',
+      'finalizing' => 'Menyelesaikan hasil',
+      'stalled' => 'Lambat/Menunggu',
+      _ => 'Merender',
+    };
+    final queuePrefix = j.queuePosition != null ? ' #${j.queuePosition}' : '';
+    final etaSuffix = (j.etaSeconds != null && j.etaSeconds! > 0)
+        ? ' · ETA ~${j.etaSeconds}s'
+        : '';
+    final showReason = j.waitReason != null &&
+        j.waitReason!.isNotEmpty &&
+        (j.stalled ||
+            phaseKey == 'waiting_for_resource' ||
+            phaseKey == 'waiting');
+    final reasonSuffix = showReason ? ' (${j.waitReason})' : '';
     final (status, color) = switch (j.state) {
       _JobState.waiting => ('Menunggu antrean', CfColors.textTertiary),
-      _JobState.rendering => ('Merender ${j.renderPct.round()}%', v.color),
+      _JobState.rendering => (
+          '$phaseLabel$queuePrefix ${j.renderPct.round()}%$etaSuffix$reasonSuffix',
+          j.stalled ? Colors.orangeAccent : v.color,
+        ),
       _JobState.downloading => ('Mengunduh ${(j.downloadFrac * 100).round()}%', v.color),
       _JobState.done => ('Tersimpan', Colors.greenAccent),
       _JobState.cancelled => ('Dibatalkan', Colors.orangeAccent),
@@ -549,9 +612,22 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
                   ),
                   icon: const Icon(LucideIcons.play, size: 13),
                   label: const Text('Putar', style: TextStyle(fontSize: 11.5)),
-                  onPressed: () => canRevealSavedFiles
-                      ? openSavedFile(j.savedPath!)
-                      : openExternalUrl(j.playUrl!),
+                  onPressed: () {
+                    try {
+                      if (canRevealSavedFiles) {
+                        openSavedFile(j.savedPath!);
+                      } else {
+                        openExternalUrl(j.playUrl!);
+                      }
+                    } catch (e) {
+                      ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(
+                          backgroundColor: CfColors.error,
+                          content: Text('Gagal memutar file ekspor: $e'),
+                        ),
+                      );
+                    }
+                  },
                 ),
             ],
           ),

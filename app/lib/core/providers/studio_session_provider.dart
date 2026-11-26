@@ -440,6 +440,20 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
           );
           continue;
         case 'done':
+          String? doneMsg;
+          for (final entry in logs.reversed) {
+            if (entry['stage'] == 'done') {
+              final msg = entry['message']?.toString().trim();
+              if (msg != null && msg.isNotEmpty) {
+                doneMsg = msg;
+                break;
+              }
+            }
+          }
+          final finalLabel = doneMsg ??
+              (stageLabel != null && stageLabel.isNotEmpty && stageLabel != 'Selesai'
+                  ? stageLabel
+                  : 'Pipeline Berhasil! Kandidat klip siap direview.');
           state = state.copyWith(
             isProcessing: false,
             isCancelling: false,
@@ -447,14 +461,15 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
             sourceId: sourceId,
             stage: 'done',
             progress: 1.0,
-            stageLabel: 'Pipeline Berhasil! Kandidat klip siap direview.',
-            statusMessage: 'Pipeline Berhasil! Kandidat klip siap direview.',
+            stageLabel: finalLabel,
+            statusMessage: finalLabel,
             logs: logs,
             pollTick: state.pollTick + 1,
             completionTick: state.completionTick + 1,
             completionOutcome: 'done',
           );
           ref.invalidate(sourcesProvider);
+          ref.invalidate(allClipsProvider);
           final sid = sourceId ?? state.sourceId;
           if (sid != null) ref.invalidate(clipsProvider(sid));
           return;

@@ -21,8 +21,12 @@ class FloatingProgressChip extends StatefulWidget {
     this.onOpen,
     this.openTooltip = 'Buka',
     this.onCancel,
+    this.isCancelling = false,
     this.waitReason,
     this.queuePosition,
+    this.etaSeconds,
+    this.elapsedMs,
+    this.stalled = false,
   });
 
   final bool visible;
@@ -39,8 +43,12 @@ class FloatingProgressChip extends StatefulWidget {
   final VoidCallback? onOpen;
   final String openTooltip;
   final VoidCallback? onCancel;
+  final bool isCancelling;
   final String? waitReason;
   final int? queuePosition;
+  final int? etaSeconds;
+  final int? elapsedMs;
+  final bool stalled;
 
   @override
   State<FloatingProgressChip> createState() => _FloatingProgressChipState();
@@ -216,15 +224,26 @@ class _FloatingProgressChipState extends State<FloatingProgressChip> {
                         widget.onCancel != null)
                       Semantics(
                         button: true,
-                        label: 'Batalkan proses',
+                        label: widget.isCancelling
+                            ? 'Membatalkan proses'
+                            : 'Batalkan proses',
                         child: IconButton(
                           key: const Key('floating_chip_cancel_btn'),
-                          icon: const Icon(
-                            LucideIcons.square,
-                            size: 12,
-                            color: CfColors.error,
-                          ),
-                          onPressed: widget.onCancel,
+                          icon: widget.isCancelling
+                              ? const SizedBox(
+                                  width: 12,
+                                  height: 12,
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 1.8,
+                                    color: CfColors.textTertiary,
+                                  ),
+                                )
+                              : const Icon(
+                                  LucideIcons.square,
+                                  size: 12,
+                                  color: CfColors.error,
+                                ),
+                          onPressed: widget.isCancelling ? null : widget.onCancel,
                           visualDensity: VisualDensity.compact,
                           padding: EdgeInsets.zero,
                           constraints: const BoxConstraints(
@@ -256,14 +275,26 @@ class _FloatingProgressChipState extends State<FloatingProgressChip> {
                   ],
                 ),
                 if (widget.phase == FloatingProgressPhase.running &&
-                    (widget.queuePosition != null ||
+                    (widget.stalled ||
+                        widget.queuePosition != null ||
+                        widget.etaSeconds != null ||
+                        (widget.elapsedMs != null && widget.elapsedMs! > 0) ||
                         (widget.waitReason != null &&
                             widget.waitReason!.isNotEmpty))) ...[
                   const SizedBox(height: 4),
                   Text(
-                    widget.queuePosition != null
-                        ? 'Antre #${widget.queuePosition}${widget.waitReason != null ? ' · ${widget.waitReason}' : ''}'
-                        : widget.waitReason!,
+                    [
+                      if (widget.stalled) 'Lambat/Menunggu',
+                      if (widget.queuePosition != null)
+                        'Antre #${widget.queuePosition}',
+                      if (widget.waitReason != null &&
+                          widget.waitReason!.isNotEmpty)
+                        widget.waitReason!,
+                      if (widget.elapsedMs != null && widget.elapsedMs! > 0)
+                        '${(widget.elapsedMs! / 1000).floor() ~/ 60}:${((widget.elapsedMs! / 1000).floor() % 60).toString().padLeft(2, '0')}',
+                      if (widget.etaSeconds != null && widget.etaSeconds! > 0)
+                        'ETA ~${widget.etaSeconds}s',
+                    ].join(' · '),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: const TextStyle(

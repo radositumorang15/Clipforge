@@ -23,12 +23,14 @@ mod win_job;
 
 pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
 pub use hw_profile::{
-    acquire_media_permit, hardware_capabilities, is_nvenc_runtime_failed,
-    mark_nvenc_runtime_failed, CapabilityStatus, HardwareCapabilities, PerformanceProfile,
+    acquire_media_permit, acquire_media_permit_observed, acquire_prioritized_permit,
+    acquire_prioritized_permit_observed, active_ffmpeg_processes, hardware_capabilities,
+    interactive_queue_depth, is_nvenc_runtime_failed, mark_nvenc_runtime_failed,
+    CapabilityStatus, HardwareCapabilities, MediaPriority, PerformanceProfile,
 };
 pub use resource_monitor::{
-    current_pressure_level, latest_resource_snapshot, sample_resource_pressure,
-    ResourcePressureLevel, ResourceSnapshot,
+    current_pressure_level, ensure_sufficient_disk_space, latest_resource_snapshot,
+    sample_gpu_runtime_async, sample_resource_pressure, ResourcePressureLevel, ResourceSnapshot,
 };
 pub use motion_scene::MotionScene;
 pub use transform::{
@@ -97,6 +99,10 @@ impl Default for MotionRenderOptions<'_> {
 
 /// Parameter kualitas encode klip final (TikTok/Reels re-encode sumber).
 /// Target ~12–16 Mbps @1080p30 High Profile agar tetap tajam setelah upload.
+pub fn production_video_quality_args(vcodec: &str) -> &'static [&'static str] {
+    video_quality_args(vcodec)
+}
+
 fn video_quality_args(vcodec: &str) -> &'static [&'static str] {
     match vcodec {
         "h264_nvenc" => &[
@@ -131,8 +137,21 @@ fn draft_video_quality_args(vcodec: &str) -> &'static [&'static str] {
 }
 
 /// Audio AAC untuk export final — 320k agar tidak terdengar “pipih” setelah re-encode platform.
+pub fn production_audio_quality_args() -> &'static [&'static str] {
+    audio_quality_args()
+}
+
 fn audio_quality_args() -> &'static [&'static str] {
     &["-c:a", "aac", "-b:a", "320k", "-ar", "48000", "-ac", "2"]
+}
+
+/// Spawn FFmpeg with Windows Job Object guard + active FFmpeg process counter + optional progress pipe.
+pub async fn run_ffmpeg_tracked(
+    cmd: Command,
+    duration_s: f64,
+    progress: Option<&(dyn Fn(f64) + Send + Sync)>,
+) -> std::io::Result<(bool, String)> {
+    run_ffmpeg(cmd, duration_s, progress).await
 }
 
 /// Jalankan FFmpeg; bila `progress` ada, baca `-progress pipe:1` dan laporkan fraksi waktu ter-encode.
@@ -147,8 +166,14 @@ async fn run_ffmpeg(
 
     let started = std::time::Instant::now();
     cmd.kill_on_drop(true);
+    let _ffmpeg_counter = hw_profile::ActiveFfmpegGuard::enter();
     let Some(cb) = progress else {
-        let out = cmd.output().await?;
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let child = cmd.spawn()?;
+        let _job_guard = win_job::ChildJobGuard::attach(child.id());
+        let out = child.wait_with_output().await?;
         let success = out.status.success();
         tracing::info!(
             target: "clipforge::perf",
@@ -473,54 +498,33 @@ impl FfmpegMedia {
 
         );
 
-        let output = Command::new("ffmpeg")
+        let _permit = hw_profile::acquire_prioritized_permit(hw_profile::MediaPriority::Background).await;
 
-            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
-
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i"])
             .arg(input_path.as_os_str())
-
             .args([
-
                 "-vf",
-
                 "scale=-2:360,fps=15",
-
                 "-c:v",
-
                 "libx264",
-
                 "-preset",
-
                 "veryfast",
-
                 "-crf",
-
                 "32",
-
                 "-an",
-
             ])
+            .arg(output_path.as_os_str());
 
-            .arg(output_path.as_os_str())
-
-            .output()
-
+        let (ok, err_text) = run_ffmpeg(cmd, 0.0, None)
             .await
-
             .map_err(|e| CoreError::ExternalService(format!("Failed to run ffmpeg: {}", e)))?;
 
-        if !output.status.success() {
-
-            let err_text = String::from_utf8_lossy(&output.stderr);
-
+        if !ok {
             return Err(CoreError::ExternalService(format!(
-
                 "FFmpeg 360p video creation failed: {}",
-
                 err_text
-
             )));
-
         }
 
         Ok(())
@@ -589,6 +593,7 @@ impl FfmpegMedia {
         duration_s: f64,
         progress: Option<&(dyn Fn(f64) + Send + Sync)>,
     ) -> Result<(), CoreError> {
+        let _permit = hw_profile::acquire_prioritized_permit(hw_profile::MediaPriority::Background).await;
         let mut cmd = Command::new("ffmpeg");
         cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-nostats", "-progress", "pipe:1", "-y", "-i"])
             .arg(input_path.as_os_str())
@@ -848,24 +853,18 @@ impl FfmpegMedia {
         let vf_filter = match crop_mode {
 
             "blur_fill" | "blur" | "blur_bg" => {
-
                 let ass_filter = if ass_filter_suffix.is_empty() {
-
                     String::new()
-
                 } else {
-
-                    format!(";[composed]{}", ass_filter_suffix.trim_start_matches(','))
-
+                    format!("[composed];[composed]{}", ass_filter_suffix.trim_start_matches(','))
                 };
 
                 format!(
-                    "[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=20:20[bg];[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2[composed]{ass_filter}",
+                    "[0:v]scale={w}:{h}:force_original_aspect_ratio=increase,crop={w}:{h},boxblur=20:20[bg];[0:v]scale={w}:{h}:force_original_aspect_ratio=decrease,scale=trunc(iw/2)*2:trunc(ih/2)*2[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2{ass_filter}",
                     w = target_w,
                     h = target_h,
                     ass_filter = ass_filter
                 )
-
             }
 
             "white" | "white_bg" | "black" | "black_bg" => {
@@ -982,14 +981,12 @@ impl FfmpegMedia {
 
             base_cmd.arg(output_path.as_os_str());
 
-            match base_cmd.output().await {
+            match run_ffmpeg(base_cmd, duration, None).await {
 
-                Ok(out) if out.status.success() => return Ok(()),
+                Ok((true, _)) => return Ok(()),
 
-                Ok(out) => {
+                Ok((false, err_text)) => {
                     hw_profile::mark_codec_runtime_failed(vcodec);
-
-                    let err_text = String::from_utf8_lossy(&out.stderr);
 
                     warn!("FFmpeg render with {} failed: {}", vcodec, err_text);
 
@@ -1401,15 +1398,15 @@ impl FfmpegMedia {
                 .args(video_quality_args(vcodec))
                 .args(["-pix_fmt", "yuv420p", "-r", "30", "-movflags", "+faststart"])
                 .arg(tmp.as_os_str());
-            match cmd.output().await {
-                Ok(out) if out.status.success() => {
+            match run_ffmpeg(cmd, 0.0, None).await {
+                Ok((true, _)) => {
                     tokio::fs::rename(&tmp, path).await?;
                     info!("Jump cut: {} rentang dipertahankan -> {:?}", n, path);
                     return Ok(());
                 }
-                Ok(out) => {
+                Ok((false, err_text)) => {
                     hw_profile::mark_codec_runtime_failed(vcodec);
-                    last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    last_err = err_text.trim().to_string();
                     warn!("FFmpeg cut with {} failed: {}", vcodec, last_err);
                 }
                 Err(e) => {
@@ -1521,8 +1518,8 @@ impl FfmpegMedia {
                 .args(audio_quality_args())
                 .args(["-pix_fmt", "yuv420p", "-r", "30", "-movflags", "+faststart"])
                 .arg(tmp.as_os_str());
-            match cmd.output().await {
-                Ok(out) if out.status.success() => {
+            match run_ffmpeg(cmd, main_dur + dur, None).await {
+                Ok((true, _)) => {
                     tokio::fs::rename(&tmp, main).await?;
                     info!(
                         "{} footage {:.1}s {} isi -> {:?}",
@@ -1533,9 +1530,9 @@ impl FfmpegMedia {
                     );
                     return Ok(());
                 }
-                Ok(out) => {
+                Ok((false, err_text)) => {
                     hw_profile::mark_codec_runtime_failed(vcodec);
-                    last_err = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                    last_err = err_text.trim().to_string();
                     warn!("FFmpeg bookend with {} failed: {}", vcodec, last_err);
                 }
                 Err(e) => {
@@ -1549,5 +1546,153 @@ impl FfmpegMedia {
             "FFmpeg {} hook/close footage failed: {last_err}",
             if prepend { "prepend" } else { "append" }
         )))
+    }
+}
+
+#[cfg(test)]
+mod media_matrix_tests {
+    use super::*;
+
+    fn unique_test_dir(prefix: &str) -> std::path::PathBuf {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        std::env::temp_dir().join(format!("{prefix}_{}_{}", std::process::id(), nanos))
+    }
+
+    #[tokio::test]
+    async fn matrix_720p_1080p_4k_and_portrait_landscape_av_sync() {
+        let dir = unique_test_dir("clipforge_matrix");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let src = dir.join("src_720p.mp4");
+
+        let mut gen_cmd = Command::new("ffmpeg");
+        gen_cmd.args([
+            "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30:duration=1.2",
+            "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=1.2",
+            "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest",
+        ])
+        .arg(&src);
+        let (ok, err) = run_ffmpeg_tracked(gen_cmd, 1.2, None).await.unwrap();
+        assert!(ok, "synthetic source generation failed: {err}");
+
+        for (label, mode, w, h) in [
+            ("720p_land", "crop", 1280u32, 720u32),
+            ("1080p_port", "blur_fill", 1080u32, 1920u32),
+            ("4k_land", "crop", 3840u32, 2160u32),
+        ] {
+            let out = dir.join(format!("out_{label}.mp4"));
+            FfmpegMedia::render_clip_with_ass(&src, &out, 0.0, 0.8, mode, w, h, false, None)
+                .await
+                .unwrap_or_else(|e| panic!("{label} failed: {e}"));
+            let dims = FfmpegMedia::probe_dimensions(&out).await.unwrap();
+            assert_eq!(dims, (w, h), "{label} dimensions mismatch");
+            let dur = FfmpegMedia::probe_duration(&out).await.unwrap();
+            assert!((dur - 0.8).abs() <= 0.15, "{label} duration drift: {dur}");
+            assert!(FfmpegMedia::probe_has_audio(&out).await, "{label} missing audio stream");
+        }
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn matrix_hevc_input_and_vfr_60fps_motion_render_preserve_av_sync() {
+        let dir = unique_test_dir("clipforge_hevc");
+        tokio::fs::create_dir_all(&dir).await.unwrap();
+        let src = dir.join("src_vfr_60.mp4");
+
+        // Try HEVC input if libx265 exists, else H.264 60fps input, verify motion render 30fps CFR + A/V sync.
+        let mut gen_cmd = Command::new("ffmpeg");
+        gen_cmd.args([
+            "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+            "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=60:duration=1.2",
+            "-f", "lavfi", "-i", "sine=frequency=520:sample_rate=48000:duration=1.2",
+            "-c:v", "libx265", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-shortest",
+        ])
+        .arg(&src);
+        let hevc_ok = run_ffmpeg_tracked(gen_cmd, 1.2, None)
+            .await
+            .map(|(s, _)| s)
+            .unwrap_or(false);
+        if !hevc_ok {
+            let mut gen264 = Command::new("ffmpeg");
+            gen264
+                .args([
+                    "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+                    "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=60:duration=1.2",
+                    "-f", "lavfi", "-i", "sine=frequency=520:sample_rate=48000:duration=1.2",
+                    "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
+                    "-c:a", "aac", "-shortest",
+                ])
+                .arg(&src);
+            let (ok, err) = run_ffmpeg_tracked(gen264, 1.2, None).await.unwrap();
+            assert!(ok, "fallback 60fps source failed: {err}");
+        }
+
+        let out = dir.join("out_motion.mp4");
+        let opts = MotionRenderOptions {
+            draft: true,
+            effects: &[transform::TimedEffect {
+                preset: "Vibrant".into(),
+                intensity: 0.7,
+                start_s: 0.0,
+                end_s: 0.9,
+            }],
+            ..Default::default()
+        };
+        FfmpegMedia::render_clip_with_motion(
+            &src,
+            &out,
+            0.0,
+            0.9,
+            "blur_fill",
+            720,
+            1280,
+            false,
+            None,
+            None,
+            opts,
+        )
+        .await
+        .unwrap();
+        assert_eq!(FfmpegMedia::probe_dimensions(&out).await.unwrap(), (720, 1280));
+        let dur = FfmpegMedia::probe_duration(&out).await.unwrap();
+        assert!((dur - 0.9).abs() <= 0.15, "motion render duration drift: {dur}");
+        assert!(FfmpegMedia::probe_has_audio(&out).await);
+        let _ = tokio::fs::remove_dir_all(&dir).await;
+    }
+
+    #[tokio::test]
+    async fn child_job_guard_cleans_up_dropped_ffmpeg_process() {
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-nostdin", "-hide_banner", "-loglevel", "error",
+            "-f", "lavfi", "-i", "color=c=black:s=320x240:d=30:r=30",
+            "-f", "null", "-",
+        ]);
+        let mut child = cmd
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        let job_guard = win_job::ChildJobGuard::attach(child.id());
+        let active_guard = crate::hw_profile::ActiveFfmpegGuard::enter();
+        assert!(active_ffmpeg_processes() >= 1);
+        tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+        drop(job_guard);
+        drop(active_guard);
+
+        let mut exited = false;
+        for _ in 0..20 {
+            if let Ok(Some(_)) = child.try_wait() {
+                exited = true;
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        assert!(exited, "ChildJobGuard must terminate the attached FFmpeg child process on drop");
     }
 }

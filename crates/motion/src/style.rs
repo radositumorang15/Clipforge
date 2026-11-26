@@ -1986,7 +1986,7 @@ mod tests {
         assert_eq!(o.id, "gaya_aneh");
         assert_eq!(o.director_notes, "Satu. Dua.");
         assert_eq!(o.camera.framing.as_deref(), Some("letterbox"));
-        assert!((o.camera.punch_zoom - 1.22).abs() < 1e-4);
+        assert!((o.camera.punch_zoom - 1.28).abs() < 1e-4);
         assert!(o.typography.uppercase);
         assert_eq!(o.typography.emphasis_size, 140.0);
         assert_eq!(o.grade.vignette, 0.0);

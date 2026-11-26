@@ -30,6 +30,7 @@ pub mod media;
 pub mod motion_templates;
 pub mod pack;
 pub mod styles;
+pub mod task_cancel;
 
 /// Resolve path video sumber (absolut, relatif `./workspace/...`, atau basename di downloads).
 fn resolve_media_path(work_dir: &std::path::Path, raw: &str) -> std::path::PathBuf {
@@ -72,6 +73,8 @@ pub struct AppState {
     pub motion_progress: Arc<std::sync::Mutex<std::collections::HashMap<String, serde_json::Value>>>,
     /// Broadcaster event real-time ke WebSocket `/ws`.
     pub events_tx: tokio::sync::broadcast::Sender<serde_json::Value>,
+    /// Registri pembatalan task aktif (AI Motion, Learn Style, dll.) per `task_id` & alias.
+    pub task_registry: task_cancel::TaskRegistry,
 }
 
 impl AppState {
@@ -83,11 +86,13 @@ impl AppState {
             ai: Arc::new(ai::AiService::new()),
             motion_progress: Default::default(),
             events_tx,
+            task_registry: task_cancel::TaskRegistry::new(),
         }
     }
 
     /// Bounded insert into `motion_progress` (Phase 7): prunes stale finished entries,
-    /// injects monotonic `event_sequence`, and broadcasts via `/ws` when `ws_progress_push` is enabled.
+    /// injects monotonic `event_sequence`, protects terminal `cancelled` state from stale updates
+    /// of the same `task_id`, and broadcasts via `/ws` when `ws_progress_push` is enabled.
     pub fn set_motion_progress_entry(&self, key: String, mut val: serde_json::Value) {
         static EVENT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let seq = EVENT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -97,7 +102,21 @@ impl AppState {
             obj.insert("event_sequence".into(), serde_json::Value::from(seq));
             obj.entry("can_cancel").or_insert_with(|| serde_json::Value::from(true));
         }
+        let incoming_tid = val.get("task_id").and_then(|v| v.as_str()).map(str::to_string);
+        let incoming_stage = val.get("stage").and_then(|v| v.as_str()).unwrap_or("");
         if let Ok(mut map) = self.motion_progress.lock() {
+            if let Some(existing) = map.get(&key) {
+                let existing_cancelled =
+                    existing.get("stage").and_then(|v| v.as_str()) == Some("cancelled");
+                let existing_tid = existing.get("task_id").and_then(|v| v.as_str());
+                let same_task = match (existing_tid, incoming_tid.as_deref()) {
+                    (Some(a), Some(b)) => a == b,
+                    _ => true,
+                };
+                if existing_cancelled && same_task && incoming_stage != "cancelled" {
+                    return;
+                }
+            }
             Self::insert_bounded_progress(&mut map, key.clone(), val.clone(), now_ms, 256, 30 * 60 * 1000);
         }
         if clipforge_core::feature_flags().ws_progress_push {
@@ -214,6 +233,8 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/diagnostics/bundle", get(diagnostics_bundle_handler))
         .route("/api/v1/sources", post(import_source).get(list_sources))
         .route("/api/v1/sources/{id}/clips", get(get_source_clips))
+        .route("/api/v1/sources/{id}/generate-clips", post(generate_source_clips))
+        .route("/api/v1/sources/{id}/batches", get(list_source_batches))
         .route("/api/v1/sources/{id}/thumbnail", get(get_source_thumbnail_handler))
         .route("/api/v1/clips/{id}/thumbnail", get(get_clip_thumbnail_handler))
         .route("/api/v1/sources/{id}/options", put(update_source_options))
@@ -255,13 +276,17 @@ pub fn create_router(state: AppState) -> Router {
         )
         .route("/api/v1/clips/{id}/motion/concepts", post(ai::suggest_motion_concepts))
         .route("/api/v1/clips/{id}/motion/plan", post(ai::generate_motion_plan_handler))
+        .route("/api/v1/clips/{id}/motion/plan/cancel", post(cancel_motion_plan_handler))
         .route("/api/v1/clips/{id}/motion/progress", get(ai::get_motion_progress_handler))
+        .route("/api/v1/tasks/{task_id}/progress", get(get_task_progress_handler))
+        .route("/api/v1/tasks/{task_id}/cancel", post(cancel_task_handler))
         .route("/api/v1/clips/{id}/motion/beats/{beat_id}/revise", post(ai::revise_motion_beat_handler))
         .route("/api/v1/motion/templates", get(motion_templates::list_motion_templates_handler).post(motion_templates::save_motion_template_handler))
         .route("/api/v1/motion/templates/{id}", patch(motion_templates::update_motion_template_handler).delete(motion_templates::delete_motion_template_handler))
         .route("/api/v1/style-presets", get(get_style_presets_handler))
         .route("/api/v1/styles", get(styles::list_styles_handler))
         .route("/api/v1/styles/learn", post(styles::learn_style_handler))
+        .route("/api/v1/styles/learn/{task_id}/cancel", post(styles::cancel_learn_style_handler))
         .route("/api/v1/styles/{id}", axum::routing::delete(styles::delete_style_handler))
         .route("/api/v1/clips/{id}/media", get(media::list_media_handler))
         .route("/api/v1/clips/{id}/media/import", post(media::import_media_handler))
@@ -306,11 +331,41 @@ async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         effective,
         std::env::var("CLIPFORGE_MAX_FFMPEG_JOBS").ok().as_deref(),
     );
+    let http = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_millis(350))
+        .build()
+        .ok();
+    let ollama_url = format!("{}/api/tags", state.config.ollama_url.trim_end_matches('/'));
+    let sidecar_url = format!("{}/v1/health", state.config.sidecar_url.trim_end_matches('/'));
+    let (pg_res, ollama_res, sidecar_res) = tokio::join!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(350),
+            sqlx::query_scalar::<_, i32>("SELECT 1").fetch_one(&state.pool),
+        ),
+        async {
+            match &http {
+                Some(c) => c.get(&ollama_url).send().await.map(|r| r.status().is_success()).unwrap_or(false),
+                None => false,
+            }
+        },
+        async {
+            match &http {
+                Some(c) => c.get(&sidecar_url).send().await.map(|r| r.status().is_success()).unwrap_or(false),
+                None => false,
+            }
+        },
+    );
+    let pg_ok = matches!(pg_res, Ok(Ok(_)));
     Json(serde_json::json!({
         "status": "healthy",
         "service": "clipforge-api",
         "version": env!("CARGO_PKG_VERSION"),
         "commit": env!("GIT_HASH"),
+        "services": {
+            "postgres": { "ok": pg_ok },
+            "ollama": { "ok": ollama_res, "url": state.config.ollama_url },
+            "sidecar": { "ok": sidecar_res, "url": state.config.sidecar_url },
+        },
         "hardware": {
             "profile": hw.profile.as_str(),
             "effective_profile": effective.as_str(),
@@ -561,7 +616,37 @@ async fn import_source(
 
 async fn list_sources(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, ApiError> {
     let rows = sqlx::query(
-        "SELECT id, path, status, duration_s::float8 as duration_s, created_at FROM sources ORDER BY created_at DESC",
+        r#"
+        SELECT
+            s.id,
+            s.path,
+            s.status,
+            s.duration_s::float8 as duration_s,
+            s.options,
+            s.created_at,
+            (SELECT COUNT(*)::int FROM clips c WHERE c.source_id = s.id) as generated_count,
+            (
+                SELECT jsonb_build_object(
+                    'id', b.id,
+                    'job_id', b.job_id,
+                    'mode', b.mode,
+                    'target_count', b.target_count,
+                    'existing_count', b.existing_count,
+                    'requested_delta', b.requested_delta,
+                    'generated_count', b.generated_count,
+                    'status', b.status,
+                    'reason', b.reason,
+                    'created_at', b.created_at,
+                    'completed_at', b.completed_at
+                )
+                FROM clip_generation_batches b
+                WHERE b.source_id = s.id
+                ORDER BY b.created_at DESC
+                LIMIT 1
+            ) as latest_batch
+        FROM sources s
+        ORDER BY s.created_at DESC
+        "#,
     )
     .fetch_all(&state.pool)
     .await
@@ -574,6 +659,15 @@ async fn list_sources(State(state): State<Arc<AppState>>) -> Result<impl IntoRes
             let path: String = r.get("path");
             let status: String = r.get("status");
             let duration: Option<f64> = r.get("duration_s");
+            let raw_options: serde_json::Value = r.try_get("options").unwrap_or_else(|_| serde_json::json!({}));
+            let options = normalize_source_options_json(raw_options);
+            let generated_count: i32 = r.try_get("generated_count").unwrap_or(0);
+            let target_clip_count: i64 = options
+                .get("target_clip_count")
+                .or_else(|| options.get("clip_count"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or_else(|| if generated_count > 0 { generated_count as i64 } else { 5 });
+            let latest_batch: Option<serde_json::Value> = r.try_get("latest_batch").ok().flatten();
             let created_at: chrono::DateTime<chrono::Utc> = r.get("created_at");
 
             serde_json::json!({
@@ -581,12 +675,258 @@ async fn list_sources(State(state): State<Arc<AppState>>) -> Result<impl IntoRes
                 "path": path,
                 "status": status,
                 "duration_s": duration,
-                "created_at": created_at
+                "created_at": created_at,
+                "clip_count": generated_count,
+                "generated_count": generated_count,
+                "target_clip_count": target_clip_count,
+                "options": options,
+                "latest_batch": latest_batch
             })
         })
         .collect();
 
     Ok(Json(items))
+}
+
+fn default_generate_mode() -> String {
+    "append".to_string()
+}
+
+#[derive(Deserialize)]
+pub struct GenerateClipsRequest {
+    pub target_count: i64,
+    #[serde(default = "default_generate_mode")]
+    pub mode: String,
+}
+
+async fn generate_source_clips(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+    Json(req): Json<GenerateClipsRequest>,
+) -> Result<impl IntoResponse, ApiError> {
+    if !(1..=50).contains(&req.target_count) {
+        return Err(
+            CoreError::BriefValidation("target_count harus di antara 1 dan 50".to_string()).into(),
+        );
+    }
+    let mode = match req.mode.trim().to_ascii_lowercase().as_str() {
+        "append" | "" => "append",
+        "regenerate" | "replace" => "regenerate",
+        other => {
+            return Err(CoreError::Validation(format!(
+                "Mode generasi '{}' tidak dikenali (gunakan 'append' atau 'regenerate')",
+                other
+            ))
+            .into());
+        }
+    };
+
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM sources WHERE id = $1)")
+        .bind(id)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to check source: {}", e)))?;
+    if !exists {
+        return Err(CoreError::NotFound(format!("Source {} not found", id)).into());
+    }
+
+    // Jika sudah ada job ingest/analyze aktif untuk source ini, kembalikan job tersebut agar tidak ganda.
+    let active_job: Option<Uuid> = sqlx::query_scalar(
+        r#"
+        SELECT id FROM jobs
+        WHERE state IN ('queued', 'running')
+          AND kind IN ('ingest', 'analyze')
+          AND (payload->>'source_id')::uuid = $1
+        ORDER BY created_at DESC
+        LIMIT 1
+        "#,
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await
+    .unwrap_or(None);
+
+    if let Some(job_id) = active_job {
+        let existing_count: i32 =
+            sqlx::query_scalar("SELECT COUNT(*)::int FROM clips WHERE source_id = $1")
+                .bind(id)
+                .fetch_one(&state.pool)
+                .await
+                .unwrap_or(0);
+        return Ok((
+            StatusCode::ACCEPTED,
+            Json(serde_json::json!({
+                "source_id": id,
+                "job_id": job_id,
+                "status": "running",
+                "already_running": true,
+                "existing_count": existing_count,
+                "target_count": req.target_count,
+                "message": "Proses generasi klip untuk proyek ini sedang berjalan."
+            })),
+        ));
+    }
+
+    let existing_count: i32 =
+        sqlx::query_scalar("SELECT COUNT(*)::int FROM clips WHERE source_id = $1")
+            .bind(id)
+            .fetch_one(&state.pool)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to count clips: {}", e)))?;
+
+    // Simpan target baru di sources.options tanpa menghapus edit/klip yang ada.
+    let opts_patch = serde_json::json!({
+        "target_clip_count": req.target_count,
+        "clip_count": req.target_count,
+    });
+    sqlx::query("UPDATE sources SET options = COALESCE(options, '{}'::jsonb) || $1 WHERE id = $2")
+        .bind(&opts_patch)
+        .bind(id)
+        .execute(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to update source target: {}", e)))?;
+
+    let target_i32 = req.target_count as i32;
+    if mode == "append" && target_i32 <= existing_count {
+        let msg = if target_i32 == existing_count {
+            format!("Target diperbarui ke {} klip (sudah sesuai dengan {} klip yang tersedia).", target_i32, existing_count)
+        } else {
+            format!(
+                "Target diturunkan ke {} klip. {} klip yang sudah ada tidak dihapus otomatis.",
+                target_i32, existing_count
+            )
+        };
+        let batch_id: Uuid = sqlx::query_scalar(
+            r#"
+            INSERT INTO clip_generation_batches (
+                source_id, mode, target_count, existing_count, requested_delta, generated_count, status, reason, completed_at
+            )
+            VALUES ($1, 'append', $2, $3, 0, 0, 'done', $4, now())
+            RETURNING id
+            "#,
+        )
+        .bind(id)
+        .bind(target_i32)
+        .bind(existing_count)
+        .bind(&msg)
+        .fetch_one(&state.pool)
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("Failed to record batch: {}", e)))?;
+
+        return Ok((
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "source_id": id,
+                "batch_id": batch_id,
+                "status": "no_op",
+                "existing_count": existing_count,
+                "target_count": target_i32,
+                "requested_delta": 0,
+                "added_count": 0,
+                "message": msg
+            })),
+        ));
+    }
+
+    let requested_delta = if mode == "append" {
+        (target_i32 - existing_count).max(0)
+    } else {
+        target_i32
+    };
+
+    let batch_id: Uuid = sqlx::query_scalar(
+        r#"
+        INSERT INTO clip_generation_batches (
+            source_id, mode, target_count, existing_count, requested_delta, status
+        )
+        VALUES ($1, $2, $3, $4, $5, 'running')
+        RETURNING id
+        "#,
+    )
+    .bind(id)
+    .bind(mode)
+    .bind(target_i32)
+    .bind(existing_count)
+    .bind(requested_delta)
+    .fetch_one(&state.pool)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("Failed to create batch: {}", e)))?;
+
+    let job_id = JobQueue::enqueue(
+        &state.pool,
+        JobKind::Analyze,
+        serde_json::json!({
+            "source_id": id,
+            "target_count": target_i32,
+            "mode": mode,
+            "batch_id": batch_id,
+        }),
+    )
+    .await?;
+
+    let _ = sqlx::query("UPDATE clip_generation_batches SET job_id = $1 WHERE id = $2")
+        .bind(job_id)
+        .bind(batch_id)
+        .execute(&state.pool)
+        .await;
+
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(serde_json::json!({
+            "source_id": id,
+            "job_id": job_id,
+            "batch_id": batch_id,
+            "status": "queued",
+            "mode": mode,
+            "existing_count": existing_count,
+            "target_count": target_i32,
+            "requested_delta": requested_delta,
+        })),
+    ))
+}
+
+async fn list_source_batches(
+    State(state): State<Arc<AppState>>,
+    Path(id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let rows = sqlx::query(
+        r#"
+        SELECT id, job_id, mode, target_count, existing_count, requested_delta,
+               generated_count, status, reason, created_at, completed_at
+        FROM clip_generation_batches
+        WHERE source_id = $1
+        ORDER BY created_at DESC
+        LIMIT 20
+        "#,
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("Failed to list batches: {}", e)))?;
+
+    let batches: Vec<serde_json::Value> = rows
+        .into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "id": r.get::<Uuid, _>("id"),
+                "job_id": r.try_get::<Option<Uuid>, _>("job_id").ok().flatten(),
+                "mode": r.get::<String, _>("mode"),
+                "target_count": r.get::<i32, _>("target_count"),
+                "existing_count": r.get::<i32, _>("existing_count"),
+                "requested_delta": r.get::<i32, _>("requested_delta"),
+                "generated_count": r.get::<i32, _>("generated_count"),
+                "status": r.get::<String, _>("status"),
+                "reason": r.try_get::<Option<String>, _>("reason").ok().flatten(),
+                "created_at": r.get::<chrono::DateTime<chrono::Utc>, _>("created_at"),
+                "completed_at": r.try_get::<Option<chrono::DateTime<chrono::Utc>>, _>("completed_at").ok().flatten(),
+            })
+        })
+        .collect();
+
+    Ok(Json(serde_json::json!({
+        "source_id": id,
+        "batches": batches
+    })))
 }
 
 async fn update_source_options(
@@ -997,13 +1337,15 @@ async fn fetch_source_options_json(
 async fn get_active_job(
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Sinkronkan job orphan: jika source sudah ready atau klip sudah ada di DB, ubah status job yang tertinggal menjadi done
+    // Sinkronkan job ingest orphan: jika source sudah ready atau klip sudah ada di DB, ubah status job ingest yang tertinggal menjadi done.
+    // Jangan tutup job 'analyze' inkremental karena source memang sudah 'ready' dan sudah memiliki klip.
     let _ = sqlx::query(
         r#"
         UPDATE jobs j
         SET state = 'done', stage = 'done', progress = 1.0, stage_label = 'Selesai'
         FROM sources s
         WHERE (j.payload->>'source_id')::uuid = s.id
+          AND j.kind = 'ingest'
           AND j.state IN ('queued', 'running')
           AND (s.status = 'ready' OR EXISTS (SELECT 1 FROM clips WHERE clips.source_id = s.id))
         "#,
@@ -1091,9 +1433,10 @@ async fn get_job_status(
             let payload: serde_json::Value = r.get("payload");
             let source_id = payload.get("source_id").and_then(|v| v.as_str());
 
-            // Jika job berstatus running/queued tetapi sourcenya sudah ready atau klip sudah ada di DB, sinkronkan ke done
+            // Jika job ingest berstatus running/queued tetapi sourcenya sudah ready atau klip sudah ada di DB, sinkronkan ke done.
+            // Job 'analyze' inkremental berjalan pada source yang memang sudah ready & memiliki klip.
             let source_uuid_opt = source_id.and_then(|sid| Uuid::parse_str(sid).ok());
-            if let (true, Some(s_uuid)) = (state_str == "running" || state_str == "queued", source_uuid_opt) {
+            if let (true, Some(s_uuid)) = (kind == "ingest" && (state_str == "running" || state_str == "queued"), source_uuid_opt) {
                     let s_status: Option<String> = sqlx::query_scalar("SELECT status FROM sources WHERE id = $1")
                         .bind(s_uuid)
                         .fetch_optional(&state.pool)
@@ -1154,6 +1497,14 @@ async fn cancel_job_handler(
             "UPDATE sources SET status = 'cancelled' WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM clips WHERE source_id = $1)",
         )
         .bind(src)
+        .execute(&state.pool)
+        .await;
+    }
+    if let Some(batch_id) = payload.get("batch_id").and_then(|v| v.as_str()).and_then(|s| Uuid::parse_str(s).ok()) {
+        let _ = sqlx::query(
+            "UPDATE clip_generation_batches SET status = 'cancelled', completed_at = now() WHERE id = $1 AND status = 'running'",
+        )
+        .bind(batch_id)
         .execute(&state.pool)
         .await;
     }
@@ -2154,57 +2505,24 @@ async fn preview_render_handler(
             "base_url": base_url(orchestrator.cached_preview_base(clip_id).await),
         })));
     }
-    let progress_state = state.clone();
-    let cid_str = clip_id.to_string();
+    let tracker = Arc::new(TaskProgressTracker::new(
+        state.clone(),
+        clip_id.to_string(),
+        true,
+    ));
+    let _hb = tracker.clone().spawn_heartbeat();
+    tracker.emit(PreviewStage::Prepare, 0.0);
+    let tracker_cb = tracker.clone();
     let on_progress = move |stage: PreviewStage, frac: f64| {
-        let (pct, stage_pct, phase, detail) = match stage {
-            PreviewStage::Prepare => (5.0, 0.0, "preparing", "Menyiapkan render…".into()),
-            PreviewStage::Render => {
-                let p = 10.0 + 70.0 * frac;
-                let sp = (frac * 100.0).clamp(0.0, 100.0);
-                (
-                    p,
-                    sp,
-                    "rendering",
-                    format!("Render FFmpeg {:.0}% (total {:.0}%)", sp, p),
-                )
-            }
-            PreviewStage::Behind => {
-                let p = 80.0 + 18.0 * frac;
-                let sp = (frac * 100.0).clamp(0.0, 100.0);
-                (
-                    p,
-                    sp,
-                    "compositing",
-                    format!("Person-matte {:.0}% (total {:.0}%)", sp, p),
-                )
-            }
-        };
-        progress_state.set_motion_progress_entry(
-            cid_str.clone(),
-            serde_json::json!({
-                "stage": "render",
-                "phase": phase,
-                "percent": pct,
-                "stage_percent": stage_pct,
-                "detail": detail,
-                "done": false
-            }),
-        );
+        tracker_cb.emit(stage, frac);
     };
     let span = tracing::info_span!(target: "clipforge::perf", "preview_render_req", %request_id, %clip_id);
     let render_res = orchestrator
         .process_preview_render_with_progress(clip_id, payload.range_s, with_captions, Some(&on_progress))
         .instrument(span)
         .await;
-    state.set_motion_progress_entry(
-        clip_id.to_string(),
-        serde_json::json!({
-            "stage": if render_res.is_ok() { "done" } else { "error" },
-            "percent": 100.0,
-            "done": true
-        }),
-    );
+    drop(_hb);
+    tracker.finish(&render_res);
     tracing::info!(
         target: "clipforge::perf",
         operation = "motion_preview_http",
@@ -2246,6 +2564,52 @@ async fn cancel_preview_render_handler(
     })))
 }
 
+async fn get_task_progress_handler(
+    State(state): State<Arc<AppState>>,
+    Path(task_id): Path<String>,
+) -> Json<serde_json::Value> {
+    let entry = state
+        .motion_progress
+        .lock()
+        .ok()
+        .and_then(|m| m.get(&task_id).cloned());
+    Json(entry.unwrap_or_else(|| {
+        serde_json::json!({
+            "task_id": task_id,
+            "stage": "idle",
+            "percent": 0.0,
+            "done": false,
+        })
+    }))
+}
+
+async fn cancel_task_handler(
+    State(state): State<Arc<AppState>>,
+    Path(task_id): Path<String>,
+) -> Json<serde_json::Value> {
+    let cancelled_tid = state.task_registry.cancel(&task_id);
+    Json(serde_json::json!({
+        "task_id": cancelled_tid.as_deref().unwrap_or(&task_id),
+        "found": cancelled_tid.is_some(),
+        "status": "cancelled",
+    }))
+}
+
+async fn cancel_motion_plan_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Json<serde_json::Value> {
+    let alias = format!("motion:{clip_id}");
+    let cancelled_tid = state.task_registry.cancel(&alias);
+    let epoch = cancel_preview_render(clip_id);
+    Json(serde_json::json!({
+        "clip_id": clip_id,
+        "task_id": cancelled_tid,
+        "epoch": epoch,
+        "status": "cancelled",
+    }))
+}
+
 /// Teks motion klip & posisi efektifnya untuk lapisan drag/resize editor.
 async fn text_layout_handler(
     State(state): State<Arc<AppState>>,
@@ -2263,6 +2627,278 @@ pub struct RenderRequest {
 
 fn render_progress_key(clip_id: Uuid, variant: RenderVariant) -> String {
     format!("render:{}:{}", variant.as_str(), clip_id)
+}
+
+/// Pelacak lifecycle progres terpadu untuk preview bake dan export final (§14):
+/// menghitung `elapsed_ms`, `eta_s`, `stage_percent`, `queue_position`, `wait_reason`,
+/// serta heartbeat berkala untuk mendeteksi status `stalled` nyata.
+struct TaskProgressTracker {
+    state: Arc<AppState>,
+    key: String,
+    task_id: String,
+    is_preview: bool,
+    started: std::time::Instant,
+    inner: std::sync::Mutex<TrackerSnapshot>,
+}
+
+struct TrackerSnapshot {
+    last_pct: f64,
+    last_stage: String,
+    last_phase: String,
+    last_detail: String,
+    last_advance: std::time::Instant,
+    finished: bool,
+}
+
+struct HeartbeatGuard(tokio::task::JoinHandle<()>);
+impl Drop for HeartbeatGuard {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+impl TaskProgressTracker {
+    fn new(state: Arc<AppState>, key: String, is_preview: bool) -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            state,
+            key,
+            task_id: Uuid::new_v4().to_string(),
+            is_preview,
+            started: now,
+            inner: std::sync::Mutex::new(TrackerSnapshot {
+                last_pct: 0.0,
+                last_stage: "prepare".into(),
+                last_phase: "preparing".into(),
+                last_detail: "Menyiapkan…".into(),
+                last_advance: now,
+                finished: false,
+            }),
+        }
+    }
+
+    fn compute_eta_s(elapsed_ms: u64, pct: f64) -> Option<u64> {
+        if !(5.0..99.9).contains(&pct) || elapsed_ms < 1000 {
+            return None;
+        }
+        let elapsed_s = elapsed_ms as f64 / 1000.0;
+        let rem = (elapsed_s * (100.0 - pct) / pct).round();
+        (rem.is_finite() && rem >= 0.0).then_some(rem as u64)
+    }
+
+    fn emit(&self, stage: PreviewStage, frac: f64) {
+        let (stage_str, phase, pct, stage_pct, detail, queue_pos, wait_reason): (
+            &str,
+            &str,
+            f64,
+            f64,
+            String,
+            Option<usize>,
+            Option<&str>,
+        ) = match stage {
+            PreviewStage::WaitingForResource(q) => (
+                "waiting",
+                "waiting_for_resource",
+                1.0,
+                0.0,
+                format!("Menunggu antrean resource (#{q})…"),
+                Some(q),
+                Some("Menunggu slot encoder FFmpeg atau lock klip"),
+            ),
+            PreviewStage::Prepare => (
+                "prepare",
+                "preparing",
+                5.0,
+                0.0,
+                "Menyiapkan render…".into(),
+                None,
+                None,
+            ),
+            PreviewStage::Render => {
+                let p = 10.0 + 70.0 * frac;
+                let sp = (frac * 100.0).clamp(0.0, 100.0);
+                let live_q = clipforge_media::interactive_queue_depth();
+                (
+                    "render",
+                    "rendering",
+                    p,
+                    sp,
+                    format!("Render FFmpeg {:.0}% (total {:.0}%)", sp, p),
+                    (live_q > 0 && frac <= 0.0).then_some(live_q),
+                    (live_q > 0 && frac <= 0.0).then_some("Menunggu slot FFmpeg"),
+                )
+            }
+            PreviewStage::Behind => {
+                let p = 80.0 + 18.0 * frac;
+                let sp = (frac * 100.0).clamp(0.0, 100.0);
+                (
+                    "render",
+                    "compositing",
+                    p,
+                    sp,
+                    format!("Person-matte {:.0}% (total {:.0}%)", sp, p),
+                    None,
+                    Some("person-matte"),
+                )
+            }
+            PreviewStage::Finalizing => {
+                let p = 98.0 + 2.0 * frac.clamp(0.0, 1.0);
+                let sp = (frac * 100.0).clamp(0.0, 100.0);
+                (
+                    "finalizing",
+                    "finalizing",
+                    p,
+                    sp,
+                    "Memvalidasi & menyimpan output…".into(),
+                    None,
+                    None,
+                )
+            }
+        };
+
+        let now = std::time::Instant::now();
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let eta_s = Self::compute_eta_s(elapsed_ms, pct);
+        {
+            if let Ok(mut g) = self.inner.lock() {
+                if g.finished {
+                    return;
+                }
+                if pct > g.last_pct + 0.1 || phase != g.last_phase {
+                    g.last_advance = now;
+                }
+                g.last_pct = pct;
+                g.last_stage = stage_str.to_string();
+                g.last_phase = phase.to_string();
+                g.last_detail = detail.clone();
+            }
+        }
+        let hb_ms = chrono::Utc::now().timestamp_millis();
+        self.state.set_motion_progress_entry(
+            self.key.clone(),
+            serde_json::json!({
+                "task_id": self.task_id,
+                "stage": if self.is_preview && stage_str == "prepare" { "render" } else { stage_str },
+                "phase": phase,
+                "percent": pct,
+                "stage_percent": stage_pct,
+                "detail": detail,
+                "elapsed_ms": elapsed_ms,
+                "eta_s": eta_s,
+                "heartbeat_at_ms": hb_ms,
+                "stalled": false,
+                "queue_position": queue_pos,
+                "wait_reason": wait_reason,
+                "done": false,
+            }),
+        );
+    }
+
+    fn spawn_heartbeat(self: Arc<Self>) -> HeartbeatGuard {
+        let handle = tokio::spawn(async move {
+            let mut tick = tokio::time::interval(std::time::Duration::from_secs(3));
+            tick.tick().await;
+            loop {
+                tick.tick().await;
+                let snap = {
+                    let Ok(g) = self.inner.lock() else { break };
+                    if g.finished {
+                        break;
+                    }
+                    let stalled = g.last_advance.elapsed() >= std::time::Duration::from_secs(15);
+                    (
+                        g.last_pct,
+                        g.last_stage.clone(),
+                        g.last_phase.clone(),
+                        g.last_detail.clone(),
+                        stalled,
+                    )
+                };
+                let (pct, stage_str, phase, detail, stalled) = snap;
+                let elapsed_ms = self.started.elapsed().as_millis() as u64;
+                let eta_s = Self::compute_eta_s(elapsed_ms, pct);
+                let hb_ms = chrono::Utc::now().timestamp_millis();
+                self.state.set_motion_progress_entry(
+                    self.key.clone(),
+                    serde_json::json!({
+                        "task_id": self.task_id,
+                        "stage": stage_str,
+                        "phase": if stalled { "stalled" } else { phase.as_str() },
+                        "percent": pct,
+                        "detail": detail,
+                        "elapsed_ms": elapsed_ms,
+                        "eta_s": eta_s,
+                        "heartbeat_at_ms": hb_ms,
+                        "stalled": stalled,
+                        "wait_reason": stalled.then_some("Proses berjalan lambat / menunggu respons FFmpeg"),
+                        "done": false,
+                    }),
+                );
+            }
+        });
+        HeartbeatGuard(handle)
+    }
+
+    fn finish<T>(&self, res: &Result<T, CoreError>) {
+        let last_pct = {
+            let Ok(mut g) = self.inner.lock() else { return };
+            g.finished = true;
+            g.last_pct
+        };
+        let elapsed_ms = self.started.elapsed().as_millis() as u64;
+        let hb_ms = chrono::Utc::now().timestamp_millis();
+        let mut payload = Self::build_finish_payload(res, last_pct, elapsed_ms, hb_ms);
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("task_id".into(), serde_json::Value::from(self.task_id.clone()));
+        }
+        self.state.set_motion_progress_entry(self.key.clone(), payload);
+    }
+
+    fn build_finish_payload<T>(
+        res: &Result<T, CoreError>,
+        last_pct: f64,
+        elapsed_ms: u64,
+        hb_ms: i64,
+    ) -> serde_json::Value {
+        match res {
+            Ok(_) => serde_json::json!({
+                "stage": "done",
+                "phase": "completed",
+                "percent": 100.0,
+                "stage_percent": 100.0,
+                "detail": "Selesai",
+                "elapsed_ms": elapsed_ms,
+                "eta_s": 0,
+                "heartbeat_at_ms": hb_ms,
+                "stalled": false,
+                "done": true,
+            }),
+            Err(CoreError::Cancelled(msg)) => serde_json::json!({
+                "stage": "cancelled",
+                "phase": "cancelled",
+                "percent": last_pct,
+                "detail": msg,
+                "elapsed_ms": elapsed_ms,
+                "heartbeat_at_ms": hb_ms,
+                "stalled": false,
+                "done": true,
+            }),
+            Err(e) => {
+                let msg = e.to_string();
+                serde_json::json!({
+                    "stage": "error",
+                    "phase": "failed",
+                    "percent": last_pct,
+                    "detail": msg,
+                    "error": msg,
+                    "elapsed_ms": elapsed_ms,
+                    "heartbeat_at_ms": hb_ms,
+                    "stalled": false,
+                    "done": true,
+                })
+            }
+        }
+    }
 }
 
 async fn render_file_name(state: &AppState, clip_id: Uuid, variant: RenderVariant) -> Result<String, ApiError> {
@@ -2319,21 +2955,12 @@ async fn render_clip_handler(
         session_id
     );
     let key = render_progress_key(clip_id, variant);
-    let set = |stage: &str, percent: f64| {
-        state.set_motion_progress_entry(
-            key.clone(),
-            serde_json::json!({
-                "stage": stage,
-                "percent": percent,
-                "done": matches!(stage, "done" | "error" | "cancelled")
-            }),
-        );
-    };
-    set("prepare", 2.0);
-    let on_progress = |stage: PreviewStage, frac: f64| match stage {
-        PreviewStage::Prepare => set("prepare", 5.0),
-        PreviewStage::Render => set("render", 10.0 + 70.0 * frac),
-        PreviewStage::Behind => set("render", 80.0 + 18.0 * frac),
+    let tracker = Arc::new(TaskProgressTracker::new(state.clone(), key, false));
+    let _hb = tracker.clone().spawn_heartbeat();
+    tracker.emit(PreviewStage::Prepare, 0.0);
+    let tracker_cb = tracker.clone();
+    let on_progress = move |stage: PreviewStage, frac: f64| {
+        tracker_cb.emit(stage, frac);
     };
     let orchestrator = PipelineOrchestrator::new(state.pool.clone(), state.config.clone());
     let span = tracing::info_span!(
@@ -2348,6 +2975,7 @@ async fn render_clip_handler(
         .process_render_variant(clip_id, variant, Some(&on_progress))
         .instrument(span)
         .await;
+    drop(_hb);
     tracing::info!(
         target: "clipforge::perf",
         operation = "final_export_http",
@@ -2359,12 +2987,7 @@ async fn render_clip_handler(
         success = result.is_ok(),
         "[PERF]"
     );
-    let done_stage = match &result {
-        Ok(_) => "done",
-        Err(CoreError::Cancelled(_)) => "cancelled",
-        Err(_) => "error",
-    };
-    set(done_stage, 100.0);
+    tracker.finish(&result);
     let output_clip_path = result.map_err(ApiError)?;
     // Path absolut agar klien desktop (cwd ≠ daemon) bisa salin lokal tanpa gagal.
     let render_path_abs = tokio::fs::canonicalize(&output_clip_path)
@@ -2676,5 +3299,88 @@ mod phase7_tests {
         assert!(map.contains_key("active"));
         assert!(map.contains_key("newest"));
         assert!(!map.contains_key("old_done"));
+    }
+
+    #[test]
+    fn task_progress_tracker_distinguishes_completed_cancelled_and_failed_states_and_eta() {
+        assert_eq!(super::TaskProgressTracker::compute_eta_s(10_000, 50.0), Some(10));
+        assert_eq!(super::TaskProgressTracker::compute_eta_s(500, 50.0), None);
+        assert_eq!(super::TaskProgressTracker::compute_eta_s(10_000, 2.0), None);
+
+        let ok_res: Result<(), clipforge_core::CoreError> = Ok(());
+        let ok_json = super::TaskProgressTracker::build_finish_payload(&ok_res, 88.0, 5000, 123);
+        assert_eq!(ok_json["stage"], "done");
+        assert_eq!(ok_json["phase"], "completed");
+        assert_eq!(ok_json["eta_s"], 0);
+
+        let cancel_res: Result<(), clipforge_core::CoreError> =
+            Err(clipforge_core::CoreError::Cancelled("user cancelled".into()));
+        let cancel_json = super::TaskProgressTracker::build_finish_payload(&cancel_res, 42.0, 2000, 123);
+        assert_eq!(cancel_json["stage"], "cancelled");
+        assert_eq!(cancel_json["phase"], "cancelled");
+        assert_eq!(cancel_json["percent"], 42.0);
+
+        let err_res: Result<(), clipforge_core::CoreError> =
+            Err(clipforge_core::CoreError::ExternalService("nvenc boom".into()));
+        let err_json = super::TaskProgressTracker::build_finish_payload(&err_res, 61.0, 3000, 123);
+        assert_eq!(err_json["stage"], "error");
+        assert_eq!(err_json["phase"], "failed");
+        assert_eq!(err_json["percent"], 61.0);
+    }
+
+    #[tokio::test]
+    async fn cancelled_terminal_state_ignores_stale_events_for_same_task_but_allows_new_task() {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/clipforge_unused")
+            .unwrap();
+        let state = std::sync::Arc::new(AppState::new(pool, clipforge_core::AppConfig::default()));
+
+        state.set_motion_progress_entry(
+            "clip-1".into(),
+            serde_json::json!({"task_id": "t1", "stage": "cancelled", "done": true}),
+        );
+        // Stale event from t1 must NOT overwrite cancelled.
+        state.set_motion_progress_entry(
+            "clip-1".into(),
+            serde_json::json!({"task_id": "t1", "stage": "done", "percent": 100.0, "done": true}),
+        );
+        {
+            let map = state.motion_progress.lock().unwrap();
+            assert_eq!(map["clip-1"]["stage"], "cancelled");
+        }
+
+        // New run with new task_id t2 replaces cancelled cleanly.
+        state.set_motion_progress_entry(
+            "clip-1".into(),
+            serde_json::json!({"task_id": "t2", "stage": "transcript", "done": false}),
+        );
+        {
+            let map = state.motion_progress.lock().unwrap();
+            assert_eq!(map["clip-1"]["stage"], "transcript");
+            assert_eq!(map["clip-1"]["task_id"], "t2");
+        }
+
+        // Endpoint cancel motion plan membatalkan alias `motion:{clip_id}` dan hook-nya.
+        let clip_id = uuid::Uuid::new_v4();
+        let (tok, _guard) = state
+            .task_registry
+            .register("motion-task-1", Some(&format!("motion:{clip_id}")));
+        let fut = tokio::spawn({
+            let tok2 = tok.clone();
+            async move {
+                tok2.run_cancellable(tokio::time::sleep(std::time::Duration::from_secs(30)))
+                    .await
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        let resp = super::cancel_motion_plan_handler(
+            axum::extract::State(state.clone()),
+            axum::extract::Path(clip_id),
+        )
+        .await;
+        assert_eq!(resp.0["status"], "cancelled");
+        assert_eq!(resp.0["task_id"], "motion-task-1");
+        let res = fut.await.unwrap();
+        assert!(matches!(res, Err(clipforge_core::CoreError::Cancelled(_))));
     }
 }

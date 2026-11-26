@@ -423,6 +423,10 @@
             },
             "type": "object"
           },
+          "editor_overlays": {
+            "description": "Overlay posisi teks dari editor live (`key` → {x,y,scale}); dipakai writeback Flutter.",
+            "type": "object"
+          },
           "end_ms": {
             "format": "uint32",
             "type": "integer"
@@ -503,6 +507,10 @@
               "plain_talk"
             ],
             "type": "string"
+          },
+          "locked": {
+            "description": "Beat dikunci editor: revisi Gemini / regenerate tidak menimpa field yang sudah diedit.",
+            "type": "boolean"
           },
           "micro_items": {
             "items": {

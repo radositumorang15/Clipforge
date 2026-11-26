@@ -2527,10 +2527,11 @@ class _ClipTimelineState extends State<ClipTimeline>
           ),
           content: SizedBox(
             width: 360,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
                 Wrap(
                   spacing: 6,
                   runSpacing: 6,
@@ -2574,7 +2575,8 @@ class _ClipTimelineState extends State<ClipTimeline>
                     onChanged: (v) => setD(() => sec = v),
                   ),
                 ],
-              ],
+                ],
+              ),
             ),
           ),
           actions: [
@@ -2637,33 +2639,35 @@ class _ClipTimelineState extends State<ClipTimeline>
               fontWeight: FontWeight.bold,
             ),
           ),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              TextField(
-                controller: ctrl,
-                autofocus: true,
-                style: const TextStyle(color: Colors.white, fontSize: 13),
-                decoration: const InputDecoration(labelText: 'Label / isi teks'),
-              ),
-              const SizedBox(height: 14),
-              Text(
-                'Durasi: ${sec.toStringAsFixed(0)} detik',
-                style: const TextStyle(
-                  color: CfColors.textSecondary,
-                  fontSize: 12,
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                TextField(
+                  controller: ctrl,
+                  autofocus: true,
+                  style: const TextStyle(color: Colors.white, fontSize: 13),
+                  decoration: const InputDecoration(labelText: 'Label / isi teks'),
                 ),
-              ),
-              Slider(
-                value: sec,
-                min: 1,
-                max: 30,
-                divisions: 29,
-                activeColor: CfColors.brand,
-                onChanged: (v) => setD(() => sec = v),
-              ),
-            ],
+                const SizedBox(height: 14),
+                Text(
+                  'Durasi: ${sec.toStringAsFixed(0)} detik',
+                  style: const TextStyle(
+                    color: CfColors.textSecondary,
+                    fontSize: 12,
+                  ),
+                ),
+                Slider(
+                  value: sec,
+                  min: 1,
+                  max: 30,
+                  divisions: 29,
+                  activeColor: CfColors.brand,
+                  onChanged: (v) => setD(() => sec = v),
+                ),
+              ],
+            ),
           ),
           actions: [
             TextButton(
@@ -2711,12 +2715,14 @@ class _ClipTimelineState extends State<ClipTimeline>
             fontWeight: FontWeight.bold,
           ),
         ),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          style: const TextStyle(color: Colors.white, fontSize: 13),
-          decoration: const InputDecoration(labelText: 'Teks / Nama Segmen'),
-          onSubmitted: (_) => Navigator.pop(ctx, true),
+        content: SingleChildScrollView(
+          child: TextField(
+            controller: ctrl,
+            autofocus: true,
+            style: const TextStyle(color: Colors.white, fontSize: 13),
+            decoration: const InputDecoration(labelText: 'Teks / Nama Segmen'),
+            onSubmitted: (_) => Navigator.pop(ctx, true),
+          ),
         ),
         actions: [
           TextButton(

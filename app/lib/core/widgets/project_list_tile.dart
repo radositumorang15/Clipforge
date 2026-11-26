@@ -18,6 +18,7 @@ class ProjectListTile extends StatelessWidget {
     this.thumbnailUrl,
     this.onTap,
     this.onMenuTap,
+    this.onAdjustClipCount,
     this.onExportPack,
     this.onDelete,
   });
@@ -29,6 +30,9 @@ class ProjectListTile extends StatelessWidget {
   final String? thumbnailUrl;
   final VoidCallback? onTap;
   final VoidCallback? onMenuTap;
+
+  /// Bila diisi, menu titik tiga menampilkan "Ubah jumlah klip".
+  final VoidCallback? onAdjustClipCount;
 
   /// Unduh ZIP config proyek (edit + media + transkrip, tanpa video).
   final VoidCallback? onExportPack;
@@ -111,7 +115,9 @@ class ProjectListTile extends StatelessWidget {
                 ),
               ),
               // Menu titik tiga (more vertical)
-              if (onExportPack != null || onDelete != null)
+              if (onAdjustClipCount != null ||
+                  onExportPack != null ||
+                  onDelete != null)
                 PopupMenuButton<String>(
                   tooltip: 'Opsi proyek',
                   color: CfColors.surfaceHigh,
@@ -121,10 +127,29 @@ class ProjectListTile extends StatelessWidget {
                     color: CfColors.textSecondary,
                   ),
                   onSelected: (v) {
+                    if (v == 'clip_count') onAdjustClipCount?.call();
                     if (v == 'export') onExportPack?.call();
                     if (v == 'delete') onDelete?.call();
                   },
                   itemBuilder: (_) => [
+                    if (onAdjustClipCount != null)
+                      const PopupMenuItem(
+                        value: 'clip_count',
+                        height: 36,
+                        child: Row(
+                          children: [
+                            Icon(LucideIcons.layers, size: 15, color: CfColors.brand),
+                            SizedBox(width: 10),
+                            Expanded(
+                              child: Text(
+                                'Ubah jumlah klip',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 13, color: CfColors.textPrimary),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     if (onExportPack != null)
                       const PopupMenuItem(
                         value: 'export',
@@ -133,9 +158,12 @@ class ProjectListTile extends StatelessWidget {
                           children: [
                             Icon(LucideIcons.download, size: 15, color: CfColors.brand),
                             SizedBox(width: 10),
-                            Text(
-                              'Download sebagai ZIP',
-                              style: TextStyle(fontSize: 13, color: CfColors.textPrimary),
+                            Expanded(
+                              child: Text(
+                                'Download sebagai ZIP',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 13, color: CfColors.textPrimary),
+                              ),
                             ),
                           ],
                         ),
@@ -148,9 +176,12 @@ class ProjectListTile extends StatelessWidget {
                           children: [
                             Icon(LucideIcons.trash2, size: 15, color: Colors.redAccent),
                             SizedBox(width: 10),
-                            Text(
-                              'Hapus proyek',
-                              style: TextStyle(fontSize: 13, color: Colors.redAccent),
+                            Expanded(
+                              child: Text(
+                                'Hapus proyek',
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 13, color: Colors.redAccent),
+                              ),
                             ),
                           ],
                         ),

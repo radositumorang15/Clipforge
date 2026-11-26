@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -196,7 +199,7 @@ class ClipStylePicker extends ConsumerWidget {
     final learned = await showDialog<Map<String, dynamic>>(
       context: context,
       barrierDismissible: false,
-      builder: (_) => const _LearnStyleDialog(),
+      builder: (_) => const LearnStyleDialog(),
     );
     if (learned == null || learned['id'] == null) return;
     ref.read(selectedClipStyleProvider.notifier).select(learned['id'] as String);
@@ -275,24 +278,74 @@ class _StyleChip extends StatelessWidget {
   }
 }
 
-class _LearnStyleDialog extends ConsumerStatefulWidget {
-  const _LearnStyleDialog();
+/// Dialog untuk mempelajari gaya edit baru dari video referensi, dengan progres nyata & cancel.
+class LearnStyleDialog extends ConsumerStatefulWidget {
+  const LearnStyleDialog({super.key});
 
   @override
-  ConsumerState<_LearnStyleDialog> createState() => _LearnStyleDialogState();
+  ConsumerState<LearnStyleDialog> createState() => _LearnStyleDialogState();
 }
 
-class _LearnStyleDialogState extends ConsumerState<_LearnStyleDialog> {
+class _LearnStyleDialogState extends ConsumerState<LearnStyleDialog> {
   final _pathController = TextEditingController();
   final _nameController = TextEditingController();
   bool _busy = false;
+  bool _cancelling = false;
+  bool _cancelled = false;
   String? _error;
+  String? _taskId;
+  CancelToken? _cancelToken;
+  Timer? _poll;
+  String _stageLabel = 'Menganalisis video... biasanya 30–60 detik.';
+  double? _percent;
+  int _lastEventSeq = 0;
 
   @override
   void dispose() {
+    _poll?.cancel();
+    _cancelToken?.cancel('dialog_disposed');
+    final tid = _taskId;
+    if (_busy && tid != null) {
+      unawaited(cancelLearnClipStyle(ref, tid));
+    }
     _pathController.dispose();
     _nameController.dispose();
     super.dispose();
+  }
+
+  Future<void> _pollProgress() async {
+    final tid = _taskId;
+    if (tid == null || !_busy) return;
+    final res = await fetchTaskProgress(ref, tid);
+    if (!mounted || res == null) return;
+    final seq = (res['event_sequence'] as num?)?.toInt() ?? 0;
+    if (seq > 0 && _lastEventSeq > 0 && seq < _lastEventSeq) return;
+    if (seq > _lastEventSeq) _lastEventSeq = seq;
+    final stage = res['stage']?.toString() ?? '';
+    if (_cancelled && stage != 'cancelled') return;
+    setState(() {
+      _stageLabel = res['detail']?.toString() ??
+          res['label']?.toString() ??
+          _stageLabel;
+      final pct = (res['percent'] as num?)?.toDouble();
+      if (pct != null && pct > 0) _percent = pct.clamp(0, 100);
+      if (stage == 'cancelled') {
+        _cancelled = true;
+      }
+    });
+  }
+
+  Future<void> _cancelRunning() async {
+    if (!_busy || _cancelling) return;
+    final tid = _taskId;
+    setState(() {
+      _cancelling = true;
+      _stageLabel = 'Membatalkan analisis gaya & menghentikan FFmpeg…';
+    });
+    if (tid != null) {
+      await cancelLearnClipStyle(ref, tid);
+    }
+    _cancelToken?.cancel('user_cancelled');
   }
 
   Future<void> _submit() async {
@@ -301,23 +354,59 @@ class _LearnStyleDialogState extends ConsumerState<_LearnStyleDialog> {
       setState(() => _error = 'Isi path video referensi.');
       return;
     }
+    final tid = newClientTaskId('learn_style');
+    final token = CancelToken();
+    _poll?.cancel();
     setState(() {
       _busy = true;
+      _cancelling = false;
+      _cancelled = false;
       _error = null;
+      _taskId = tid;
+      _cancelToken = token;
+      _percent = null;
+      _lastEventSeq = 0;
+      _stageLabel = 'Memulai analisis video referensi…';
     });
+    _poll = Timer.periodic(const Duration(milliseconds: 400), (_) => _pollProgress());
     try {
       final style = await learnClipStyle(
         ref,
         path,
         name: _nameController.text.trim(),
+        taskId: tid,
+        cancelToken: token,
       );
+      if (_cancelled || token.isCancelled) return;
       if (mounted) Navigator.pop(context, style);
     } on ApiException catch (e) {
-      if (mounted) setState(() => _error = e.message);
+      if (!mounted) return;
+      if (e.isCancelled || _cancelling) {
+        setState(() {
+          _cancelled = true;
+          _stageLabel = 'Pelajari gaya dibatalkan. Gaya sebelumnya tetap aman.';
+        });
+      } else {
+        setState(() => _error = e.message);
+      }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (!mounted) return;
+      if (_cancelling || token.isCancelled) {
+        setState(() {
+          _cancelled = true;
+          _stageLabel = 'Pelajari gaya dibatalkan. Gaya sebelumnya tetap aman.';
+        });
+      } else {
+        setState(() => _error = e.toString());
+      }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      _poll?.cancel();
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _cancelling = false;
+        });
+      }
     }
   }
 
@@ -329,15 +418,22 @@ class _LearnStyleDialogState extends ConsumerState<_LearnStyleDialog> {
         children: [
           Icon(LucideIcons.wandSparkles, size: 18, color: CfColors.brand),
           SizedBox(width: 8),
-          Text('Pelajari Gaya dari Video', style: TextStyle(fontSize: 15)),
+          Expanded(
+            child: Text(
+              'Pelajari Gaya dari Video',
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 15),
+            ),
+          ),
         ],
       ),
       content: SizedBox(
         width: 460,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
             const Text(
               'Gemini melihat beberapa frame dan ritme potongan video contoh, lalu menyimpan '
               'gaya editnya (kamera, caption, grafis, color grade) supaya bisa dipakai di klip lain.',
@@ -367,24 +463,44 @@ class _LearnStyleDialogState extends ConsumerState<_LearnStyleDialog> {
             ),
             if (_busy) ...[
               const SizedBox(height: CfSpace.s4),
-              const LinearProgressIndicator(minHeight: 2),
+              LinearProgressIndicator(
+                minHeight: 3,
+                value: _percent != null ? (_percent! / 100.0) : null,
+              ),
               const SizedBox(height: 6),
-              const Text(
-                'Menganalisis video... biasanya 30–60 detik.',
-                style: TextStyle(color: CfColors.textTertiary, fontSize: 11),
+              Text(
+                _percent != null ? '$_stageLabel (${_percent!.round()}%)' : _stageLabel,
+                style: const TextStyle(color: CfColors.textTertiary, fontSize: 11),
+              ),
+            ],
+            if (!_busy && _cancelled) ...[
+              const SizedBox(height: CfSpace.s3),
+              Text(
+                _stageLabel,
+                style: const TextStyle(color: Colors.orangeAccent, fontSize: 11.5),
               ),
             ],
             if (_error != null) ...[
               const SizedBox(height: CfSpace.s3),
               Text(_error!, style: const TextStyle(color: CfColors.error, fontSize: 11.5)),
             ],
-          ],
+            ],
+          ),
         ),
       ),
       actions: [
         TextButton(
-          onPressed: _busy ? null : () => Navigator.pop(context),
-          child: const Text('Batal'),
+          onPressed: _busy
+              ? (_cancelling ? null : _cancelRunning)
+              : () => Navigator.pop(context),
+          child: Text(
+            _busy
+                ? (_cancelling ? 'Membatalkan...' : 'Batalkan')
+                : 'Tutup',
+            style: TextStyle(
+              color: _busy && !_cancelling ? CfColors.error : null,
+            ),
+          ),
         ),
         ElevatedButton(
           style: ElevatedButton.styleFrom(

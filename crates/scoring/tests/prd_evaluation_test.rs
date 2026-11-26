@@ -232,8 +232,9 @@ fn test_prd_no_fake_constants_and_renormalization() {
     );
 
     // Renormalisasi tidak menekan skor ke 0 saat sinyal lain None:
-    // (0.20 * 0.80 + 0.55 * 0.90) / 0.75 = 0.655 / 0.75 = 0.8733
-    assert!((score_a - 0.8733).abs() < 1e-3);
+    let expected_a = (weights.speech_density * 0.80 + weights.text_hook * 0.90)
+        / (weights.speech_density + weights.text_hook);
+    assert!((score_a - expected_a).abs() < 1e-4);
 }
 
 /// PRD Bagian 10: Uji Deduplikasi Teks Jaccard (OPT-08, FR-30)

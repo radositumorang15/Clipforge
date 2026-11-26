@@ -812,6 +812,9 @@ pub struct MotionPlanRequest {
     /// Generate baru: lewati response cache director (default true).
     #[serde(default = "default_force_refresh")]
     pub force_refresh: bool,
+    /// ID task opsional dari client untuk tracking & pembatalan deterministik.
+    #[serde(default)]
+    pub task_id: Option<String>,
 }
 
 fn default_force_refresh() -> bool {
@@ -831,15 +834,30 @@ fn motion_stage_label(stage: &str) -> &'static str {
         "save" => "Menyimpan motion plan",
         "prepare" => "Menganalisis wajah & menyiapkan render",
         "render" => "Merender preview motion",
+        "waiting" => "Menunggu resource tersedia",
+        "finalizing" => "Memvalidasi preview",
         "done" => "Selesai",
+        "cancelled" => "Dibatalkan",
         "error" => "Gagal",
         _ => "Memproses",
     }
 }
 
-fn set_motion_progress(
+fn cancelled_ai_response(task_id: &str, msg: &str) -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::CONFLICT,
+        Json(json!({
+            "error": { "code": "CANCELLED", "message": msg },
+            "status": "cancelled",
+            "task_id": task_id,
+        })),
+    )
+}
+
+fn set_motion_progress_with_task(
     state: &AppState,
     clip_id: &str,
+    task_id: &str,
     stage: &str,
     percent: f64,
     detail: Option<String>,
@@ -848,6 +866,12 @@ fn set_motion_progress(
     let entry = {
         let Ok(map) = state.motion_progress.lock() else { return };
         let prev = map.get(clip_id);
+        let prev_pct = prev.and_then(|p| p["percent"].as_f64()).unwrap_or(0.0);
+        let effective_pct = if stage == "cancelled" || stage == "error" {
+            if percent < 0.0 { prev_pct } else { percent }
+        } else {
+            percent
+        };
         let started = match prev {
             Some(p) if stage != "transcript" => p["started_at_ms"].as_i64().unwrap_or(now),
             _ => now,
@@ -860,13 +884,24 @@ fn set_motion_progress(
             prev.filter(|p| p["stage"].as_str() == Some(stage))
                 .and_then(|p| p["detail"].as_str().map(str::to_string))
         });
+        let phase = match stage {
+            "done" => "completed",
+            "cancelled" => "cancelled",
+            "error" => "failed",
+            "waiting" => "waiting_for_resource",
+            "finalizing" => "finalizing",
+            _ => stage,
+        };
         json!({
+            "task_id": task_id,
             "clip_id": clip_id,
             "stage": stage,
+            "phase": phase,
             "label": motion_stage_label(stage),
-            "percent": percent.clamp(0.0, 100.0),
+            "percent": effective_pct.clamp(0.0, 100.0),
             "detail": detail,
-            "done": stage == "done" || stage == "error",
+            "done": stage == "done" || stage == "error" || stage == "cancelled",
+            "cancelled": stage == "cancelled",
             "error": if stage == "error" { detail.clone() } else { None },
             "started_at_ms": started,
             "stage_started_at_ms": stage_started,
@@ -893,13 +928,60 @@ pub async fn generate_motion_plan_handler(
     Path(clip_id): Path<String>,
     Json(payload): Json<MotionPlanRequest>,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    set_motion_progress(&state, &clip_id, "transcript", 2.0, None);
-    let res = generate_motion_plan_inner(state.clone(), clip_id.clone(), payload).await;
-    match &res {
-        Ok(_) => set_motion_progress(&state, &clip_id, "done", 100.0, None),
-        Err((_, body)) => {
-            let msg = body.0["error"].as_str().unwrap_or("Gagal generate motion").to_string();
-            set_motion_progress(&state, &clip_id, "error", 100.0, Some(msg));
+    let task_id = payload
+        .task_id
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+    let alias = format!("motion:{clip_id}");
+    let (token, _reg_guard) = state.task_registry.register(task_id.clone(), Some(&alias));
+    if let Ok(clip_uuid) = clip_id.parse::<uuid::Uuid>() {
+        token.set_on_cancel(move || {
+            let _ = clipforge_pipeline::cancel_preview_render(clip_uuid);
+        });
+    }
+
+    set_motion_progress_with_task(&state, &clip_id, &task_id, "transcript", 2.0, None);
+    let mut res = generate_motion_plan_inner(
+        state.clone(),
+        clip_id.clone(),
+        payload,
+        token.clone(),
+    )
+    .await;
+    if token.is_cancelled()
+        && let Ok(_) = &res
+    {
+        res = Err(cancelled_ai_response(
+            &task_id,
+            "Generate AI Motion dibatalkan oleh pengguna",
+        ));
+    }
+    match &mut res {
+        Ok(body) => {
+            if let Some(obj) = body.0.as_object_mut() {
+                obj.insert("task_id".into(), json!(task_id));
+            }
+            set_motion_progress_with_task(&state, &clip_id, &task_id, "done", 100.0, None);
+        }
+        Err((status, body)) => {
+            let is_cancelled = *status == StatusCode::CONFLICT
+                && (body.0.get("status").and_then(|v| v.as_str()) == Some("cancelled")
+                    || body.0.get("error").and_then(|e| e.get("code")).and_then(|c| c.as_str()) == Some("CANCELLED"));
+            if is_cancelled || token.is_cancelled() {
+                let msg = body.0["error"]["message"]
+                    .as_str()
+                    .unwrap_or("Generate AI Motion dibatalkan")
+                    .to_string();
+                set_motion_progress_with_task(&state, &clip_id, &task_id, "cancelled", -1.0, Some(msg));
+            } else {
+                let msg = body.0["error"]
+                    .as_str()
+                    .or_else(|| body.0["error"]["message"].as_str())
+                    .unwrap_or("Gagal generate motion")
+                    .to_string();
+                set_motion_progress_with_task(&state, &clip_id, &task_id, "error", -1.0, Some(msg));
+            }
         }
     }
     res
@@ -909,15 +991,27 @@ async fn generate_motion_plan_inner(
     state: Arc<AppState>,
     clip_id: String,
     payload: MotionPlanRequest,
+    token: crate::task_cancel::TaskCancellationToken,
 ) -> Result<Json<serde_json::Value>, (StatusCode, Json<serde_json::Value>)> {
-    refresh_ai_settings(&state).await?;
+    let task_id = token.task_id().to_string();
+    let set_progress = |stage: &str, pct: f64, detail: Option<String>| {
+        set_motion_progress_with_task(&state, &clip_id, &task_id, stage, pct, detail);
+    };
+    token
+        .run_cancellable(refresh_ai_settings(&state))
+        .await
+        .map_err(|e| cancelled_ai_response(&task_id, &e.to_string()))??;
     let service = &state.ai;
-    let raw_transcript = clip_transcript(&state.pool, &clip_id).await.map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-    })?;
+    let raw_transcript = token
+        .run_cancellable(clip_transcript(&state.pool, &clip_id))
+        .await
+        .map_err(|e| cancelled_ai_response(&task_id, &e.to_string()))?
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
     let transcript = if raw_transcript.is_empty() {
         "Klip video edukasi dan tips praktis".to_string()
     } else {
@@ -975,16 +1069,18 @@ async fn generate_motion_plan_inner(
     if gaming_transcript_mode == Some("gamer_only")
         && style.as_ref().is_some_and(|s| is_gaming_style(&s.id))
     {
-        set_motion_progress(
-            &state,
-            &clip_id,
+        set_progress(
             "transcript",
             5.0,
             Some("Memisahkan ucapan gamer vs dialog game".into()),
         );
         match clip_transcript_words(&state.pool, &clip_id).await {
             Ok(words) if !words.is_empty() => {
-                match service.director.filter_gaming_transcript(&words, false).await {
+                match token
+                    .run_cancellable(service.director.filter_gaming_transcript(&words, false))
+                    .await
+                    .map_err(|e| cancelled_ai_response(&task_id, &e.to_string()))?
+                {
                     Ok((drop, engine)) => {
                         gaming_drop_idxs = drop;
                         let filtered =
@@ -1011,9 +1107,7 @@ async fn generate_motion_plan_inner(
     }
 
     let word_count = transcript.split_whitespace().count();
-    set_motion_progress(
-        &state,
-        &clip_id,
+    set_progress(
         "director",
         8.0,
         Some(format!(
@@ -1021,24 +1115,22 @@ async fn generate_motion_plan_inner(
             style.as_ref().map(|s| s.name.as_str()).unwrap_or("bawaan")
         )),
     );
-    let mut plan = service
-        .director
-        .generate_motion_plan_styled_ex(
+    let mut plan = token
+        .run_cancellable(service.director.generate_motion_plan_styled_ex(
             &transcript,
             payload.concept_id.as_deref(),
             style.as_ref(),
             payload.force_refresh,
-        )
+        ))
         .await
+        .map_err(|e| cancelled_ai_response(&task_id, &e.to_string()))?
         .map_err(|e| {
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 Json(json!({ "error": format!("Gagal generate motion plan: {}", e) })),
             )
         })?;
-    set_motion_progress(
-        &state,
-        &clip_id,
+    set_progress(
         "timing",
         45.0,
         Some(format!("{} beat dari {}", plan.beats.len(), plan.director_engine)),
@@ -1088,7 +1180,10 @@ async fn generate_motion_plan_inner(
         })
         .collect();
 
-    set_motion_progress(&state, &clip_id, "layers", 50.0, None);
+    token
+        .check_cancelled()
+        .map_err(|e| cancelled_ai_response(&task_id, &e.to_string()))?;
+    set_progress("layers", 50.0, None);
     // Resolusi waktu start_ms dan end_ms per beat dari indeks kata Whisper
     let total_words = clip_words.len();
     let num_beats = plan.beats.len();
@@ -1502,7 +1597,10 @@ async fn generate_motion_plan_inner(
         clipforge_motion::style::enforce_graphics_limits(&mut plan, style);
     }
 
-    set_motion_progress(&state, &clip_id, "save", 55.0, None);
+    token
+        .check_cancelled()
+        .map_err(|e| cancelled_ai_response(&task_id, &e.to_string()))?;
+    set_progress("save", 55.0, None);
     service.record_usage(
         "generate_motion_plan",
         &plan.director_engine,
@@ -1528,6 +1626,9 @@ async fn generate_motion_plan_inner(
             Json(json!({ "error": format!("Gagal serialisasi motion plan: {}", e) })),
         )
     })?;
+    token
+        .check_cancelled()
+        .map_err(|e| cancelled_ai_response(&task_id, &e.to_string()))?;
     sqlx::query(
         r#"UPDATE clips SET motion_spec = $1, motion_schema_version = $2,
                motion_rev = COALESCE(motion_rev, 0) + 1
@@ -1584,35 +1685,51 @@ async fn generate_motion_plan_inner(
             Json(json!({ "error": format!("ID klip tidak valid: {}", e) })),
         )
     })?;
+    token
+        .check_cancelled()
+        .map_err(|e| cancelled_ai_response(&task_id, &e.to_string()))?;
     let on_progress = |stage: clipforge_pipeline::PreviewStage, frac: f64| match stage {
+        clipforge_pipeline::PreviewStage::WaitingForResource(q) => set_progress(
+            "waiting",
+            58.0,
+            Some(format!("Menunggu antrean resource (#{q})")),
+        ),
         clipforge_pipeline::PreviewStage::Prepare => {
-            set_motion_progress(&state, &clip_id, "prepare", 58.0, None)
+            set_progress("prepare", 58.0, None)
         }
-        clipforge_pipeline::PreviewStage::Render => set_motion_progress(
-            &state,
-            &clip_id,
+        clipforge_pipeline::PreviewStage::Render => set_progress(
             "render",
             65.0 + 23.0 * frac,
             Some(format!("{:.0}% ter-encode", frac * 100.0)),
         ),
         // Person-matte + composite caption_behind — sering lebih lama dari encode untuk Poins.
-        clipforge_pipeline::PreviewStage::Behind => set_motion_progress(
-            &state,
-            &clip_id,
+        clipforge_pipeline::PreviewStage::Behind => set_progress(
             "render",
             88.0 + 10.0 * frac,
             Some(format!("Person-matte {:.0}%", frac * 100.0)),
         ),
+        clipforge_pipeline::PreviewStage::Finalizing => set_progress(
+            "finalizing",
+            98.0 + 2.0 * frac,
+            Some("Memvalidasi preview…".into()),
+        ),
     };
-    let preview_url = match PipelineOrchestrator::new(state.pool.clone(), state.config.clone())
-        .process_preview_render_with_progress(clip_uuid, None, true, Some(&on_progress))
+    let render_res = token
+        .run_cancellable(
+            PipelineOrchestrator::new(state.pool.clone(), state.config.clone())
+                .process_preview_render_with_progress(clip_uuid, None, true, Some(&on_progress)),
+        )
         .await
-    {
-    Ok(_) => Some(format!("/media/previews/{}_preview.mp4", clip_id)),
-    Err(error) => {
-        tracing::warn!("Motion plan tersimpan tetapi preview gagal dibuat: {}", error);
-        None
-    }
+        .map_err(|e| cancelled_ai_response(&task_id, &e.to_string()))?;
+    let preview_url = match render_res {
+        Ok(_) => Some(format!("/media/previews/{}_preview.mp4", clip_id)),
+        Err(CoreError::Cancelled(msg)) => {
+            return Err(cancelled_ai_response(&task_id, &msg));
+        }
+        Err(error) => {
+            tracing::warn!("Motion plan tersimpan tetapi preview gagal dibuat: {}", error);
+            None
+        }
     };
 
     Ok(Json(json!({ "plan": plan, "preview_url": preview_url })))

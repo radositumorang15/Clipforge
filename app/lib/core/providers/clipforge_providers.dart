@@ -135,6 +135,64 @@ Future<bool> updateSourceOptions(
   }
 }
 
+/// Hasil permintaan perubahan target jumlah klip / generasi inkremental.
+class GenerateClipsResult {
+  const GenerateClipsResult({
+    required this.sourceId,
+    required this.status,
+    required this.existingCount,
+    required this.targetCount,
+    required this.requestedDelta,
+    this.jobId,
+    this.batchId,
+    this.message,
+    this.alreadyRunning = false,
+  });
+
+  final String sourceId;
+  final String status;
+  final int existingCount;
+  final int targetCount;
+  final int requestedDelta;
+  final String? jobId;
+  final String? batchId;
+  final String? message;
+  final bool alreadyRunning;
+}
+
+/// Ubah target jumlah klip proyek dan antrekan generasi inkremental bila target > klip saat ini.
+Future<GenerateClipsResult> generateSourceClips(
+  WidgetRef ref,
+  String sourceId, {
+  required int targetCount,
+  String mode = 'append',
+}) async {
+  try {
+    final res = await ref.read(apiClientProvider).post<Map<String, dynamic>>(
+          '/sources/$sourceId/generate-clips',
+          data: {'target_count': targetCount, 'mode': mode},
+        );
+    final data = res.data ?? const <String, dynamic>{};
+    ref.invalidate(sourcesProvider);
+    return GenerateClipsResult(
+      sourceId: (data['source_id'] ?? sourceId).toString(),
+      status: (data['status'] ?? 'queued').toString(),
+      existingCount: (data['existing_count'] as num?)?.toInt() ?? 0,
+      targetCount: (data['target_count'] as num?)?.toInt() ?? targetCount,
+      requestedDelta: (data['requested_delta'] as num?)?.toInt() ?? 0,
+      jobId: data['job_id']?.toString(),
+      batchId: data['batch_id']?.toString(),
+      message: data['message']?.toString(),
+      alreadyRunning: data['already_running'] == true,
+    );
+  } on DioException catch (e) {
+    final err = e.error;
+    throw err is ApiException
+        ? err
+        : ApiException(message: e.message ?? e.toString(), originalError: e);
+  }
+}
+
 /// Provider kandidat klip nyata berdasarkan source_id.
 /// Jika source_id null atau 'all', mengambil seluruh klip dari seluruh sumber di database PostgreSQL.
 /// Hapus proyek (source) dari database + artefak footage di workspace lokal.
@@ -545,29 +603,58 @@ Future<Map<String, dynamic>?> suggestHookCandidates(
   }
 }
 
+int _clientTaskSeq = 0;
+
+/// Membuat ID task unik client-side agar endpoint progres & cancel terikat ke satu eksekusi.
+String newClientTaskId(String prefix) {
+  _clientTaskSeq++;
+  return '${prefix}_${DateTime.now().microsecondsSinceEpoch.toRadixString(36)}_$_clientTaskSeq';
+}
+
 /// Meminta AI Director (Gemini Cloud / Fallback Lokal) untuk generate teks hook & judul (PRD v3.0)
 Future<Map<String, dynamic>?> generateClipText(
   WidgetRef ref,
-  String clipId,
-) async {
+  String clipId, {
+  CancelToken? cancelToken,
+}) async {
   final api = ref.read(apiClientProvider);
   try {
     final res = await api.post<Map<String, dynamic>>(
       '/clips/$clipId/text/generate',
+      cancelToken: cancelToken,
     );
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
     return res.data;
   } catch (e) {
+    if (cancelToken?.isCancelled == true ||
+        (e is DioException && e.type == DioExceptionType.cancel) ||
+        (e is ApiException && e.isCancelled)) {
+      throw const ApiException(
+        statusCode: 409,
+        code: 'CANCELLED',
+        message: 'Pembuatan teks AI dibatalkan.',
+      );
+    }
     debugPrint('v3 text generate fallback to legacy endpoint: $e');
     try {
       final fallbackRes = await api.post<Map<String, dynamic>>(
         '/clips/$clipId/generate-text',
+        cancelToken: cancelToken,
       );
       ref.invalidate(clipsProvider);
       ref.invalidate(allClipsProvider);
       return fallbackRes.data;
     } catch (err) {
+      if (cancelToken?.isCancelled == true ||
+          (err is DioException && err.type == DioExceptionType.cancel) ||
+          (err is ApiException && err.isCancelled)) {
+        throw const ApiException(
+          statusCode: 409,
+          code: 'CANCELLED',
+          message: 'Pembuatan teks AI dibatalkan.',
+        );
+      }
       debugPrint('Error generating clip text for clip $clipId: $err');
       return null;
     }
@@ -640,25 +727,63 @@ Future<Map<String, dynamic>?> applyGamingTranscriptFilter(
 }
 
 /// Gemini mempelajari gaya edit dari video referensi lokal lalu menyimpannya sebagai gaya baru.
-/// Melempar [ApiException] berisi pesan dari backend bila gagal.
+/// Melempar [ApiException] berisi pesan dari backend bila gagal (atau `isCancelled == true` bila dibatalkan).
 Future<Map<String, dynamic>> learnClipStyle(
   WidgetRef ref,
   String path, {
   String? name,
+  String? taskId,
+  CancelToken? cancelToken,
 }) async {
   final api = ref.read(apiClientProvider);
   try {
     final res = await api.post<Map<String, dynamic>>(
       '/styles/learn',
-      data: {'path': path, if (name != null && name.isNotEmpty) 'name': name},
+      data: {
+        'path': path,
+        if (name != null && name.isNotEmpty) 'name': name,
+        if (taskId != null && taskId.isNotEmpty) 'task_id': taskId,
+      },
+      cancelToken: cancelToken,
     );
     ref.invalidate(clipStylesProvider);
     return res.data?['style'] as Map<String, dynamic>? ?? {};
   } on DioException catch (e) {
     final err = e.error;
-    throw err is ApiException
-        ? err
-        : ApiException(message: e.message ?? e.toString(), originalError: e);
+    if (err is ApiException) throw err;
+    throw ApiException(
+      statusCode: e.response?.statusCode,
+      code: e.type == DioExceptionType.cancel ? 'CANCELLED' : null,
+      requestId: e.requestOptions.headers['X-Request-Id']?.toString(),
+      message: e.message ?? e.toString(),
+      originalError: e,
+    );
+  }
+}
+
+/// Membatalkan proses Learn Style yang sedang berjalan atau menunggu di backend.
+Future<void> cancelLearnClipStyle(WidgetRef ref, String taskId) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    await api.post('/styles/learn/$taskId/cancel');
+  } catch (e) {
+    debugPrint('cancelLearnClipStyle $taskId: $e');
+  }
+}
+
+/// Status progres task umum per `taskId` (`GET /tasks/{taskId}/progress`).
+Future<Map<String, dynamic>?> fetchTaskProgress(
+  WidgetRef ref,
+  String taskId,
+) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    final res = await api.get<Map<String, dynamic>>(
+      '/tasks/$taskId/progress',
+    );
+    return res.data;
+  } catch (_) {
+    return null;
   }
 }
 
@@ -683,6 +808,8 @@ Future<Map<String, dynamic>?> generateClipMotionPlan(
   String? conceptId,
   String? styleId,
   GamingTranscriptMode? gamingTranscriptMode,
+  String? taskId,
+  CancelToken? cancelToken,
 }) async {
   final api = ref.read(apiClientProvider);
   final sid = styleId ?? ref.read(selectedClipStyleProvider);
@@ -697,9 +824,11 @@ Future<Map<String, dynamic>?> generateClipMotionPlan(
         'concept_id': conceptId,
         'style_id': sid,
         if (gamingMode != null) 'gaming_transcript_mode': gamingMode.key,
+        if (taskId != null && taskId.isNotEmpty) 'task_id': taskId,
         // Selalu minta model baru — jangan reuse response cache director.
         'force_refresh': true,
       },
+      cancelToken: cancelToken,
     );
     ref.invalidate(clipsProvider);
     ref.invalidate(allClipsProvider);
@@ -714,12 +843,31 @@ Future<Map<String, dynamic>?> generateClipMotionPlan(
       }
       throw ApiException(
         statusCode: e.response?.statusCode,
+        code: e.type == DioExceptionType.cancel ? 'CANCELLED' : null,
+        requestId: e.requestOptions.headers['X-Request-Id']?.toString(),
         message: e.message ?? 'Gagal generate motion plan',
         originalError: e,
       );
     }
     if (e is ApiException) rethrow;
     throw ApiException(message: e.toString());
+  }
+}
+
+/// Membatalkan proses Generate AI Motion (LLM, DB save pre-commit, dan FFmpeg preview).
+Future<void> cancelClipMotionPlan(
+  WidgetRef ref,
+  String clipId, {
+  String? taskId,
+}) async {
+  final api = ref.read(apiClientProvider);
+  try {
+    await api.post('/clips/$clipId/motion/plan/cancel');
+    if (taskId != null && taskId.isNotEmpty) {
+      await api.post('/tasks/$taskId/cancel');
+    }
+  } catch (e) {
+    debugPrint('cancelClipMotionPlan $clipId: $e');
   }
 }
 
@@ -1385,6 +1533,9 @@ class ActiveBakeTask {
     this.percent,
     this.queuePosition,
     this.waitReason,
+    this.etaSeconds,
+    this.elapsedMs,
+    this.stalled = false,
     this.canCancel = true,
     this.done = false,
     this.failed = false,
@@ -1402,6 +1553,9 @@ class ActiveBakeTask {
   final double? percent;
   final int? queuePosition;
   final String? waitReason;
+  final int? etaSeconds;
+  final int? elapsedMs;
+  final bool stalled;
   final bool canCancel;
   final bool done;
   final bool failed;
@@ -1420,6 +1574,10 @@ class ActiveBakeTask {
     bool clearPercent = false,
     int? queuePosition,
     String? waitReason,
+    int? etaSeconds,
+    bool clearEta = false,
+    int? elapsedMs,
+    bool? stalled,
     bool? canCancel,
     bool? done,
     bool? failed,
@@ -1437,6 +1595,9 @@ class ActiveBakeTask {
       percent: clearPercent ? null : (percent ?? this.percent),
       queuePosition: queuePosition ?? this.queuePosition,
       waitReason: waitReason ?? this.waitReason,
+      etaSeconds: clearEta ? null : (etaSeconds ?? this.etaSeconds),
+      elapsedMs: elapsedMs ?? this.elapsedMs,
+      stalled: stalled ?? this.stalled,
       canCancel: canCancel ?? this.canCancel,
       done: done ?? this.done,
       failed: failed ?? this.failed,
@@ -1491,15 +1652,23 @@ class ActiveBakeTaskNotifier extends Notifier<ActiveBakeTask?> {
         stage == 'error' ||
         stage == 'cancelled';
     final pct = (data['percent'] as num?)?.toDouble();
+    final eta = (data['eta_s'] as num?)?.toInt();
+    final elapsed = (data['elapsed_ms'] as num?)?.toInt();
+    final phase = data['phase']?.toString();
+    final isStalled = data['stalled'] == true || phase == 'stalled';
 
     state = cur.copyWith(
       stage: stage,
-      phase: data['phase']?.toString(),
+      phase: phase,
       detail: data['detail']?.toString(),
       percent: stage == 'idle' ? null : pct,
       clearPercent: stage == 'idle',
       queuePosition: (data['queue_position'] as num?)?.toInt(),
       waitReason: data['wait_reason']?.toString(),
+      etaSeconds: eta,
+      clearEta: eta == null && stage == 'idle',
+      elapsedMs: elapsed,
+      stalled: isStalled,
       canCancel: data['can_cancel'] as bool? ?? cur.canCancel,
       done: done,
       failed: stage == 'error',

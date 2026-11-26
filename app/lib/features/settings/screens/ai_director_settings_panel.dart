@@ -87,22 +87,24 @@ class _AiDirectorSettingsPanelState
             Text('Persetujuan Privasi Cloud AI', style: TextStyle(color: CfColors.textPrimary, fontSize: 16)),
           ],
         ),
-        content: const Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              'Ketentuan Google Gemini Developer API (Paket Gratis):',
-              style: TextStyle(fontWeight: FontWeight.bold, color: CfColors.textPrimary, fontSize: 13),
-            ),
-            SizedBox(height: 8),
-            Text(
-              '• Data teks transkrip ucapan dan brief klip dapat digunakan Google untuk perbaikan kualitas model.\n'
-              '• File video asli, audio mentah, dan data pribadi TIDAK PERNAH dikirim ke cloud (100% diproses lokal di PC Anda).\n'
-              '• Jika tidak setuju, sistem akan otomatis tetap berjalan offline 100% menggunakan model lokal Qwen dan Rule-Based.',
-              style: TextStyle(color: CfColors.textSecondary, fontSize: 12, height: 1.4),
-            ),
-          ],
+        content: const SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Ketentuan Google Gemini Developer API (Paket Gratis):',
+                style: TextStyle(fontWeight: FontWeight.bold, color: CfColors.textPrimary, fontSize: 13),
+              ),
+              SizedBox(height: 8),
+              Text(
+                '• Data teks transkrip ucapan dan brief klip dapat digunakan Google untuk perbaikan kualitas model.\n'
+                '• File video asli, audio mentah, dan data pribadi TIDAK PERNAH dikirim ke cloud (100% diproses lokal di PC Anda).\n'
+                '• Jika tidak setuju, sistem akan otomatis tetap berjalan offline 100% menggunakan model lokal Qwen dan Rule-Based.',
+                style: TextStyle(color: CfColors.textSecondary, fontSize: 12, height: 1.4),
+              ),
+            ],
+          ),
         ),
         actions: [
           TextButton(

@@ -82,16 +82,36 @@ class _ScheduleScreenState extends ConsumerState<ScheduleScreen> {
             ),
           ),
           error: (err, _) => Center(
-            child: Text(
-              'Gagal memuat jadwal: $err',
-              style: const TextStyle(color: CfColors.error),
+            child: Padding(
+              padding: const EdgeInsets.all(CfSpace.s4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(LucideIcons.alertCircle, color: CfColors.error, size: 28),
+                  const SizedBox(height: CfSpace.s2),
+                  Text(
+                    'Gagal memuat jadwal: $err',
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: CfColors.error, fontSize: 13),
+                  ),
+                  const SizedBox(height: CfSpace.s3),
+                  ElevatedButton.icon(
+                    onPressed: () => ref.invalidate(scheduledClipsProvider),
+                    icon: const Icon(LucideIcons.refreshCw, size: 14),
+                    label: const Text('Coba lagi'),
+                  ),
+                ],
+              ),
             ),
           ),
           data: (clips) {
             final filteredClips = clips.where((c) {
               if (_selectedFilterIndex == 1) return c.status == ClipStatus.candidate;
               if (_selectedFilterIndex == 2) return c.status == ClipStatus.approved;
-              if (_selectedFilterIndex == 3) return c.status == ClipStatus.rendered;
+              if (_selectedFilterIndex == 3) {
+                return c.status == ClipStatus.rendered ||
+                    c.status == ClipStatus.uploaded;
+              }
               return true;
             }).toList();
 

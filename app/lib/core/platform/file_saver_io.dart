@@ -24,7 +24,10 @@ Future<String?> saveRemoteFile(
   } on DioException catch (e) {
     final underlying = e.error;
     if (underlying is FileSystemException && _isDiskFull(underlying)) {
-      final fallback = await _fallbackDir(preferNearPath: preferNearPath, exclude: destDir);
+      final fallback = await _fallbackDir(
+        preferNearPath: preferNearPath,
+        exclude: destDir,
+      );
       if (fallback != null) {
         final alt = _uniquePath(fallback, fileName);
         await dio.download(url, alt, onReceiveProgress: onProgress);
@@ -60,9 +63,9 @@ String? resolveExistingLocalFile(String raw) {
       '${Directory.current.parent.path}$sep$normalized',
       // Flutter desktop sering jalan dari `app/`; workspace ada di parent project.
       '${Directory.current.parent.path}${sep}workspace${sep}renders'
-          '${sep}${normalized.split(sep).last}',
+          '$sep${normalized.split(sep).last}',
       '${Directory.current.path}${sep}workspace${sep}renders'
-          '${sep}${normalized.split(sep).last}',
+          '$sep${normalized.split(sep).last}',
     ],
   };
   for (final c in candidates) {
@@ -140,7 +143,9 @@ Future<String?> saveLocalFile({
       }
       final free = await _freeBytes(destDir);
       final needMb = (size / (1024 * 1024)).ceil();
-      final freeMb = free == null ? '?' : (free / (1024 * 1024)).floor().toString();
+      final freeMb = free == null
+          ? '?'
+          : (free / (1024 * 1024)).floor().toString();
       throw StateError(
         'Disk penuh: butuh ~$needMb MB, tersisa ~$freeMb MB di "$destDir".',
       );
@@ -263,10 +268,11 @@ Future<int?> _freeBytes(String path) async {
       final root = _windowsDriveRoot(path);
       if (root == null) return null;
       final letter = root[0];
-      final r = await Process.run(
-        'powershell',
-        ['-NoProfile', '-Command', '(Get-PSDrive -Name $letter).Free'],
-      );
+      final r = await Process.run('powershell', [
+        '-NoProfile',
+        '-Command',
+        '(Get-PSDrive -Name $letter).Free',
+      ]);
       if (r.exitCode != 0) return null;
       return int.tryParse(r.stdout.toString().trim());
     }

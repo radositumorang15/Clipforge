@@ -105,6 +105,8 @@ class ClipEditController {
 
   int motionRevOf(String clipId) => _confirmed[clipId]?.motionRev ?? 0;
 
+  bool hasPendingFor(String clipId) => _pendingByClip.containsKey(clipId);
+
   void seedConfirmed(ClipEditSnapshot snap) {
     _confirmed[clipIdSafe(snap)] = snap;
     if (snap.rev > rev) rev = snap.rev;

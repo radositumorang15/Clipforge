@@ -41,8 +41,14 @@ pub struct ResourceSnapshot {
     pub ram_total_mb: u64,
     pub ram_available_mb: u64,
     pub ram_used_pct: u8,
+    pub cpu_used_pct: u8,
+    pub gpu_used_pct: Option<u8>,
+    pub vram_used_mb: u64,
+    pub vram_total_mb: u64,
     pub disk_free_mb: u64,
     pub active_interactive_jobs: usize,
+    pub active_ffmpeg_processes: usize,
+    pub queue_depth: usize,
     pub pressure: ResourcePressureLevel,
     pub sampled_at_ms: i64,
 }
@@ -53,8 +59,14 @@ impl Default for ResourceSnapshot {
             ram_total_mb: 0,
             ram_available_mb: 0,
             ram_used_pct: 0,
+            cpu_used_pct: 0,
+            gpu_used_pct: None,
+            vram_used_mb: 0,
+            vram_total_mb: 0,
             disk_free_mb: 0,
             active_interactive_jobs: 0,
+            active_ffmpeg_processes: 0,
+            queue_depth: 0,
             pressure: ResourcePressureLevel::Normal,
             sampled_at_ms: 0,
         }
@@ -130,7 +142,27 @@ impl HysteresisController {
 
 /// Classifies raw memory/disk availability into a pressure tier without false alarms on unknown (`0`).
 pub fn evaluate_raw_pressure(ram_total_mb: u64, ram_avail_mb: u64, disk_free_mb: u64) -> ResourcePressureLevel {
+    evaluate_raw_pressure_with_metrics(ram_total_mb, ram_avail_mb, disk_free_mb, 0, 0, 0)
+}
+
+/// Evaluates pressure across RAM, Disk, CPU%, and VRAM usage without false alarms on unknown (`0`).
+pub fn evaluate_raw_pressure_with_metrics(
+    ram_total_mb: u64,
+    ram_avail_mb: u64,
+    disk_free_mb: u64,
+    cpu_used_pct: u8,
+    vram_used_mb: u64,
+    vram_total_mb: u64,
+) -> ResourcePressureLevel {
     if disk_free_mb > 0 && disk_free_mb < 1024 {
+        return ResourcePressureLevel::Critical;
+    }
+    let vram_pct = if vram_total_mb > 0 {
+        (vram_used_mb.saturating_mul(100) / vram_total_mb).min(100)
+    } else {
+        0
+    };
+    if vram_total_mb > 0 && (vram_pct >= 95 || vram_total_mb.saturating_sub(vram_used_mb) < 256) {
         return ResourcePressureLevel::Critical;
     }
     if ram_total_mb > 0 {
@@ -138,21 +170,52 @@ pub fn evaluate_raw_pressure(ram_total_mb: u64, ram_avail_mb: u64, disk_free_mb:
         if (ram_avail_mb > 0 && ram_avail_mb < 1024) || used_pct >= 94 {
             return ResourcePressureLevel::Critical;
         }
-        if (ram_avail_mb > 0 && ram_avail_mb < 2048) || used_pct >= 88 {
+        if (ram_avail_mb > 0 && ram_avail_mb < 2048)
+            || used_pct >= 88
+            || cpu_used_pct >= 92
+            || (vram_total_mb > 0 && vram_pct >= 88)
+        {
             return ResourcePressureLevel::High;
         }
-        if used_pct >= 80 || (disk_free_mb > 0 && disk_free_mb < 4096) {
+        if used_pct >= 80
+            || (disk_free_mb > 0 && disk_free_mb < 4096)
+            || cpu_used_pct >= 80
+            || (vram_total_mb > 0 && vram_pct >= 78)
+        {
             return ResourcePressureLevel::Elevated;
         }
-    } else if disk_free_mb > 0 && disk_free_mb < 4096 {
-        return ResourcePressureLevel::Elevated;
+    } else if (disk_free_mb > 0 && disk_free_mb < 4096)
+        || cpu_used_pct >= 80
+        || (vram_total_mb > 0 && vram_pct >= 78)
+    {
+        return if cpu_used_pct >= 92 || (vram_total_mb > 0 && vram_pct >= 88) {
+            ResourcePressureLevel::High
+        } else {
+            ResourcePressureLevel::Elevated
+        };
     }
     ResourcePressureLevel::Normal
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct CpuTotals {
+    idle: u64,
+    total: u64,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct GpuRuntimeSample {
+    gpu_used_pct: Option<u8>,
+    vram_used_mb: u64,
+    vram_total_mb: u64,
+    disabled: bool,
 }
 
 struct MonitorState {
     hysteresis: HysteresisController,
     latest: ResourceSnapshot,
+    prev_cpu: Option<CpuTotals>,
+    gpu_sample: GpuRuntimeSample,
 }
 
 static STATE: OnceLock<Mutex<MonitorState>> = OnceLock::new();
@@ -162,36 +225,125 @@ fn state_lock() -> &'static Mutex<MonitorState> {
         Mutex::new(MonitorState {
             hysteresis: HysteresisController::default(),
             latest: ResourceSnapshot::default(),
+            prev_cpu: None,
+            gpu_sample: GpuRuntimeSample::default(),
         })
     })
 }
 
-/// Takes a lightweight (<0.1ms on Windows) memory/disk sample, updates hysteresis, and stores snapshot.
+fn compute_cpu_pct(prev: Option<CpuTotals>, cur: CpuTotals) -> u8 {
+    let Some(p) = prev else {
+        return 0;
+    };
+    let d_total = cur.total.saturating_sub(p.total);
+    let d_idle = cur.idle.saturating_sub(p.idle);
+    if d_total == 0 {
+        return 0;
+    }
+    let busy = d_total.saturating_sub(d_idle);
+    ((busy.saturating_mul(100)) / d_total).min(100) as u8
+}
+
+/// Samples NVIDIA GPU utilization & VRAM usage asynchronously without blocking `/health`.
+pub async fn sample_gpu_runtime_async() {
+    if !clipforge_core::feature_flags().resource_monitor {
+        return;
+    }
+    if state_lock().lock().unwrap().gpu_sample.disabled {
+        return;
+    }
+    let mut cmd = tokio::process::Command::new("nvidia-smi");
+    cmd.args([
+        "--query-gpu=utilization.gpu,memory.used,memory.total",
+        "--format=csv,noheader,nounits",
+    ])
+    .kill_on_drop(true);
+    match tokio::time::timeout(std::time::Duration::from_secs(2), cmd.output()).await {
+        Ok(Ok(out)) if out.status.success() => {
+            let txt = String::from_utf8_lossy(&out.stdout);
+            if let Some(first) = txt.lines().next() {
+                let mut parts = first.split(',').map(str::trim);
+                let gpu_pct = parts.next().and_then(|s| s.parse::<u64>().ok()).map(|v| v.min(100) as u8);
+                let used = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                let total = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                let mut guard = state_lock().lock().unwrap();
+                guard.gpu_sample = GpuRuntimeSample {
+                    gpu_used_pct: gpu_pct,
+                    vram_used_mb: used,
+                    vram_total_mb: total,
+                    disabled: false,
+                };
+            }
+        }
+        Ok(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+            state_lock().lock().unwrap().gpu_sample.disabled = true;
+        }
+        _ => {}
+    }
+}
+
+/// Pre-flight disk space check before starting heavy exports/renders/pack operations (`ENOSPC` prevention).
+pub fn ensure_sufficient_disk_space(work_dir: &Path, min_free_mb: u64) -> Result<(), String> {
+    let free = sample_disk_free_mb(work_dir);
+    if free > 0 && free < min_free_mb {
+        return Err(format!(
+            "Ruang disk hampir penuh ({free} MB tersedia, minimal dibutuhkan {min_free_mb} MB untuk menulis output dengan aman)."
+        ));
+    }
+    Ok(())
+}
+
+/// Takes a lightweight (<0.1ms on Windows) memory/CPU/disk/FFmpeg sample, updates hysteresis, and stores snapshot.
 pub fn sample_resource_pressure(work_dir: &Path, active_interactive_jobs: usize) -> ResourceSnapshot {
     if !clipforge_core::feature_flags().resource_monitor {
         return ResourceSnapshot::default();
     }
     let (ram_total_mb, ram_available_mb) = sample_system_memory_mb();
     let disk_free_mb = sample_disk_free_mb(work_dir);
+    let cpu_totals = sample_cpu_totals();
+    let active_ffmpeg = crate::hw_profile::active_ffmpeg_processes();
+    let queue_depth = crate::hw_profile::interactive_queue_depth();
     let ram_used_pct = if ram_total_mb > 0 {
         100u64.saturating_sub(ram_available_mb.saturating_mul(100) / ram_total_mb) as u8
     } else {
         0
     };
-    let raw = evaluate_raw_pressure(ram_total_mb, ram_available_mb, disk_free_mb);
     let now_ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0);
 
     let mut guard = state_lock().lock().unwrap();
+    let cpu_used_pct = match cpu_totals {
+        Some(cur) => {
+            let pct = compute_cpu_pct(guard.prev_cpu, cur);
+            guard.prev_cpu = Some(cur);
+            pct
+        }
+        None => 0,
+    };
+    let gpu = guard.gpu_sample;
+    let raw = evaluate_raw_pressure_with_metrics(
+        ram_total_mb,
+        ram_available_mb,
+        disk_free_mb,
+        cpu_used_pct,
+        gpu.vram_used_mb,
+        gpu.vram_total_mb,
+    );
     let pressure = guard.hysteresis.observe(raw);
     let snap = ResourceSnapshot {
         ram_total_mb,
         ram_available_mb,
         ram_used_pct,
+        cpu_used_pct,
+        gpu_used_pct: gpu.gpu_used_pct,
+        vram_used_mb: gpu.vram_used_mb,
+        vram_total_mb: gpu.vram_total_mb,
         disk_free_mb,
         active_interactive_jobs,
+        active_ffmpeg_processes: active_ffmpeg,
+        queue_depth,
         pressure,
         sampled_at_ms: now_ms,
     };
@@ -205,6 +357,66 @@ pub fn latest_resource_snapshot() -> ResourceSnapshot {
 
 pub fn current_pressure_level() -> ResourcePressureLevel {
     state_lock().lock().unwrap().latest.pressure
+}
+
+#[cfg(target_os = "windows")]
+fn sample_cpu_totals() -> Option<CpuTotals> {
+    #[repr(C)]
+    #[derive(Default, Clone, Copy)]
+    #[allow(non_snake_case)]
+    struct FILETIME {
+        dwLowDateTime: u32,
+        dwHighDateTime: u32,
+    }
+    impl FILETIME {
+        fn to_u64(self) -> u64 {
+            ((self.dwHighDateTime as u64) << 32) | (self.dwLowDateTime as u64)
+        }
+    }
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetSystemTimes(
+            lpIdleTime: *mut FILETIME,
+            lpKernelTime: *mut FILETIME,
+            lpUserTime: *mut FILETIME,
+        ) -> i32;
+    }
+    let mut idle = FILETIME::default();
+    let mut kernel = FILETIME::default();
+    let mut user = FILETIME::default();
+    let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
+    if ok == 0 {
+        return None;
+    }
+    // kernel includes idle time on Windows
+    let idle_u = idle.to_u64();
+    let total_u = kernel.to_u64().saturating_add(user.to_u64());
+    Some(CpuTotals {
+        idle: idle_u,
+        total: total_u,
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn sample_cpu_totals() -> Option<CpuTotals> {
+    let txt = std::fs::read_to_string("/proc/stat").ok()?;
+    let line = txt.lines().find(|l| l.starts_with("cpu "))?;
+    let nums: Vec<u64> = line
+        .split_whitespace()
+        .skip(1)
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect();
+    if nums.len() < 4 {
+        return None;
+    }
+    let idle = nums[3].saturating_add(*nums.get(4).unwrap_or(&0));
+    let total: u64 = nums.iter().sum();
+    Some(CpuTotals { idle, total })
+}
+
+#[cfg(not(any(target_os = "windows", target_os = "linux")))]
+fn sample_cpu_totals() -> Option<CpuTotals> {
+    None
 }
 
 #[cfg(target_os = "windows")]
@@ -343,6 +555,38 @@ mod tests {
         assert_eq!(evaluate_raw_pressure(16384, 1500, 50_000), ResourcePressureLevel::High);
         assert_eq!(evaluate_raw_pressure(16384, 512, 50_000), ResourcePressureLevel::Critical);
         assert_eq!(evaluate_raw_pressure(16384, 8000, 500), ResourcePressureLevel::Critical);
+    }
+
+    #[test]
+    fn raw_pressure_evaluator_detects_cpu_and_vram_pressure_and_serializes_expected_keys() {
+        assert_eq!(
+            evaluate_raw_pressure_with_metrics(16384, 8000, 50_000, 85, 1000, 4096),
+            ResourcePressureLevel::Elevated
+        );
+        assert_eq!(
+            evaluate_raw_pressure_with_metrics(16384, 8000, 50_000, 95, 1000, 4096),
+            ResourcePressureLevel::High
+        );
+        assert_eq!(
+            evaluate_raw_pressure_with_metrics(16384, 8000, 50_000, 20, 3900, 4096),
+            ResourcePressureLevel::Critical
+        );
+        assert_eq!(
+            compute_cpu_pct(Some(CpuTotals { idle: 100, total: 200 }), CpuTotals { idle: 120, total: 300 }),
+            80
+        );
+        let json = serde_json::to_value(ResourceSnapshot::default()).unwrap();
+        for key in [
+            "pressure",
+            "ram_available_mb",
+            "disk_free_mb",
+            "cpu_used_pct",
+            "vram_used_mb",
+            "active_ffmpeg_processes",
+            "queue_depth",
+        ] {
+            assert!(json.get(key).is_some(), "missing expected JSON key {key}");
+        }
     }
 }
 

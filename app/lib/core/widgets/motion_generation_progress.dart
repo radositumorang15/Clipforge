@@ -8,18 +8,30 @@ import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
 
 /// Panel progres generate motion yang mengikuti tahapan nyata di backend
-/// (polling `GET /clips/{id}/motion/progress`).
+/// (polling `GET /clips/{id}/motion/progress`) serta mendukung pembatalan & guard event stale.
 class MotionGenerationProgress extends ConsumerStatefulWidget {
   const MotionGenerationProgress({
     super.key,
     required this.clipId,
     this.prefixStage,
+    this.taskId,
+    this.onCancel,
+    this.isCancelling = false,
   });
 
   final String clipId;
 
   /// Label tahap lokal sebelum request motion dimulai (mis. generate teks dulu).
   final String? prefixStage;
+
+  /// ID task client-side opsional untuk menyaring event dari run lama.
+  final String? taskId;
+
+  /// Callback saat pengguna meminta pembatalan AI Motion.
+  final VoidCallback? onCancel;
+
+  /// True sementara permintaan pembatalan sedang dikirim.
+  final bool isCancelling;
 
   @override
   ConsumerState<MotionGenerationProgress> createState() =>
@@ -43,6 +55,7 @@ const _steps = [
   _Step('save', 'Menyimpan motion plan', Icons.save_outlined, 55, 58),
   _Step('prepare', 'Analisis wajah & siapkan render', Icons.face_retouching_natural, 58, 65),
   _Step('render', 'Render preview', Icons.movie_filter_outlined, 65, 98),
+  _Step('finalizing', 'Menyelesaikan & memvalidasi hasil', Icons.verified_outlined, 98, 100),
 ];
 
 class _MotionGenerationProgressState
@@ -53,15 +66,41 @@ class _MotionGenerationProgressState
   bool _inFlight = false;
   bool _sawActive = false;
   String _stage = 'transcript';
+  String? _phase;
   String? _detail;
+  String? _waitReason;
   String? _error;
   double _serverPercent = 0;
+  int? _etaSeconds;
+  int? _queuePosition;
+  bool _stalled = false;
+  int _lastEventSeq = 0;
+  bool _terminalCancelled = false;
 
   @override
   void initState() {
     super.initState();
     _poll = Timer.periodic(const Duration(milliseconds: 400), (_) => _tick());
     _tick();
+  }
+
+  @override
+  void didUpdateWidget(covariant MotionGenerationProgress oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.taskId != widget.taskId) {
+      _sawActive = false;
+      _stage = 'transcript';
+      _phase = null;
+      _detail = null;
+      _waitReason = null;
+      _error = null;
+      _serverPercent = 0;
+      _etaSeconds = null;
+      _queuePosition = null;
+      _stalled = false;
+      _lastEventSeq = 0;
+      _terminalCancelled = false;
+    }
   }
 
   @override
@@ -81,18 +120,41 @@ class _MotionGenerationProgressState
     if (!mounted) return;
     setState(() {
       if (res == null) return;
+      final incomingTid = res['task_id']?.toString();
+      if (widget.taskId != null &&
+          incomingTid != null &&
+          incomingTid.isNotEmpty &&
+          incomingTid != widget.taskId &&
+          incomingTid != widget.clipId) {
+        return;
+      }
+      final seq = (res['event_sequence'] as num?)?.toInt() ?? 0;
+      if (seq > 0 && _lastEventSeq > 0 && seq < _lastEventSeq) {
+        return;
+      }
       final stage = res['stage'] as String? ?? 'idle';
       final done = res['done'] == true;
+      // Abaikan event stale setelah terminal cancelled untuk task yang sama.
+      if (_terminalCancelled && stage != 'cancelled') return;
       // Sisa status selesai dari generate sebelumnya diabaikan sampai run baru terlihat
-      if (stage == 'idle' || (done && !_sawActive)) return;
+      if (stage == 'idle' || (done && !_sawActive && stage != 'cancelled')) return;
       if (!done) _sawActive = true;
+      if (seq > _lastEventSeq) _lastEventSeq = seq;
+      if (stage == 'cancelled') {
+        _terminalCancelled = true;
+      }
       if (stage != _stage) {
         _stage = stage;
         _inStage
           ..reset()
           ..start();
       }
+      _phase = res['phase']?.toString();
       _detail = res['detail'] as String?;
+      _waitReason = res['wait_reason']?.toString();
+      _etaSeconds = (res['eta_s'] as num?)?.toInt();
+      _queuePosition = (res['queue_position'] as num?)?.toInt();
+      _stalled = res['stalled'] == true || _phase == 'stalled';
       _error = stage == 'error' ? (res['error'] as String? ?? _detail) : null;
       _serverPercent = (res['percent'] as num?)?.toDouble() ?? _serverPercent;
     });
@@ -104,8 +166,14 @@ class _MotionGenerationProgressState
   /// Mengembalikan `null` bila tahap sedang menunggu proses yang progresnya belum terukur.
   double? get _displayPercent {
     if (_stage == 'done') return 100;
-    if (_stage == 'error') return _serverPercent > 0 ? _serverPercent : 0;
-    if (_stage == 'render' || _stage == 'prepare' || _stage == 'layers' || _stage == 'save') {
+    if (_stage == 'cancelled' || _stage == 'error') {
+      return _serverPercent > 0 ? _serverPercent : 0;
+    }
+    if (_stage == 'finalizing' ||
+        _stage == 'render' ||
+        _stage == 'prepare' ||
+        _stage == 'layers' ||
+        _stage == 'save') {
       return _serverPercent > 0 ? _serverPercent.clamp(0, 99) : null;
     }
     return null;
@@ -119,10 +187,19 @@ class _MotionGenerationProgressState
   @override
   Widget build(BuildContext context) {
     final failed = _error != null;
+    final cancelled = _stage == 'cancelled';
+    final finished = _stage == 'done' || failed || cancelled;
+    final waiting = _stage == 'waiting' ||
+        _stage == 'waiting_for_resource' ||
+        _phase == 'waiting_for_resource';
     final pct = _displayPercent;
     final idx = _stage == 'done' ? _steps.length : _stepIndex;
     final current = idx >= 0 && idx < _steps.length ? _steps[idx] : null;
-    final accent = failed ? CfColors.error : CfColors.brand;
+    final accent = failed
+        ? CfColors.error
+        : (cancelled || _stalled)
+            ? Colors.orangeAccent
+            : CfColors.brand;
     final pctLabel = pct != null ? '${pct.round()}%' : '${_inStage.elapsed.inSeconds}s';
 
     return AnimatedContainer(
@@ -139,14 +216,28 @@ class _MotionGenerationProgressState
         children: [
           Row(
             children: [
-              Icon(failed ? Icons.error_outline : (current?.icon ?? Icons.check_circle),
-                  size: 16, color: accent),
+              Icon(
+                  failed
+                      ? Icons.error_outline
+                      : cancelled
+                          ? Icons.cancel_outlined
+                          : (current?.icon ?? Icons.check_circle),
+                  size: 16,
+                  color: accent),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   failed
                       ? 'Generate motion gagal'
-                      : widget.prefixStage ?? current?.label ?? 'Menyelesaikan...',
+                      : cancelled
+                          ? 'Generate motion dibatalkan'
+                          : _stalled
+                              ? 'Proses lambat / menunggu respons'
+                              : waiting
+                                  ? (_queuePosition != null
+                                      ? 'Menunggu antrean #$_queuePosition'
+                                      : 'Menunggu resource tersedia')
+                                  : widget.prefixStage ?? current?.label ?? 'Menyelesaikan...',
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
                   style: const TextStyle(
@@ -174,6 +265,27 @@ class _MotionGenerationProgressState
                   fontFamily: 'GeistMono',
                 ),
               ),
+              if (!finished && widget.onCancel != null) ...[
+                const SizedBox(width: 8),
+                TextButton(
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(0, 24),
+                    padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: widget.isCancelling ? null : widget.onCancel,
+                  child: Text(
+                    widget.isCancelling ? 'Membatalkan...' : 'Batalkan',
+                    style: TextStyle(
+                      color: widget.isCancelling
+                          ? CfColors.textTertiary
+                          : CfColors.error,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+              ],
             ],
           ),
           const SizedBox(height: 8),
@@ -198,14 +310,26 @@ class _MotionGenerationProgressState
                     ),
                   ),
           ),
-          if (failed || _detail != null) ...[
+          if (failed || _detail != null || _waitReason != null || _etaSeconds != null) ...[
             const SizedBox(height: 6),
             Text(
-              failed ? _error! : _detail!,
-              maxLines: failed ? 4 : 1,
+              failed
+                  ? _error!
+                  : [
+                      if (_detail != null && _detail!.trim().isNotEmpty) _detail!,
+                      if ((waiting || _stalled) &&
+                          _waitReason != null &&
+                          _waitReason!.trim().isNotEmpty)
+                        _waitReason!,
+                      if (!finished && _etaSeconds != null && _etaSeconds! > 0)
+                        'ETA ~${_etaSeconds}s',
+                    ].join(' · '),
+              maxLines: failed ? 4 : 2,
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
-                color: failed ? CfColors.error : CfColors.textSecondary,
+                color: failed
+                    ? CfColors.error
+                    : (_stalled ? Colors.orangeAccent : CfColors.textSecondary),
                 fontSize: 10.5,
               ),
             ),

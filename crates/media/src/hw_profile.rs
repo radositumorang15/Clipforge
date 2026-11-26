@@ -102,6 +102,8 @@ static CUVID_RUNTIME_FAILED: AtomicBool = AtomicBool::new(false);
 /// 0 = auto (detected/env), 1 = Low, 2 = Balanced, 3 = High
 static RUNTIME_PROFILE_OVERRIDE: AtomicU8 = AtomicU8::new(0);
 static INTERACTIVE_ACTIVE_OR_WAITING: AtomicUsize = AtomicUsize::new(0);
+static INTERACTIVE_QUEUE_WAITING: AtomicUsize = AtomicUsize::new(0);
+static ACTIVE_FFMPEG_PROCESSES: AtomicUsize = AtomicUsize::new(0);
 
 static HW_CAPS: OnceCell<HardwareCapabilities> = OnceCell::const_new();
 static INTERACTIVE_SEMAPHORE: OnceCell<Semaphore> = OnceCell::const_new();
@@ -223,6 +225,32 @@ pub fn active_codec_chain(try_hw: bool, caps: &HardwareCapabilities) -> Vec<&'st
 /// Active/waiting interactive preview or export count (used by resource monitor & wait hints).
 pub fn active_interactive_jobs() -> usize {
     INTERACTIVE_ACTIVE_OR_WAITING.load(Ordering::Acquire)
+}
+
+/// Interactive jobs currently waiting for an FFmpeg concurrency permit.
+pub fn interactive_queue_depth() -> usize {
+    INTERACTIVE_QUEUE_WAITING.load(Ordering::Acquire)
+}
+
+/// Total FFmpeg child processes currently alive across interactive + background paths.
+pub fn active_ffmpeg_processes() -> usize {
+    ACTIVE_FFMPEG_PROCESSES.load(Ordering::Acquire)
+}
+
+/// RAII counter tracking live FFmpeg child processes.
+pub struct ActiveFfmpegGuard;
+
+impl ActiveFfmpegGuard {
+    pub fn enter() -> Self {
+        ACTIVE_FFMPEG_PROCESSES.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for ActiveFfmpegGuard {
+    fn drop(&mut self) {
+        ACTIVE_FFMPEG_PROCESSES.fetch_sub(1, Ordering::Release);
+    }
 }
 
 /// Effective profile for *draft preview only* respecting manual override, `adaptive_preview` flag,
@@ -349,9 +377,24 @@ pub async fn acquire_media_permit() -> MediaPermitGuard<'static> {
     acquire_prioritized_permit(MediaPriority::Interactive).await
 }
 
+/// Acquires an interactive permit and invokes `on_wait(queue_pos, reason)` if a slot is not immediately free.
+pub async fn acquire_media_permit_observed<F>(on_wait: F) -> MediaPermitGuard<'static>
+where
+    F: Fn(usize, &str) + Send + Sync,
+{
+    acquire_prioritized_permit_observed(MediaPriority::Interactive, Some(&on_wait)).await
+}
+
 /// Acquires a prioritized FFmpeg execution slot. Background work (`Background`) yields cleanly
 /// while interactive previews or exports are queued/running so UI editing stays responsive.
 pub async fn acquire_prioritized_permit(priority: MediaPriority) -> MediaPermitGuard<'static> {
+    acquire_prioritized_permit_observed(priority, None).await
+}
+
+pub async fn acquire_prioritized_permit_observed(
+    priority: MediaPriority,
+    on_wait: Option<&(dyn Fn(usize, &str) + Send + Sync)>,
+) -> MediaPermitGuard<'static> {
     let caps = hardware_capabilities().await;
     let profile = effective_profile(caps);
     let interactive_sem = INTERACTIVE_SEMAPHORE
@@ -377,7 +420,23 @@ pub async fn acquire_prioritized_permit(priority: MediaPriority) -> MediaPermitG
     match priority {
         MediaPriority::Interactive => {
             INTERACTIVE_ACTIVE_OR_WAITING.fetch_add(1, Ordering::AcqRel);
-            let permit = interactive_sem.acquire().await.expect("media semaphore closed");
+            let permit = match interactive_sem.try_acquire() {
+                Ok(p) => p,
+                Err(_) => {
+                    let q_pos = INTERACTIVE_QUEUE_WAITING.fetch_add(1, Ordering::AcqRel) + 1;
+                    struct WaitGuard;
+                    impl Drop for WaitGuard {
+                        fn drop(&mut self) {
+                            INTERACTIVE_QUEUE_WAITING.fetch_sub(1, Ordering::Release);
+                        }
+                    }
+                    let _wg = WaitGuard;
+                    if let Some(cb) = on_wait {
+                        cb(q_pos, "Menunggu slot encoder FFmpeg tersedia");
+                    }
+                    interactive_sem.acquire().await.expect("media semaphore closed")
+                }
+            };
             let waited_ms = started.elapsed().as_millis() as u64;
             if waited_ms > 5 {
                 tracing::info!(
@@ -395,13 +454,30 @@ pub async fn acquire_prioritized_permit(priority: MediaPriority) -> MediaPermitG
         }
         MediaPriority::Background => {
             // Yield when interactive previews/exports are active or system pressure is Critical (§19.4/RES-002).
-            let max_wait = Duration::from_secs(15);
-            while (INTERACTIVE_ACTIVE_OR_WAITING.load(Ordering::Acquire) > 0
-                || crate::resource_monitor::current_pressure_level()
-                    == crate::resource_monitor::ResourcePressureLevel::Critical)
-                && started.elapsed() < max_wait
-            {
-                tokio::time::sleep(Duration::from_millis(80)).await;
+            let mut notified_wait = false;
+            loop {
+                let pressure = crate::resource_monitor::current_pressure_level();
+                let critical = pressure == crate::resource_monitor::ResourcePressureLevel::Critical;
+                let interactive_busy = INTERACTIVE_ACTIVE_OR_WAITING.load(Ordering::Acquire) > 0;
+                let elapsed = started.elapsed();
+                if (!critical && !interactive_busy)
+                    || (critical && elapsed >= Duration::from_secs(120))
+                    || (!critical && elapsed >= Duration::from_secs(30))
+                {
+                    break;
+                }
+                if !notified_wait {
+                    notified_wait = true;
+                    if let Some(cb) = on_wait {
+                        let reason = if critical {
+                            "Menunggu tekanan resource sistem turun dari Critical"
+                        } else {
+                            "Menunggu preview/export interaktif selesai"
+                        };
+                        cb(1, reason);
+                    }
+                }
+                tokio::time::sleep(Duration::from_millis(120)).await;
             }
             let permit = background_sem.acquire().await.expect("background semaphore closed");
             let waited_ms = started.elapsed().as_millis() as u64;

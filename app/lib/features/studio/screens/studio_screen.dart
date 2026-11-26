@@ -17,6 +17,7 @@ import '../../../core/theme/cf_space.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/cf_chip.dart';
 import '../../../core/widgets/pipeline_card.dart';
+import '../../../core/widgets/task_error_dialog.dart';
 
 class StudioScreen extends ConsumerStatefulWidget {
   const StudioScreen({super.key});
@@ -70,6 +71,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     {'id': '60-90s', 'sub': 'In-depth'},
     {'id': '90-180s', 'sub': 'Long'},
   ];
+
   /// Kategori konten → menentukan cara membentuk jendela kandidat + bobot sinyal.
   static const List<({String label, String hint})> _nicheOptions = [
     (label: 'Podcast & Talk', hint: 'Batas kalimat transkrip + hook teks'),
@@ -144,6 +146,15 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           return;
         }
         _applySessionSnapshot(next);
+        if (next.stage == 'failed' && prev?.stage != 'failed') {
+          _showStudioFailureReport(
+            error:
+                next.statusMessage ??
+                next.stageLabel ??
+                'Pipeline Studio gagal.',
+            stage: _failedStageName(),
+          );
+        }
         // Notifikasi selesai ditangani StudioJobOverlayHost (global) —
         // agar tetap muncul saat user di Review/Editor.
       });
@@ -208,7 +219,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   }
 
   void _persistFormToSession() {
-    ref.read(studioSessionProvider.notifier).persistForm(
+    ref
+        .read(studioSessionProvider.notifier)
+        .persistForm(
           clipCount: _clipCount,
           targetClipDuration: _targetClipDuration,
           selectedNiche: _selectedNiche,
@@ -251,7 +264,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
 
   /// Samakan label Studio dengan id snake_case dari backend (`podcast_talk`, dll).
   static String _resolveNicheLabel(String raw) {
-    final exact = _nicheOptions.where((n) => n.label == raw).map((n) => n.label);
+    final exact = _nicheOptions
+        .where((n) => n.label == raw)
+        .map((n) => n.label);
     if (exact.isNotEmpty) return exact.first;
     final key = raw.trim().toLowerCase().replaceAll(RegExp(r'[\s&]+'), '_');
     const map = {
@@ -276,7 +291,11 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     };
     return map[key] ??
         _nicheOptions
-            .where((n) => key.contains(n.label.split(RegExp(r'[\s&/]+')).first.toLowerCase()))
+            .where(
+              (n) => key.contains(
+                n.label.split(RegExp(r'[\s&/]+')).first.toLowerCase(),
+              ),
+            )
             .map((n) => n.label)
             .firstOrNull ??
         raw;
@@ -326,7 +345,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     const r = CfStatusType.running;
     switch (stage) {
       case 'transcribe':
-        _setCards([d, r, q, q], [1, _localProgress('transcribe', progress), 0, 0]);
+        _setCards(
+          [d, r, q, q],
+          [1, _localProgress('transcribe', progress), 0, 0],
+        );
         _stageDetail = stageLabel;
         break;
       case 'analyze':
@@ -344,7 +366,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         break;
       case 'failed':
       case 'cancelled':
-        final mark = stage == 'failed' ? CfStatusType.failed : CfStatusType.cancelled;
+        final mark = stage == 'failed'
+            ? CfStatusType.failed
+            : CfStatusType.cancelled;
         if (_renderStatus == r) {
           _renderStatus = mark;
         } else if (_analyzeStatus == r) {
@@ -457,20 +481,28 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         'timestamp': DateTime.now().toIso8601String(),
         'stage': 'INGEST',
         'message': 'Mendaftarkan job ke backend ClipForge...',
-      }
+      },
     ];
     setState(() {
       _isProcessing = true;
       _isCancelling = false;
+      _shownFailureSignature = null;
       _statusMessage = 'Menghubungi backend ClipForge...';
       _stageDetail = null;
       _setCards(
-        [CfStatusType.running, CfStatusType.queued, CfStatusType.queued, CfStatusType.queued],
+        [
+          CfStatusType.running,
+          CfStatusType.queued,
+          CfStatusType.queued,
+          CfStatusType.queued,
+        ],
         [0, 0, 0, 0],
       );
       _jobLogs = initialLogs;
     });
-    ref.read(studioSessionProvider.notifier).markProcessing(
+    ref
+        .read(studioSessionProvider.notifier)
+        .markProcessing(
           jobId: null,
           statusMessage: 'Menghubungi backend ClipForge...',
           logs: initialLogs,
@@ -490,8 +522,8 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             'aspect_ratio': _selectedAspectRatio.startsWith('9:16')
                 ? '9:16'
                 : _selectedAspectRatio.startsWith('1:1')
-                    ? '1:1'
-                    : '16:9',
+                ? '1:1'
+                : '16:9',
             'crop_mode': _selectedCropMode.toLowerCase().replaceAll(' ', '_'),
             // Hanya kirim target_clip_count: clip_count adalah alias serde yang sama;
             // mengirim keduanya memicu 422 (duplicate field).
@@ -536,7 +568,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           _jobLogs = queuedLogs;
         });
         _scrollToBottomLogs();
-        ref.read(studioSessionProvider.notifier).markProcessing(
+        ref
+            .read(studioSessionProvider.notifier)
+            .markProcessing(
               jobId: currentJobId,
               sourceId: sourceId,
               statusMessage: _statusMessage,
@@ -564,7 +598,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           'message': 'Gagal memulai pipeline: $errText',
         });
       });
-      ref.read(studioSessionProvider.notifier).markIdle(
+      _showStudioFailureReport(error: e, stage: 'Ingest / Mulai Pipeline');
+      ref
+          .read(studioSessionProvider.notifier)
+          .markIdle(
             stage: 'failed',
             progress: 0,
             stageLabel: errText,
@@ -573,19 +610,50 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             emitCompletion: true,
           );
       _scrollToBottomLogs();
-
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          backgroundColor: CfColors.error,
-          content: Text(
-            'Gagal memulai pipeline: $errText',
-            style: const TextStyle(color: CfColors.textPrimary),
-          ),
-          duration: const Duration(seconds: 6),
-        ),
-      );
     }
+  }
+
+  String? _shownFailureSignature;
+  bool _failureDialogOpen = false;
+
+  String _failedStageName() {
+    if (_renderStatus == CfStatusType.failed) return 'Render Klip';
+    if (_analyzeStatus == CfStatusType.failed) return 'Analisis & Scoring AI';
+    if (_transcribeStatus == CfStatusType.failed) return 'Transkrip Audio';
+    return 'Ingest / Download Media';
+  }
+
+  void _showStudioFailureReport({
+    required Object error,
+    required String stage,
+  }) {
+    if (!mounted || _failureDialogOpen) return;
+    final itemLabel = _inputMode == _InputMode.url
+        ? (_urlController.text.trim().isNotEmpty
+              ? _urlController.text.trim()
+              : 'URL Studio')
+        : (_localPathController.text.trim().isNotEmpty
+              ? _localPathController.text.trim()
+              : 'Video Lokal Studio');
+    final sig = '$itemLabel|$error';
+    if (_shownFailureSignature == sig) return;
+    _shownFailureSignature = sig;
+    _failureDialogOpen = true;
+    unawaited(
+      showTaskFailureDialog(
+        context,
+        report: TaskFailureReport.fromException(
+          whatFailed: 'Proses Pipeline Studio Gagal',
+          clipLabel: itemLabel,
+          stage: stage,
+          error: error,
+          previousPreviewSafe: false,
+        ),
+        onRetry: _isProcessing ? null : _startPipeline,
+      ).whenComplete(() {
+        _failureDialogOpen = false;
+      }),
+    );
   }
 
   /// ScaffoldMessenger berada di root, jadi snackbar Studio harus ditutup sebelum pindah layar.
@@ -607,14 +675,20 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         backgroundColor: CfColors.surface,
-        title: const Text('Batalkan proses?', style: TextStyle(color: CfColors.textPrimary)),
+        title: const Text(
+          'Batalkan proses?',
+          style: TextStyle(color: CfColors.textPrimary),
+        ),
         content: const Text(
           'Unduhan, transkripsi, dan analisis yang sedang berjalan akan dihentikan. '
           'Bagian unduhan yang sudah selesai disimpan, jadi memulai ulang tautan yang sama akan melanjutkannya.',
           style: TextStyle(color: CfColors.textSecondary, fontSize: 13),
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Lanjutkan proses')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Lanjutkan proses'),
+          ),
           FilledButton(
             style: FilledButton.styleFrom(backgroundColor: CfColors.error),
             onPressed: () => Navigator.pop(ctx, true),
@@ -640,7 +714,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         _statusMessage = 'Gagal membatalkan: $msg';
       });
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(backgroundColor: CfColors.error, content: Text('Gagal membatalkan: $msg')),
+        SnackBar(
+          backgroundColor: CfColors.error,
+          content: Text('Gagal membatalkan: $msg'),
+        ),
       );
     }
   }
@@ -747,7 +824,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   }
 
   /// Komponen form Pre-Export Settings (Target Clip Count, Duration, Niche, Goal, Audience, Prompt)
-  Widget _buildPreExportFields({required VoidCallback onStateChanged, bool enabled = true}) {
+  Widget _buildPreExportFields({
+    required VoidCallback onStateChanged,
+    bool enabled = true,
+  }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -773,7 +853,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               selectedColor: const Color(0xFF2563EB),
               backgroundColor: CfColors.surfaceRaised,
               labelStyle: TextStyle(
-                color: active ? Colors.white : (enabled ? CfColors.textPrimary : CfColors.textTertiary),
+                color: active
+                    ? Colors.white
+                    : (enabled ? CfColors.textPrimary : CfColors.textTertiary),
                 fontSize: 12,
                 fontWeight: FontWeight.w600,
               ),
@@ -823,9 +905,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                       : CfColors.surfaceRaised,
                   borderRadius: BorderRadius.circular(10),
                   border: Border.all(
-                    color: active
-                        ? const Color(0xFF3B82F6)
-                        : CfColors.border,
+                    color: active ? const Color(0xFF3B82F6) : CfColors.border,
                   ),
                 ),
                 child: Column(
@@ -834,7 +914,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                     Text(
                       d['id']!,
                       style: TextStyle(
-                        color: enabled ? CfColors.textPrimary : CfColors.textTertiary,
+                        color: enabled
+                            ? CfColors.textPrimary
+                            : CfColors.textTertiary,
                         fontSize: 12,
                         fontWeight: FontWeight.bold,
                       ),
@@ -878,7 +960,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               child: Text(
                 'Reset',
                 style: TextStyle(
-                  color: enabled ? const Color(0xFF22D3EE) : CfColors.textTertiary,
+                  color: enabled
+                      ? const Color(0xFF22D3EE)
+                      : CfColors.textTertiary,
                   fontSize: 11,
                 ),
               ),
@@ -998,7 +1082,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               child: Text(
                 'Reset',
                 style: TextStyle(
-                  color: enabled ? const Color(0xFF22D3EE) : CfColors.textTertiary,
+                  color: enabled
+                      ? const Color(0xFF22D3EE)
+                      : CfColors.textTertiary,
                   fontSize: 11,
                 ),
               ),
@@ -1016,7 +1102,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               selectedColor: const Color(0xFF2563EB),
               backgroundColor: CfColors.surfaceRaised,
               labelStyle: TextStyle(
-                color: active ? Colors.white : (enabled ? CfColors.textPrimary : CfColors.textTertiary),
+                color: active
+                    ? Colors.white
+                    : (enabled ? CfColors.textPrimary : CfColors.textTertiary),
                 fontSize: 12,
                 fontWeight: FontWeight.w500,
               ),
@@ -1055,7 +1143,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               fontSize: 12,
             ),
             filled: true,
-            fillColor: enabled ? CfColors.surfaceRaised : CfColors.surfaceRaised.withValues(alpha: 0.5),
+            fillColor: enabled
+                ? CfColors.surfaceRaised
+                : CfColors.surfaceRaised.withValues(alpha: 0.5),
             border: OutlineInputBorder(
               borderRadius: CfRadius.bMd,
               borderSide: const BorderSide(color: CfColors.border),
@@ -1089,7 +1179,9 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
               fontSize: 12,
             ),
             filled: true,
-            fillColor: enabled ? CfColors.surfaceRaised : CfColors.surfaceRaised.withValues(alpha: 0.5),
+            fillColor: enabled
+                ? CfColors.surfaceRaised
+                : CfColors.surfaceRaised.withValues(alpha: 0.5),
             border: OutlineInputBorder(
               borderRadius: CfRadius.bMd,
               borderSide: const BorderSide(color: CfColors.border),
@@ -1109,602 +1201,632 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
       fit: StackFit.expand,
       children: [
         Scaffold(
-      backgroundColor: CfColors.bg,
-      appBar: AppBar(
-        backgroundColor: CfColors.bg,
-        elevation: 0,
-        title: const Text(
-          'Studio Pipeline (Auto-Clipper)',
-          style: TextStyle(
-            color: CfColors.textPrimary,
-            fontSize: 16,
-            fontWeight: FontWeight.w600,
-          ),
-        ),
-        actions: [
-          IconButton(
-            icon: const Icon(
-              LucideIcons.slidersHorizontal,
-              color: CfColors.brand,
-              size: 20,
+          backgroundColor: CfColors.bg,
+          appBar: AppBar(
+            backgroundColor: CfColors.bg,
+            elevation: 0,
+            title: const Text(
+              'Studio Pipeline (Auto-Clipper)',
+              style: TextStyle(
+                color: CfColors.textPrimary,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+              ),
             ),
-            tooltip: 'Pre-Export Settings',
-            onPressed: _showPreExportSettingsDialog,
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(CfSpace.s4),
-          children: [
-            // Banner Peringatan & Kunci Input saat Pipeline Sedang Berjalan
-            if (_isProcessing) ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: CfSpace.s4),
-                padding: const EdgeInsets.all(CfSpace.s3),
-                decoration: BoxDecoration(
-                  color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
-                  borderRadius: CfRadius.bLg,
-                  border: Border.all(
-                    color: const Color(0xFFF59E0B).withValues(alpha: 0.6),
-                    width: 1.5,
-                  ),
+            actions: [
+              IconButton(
+                icon: const Icon(
+                  LucideIcons.slidersHorizontal,
+                  color: CfColors.brand,
+                  size: 20,
                 ),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      padding: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: const Color(0xFFF59E0B).withValues(alpha: 0.2),
-                        shape: BoxShape.circle,
-                      ),
-                      child: const Icon(
-                        LucideIcons.lock,
-                        color: Color(0xFFF59E0B),
-                        size: 18,
-                      ),
-                    ),
-                    const SizedBox(width: CfSpace.s3),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Row(
-                            children: [
-                              const Text(
-                                'Pipeline Sedang Berjalan',
-                                style: TextStyle(
-                                  color: Color(0xFFF59E0B),
-                                  fontSize: 13,
-                                  fontWeight: FontWeight.bold,
-                                ),
-                              ),
-                              if (_activeJobId != null) ...[
-                                const SizedBox(width: 8),
-                                Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 6,
-                                    vertical: 2,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: Colors.black.withValues(alpha: 0.35),
-                                    borderRadius: CfRadius.bPill,
-                                  ),
-                                  child: Text(
-                                    'Job: ${_activeJobId!.length >= 8 ? _activeJobId!.substring(0, 8) : _activeJobId}',
-                                    style: const TextStyle(
-                                      color: Color(0xFFFCD34D),
-                                      fontSize: 10,
-                                      fontFamily: 'GeistMono',
-                                      fontWeight: FontWeight.w600,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ],
-                          ),
-                          const SizedBox(height: 3),
-                          const Text(
-                            'Form input dikunci agar tautan aktif dan parameter AI tidak tertimpa sampai proses selesai. Pantau progres tahapan dan terminal log di bawah, atau batalkan kapan saja.',
-                            style: TextStyle(
-                              color: CfColors.textSecondary,
-                              fontSize: 11.5,
-                              height: 1.3,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    if (_activeJobId != null)
-                      TextButton.icon(
-                        onPressed: _isCancelling ? null : _cancelJob,
-                        style: TextButton.styleFrom(foregroundColor: CfColors.error),
-                        icon: const Icon(LucideIcons.squareX, size: 14),
-                        label: Text(_isCancelling ? 'Menghentikan...' : 'Batalkan'),
-                      ),
-                  ],
-                ),
+                tooltip: 'Pre-Export Settings',
+                onPressed: _showPreExportSettingsDialog,
               ),
             ],
-
-            // 1. Selector Mode Input: Tempel Tautan Online vs File Lokal
-            Container(
-              decoration: BoxDecoration(
-                color: CfColors.surface,
-                borderRadius: CfRadius.bLg,
-                border: Border.all(color: CfColors.border),
-              ),
-              padding: const EdgeInsets.all(CfSpace.s3),
-              child: Row(
-                children: [
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: _isProcessing
-                          ? null
-                          : () => setState(() => _inputMode = _InputMode.url),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          vertical: CfSpace.s2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: _inputMode == _InputMode.url
-                              ? CfColors.brand.withValues(alpha: 0.15)
-                              : Colors.transparent,
-                          borderRadius: CfRadius.bMd,
-                          border: Border.all(
-                            color: _inputMode == _InputMode.url
-                                ? CfColors.brand
-                                : Colors.transparent,
-                          ),
-                        ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              LucideIcons.link,
-                              size: 16,
-                              color: _inputMode == _InputMode.url
-                                  ? CfColors.brand
-                                  : CfColors.textSecondary,
-                            ),
-                            const SizedBox(width: CfSpace.s2),
-                            Text(
-                              'Tempel Link (YouTube/TikTok)',
-                              style: TextStyle(
-                                color: _inputMode == _InputMode.url
-                                    ? CfColors.brand
-                                    : CfColors.textSecondary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ],
-                        ),
+          ),
+          body: SafeArea(
+            child: ListView(
+              padding: const EdgeInsets.all(CfSpace.s4),
+              children: [
+                // Banner Peringatan & Kunci Input saat Pipeline Sedang Berjalan
+                if (_isProcessing) ...[
+                  Container(
+                    margin: const EdgeInsets.only(bottom: CfSpace.s4),
+                    padding: const EdgeInsets.all(CfSpace.s3),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFF59E0B).withValues(alpha: 0.12),
+                      borderRadius: CfRadius.bLg,
+                      border: Border.all(
+                        color: const Color(0xFFF59E0B).withValues(alpha: 0.6),
+                        width: 1.5,
                       ),
                     ),
-                  ),
-                  const SizedBox(width: CfSpace.s2),
-                  Expanded(
-                    child: GestureDetector(
-                      onTap: _isProcessing
-                          ? null
-                          : () =>
-                              setState(() => _inputMode = _InputMode.localFile),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                          vertical: CfSpace.s2,
-                        ),
-                        decoration: BoxDecoration(
-                          color: _inputMode == _InputMode.localFile
-                              ? CfColors.brand.withValues(alpha: 0.15)
-                              : Colors.transparent,
-                          borderRadius: CfRadius.bMd,
-                          border: Border.all(
-                            color: _inputMode == _InputMode.localFile
-                                ? CfColors.brand
-                                : Colors.transparent,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Container(
+                          padding: const EdgeInsets.all(8),
+                          decoration: BoxDecoration(
+                            color: const Color(
+                              0xFFF59E0B,
+                            ).withValues(alpha: 0.2),
+                            shape: BoxShape.circle,
+                          ),
+                          child: const Icon(
+                            LucideIcons.lock,
+                            color: Color(0xFFF59E0B),
+                            size: 18,
                           ),
                         ),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Icon(
-                              LucideIcons.hardDrive,
-                              size: 16,
-                              color: _inputMode == _InputMode.localFile
-                                  ? CfColors.brand
-                                  : CfColors.textSecondary,
-                            ),
-                            const SizedBox(width: CfSpace.s2),
-                            Text(
-                              'Berkas File Lokal',
-                              style: TextStyle(
-                                color: _inputMode == _InputMode.localFile
-                                    ? CfColors.brand
-                                    : CfColors.textSecondary,
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
+                        const SizedBox(width: CfSpace.s3),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  const Text(
+                                    'Pipeline Sedang Berjalan',
+                                    style: TextStyle(
+                                      color: Color(0xFFF59E0B),
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.bold,
+                                    ),
+                                  ),
+                                  if (_activeJobId != null) ...[
+                                    const SizedBox(width: 8),
+                                    Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 6,
+                                        vertical: 2,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: Colors.black.withValues(
+                                          alpha: 0.35,
+                                        ),
+                                        borderRadius: CfRadius.bPill,
+                                      ),
+                                      child: Text(
+                                        'Job: ${_activeJobId!.length >= 8 ? _activeJobId!.substring(0, 8) : _activeJobId}',
+                                        style: const TextStyle(
+                                          color: Color(0xFFFCD34D),
+                                          fontSize: 10,
+                                          fontFamily: 'GeistMono',
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ],
                               ),
-                            ),
-                          ],
+                              const SizedBox(height: 3),
+                              const Text(
+                                'Form input dikunci agar tautan aktif dan parameter AI tidak tertimpa sampai proses selesai. Pantau progres tahapan dan terminal log di bawah, atau batalkan kapan saja.',
+                                style: TextStyle(
+                                  color: CfColors.textSecondary,
+                                  fontSize: 11.5,
+                                  height: 1.3,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
-                      ),
+                        if (_activeJobId != null)
+                          TextButton.icon(
+                            onPressed: _isCancelling ? null : _cancelJob,
+                            style: TextButton.styleFrom(
+                              foregroundColor: CfColors.error,
+                            ),
+                            icon: const Icon(LucideIcons.squareX, size: 14),
+                            label: Text(
+                              _isCancelling ? 'Menghentikan...' : 'Batalkan',
+                            ),
+                          ),
+                      ],
                     ),
                   ),
                 ],
-              ),
-            ),
-            const SizedBox(height: CfSpace.s3),
 
-            // 2. Kolom Input Sesuai Mode Terpilih
-            if (_inputMode == _InputMode.url) ...[
-              Container(
-                decoration: BoxDecoration(
-                  color: CfColors.surface,
-                  borderRadius: CfRadius.bLg,
-                  border: Border.all(color: CfColors.border),
+                // 1. Selector Mode Input: Tempel Tautan Online vs File Lokal
+                Container(
+                  decoration: BoxDecoration(
+                    color: CfColors.surface,
+                    borderRadius: CfRadius.bLg,
+                    border: Border.all(color: CfColors.border),
+                  ),
+                  padding: const EdgeInsets.all(CfSpace.s3),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: _isProcessing
+                              ? null
+                              : () =>
+                                    setState(() => _inputMode = _InputMode.url),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: CfSpace.s2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _inputMode == _InputMode.url
+                                  ? CfColors.brand.withValues(alpha: 0.15)
+                                  : Colors.transparent,
+                              borderRadius: CfRadius.bMd,
+                              border: Border.all(
+                                color: _inputMode == _InputMode.url
+                                    ? CfColors.brand
+                                    : Colors.transparent,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  LucideIcons.link,
+                                  size: 16,
+                                  color: _inputMode == _InputMode.url
+                                      ? CfColors.brand
+                                      : CfColors.textSecondary,
+                                ),
+                                const SizedBox(width: CfSpace.s2),
+                                Text(
+                                  'Tempel Link (YouTube/TikTok)',
+                                  style: TextStyle(
+                                    color: _inputMode == _InputMode.url
+                                        ? CfColors.brand
+                                        : CfColors.textSecondary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: CfSpace.s2),
+                      Expanded(
+                        child: GestureDetector(
+                          onTap: _isProcessing
+                              ? null
+                              : () => setState(
+                                  () => _inputMode = _InputMode.localFile,
+                                ),
+                          child: Container(
+                            padding: const EdgeInsets.symmetric(
+                              vertical: CfSpace.s2,
+                            ),
+                            decoration: BoxDecoration(
+                              color: _inputMode == _InputMode.localFile
+                                  ? CfColors.brand.withValues(alpha: 0.15)
+                                  : Colors.transparent,
+                              borderRadius: CfRadius.bMd,
+                              border: Border.all(
+                                color: _inputMode == _InputMode.localFile
+                                    ? CfColors.brand
+                                    : Colors.transparent,
+                              ),
+                            ),
+                            child: Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  LucideIcons.hardDrive,
+                                  size: 16,
+                                  color: _inputMode == _InputMode.localFile
+                                      ? CfColors.brand
+                                      : CfColors.textSecondary,
+                                ),
+                                const SizedBox(width: CfSpace.s2),
+                                Text(
+                                  'Berkas File Lokal',
+                                  style: TextStyle(
+                                    color: _inputMode == _InputMode.localFile
+                                        ? CfColors.brand
+                                        : CfColors.textSecondary,
+                                    fontSize: 12,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
-                padding: const EdgeInsets.all(CfSpace.s4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                const SizedBox(height: CfSpace.s3),
+
+                // 2. Kolom Input Sesuai Mode Terpilih
+                if (_inputMode == _InputMode.url) ...[
+                  Container(
+                    decoration: BoxDecoration(
+                      color: CfColors.surface,
+                      borderRadius: CfRadius.bLg,
+                      border: Border.all(color: CfColors.border),
+                    ),
+                    padding: const EdgeInsets.all(CfSpace.s4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            const Text(
+                              'Tautan Video YouTube / TikTok (PRD FR-41)',
+                              style: TextStyle(
+                                color: CfColors.textPrimary,
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                            Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 3,
+                              ),
+                              decoration: BoxDecoration(
+                                color: platformName == 'YouTube'
+                                    ? Colors.red.withValues(alpha: 0.2)
+                                    : platformName == 'TikTok'
+                                    ? Colors.cyan.withValues(alpha: 0.2)
+                                    : CfColors.surfaceRaised,
+                                borderRadius: CfRadius.bPill,
+                              ),
+                              child: Text(
+                                platformName,
+                                style: TextStyle(
+                                  color: platformName == 'YouTube'
+                                      ? Colors.redAccent
+                                      : platformName == 'TikTok'
+                                      ? Colors.cyanAccent
+                                      : CfColors.textSecondary,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: CfSpace.s3),
+                        TextField(
+                          controller: _urlController,
+                          readOnly: _isProcessing,
+                          style: TextStyle(
+                            color: _isProcessing
+                                ? CfColors.textSecondary
+                                : CfColors.textPrimary,
+                            fontSize: 13,
+                            fontFamily: 'GeistMono',
+                          ),
+                          decoration: InputDecoration(
+                            hintText:
+                                'https://www.youtube.com/watch?v=... atau https://www.tiktok.com/@...',
+                            hintStyle: const TextStyle(
+                              color: CfColors.textTertiary,
+                              fontSize: 12,
+                            ),
+                            prefixIcon: const Icon(
+                              LucideIcons.globe,
+                              color: CfColors.brand,
+                              size: 18,
+                            ),
+                            suffixIcon: IconButton(
+                              icon: const Icon(
+                                LucideIcons.clipboard,
+                                size: 16,
+                                color: CfColors.textSecondary,
+                              ),
+                              tooltip: 'Tempel dari Clipboard',
+                              onPressed: _isProcessing
+                                  ? null
+                                  : _pasteFromClipboard,
+                            ),
+                            filled: true,
+                            fillColor: _isProcessing
+                                ? CfColors.surfaceRaised.withValues(alpha: 0.5)
+                                : CfColors.surfaceRaised,
+                            border: OutlineInputBorder(
+                              borderRadius: CfRadius.bMd,
+                              borderSide: BorderSide.none,
+                            ),
+                          ),
+                          onChanged: (val) => setState(() {}),
+                        ),
+                      ],
+                    ),
+                  ),
+                ] else ...[
+                  Container(
+                    decoration: BoxDecoration(
+                      color: CfColors.surface,
+                      borderRadius: CfRadius.bLg,
+                      border: Border.all(color: CfColors.border),
+                    ),
+                    padding: const EdgeInsets.all(CfSpace.s4),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         const Text(
-                          'Tautan Video YouTube / TikTok (PRD FR-41)',
+                          'Path Berkas File Video Lokal (MP4 / MKV / MOV)',
                           style: TextStyle(
                             color: CfColors.textPrimary,
                             fontSize: 13,
                             fontWeight: FontWeight.w600,
                           ),
                         ),
-                        Container(
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 8,
-                            vertical: 3,
+                        const SizedBox(height: CfSpace.s3),
+                        TextField(
+                          controller: _localPathController,
+                          readOnly: _isProcessing,
+                          style: TextStyle(
+                            color: _isProcessing
+                                ? CfColors.textSecondary
+                                : CfColors.textPrimary,
+                            fontSize: 13,
+                            fontFamily: 'GeistMono',
                           ),
-                          decoration: BoxDecoration(
-                            color: platformName == 'YouTube'
-                                ? Colors.red.withValues(alpha: 0.2)
-                                : platformName == 'TikTok'
-                                    ? Colors.cyan.withValues(alpha: 0.2)
-                                    : CfColors.surfaceRaised,
-                            borderRadius: CfRadius.bPill,
-                          ),
-                          child: Text(
-                            platformName,
-                            style: TextStyle(
-                              color: platformName == 'YouTube'
-                                  ? Colors.redAccent
-                                  : platformName == 'TikTok'
-                                      ? Colors.cyanAccent
-                                      : CfColors.textSecondary,
-                              fontSize: 10,
-                              fontWeight: FontWeight.bold,
+                          decoration: InputDecoration(
+                            hintText: r'D:\Videos\podcast_interview.mp4',
+                            hintStyle: const TextStyle(
+                              color: CfColors.textTertiary,
+                              fontSize: 12,
+                            ),
+                            prefixIcon: const Icon(
+                              LucideIcons.film,
+                              color: CfColors.brand,
+                              size: 18,
+                            ),
+                            suffixIcon: IconButton(
+                              icon: const Icon(
+                                LucideIcons.clipboard,
+                                size: 16,
+                                color: CfColors.textSecondary,
+                              ),
+                              tooltip: 'Tempel path',
+                              onPressed: _isProcessing
+                                  ? null
+                                  : _pasteFromClipboard,
+                            ),
+                            filled: true,
+                            fillColor: _isProcessing
+                                ? CfColors.surfaceRaised.withValues(alpha: 0.5)
+                                : CfColors.surfaceRaised,
+                            border: OutlineInputBorder(
+                              borderRadius: CfRadius.bMd,
+                              borderSide: BorderSide.none,
                             ),
                           ),
                         ),
                       ],
                     ),
-                    const SizedBox(height: CfSpace.s3),
-                    TextField(
-                      controller: _urlController,
-                      readOnly: _isProcessing,
-                      style: TextStyle(
-                        color: _isProcessing
-                            ? CfColors.textSecondary
-                            : CfColors.textPrimary,
-                        fontSize: 13,
-                        fontFamily: 'GeistMono',
-                      ),
-                      decoration: InputDecoration(
-                        hintText:
-                            'https://www.youtube.com/watch?v=... atau https://www.tiktok.com/@...',
-                        hintStyle: const TextStyle(
-                          color: CfColors.textTertiary,
-                          fontSize: 12,
-                        ),
-                        prefixIcon: const Icon(
-                          LucideIcons.globe,
-                          color: CfColors.brand,
-                          size: 18,
-                        ),
-                        suffixIcon: IconButton(
-                          icon: const Icon(
-                            LucideIcons.clipboard,
-                            size: 16,
-                            color: CfColors.textSecondary,
-                          ),
-                          tooltip: 'Tempel dari Clipboard',
-                          onPressed: _isProcessing ? null : _pasteFromClipboard,
-                        ),
-                        filled: true,
-                        fillColor: _isProcessing
-                            ? CfColors.surfaceRaised.withValues(alpha: 0.5)
-                            : CfColors.surfaceRaised,
-                        border: OutlineInputBorder(
-                          borderRadius: CfRadius.bMd,
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                      onChanged: (val) => setState(() {}),
-                    ),
-                  ],
-                ),
-              ),
-            ] else ...[
-              Container(
-                decoration: BoxDecoration(
-                  color: CfColors.surface,
-                  borderRadius: CfRadius.bLg,
-                  border: Border.all(color: CfColors.border),
-                ),
-                padding: const EdgeInsets.all(CfSpace.s4),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    const Text(
-                      'Path Berkas File Video Lokal (MP4 / MKV / MOV)',
-                      style: TextStyle(
-                        color: CfColors.textPrimary,
-                        fontSize: 13,
-                        fontWeight: FontWeight.w600,
-                      ),
-                    ),
-                    const SizedBox(height: CfSpace.s3),
-                    TextField(
-                      controller: _localPathController,
-                      readOnly: _isProcessing,
-                      style: TextStyle(
-                        color: _isProcessing
-                            ? CfColors.textSecondary
-                            : CfColors.textPrimary,
-                        fontSize: 13,
-                        fontFamily: 'GeistMono',
-                      ),
-                      decoration: InputDecoration(
-                        hintText: r'D:\Videos\podcast_interview.mp4',
-                        hintStyle: const TextStyle(
-                          color: CfColors.textTertiary,
-                          fontSize: 12,
-                        ),
-                        prefixIcon: const Icon(
-                          LucideIcons.film,
-                          color: CfColors.brand,
-                          size: 18,
-                        ),
-                        suffixIcon: IconButton(
-                          icon: const Icon(
-                            LucideIcons.clipboard,
-                            size: 16,
-                            color: CfColors.textSecondary,
-                          ),
-                          tooltip: 'Tempel path',
-                          onPressed: _isProcessing ? null : _pasteFromClipboard,
-                        ),
-                        filled: true,
-                        fillColor: _isProcessing
-                            ? CfColors.surfaceRaised.withValues(alpha: 0.5)
-                            : CfColors.surfaceRaised,
-                        border: OutlineInputBorder(
-                          borderRadius: CfRadius.bMd,
-                          borderSide: BorderSide.none,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-            const SizedBox(height: CfSpace.s3),
-
-            // 3. Checkbox Konfirmasi Hak Cipta Video (PRD FR-28)
-            Container(
-              decoration: BoxDecoration(
-                color: CfColors.surface,
-                borderRadius: CfRadius.bLg,
-                border: Border.all(
-                  color: _confirmRights
-                      ? CfColors.border
-                      : CfColors.warning.withValues(alpha: 0.6),
-                ),
-              ),
-              padding: const EdgeInsets.symmetric(
-                horizontal: CfSpace.s3,
-                vertical: CfSpace.s2,
-              ),
-              child: Row(
-                children: [
-                  Checkbox(
-                    value: _confirmRights,
-                    activeColor: CfColors.brand,
-                    checkColor: Colors.black,
-                    onChanged: _isProcessing
-                        ? null
-                        : (val) => setState(() => _confirmRights = val ?? false),
                   ),
-                  const Expanded(
+                ],
+                const SizedBox(height: CfSpace.s3),
+
+                // 3. Checkbox Konfirmasi Hak Cipta Video (PRD FR-28)
+                Container(
+                  decoration: BoxDecoration(
+                    color: CfColors.surface,
+                    borderRadius: CfRadius.bLg,
+                    border: Border.all(
+                      color: _confirmRights
+                          ? CfColors.border
+                          : CfColors.warning.withValues(alpha: 0.6),
+                    ),
+                  ),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: CfSpace.s3,
+                    vertical: CfSpace.s2,
+                  ),
+                  child: Row(
+                    children: [
+                      Checkbox(
+                        value: _confirmRights,
+                        activeColor: CfColors.brand,
+                        checkColor: Colors.black,
+                        onChanged: _isProcessing
+                            ? null
+                            : (val) =>
+                                  setState(() => _confirmRights = val ?? false),
+                      ),
+                      const Expanded(
+                        child: Text(
+                          'Saya mengonfirmasi memiliki hak resmi atas video ini (PRD FR-28).',
+                          style: TextStyle(
+                            color: CfColors.textPrimary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: CfSpace.s4),
+
+                // 4. Kartu Pre-Export Settings & Parameter Auto-Clipper AI
+                Container(
+                  decoration: BoxDecoration(
+                    color: CfColors.surface,
+                    borderRadius: CfRadius.bLg,
+                    border: Border.all(color: CfColors.border),
+                  ),
+                  padding: const EdgeInsets.all(CfSpace.s4),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text(
+                        'Pre-Export Settings & Parameter AI',
+                        style: TextStyle(
+                          color: CfColors.textPrimary,
+                          fontSize: 15,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      const Text(
+                        'Configure target clips, duration, and AI preferences before rendering starts',
+                        style: TextStyle(
+                          color: CfColors.textSecondary,
+                          fontSize: 12,
+                        ),
+                      ),
+                      const SizedBox(height: CfSpace.s4),
+                      _buildDropdownRow(
+                        'Bahasa Audio',
+                        _selectedLanguage,
+                        ['id (Indonesia)', 'en (English)', 'Auto-detect'],
+                        (v) => setState(() => _selectedLanguage = v!),
+                        enabled: !_isProcessing,
+                      ),
+                      const SizedBox(height: CfSpace.s3),
+                      _buildDropdownRow(
+                        'Aspek Rasio',
+                        _selectedAspectRatio,
+                        [
+                          '9:16 (Vertical Shorts)',
+                          '1:1 (Square)',
+                          '16:9 (Landscape)',
+                        ],
+                        (v) => setState(() => _selectedAspectRatio = v!),
+                        enabled: !_isProcessing,
+                      ),
+                      const SizedBox(height: CfSpace.s3),
+                      _buildDropdownRow(
+                        'Mode Crop',
+                        _selectedCropMode,
+                        ['Blur Fill', 'Center Crop', 'Face Tracking'],
+                        (v) => setState(() => _selectedCropMode = v!),
+                        enabled: !_isProcessing,
+                      ),
+                      const Padding(
+                        padding: EdgeInsets.symmetric(vertical: 14),
+                        child: Divider(color: CfColors.border, height: 1),
+                      ),
+                      _buildPreExportFields(
+                        onStateChanged: () {
+                          setState(() {});
+                          _persistFormToSession();
+                        },
+                        enabled: !_isProcessing,
+                      ),
+                    ],
+                  ),
+                ),
+                const SizedBox(height: CfSpace.s4),
+
+                // 5. Tombol Mulai Eksekusi
+                if (_isProcessing) ...[
+                  _buildCancelButton(),
+                ] else
+                  SizedBox(
+                    width: double.infinity,
+                    height: 46,
+                    child: ElevatedButton.icon(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: const Color(0xFF2563EB),
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: _isProcessing ? null : _startPipeline,
+                      icon: const Icon(LucideIcons.sparkles, size: 16),
+                      label: Text(
+                        _isProcessing
+                            ? 'Sedang Memproses AI...'
+                            : 'Start Export & Render →',
+                        style: const TextStyle(
+                          fontSize: 14,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ),
+                const SizedBox(height: CfSpace.s2),
+                CfButton.secondary(
+                  label: 'Buka Modal Pre-Export Settings',
+                  icon: LucideIcons.slidersHorizontal,
+                  isFullWidth: true,
+                  onPressed: _isProcessing
+                      ? null
+                      : _showPreExportSettingsDialog,
+                ),
+                if (_statusMessage != null) ...[
+                  const SizedBox(height: CfSpace.s2),
+                  Center(
                     child: Text(
-                      'Saya mengonfirmasi memiliki hak resmi atas video ini (PRD FR-28).',
-                      style: TextStyle(
-                        color: CfColors.textPrimary,
+                      _statusMessage!,
+                      style: const TextStyle(
+                        color: CfColors.brand,
                         fontSize: 12,
                         fontWeight: FontWeight.w500,
                       ),
+                      textAlign: TextAlign.center,
                     ),
                   ),
                 ],
-              ),
-            ),
-            const SizedBox(height: CfSpace.s4),
+                const SizedBox(height: CfSpace.s5),
 
-            // 4. Kartu Pre-Export Settings & Parameter Auto-Clipper AI
-            Container(
-              decoration: BoxDecoration(
-                color: CfColors.surface,
-                borderRadius: CfRadius.bLg,
-                border: Border.all(color: CfColors.border),
-              ),
-              padding: const EdgeInsets.all(CfSpace.s4),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text(
-                    'Pre-Export Settings & Parameter AI',
-                    style: TextStyle(
-                      color: CfColors.textPrimary,
-                      fontSize: 15,
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  const Text(
-                    'Configure target clips, duration, and AI preferences before rendering starts',
-                    style: TextStyle(
-                      color: CfColors.textSecondary,
-                      fontSize: 12,
-                    ),
-                  ),
-                  const SizedBox(height: CfSpace.s4),
-                  _buildDropdownRow(
-                    'Bahasa Audio',
-                    _selectedLanguage,
-                    ['id (Indonesia)', 'en (English)', 'Auto-detect'],
-                    (v) => setState(() => _selectedLanguage = v!),
-                    enabled: !_isProcessing,
-                  ),
-                  const SizedBox(height: CfSpace.s3),
-                  _buildDropdownRow(
-                    'Aspek Rasio',
-                    _selectedAspectRatio,
-                    [
-                      '9:16 (Vertical Shorts)',
-                      '1:1 (Square)',
-                      '16:9 (Landscape)',
-                    ],
-                    (v) => setState(() => _selectedAspectRatio = v!),
-                    enabled: !_isProcessing,
-                  ),
-                  const SizedBox(height: CfSpace.s3),
-                  _buildDropdownRow(
-                    'Mode Crop',
-                    _selectedCropMode,
-                    ['Blur Fill', 'Center Crop', 'Face Tracking'],
-                    (v) => setState(() => _selectedCropMode = v!),
-                    enabled: !_isProcessing,
-                  ),
-                  const Padding(
-                    padding: EdgeInsets.symmetric(vertical: 14),
-                    child: Divider(color: CfColors.border, height: 1),
-                  ),
-                  _buildPreExportFields(
-                    onStateChanged: () {
-                      setState(() {});
-                      _persistFormToSession();
-                    },
-                    enabled: !_isProcessing,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: CfSpace.s4),
-
-            // 5. Tombol Mulai Eksekusi
-            if (_isProcessing) ...[
-              _buildCancelButton(),
-            ] else SizedBox(
-              width: double.infinity,
-              height: 46,
-              child: ElevatedButton.icon(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: const Color(0xFF2563EB),
-                  foregroundColor: Colors.white,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                onPressed: _isProcessing ? null : _startPipeline,
-                icon: const Icon(LucideIcons.sparkles, size: 16),
-                label: Text(
-                  _isProcessing
-                      ? 'Sedang Memproses AI...'
-                      : 'Start Export & Render →',
-                  style: const TextStyle(
+                // 6. Empat Kartu Tahap Pipeline (FR-43)
+                const Text(
+                  'Tahapan Pipeline (FR-43)',
+                  style: TextStyle(
+                    color: CfColors.textPrimary,
                     fontSize: 14,
-                    fontWeight: FontWeight.bold,
+                    fontWeight: FontWeight.w600,
                   ),
                 ),
-              ),
-            ),
-            const SizedBox(height: CfSpace.s2),
-            CfButton.secondary(
-              label: 'Buka Modal Pre-Export Settings',
-              icon: LucideIcons.slidersHorizontal,
-              isFullWidth: true,
-              onPressed: _isProcessing ? null : _showPreExportSettingsDialog,
-            ),
-            if (_statusMessage != null) ...[
-              const SizedBox(height: CfSpace.s2),
-              Center(
-                child: Text(
-                  _statusMessage!,
-                  style: const TextStyle(
-                    color: CfColors.brand,
-                    fontSize: 12,
-                    fontWeight: FontWeight.w500,
+                const SizedBox(height: CfSpace.s3),
+                for (final (stage, status, progress) in [
+                  (PipelineStage.ingest, _ingestStatus, _ingestProgress),
+                  (
+                    PipelineStage.transcribe,
+                    _transcribeStatus,
+                    _transcribeProgress,
                   ),
-                  textAlign: TextAlign.center,
+                  (PipelineStage.analyze, _analyzeStatus, _analyzeProgress),
+                  (PipelineStage.render, _renderStatus, _renderProgress),
+                ]) ...[
+                  PipelineCard(
+                    stage: stage,
+                    status: status,
+                    progress: progress,
+                    detail: status == CfStatusType.running
+                        ? _stageDetail
+                        : null,
+                    errorMessage: status == CfStatusType.failed
+                        ? _statusMessage
+                        : null,
+                    onCancel:
+                        status == CfStatusType.running &&
+                            _activeJobId != null &&
+                            !_isCancelling
+                        ? _cancelJob
+                        : null,
+                  ),
+                  if (stage != PipelineStage.render)
+                    const SizedBox(height: CfSpace.s3),
+                ],
+                const SizedBox(height: CfSpace.s4),
+
+                // 7. Live Terminal & Backend Logs
+                _buildTerminalLogConsole(),
+                const SizedBox(height: CfSpace.s5),
+
+                CfButton.secondary(
+                  label: 'Buka Hasil di Layar Review',
+                  icon: LucideIcons.checkSquare,
+                  isFullWidth: true,
+                  onPressed: _openReview,
                 ),
-              ),
-            ],
-            const SizedBox(height: CfSpace.s5),
-
-            // 6. Empat Kartu Tahap Pipeline (FR-43)
-            const Text(
-              'Tahapan Pipeline (FR-43)',
-              style: TextStyle(
-                color: CfColors.textPrimary,
-                fontSize: 14,
-                fontWeight: FontWeight.w600,
-              ),
+              ],
             ),
-            const SizedBox(height: CfSpace.s3),
-            for (final (stage, status, progress) in [
-              (PipelineStage.ingest, _ingestStatus, _ingestProgress),
-              (PipelineStage.transcribe, _transcribeStatus, _transcribeProgress),
-              (PipelineStage.analyze, _analyzeStatus, _analyzeProgress),
-              (PipelineStage.render, _renderStatus, _renderProgress),
-            ]) ...[
-              PipelineCard(
-                stage: stage,
-                status: status,
-                progress: progress,
-                detail: status == CfStatusType.running ? _stageDetail : null,
-                errorMessage: status == CfStatusType.failed ? _statusMessage : null,
-                onCancel: status == CfStatusType.running && _activeJobId != null && !_isCancelling
-                    ? _cancelJob
-                    : null,
-              ),
-              if (stage != PipelineStage.render) const SizedBox(height: CfSpace.s3),
-            ],
-            const SizedBox(height: CfSpace.s4),
-
-            // 7. Live Terminal & Backend Logs
-            _buildTerminalLogConsole(),
-            const SizedBox(height: CfSpace.s5),
-
-            CfButton.secondary(
-              label: 'Buka Hasil di Layar Review',
-              icon: LucideIcons.checkSquare,
-              isFullWidth: true,
-              onPressed: _openReview,
-            ),
-          ],
+          ),
         ),
-      ),
-    ),
         // Chip pipeline dipindah ke StudioJobOverlayHost (global) agar
         // tetap terlihat di Review/Editor saat download berjalan.
       ],
@@ -1728,14 +1850,22 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             ),
             decoration: BoxDecoration(
               color: const Color(0xFF161B22),
-              borderRadius: const BorderRadius.vertical(top: Radius.circular(12)),
+              borderRadius: const BorderRadius.vertical(
+                top: Radius.circular(12),
+              ),
               border: Border(
-                bottom: BorderSide(color: CfColors.border.withValues(alpha: 0.5)),
+                bottom: BorderSide(
+                  color: CfColors.border.withValues(alpha: 0.5),
+                ),
               ),
             ),
             child: Row(
               children: [
-                const Icon(LucideIcons.terminal, size: 16, color: CfColors.brand),
+                const Icon(
+                  LucideIcons.terminal,
+                  size: 16,
+                  color: CfColors.brand,
+                ),
                 const SizedBox(width: 8),
                 const Text(
                   'Live Backend & Pipeline Logs',
@@ -1748,11 +1878,16 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                 const SizedBox(width: 8),
                 if (_isProcessing)
                   Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 2,
+                    ),
                     decoration: BoxDecoration(
                       color: CfColors.brand.withValues(alpha: 0.15),
                       borderRadius: CfRadius.bPill,
-                      border: Border.all(color: CfColors.brand.withValues(alpha: 0.5)),
+                      border: Border.all(
+                        color: CfColors.brand.withValues(alpha: 0.5),
+                      ),
                     ),
                     child: const Row(
                       mainAxisSize: MainAxisSize.min,
@@ -1779,7 +1914,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                   ),
                 const Spacer(),
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
                     color: Colors.white.withValues(alpha: 0.05),
                     borderRadius: CfRadius.bPill,
@@ -1795,12 +1933,17 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                 const SizedBox(width: 6),
                 IconButton(
                   icon: Icon(
-                    _showTerminalLogs ? LucideIcons.chevronUp : LucideIcons.chevronDown,
+                    _showTerminalLogs
+                        ? LucideIcons.chevronUp
+                        : LucideIcons.chevronDown,
                     size: 16,
                     color: CfColors.textSecondary,
                   ),
-                  tooltip: _showTerminalLogs ? 'Sembunyikan Log' : 'Tampilkan Log',
-                  onPressed: () => setState(() => _showTerminalLogs = !_showTerminalLogs),
+                  tooltip: _showTerminalLogs
+                      ? 'Sembunyikan Log'
+                      : 'Tampilkan Log',
+                  onPressed: () =>
+                      setState(() => _showTerminalLogs = !_showTerminalLogs),
                   visualDensity: VisualDensity.compact,
                   padding: EdgeInsets.zero,
                   constraints: const BoxConstraints(),
@@ -1831,8 +1974,11 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                       itemBuilder: (ctx, idx) {
                         final entry = _jobLogs[idx];
                         final ts = entry['timestamp'] as String? ?? '';
-                        final timeOnly = ts.length >= 19 ? ts.substring(11, 19) : ts;
-                        final stage = (entry['stage'] as String? ?? 'info').toUpperCase();
+                        final timeOnly = ts.length >= 19
+                            ? ts.substring(11, 19)
+                            : ts;
+                        final stage = (entry['stage'] as String? ?? 'info')
+                            .toUpperCase();
                         final msg = entry['message'] as String? ?? '';
 
                         Color stageColor = CfColors.brand;
@@ -1863,7 +2009,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                                 const SizedBox(width: 6),
                               ],
                               Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 1),
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 4,
+                                  vertical: 1,
+                                ),
                                 decoration: BoxDecoration(
                                   color: stageColor.withValues(alpha: 0.15),
                                   borderRadius: BorderRadius.circular(4),
@@ -1909,15 +2058,22 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
       child: OutlinedButton.icon(
         style: OutlinedButton.styleFrom(
           foregroundColor: CfColors.error,
-          side: BorderSide(color: CfColors.error.withValues(alpha: canCancel ? 0.8 : 0.3)),
-          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          side: BorderSide(
+            color: CfColors.error.withValues(alpha: canCancel ? 0.8 : 0.3),
+          ),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
         ),
         onPressed: canCancel ? _cancelJob : null,
         icon: _isCancelling
             ? const SizedBox(
                 width: 14,
                 height: 14,
-                child: CircularProgressIndicator(strokeWidth: 2, color: CfColors.error),
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                  color: CfColors.error,
+                ),
               )
             : const Icon(LucideIcons.squareX, size: 16),
         label: Text(
@@ -1978,4 +2134,3 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     );
   }
 }
-

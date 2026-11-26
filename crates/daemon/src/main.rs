@@ -106,6 +106,7 @@ async fn run_serve(config: AppConfig) -> Result<()> {
     let res_work_dir = config.work_dir.clone();
     tokio::spawn(async move {
         let _ = clipforge_media::hardware_capabilities().await;
+        clipforge_media::sample_gpu_runtime_async().await;
         let _ = clipforge_media::sample_resource_pressure(
             &res_work_dir,
             clipforge_media::hw_profile::active_interactive_jobs(),
@@ -113,6 +114,7 @@ async fn run_serve(config: AppConfig) -> Result<()> {
         let mut tick = tokio::time::interval(Duration::from_secs(5));
         loop {
             tick.tick().await;
+            clipforge_media::sample_gpu_runtime_async().await;
             let _ = clipforge_media::sample_resource_pressure(
                 &res_work_dir,
                 clipforge_media::hw_profile::active_interactive_jobs(),
@@ -124,9 +126,10 @@ async fn run_serve(config: AppConfig) -> Result<()> {
     let maintenance_work_dir = config.work_dir.clone();
     tokio::spawn(async move {
         let cfg = clipforge_pipeline::storage::StorageCleanupConfig::default();
+        // Pada boot (sebelum request baru masuk), bersihkan seluruh sisa crash `.tmp` & ekstraksi yatim segera.
         let _ = clipforge_pipeline::storage::cleanup_orphan_temps_on_boot(
             &maintenance_work_dir,
-            cfg.orphan_tmp_max_age,
+            Duration::ZERO,
         )
         .await;
         let mut tick = tokio::time::interval(Duration::from_secs(5 * 60));
@@ -201,6 +204,46 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
                             ))
                         }
                     }
+                    JobKind::Analyze => {
+                        if let Some(src_id_str) =
+                            job.payload.get("source_id").and_then(|v| v.as_str())
+                        {
+                            if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
+                                let target_count = job
+                                    .payload
+                                    .get("target_count")
+                                    .and_then(|v| v.as_u64())
+                                    .unwrap_or(10) as usize;
+                                let mode = job
+                                    .payload
+                                    .get("mode")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("append");
+                                let batch_id = job
+                                    .payload
+                                    .get("batch_id")
+                                    .and_then(|v| v.as_str())
+                                    .and_then(|s| uuid::Uuid::parse_str(s).ok());
+                                orchestrator
+                                    .process_incremental_analyze(
+                                        src_id,
+                                        target_count,
+                                        mode,
+                                        batch_id,
+                                        Some(job_id),
+                                    )
+                                    .await
+                            } else {
+                                Err(clipforge_core::CoreError::Validation(
+                                    "Invalid source_id in payload".into(),
+                                ))
+                            }
+                        } else {
+                            Err(clipforge_core::CoreError::Validation(
+                                "Missing source_id in payload".into(),
+                            ))
+                        }
+                    }
                     JobKind::Render => {
                         if let Some(clip_id_str) =
                             job.payload.get("clip_id").and_then(|v| v.as_str())
@@ -229,6 +272,14 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
                     r = work => r,
                     _ = wait_until_cancelled(&pool, job_id) => {
                         warn!("Job {} dibatalkan oleh pengguna; pekerjaan dihentikan.", job_id);
+                        if let Some(batch_id) = job.payload.get("batch_id").and_then(|v| v.as_str()).and_then(|s| uuid::Uuid::parse_str(s).ok()) {
+                            let _ = sqlx::query(
+                                "UPDATE clip_generation_batches SET status = 'cancelled', completed_at = now() WHERE id = $1 AND status = 'running'",
+                            )
+                            .bind(batch_id)
+                            .execute(&pool)
+                            .await;
+                        }
                         continue;
                     }
                 };
@@ -243,15 +294,30 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
                     }
                     Err(e) => {
                         error!("Job {} failed: {}", job_id, e);
-                        let _ = JobQueue::fail_job(&pool, job_id, &e.to_string(), job.attempts < 3)
+                        let retryable = job.attempts < 3;
+                        let _ = JobQueue::fail_job(&pool, job_id, &e.to_string(), retryable)
                             .await;
-                        // PRD P8: Bila job gagal, tandai status sources sebagai failed
+                        if !retryable {
+                            if let Some(batch_id) = job.payload.get("batch_id").and_then(|v| v.as_str()).and_then(|s| uuid::Uuid::parse_str(s).ok()) {
+                                let _ = sqlx::query(
+                                    "UPDATE clip_generation_batches SET status = 'failed', reason = $2, completed_at = now() WHERE id = $1 AND status = 'running'",
+                                )
+                                .bind(batch_id)
+                                .bind(e.to_string())
+                                .execute(&pool)
+                                .await;
+                            }
+                        }
+                        // PRD P8: Bila job gagal & belum punya klip, tandai status sources sebagai failed.
+                        // Jika sudah punya klip (mis. batch inkremental), proyek dan klip lama tetap 'ready'.
                         if let Some(src_id_str) = job.payload.get("source_id").and_then(|v| v.as_str()) {
                             if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
-                                let _ = sqlx::query("UPDATE sources SET status = 'failed' WHERE id = $1")
-                                    .bind(src_id)
-                                    .execute(&pool)
-                                    .await;
+                                let _ = sqlx::query(
+                                    "UPDATE sources SET status = 'failed' WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM clips WHERE source_id = $1)",
+                                )
+                                .bind(src_id)
+                                .execute(&pool)
+                                .await;
                             }
                         }
                     }

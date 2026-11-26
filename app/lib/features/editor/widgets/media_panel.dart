@@ -880,6 +880,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
   }
 
   Future<T?> _run<T>(String label, Future<T> Function() job) async {
+    if (_busy) return null;
     setState(() {
       _busy = true;
       _busyLabel = label;

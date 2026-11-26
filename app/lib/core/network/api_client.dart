@@ -170,9 +170,24 @@ class _CorrelationAndErrorInterceptor extends Interceptor {
     // Bungkus error Dio menjadi ApiException yang lebih informatif.
     final statusCode = err.response?.statusCode;
     final data = err.response?.data;
+    final requestId = err.requestOptions.headers['X-Request-Id']?.toString();
+
+    String? code;
+    if (err.type == DioExceptionType.cancel) {
+      code = 'CANCELLED';
+    } else if (data is Map<String, dynamic>) {
+      final errObj = data['error'];
+      if (errObj is Map<String, dynamic> && errObj['code'] != null) {
+        code = errObj['code'].toString();
+      } else if (data['code'] != null) {
+        code = data['code'].toString();
+      }
+    }
 
     String message;
-    if (data is Map<String, dynamic> && data.containsKey('message') && data['message'] != null) {
+    if (err.type == DioExceptionType.cancel) {
+      message = 'Permintaan dibatalkan oleh pengguna.';
+    } else if (data is Map<String, dynamic> && data.containsKey('message') && data['message'] != null) {
       message = data['message'].toString();
     } else if (data is Map<String, dynamic> && data.containsKey('error') && data['error'] != null) {
       final errObj = data['error'];
@@ -193,6 +208,8 @@ class _CorrelationAndErrorInterceptor extends Interceptor {
 
     final apiError = ApiException(
       statusCode: statusCode,
+      code: code,
+      requestId: requestId,
       message: message,
       originalError: err,
     );
@@ -212,13 +229,21 @@ class _CorrelationAndErrorInterceptor extends Interceptor {
 class ApiException implements Exception {
   const ApiException({
     this.statusCode,
+    this.code,
+    this.requestId,
     required this.message,
     this.originalError,
   });
 
   final int? statusCode;
+  final String? code;
+  final String? requestId;
   final String message;
   final DioException? originalError;
+
+  /// Apakah dibatalkan oleh client atau server (`409 CANCELLED` / `DioExceptionType.cancel`).
+  bool get isCancelled =>
+      originalError?.type == DioExceptionType.cancel || code == 'CANCELLED';
 
   /// Apakah error ini karena tidak ada koneksi ke server.
   bool get isConnectionError =>

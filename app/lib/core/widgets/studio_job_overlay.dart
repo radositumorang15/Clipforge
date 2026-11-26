@@ -136,9 +136,10 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
         SnackBar(
           backgroundColor: CfColors.brand,
           duration: const Duration(seconds: 8),
-          content: const Text(
-            'Pipeline selesai — kandidat klip siap. Buka proyek baru atau tetap di layar ini.',
-            style: TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
+          content: Text(
+            s.statusMessage ??
+                'Pipeline selesai — kandidat klip siap. Buka proyek baru atau tetap di layar ini.',
+            style: const TextStyle(color: Colors.black, fontWeight: FontWeight.bold),
           ),
           action: SnackBarAction(
             label: 'Buka Review',
@@ -224,7 +225,9 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
     final inEditor = appRouter.routeInformationProvider.value.uri.path
         .startsWith('/editor');
     final showGlobalBake =
-        activeBake != null && activeBake.isActive && !inEditor;
+        activeBake != null &&
+        !inEditor &&
+        (activeBake.isActive || activeBake.failed || activeBake.cancelled);
 
     return Stack(
       fit: StackFit.expand,
@@ -233,7 +236,9 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
         FloatingProgressChip(
           visible: showChip,
           title: _titleFor(session),
-          detail: session.stageLabel ?? session.statusMessage,
+          detail: session.isCancelling
+              ? 'Membatalkan proses…'
+              : (session.stageLabel ?? session.statusMessage),
           percent: percent,
           phase: _phaseFor(session),
           initialOffset: const Offset(16, 88),
@@ -241,6 +246,12 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
           onOpen: session.isProcessing
               ? _openStudio
               : () => _openJobInReview(session),
+          onCancel: session.isProcessing
+              ? () => unawaited(
+                    ref.read(studioSessionProvider.notifier).cancelActiveJob(),
+                  )
+              : null,
+          isCancelling: session.isCancelling,
           onDismiss: () {
             if (session.isProcessing) {
               ref.read(studioJobChipDismissedProvider.notifier).dismiss();
@@ -258,15 +269,20 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
             percent: activeBake.percent?.clamp(0, 99),
             phase: activeBake.failed
                 ? FloatingProgressPhase.error
-                : (activeBake.done
-                    ? FloatingProgressPhase.success
-                    : FloatingProgressPhase.running),
+                : (activeBake.cancelled
+                    ? FloatingProgressPhase.error
+                    : (activeBake.done
+                        ? FloatingProgressPhase.success
+                        : FloatingProgressPhase.running)),
             waitReason: activeBake.waitReason,
             queuePosition: activeBake.queuePosition,
+            etaSeconds: activeBake.etaSeconds,
+            elapsedMs: activeBake.elapsedMs,
+            stalled: activeBake.stalled,
             initialOffset: const Offset(16, 152),
             openTooltip: 'Buka Editor',
             onOpen: () => appRouter.go('/editor?clipId=${activeBake.clipId}'),
-            onCancel: activeBake.canCancel
+            onCancel: activeBake.isActive && activeBake.canCancel
                 ? () {
                     unawaited(cancelMotionPreview(ref, activeBake.clipId));
                     ref.read(activeBakeTaskProvider.notifier).finish(

@@ -42,6 +42,7 @@ import '../../../core/widgets/clip_timeline.dart';
 import '../../../core/widgets/preview_timeline_split.dart';
 import '../../../core/widgets/score_bar.dart';
 import '../../../core/widgets/score_bar_group.dart';
+import '../../../core/widgets/task_error_dialog.dart';
 
 class ReviewScreen extends ConsumerStatefulWidget {
   const ReviewScreen({super.key});
@@ -59,11 +60,16 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   int _videoSetupGen = 0;
   bool _isPlayerLoading = false;
   bool _hasPlayerError = false;
+
   /// Posisi playback di luar setState: hanya widget yang memakainya yang dibangun ulang.
   final ValueNotifier<int> _playbackMs = ValueNotifier<int>(0);
   bool _showProjectsOverview = false;
   bool _isTrimming = false;
+  String? _decisionInFlightClipId;
+  ({Clip clip, int startMs, int endMs})? _queuedTrim;
+  final Map<String, int> _trimSeqByClip = {};
   final Map<String, Clip> _trimOverrides = {};
+
   /// Override penuh setelah reset ke asli (sampai provider refresh / edit baru).
   final Map<String, Clip> _localClipOverrides = {};
   Clip? _boundsClip;
@@ -78,7 +84,6 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   final Set<String> _motionRenderQueued = {};
   Timer? _captionMotionTimer;
   Timer? _proxyRetryTimer;
-  Timer? _angleSaveTimer;
   int _proxyRetryAttempt = 0;
   String? _proxyRetryClipId;
 
@@ -111,7 +116,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     onFlushFailed: (confirmed, _) {
       if (!mounted) return;
       final prev = _trimOverrides[confirmed.clipId];
-      if (prev != null && confirmed.editSpec != null) {
+      if (!_editCtl.hasPendingFor(confirmed.clipId) &&
+          prev != null &&
+          confirmed.editSpec != null) {
         setState(() {
           _trimOverrides[confirmed.clipId] = prev.copyWith(
             editSpec: confirmed.editSpec,
@@ -121,9 +128,25 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         });
       }
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Gagal menyimpan perubahan timeline'),
+        SnackBar(
+          content: const Text('Gagal menyimpan perubahan timeline'),
           backgroundColor: CfColors.error,
+          action: SnackBarAction(
+            label: 'Rincian',
+            textColor: Colors.white,
+            onPressed: () {
+              showTaskFailureDialog(
+                context,
+                report: TaskFailureReport.fromException(
+                  whatFailed: 'Gagal Menyimpan Perubahan Timeline',
+                  clipLabel: confirmed.clipId,
+                  stage: 'Sinkronisasi Edit (PUT /clips)',
+                  error:
+                      'Konflik revisi atau koneksi saat menyimpan edit timeline',
+                ),
+              );
+            },
+          ),
         ),
       );
     },
@@ -158,8 +181,11 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
   List<Clip> _candidates = const [];
 
-  String get _mediaHost =>
-      ref.read(dioProvider).options.baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
+  String get _mediaHost => ref
+      .read(dioProvider)
+      .options
+      .baseUrl
+      .replaceAll(RegExp(r'/api/v1/?$'), '');
 
   /// Gabungkan override lokal tanpa menimpa `captions` / data server yang lebih baru.
   Clip _resolveDisplayedClip(Clip rawClip) {
@@ -175,14 +201,17 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       if (serverCaps is Map<String, dynamic>) {
         mergedEdit['captions'] = Map<String, dynamic>.from(serverCaps);
       }
-      final fromProvider =
-          ref.read(clipCaptionsProvider(rawClip.id)).value?.editSpec;
+      final fromProvider = ref
+          .read(clipCaptionsProvider(rawClip.id))
+          .value
+          ?.editSpec;
       if (fromProvider != null) {
         final caps = Map<String, dynamic>.from(
           (mergedEdit['captions'] as Map<String, dynamic>?) ?? {},
         );
-        caps['overrides'] =
-            fromProvider.overrides.map((o) => o.toJson()).toList();
+        caps['overrides'] = fromProvider.overrides
+            .map((o) => o.toJson())
+            .toList();
         mergedEdit['captions'] = caps;
       }
       clip = clip.copyWith(
@@ -201,14 +230,19 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     return clip;
   }
 
-  void _handleMotionPlanUpdated(String clipId, Map<String, dynamic> plan, String? previewPath) {
+  void _handleMotionPlanUpdated(
+    String clipId,
+    Map<String, dynamic> plan,
+    String? previewPath,
+  ) {
     setState(() {
       _previewVersion++;
       _localClipOverrides.remove(clipId);
       _motionPlanOverrides[clipId] = plan;
       _motionStale.remove(clipId);
       if (previewPath != null) {
-        _motionPreviewUrls[clipId] = '$_mediaHost$previewPath?v=$_previewVersion';
+        _motionPreviewUrls[clipId] =
+            '$_mediaHost$previewPath?v=$_previewVersion';
       } else {
         _motionPreviewUrls.remove(clipId);
         _motionChecked.remove(clipId);
@@ -224,7 +258,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
 
     final styleId = ref.read(selectedClipStyleProvider);
     final styles = ref.read(clipStylesProvider).value ?? const [];
-    final styleName = styles
+    final styleName =
+        styles
             .where((s) => s['id'] == styleId)
             .map((s) => (s['name'] as String?) ?? styleId)
             .firstOrNull ??
@@ -307,7 +342,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           failed == 0
               ? 'Gaya "$styleName" diterapkan ke $success klip.'
               : 'Selesai: $success berhasil, $failed gagal'
-                  '${lastError != null ? ' — $lastError' : ''}',
+                    '${lastError != null ? ' — $lastError' : ''}',
           style: TextStyle(
             color: failed == 0 ? Colors.black : CfColors.textPrimary,
           ),
@@ -362,13 +397,15 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       return;
     }
     if (urls.preview == null) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        backgroundColor: CfColors.surfaceRaised,
-        content: Text(
-          'Render preview motion gagal. Cek backend lalu coba lagi.',
-          style: TextStyle(color: CfColors.textPrimary),
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: CfColors.surfaceRaised,
+          content: Text(
+            'Render preview motion gagal. Cek backend lalu coba lagi.',
+            style: TextStyle(color: CfColors.textPrimary),
+          ),
         ),
-      ));
+      );
     }
   }
 
@@ -402,7 +439,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   /// Koreksi transkrip (override kata) ikut ke subtitle & teks motion: preview motion dirender
   /// ulang di latar, versi lama tetap diputar sampai yang baru siap.
   void _listenCaptionEdits(Clip clip) {
-    ref.listen<AsyncValue<ClipCaptionsData?>>(clipCaptionsProvider(clip.id), (prev, next) {
+    ref.listen<AsyncValue<ClipCaptionsData?>>(clipCaptionsProvider(clip.id), (
+      prev,
+      next,
+    ) {
       if (next.isLoading || !clip.hasMotionPlan) return;
       final after = next.value?.editSpec.overrides;
       if (after == null) return;
@@ -435,7 +475,6 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   void dispose() {
     _captionMotionTimer?.cancel();
     _proxyRetryTimer?.cancel();
-    _angleSaveTimer?.cancel();
     unawaited(_editCtl.flushAll().whenComplete(_editCtl.dispose));
     _videoController?.dispose();
     _playbackMs.dispose();
@@ -508,7 +547,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       _videoController = null;
       if (oldController != null) {
         try {
-          if (oldController.value.isInitialized && oldController.value.isPlaying) {
+          if (oldController.value.isInitialized &&
+              oldController.value.isPlaying) {
             await oldController.pause();
           }
           await oldController.dispose();
@@ -524,7 +564,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           : '';
 
       // Urutan: proxy lokal → proxy HTTP → clip_cuts → video sumber (downloads).
-      final attempts = <({String label, File? file, String? url, bool clipNative})>[];
+      final attempts =
+          <({String label, File? file, String? url, bool clipNative})>[];
 
       if (!kIsWeb) {
         for (final path in [
@@ -665,7 +706,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         if (!mounted || _videoController != newController) return;
         final c = _boundsClip ?? clip;
         final pos = newController!.value.position;
-        final start = Duration(milliseconds: _videoIsClipNative ? 0 : c.startMs);
+        final start = Duration(
+          milliseconds: _videoIsClipNative ? 0 : c.startMs,
+        );
         final end = _videoIsClipNative
             ? Duration(milliseconds: c.durationMs)
             : Duration(milliseconds: c.endMs);
@@ -724,7 +767,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       setState(() => _isPlaying = false);
     } else {
       final pos = _videoController!.value.position;
-      final start = Duration(milliseconds: _videoIsClipNative ? 0 : clip.startMs);
+      final start = Duration(
+        milliseconds: _videoIsClipNative ? 0 : clip.startMs,
+      );
       final end = _videoIsClipNative
           ? Duration(milliseconds: clip.durationMs)
           : Duration(milliseconds: clip.endMs);
@@ -740,29 +785,46 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     }
   }
 
-  void _handleApprove(Clip currentClip, int totalClips) {
-    ref
-        .read(apiClientProvider)
-        .post<dynamic>('/clips/${currentClip.id}/approve')
-        .then((_) {}, onError: (_) {});
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        backgroundColor: CfColors.surfaceRaised,
-        content: Text(
-          'Klip disetujui: ${currentClip.title ?? currentClip.hookHeadline ?? ""}',
-          style: const TextStyle(color: CfColors.textPrimary),
+  Future<void> _handleApprove(Clip currentClip, int totalClips) async {
+    if (_decisionInFlightClipId == currentClip.id) return;
+    setState(() => _decisionInFlightClipId = currentClip.id);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref
+          .read(apiClientProvider)
+          .post<dynamic>('/clips/${currentClip.id}/approve');
+      if (!mounted) return;
+      ref.invalidate(clipsProvider(ref.read(activeSourceIdProvider)));
+      ref.invalidate(allClipsProvider);
+      ref.invalidate(scheduledClipsProvider);
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: CfColors.surfaceRaised,
+          content: Text(
+            'Klip disetujui: ${currentClip.title ?? currentClip.hookHeadline ?? currentClip.id}',
+            style: const TextStyle(color: CfColors.textPrimary),
+          ),
+          duration: const Duration(seconds: 3),
         ),
-        action: SnackBarAction(
-          label: 'Urungkan',
-          textColor: CfColors.brand,
-          onPressed: () {},
+      );
+      if (_currentIndex < totalClips - 1) _selectIndex(_currentIndex + 1);
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: CfColors.error,
+          content: Text(
+            'Gagal menyetujui klip "${currentClip.title ?? currentClip.hookHeadline ?? currentClip.id}": '
+            '${e.toString().replaceFirst(RegExp(r'^ApiException( \(\d+\))?: '), '')}',
+          ),
+          duration: const Duration(seconds: 4),
         ),
-        persist: false,
-        duration: const Duration(seconds: 4),
-      ),
-    );
-    if (_currentIndex < totalClips - 1) _selectIndex(_currentIndex + 1);
+      );
+    } finally {
+      if (mounted && _decisionInFlightClipId == currentClip.id) {
+        setState(() => _decisionInFlightClipId = null);
+      }
+    }
   }
 
   int _sourceDurationMsFor(Clip clip) {
@@ -818,8 +880,18 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     final newStart = startMs ?? clip.startMs;
     final newEnd = endMs ?? clip.endMs;
     if (newEnd <= newStart || newEnd - newStart < 1000) return;
-    if (_isTrimming) return;
+    if (_isTrimming) {
+      _queuedTrim = (
+        clip: _trimOverrides[clip.id] ?? clip,
+        startMs: newStart,
+        endMs: newEnd,
+      );
+      return;
+    }
+    final reqSeq = (_trimSeqByClip[clip.id] ?? 0) + 1;
+    _trimSeqByClip[clip.id] = reqSeq;
     setState(() => _isTrimming = true);
+    var queuedDispatched = false;
     try {
       // Flush edit pending sebelum trim agar batas tidak memakai edit_rev usang.
       await _editCtl.flushNow();
@@ -830,20 +902,22 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         endMs: newEnd,
       );
       if (!mounted) return;
+      if (_trimSeqByClip[clip.id] != reqSeq) return;
       if (trim.ok) {
+        final baseClip = _trimOverrides[clip.id] ?? clip;
         final shiftedMotion = _shiftMotionBeatsForTrim(
-          clip.motionSpec,
-          clip.startMs,
+          baseClip.motionSpec,
+          baseClip.startMs,
           newStart,
           newEnd,
         );
-        final updated = clip.copyWith(
+        final updated = baseClip.copyWith(
           startMs: newStart,
           endMs: newEnd,
           durationMs: newEnd - newStart,
           motionSpec: shiftedMotion,
-          editRev: trim.editRev ?? clip.editRev,
-          motionRev: trim.motionRev ?? clip.motionRev,
+          editRev: trim.editRev ?? baseClip.editRev,
+          motionRev: trim.motionRev ?? baseClip.motionRev,
         );
         _boundsClip = updated;
         _seedEditConfirmed(updated);
@@ -860,9 +934,45 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         if (updated.hasMotionPlan) {
           unawaited(_renderMotionPreview(updated, force: true));
         }
+      } else if (_queuedTrim == null) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: const Text('Gagal menyimpan perubahan durasi trim klip.'),
+            backgroundColor: CfColors.error,
+            action: SnackBarAction(
+              label: 'Rincian',
+              textColor: Colors.white,
+              onPressed: () {
+                showTaskFailureDialog(
+                  context,
+                  report: TaskFailureReport.fromException(
+                    whatFailed: 'Gagal Menyimpan Trim Klip',
+                    clipLabel: clip.title ?? clip.id,
+                    stage: 'Trim Batas Klip',
+                    error:
+                        'Konflik revisi atau server gagal memperbarui rentang klip.',
+                  ),
+                );
+              },
+            ),
+          ),
+        );
       }
     } finally {
-      if (mounted) setState(() => _isTrimming = false);
+      final next = _queuedTrim;
+      _queuedTrim = null;
+      if (mounted) {
+        setState(() => _isTrimming = false);
+        if (next != null) {
+          queuedDispatched = true;
+          unawaited(
+            _handleTrim(next.clip, startMs: next.startMs, endMs: next.endMs),
+          );
+        }
+      }
+      if (!mounted && !queuedDispatched) {
+        // Nothing else to flush locally; _editCtl handles persistence in dispose.
+      }
     }
   }
 
@@ -883,14 +993,17 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     if (serverCaps is Map<String, dynamic>) {
       mergedSpec['captions'] = Map<String, dynamic>.from(serverCaps);
     }
-    final capsFromProvider =
-        ref.read(clipCaptionsProvider(clip.id)).value?.editSpec;
+    final capsFromProvider = ref
+        .read(clipCaptionsProvider(clip.id))
+        .value
+        ?.editSpec;
     if (capsFromProvider != null) {
       final caps = Map<String, dynamic>.from(
         (mergedSpec['captions'] as Map<String, dynamic>?) ?? {},
       );
-      caps['overrides'] =
-          capsFromProvider.overrides.map((o) => o.toJson()).toList();
+      caps['overrides'] = capsFromProvider.overrides
+          .map((o) => o.toJson())
+          .toList();
       mergedSpec['captions'] = caps;
     }
     final newHook = patch['hook_headline'] as String? ?? clip.hookHeadline;
@@ -922,9 +1035,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     required bool live,
     List<(int, int)> suppressSplitRanges = const [],
   }) {
-    final patch = <String, dynamic>{
-      'reframe': ClipAngle.toEditSpec(angles),
-    };
+    final patch = <String, dynamic>{'reframe': ClipAngle.toEditSpec(angles)};
     final merged = <String, dynamic>{...?clip.editSpec, ...patch};
     final updated = clip.copyWith(editSpec: merged);
     if (_editCtl.confirmedOf(clip.id) == null) {
@@ -935,14 +1046,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       _trimOverrides[clip.id] = updated;
     });
     if (live) {
-      _angleSaveTimer?.cancel();
       return;
     }
-    _angleSaveTimer?.cancel();
-    _angleSaveTimer = Timer(const Duration(milliseconds: 180), () {
-      if (!mounted) return;
-      unawaited(_handleTimelineSpecPatch(updated, patch, debounceMs: 120));
-    });
+    // Langsung salurkan ke _editCtl (debounce 180ms) agar flushNow/dispose ikut menyimpan edit angle terakhir.
+    unawaited(_handleTimelineSpecPatch(updated, patch, debounceMs: 180));
     // suppressSplitRanges dipakai di Editor untuk buang Grid AI; di Review
     // cukup simpan reframe — outline AI hilang bila angle split menutupinya.
     if (suppressSplitRanges.isNotEmpty) {
@@ -962,10 +1069,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     );
     final known = merged.any((a) => a.id == angle.id);
     var list = known ? merged : [...merged, angle];
-    var target = list.firstWhere(
-      (a) => a.id == angle.id,
-      orElse: () => angle,
-    );
+    var target = list.firstWhere((a) => a.id == angle.id, orElse: () => angle);
     if (!known) {
       _handleAnglesChanged(clip, list, live: false);
     }
@@ -975,9 +1079,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       builder: (ctx) => _ReviewAngleDialog(angle: target),
     );
     if (result == null || !mounted) return;
-    final next = [
-      for (final a in list) a.id == result.id ? result : a,
-    ];
+    final next = [for (final a in list) a.id == result.id ? result : a];
     _handleAnglesChanged(clip, next, live: false);
   }
 
@@ -996,23 +1098,46 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     }
   }
 
-  void _handleReject(Clip currentClip, int totalClips) {
-    ref
-        .read(apiClientProvider)
-        .post<dynamic>('/clips/${currentClip.id}/reject')
-        .then((_) {}, onError: (_) {});
-
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(
-        backgroundColor: CfColors.surfaceRaised,
-        content: Text(
-          'Klip ditolak',
-          style: TextStyle(color: CfColors.textSecondary),
+  Future<void> _handleReject(Clip currentClip, int totalClips) async {
+    if (_decisionInFlightClipId == currentClip.id) return;
+    setState(() => _decisionInFlightClipId = currentClip.id);
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      await ref
+          .read(apiClientProvider)
+          .post<dynamic>('/clips/${currentClip.id}/reject');
+      if (!mounted) return;
+      ref.invalidate(clipsProvider(ref.read(activeSourceIdProvider)));
+      ref.invalidate(allClipsProvider);
+      ref.invalidate(scheduledClipsProvider);
+      messenger.showSnackBar(
+        const SnackBar(
+          backgroundColor: CfColors.surfaceRaised,
+          content: Text(
+            'Klip ditolak',
+            style: TextStyle(color: CfColors.textSecondary),
+          ),
+          duration: Duration(seconds: 3),
         ),
-        duration: Duration(seconds: 4),
-      ),
-    );
-    if (_currentIndex < totalClips - 1) _selectIndex(_currentIndex + 1);
+      );
+      if (_currentIndex < totalClips - 1) _selectIndex(_currentIndex + 1);
+    } catch (e) {
+      if (!mounted) return;
+      messenger.showSnackBar(
+        SnackBar(
+          backgroundColor: CfColors.error,
+          content: Text(
+            'Gagal menolak klip "${currentClip.title ?? currentClip.hookHeadline ?? currentClip.id}": '
+            '${e.toString().replaceFirst(RegExp(r'^ApiException( \(\d+\))?: '), '')}',
+          ),
+          duration: const Duration(seconds: 4),
+        ),
+      );
+    } finally {
+      if (mounted && _decisionInFlightClipId == currentClip.id) {
+        setState(() => _decisionInFlightClipId = null);
+      }
+    }
   }
 
   @override
@@ -1590,14 +1715,16 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             onSeek: (value) => _seekAbsolute(clip, value),
             onEditSpecChanged: (patch) => _handleTimelineSpecPatch(clip, patch),
             onAngleTap: (a) => _handleAngleTap(clip, a),
-            onAnglesChanged: (angles, {required live, suppressSplitRanges = const []}) =>
-                _handleAnglesChanged(
-                  clip,
-                  angles,
-                  live: live,
-                  suppressSplitRanges: suppressSplitRanges,
-                ),
-            onMotionPlanUpdated: (plan, previewPath) => _handleMotionPlanUpdated(clip.id, plan, previewPath),
+            onAnglesChanged:
+                (angles, {required live, suppressSplitRanges = const []}) =>
+                    _handleAnglesChanged(
+                      clip,
+                      angles,
+                      live: live,
+                      suppressSplitRanges: suppressSplitRanges,
+                    ),
+            onMotionPlanUpdated: (plan, previewPath) =>
+                _handleMotionPlanUpdated(clip.id, plan, previewPath),
             onGamingTranscriptApplied: (spec) =>
                 _handleGamingTranscriptApplied(clip, spec),
             onApplyStyleToAll: _applyMotionStyleToAll,
@@ -1623,14 +1750,16 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             onSeek: (value) => _seekAbsolute(clip, value),
             onEditSpecChanged: (patch) => _handleTimelineSpecPatch(clip, patch),
             onAngleTap: (a) => _handleAngleTap(clip, a),
-            onAnglesChanged: (angles, {required live, suppressSplitRanges = const []}) =>
-                _handleAnglesChanged(
-                  clip,
-                  angles,
-                  live: live,
-                  suppressSplitRanges: suppressSplitRanges,
-                ),
-            onMotionPlanUpdated: (plan, previewPath) => _handleMotionPlanUpdated(clip.id, plan, previewPath),
+            onAnglesChanged:
+                (angles, {required live, suppressSplitRanges = const []}) =>
+                    _handleAnglesChanged(
+                      clip,
+                      angles,
+                      live: live,
+                      suppressSplitRanges: suppressSplitRanges,
+                    ),
+            onMotionPlanUpdated: (plan, previewPath) =>
+                _handleMotionPlanUpdated(clip.id, plan, previewPath),
             onGamingTranscriptApplied: (spec) =>
                 _handleGamingTranscriptApplied(clip, spec),
             onApplyStyleToAll: _applyMotionStyleToAll,
@@ -1682,12 +1811,19 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           'Semua edit pada klip ini akan dihapus: motion plan, caption override, '
           'media overlay, audio/SFX, dan transform. Rentang start/end klip tetap. '
           'Tindakan ini tidak bisa dibatalkan.',
-          style: TextStyle(color: CfColors.textSecondary, fontSize: 13, height: 1.4),
+          style: TextStyle(
+            color: CfColors.textSecondary,
+            fontSize: 13,
+            height: 1.4,
+          ),
         ),
         actions: [
           TextButton(
             onPressed: () => Navigator.of(ctx).pop(false),
-            child: const Text('Batal', style: TextStyle(color: CfColors.textSecondary)),
+            child: const Text(
+              'Batal',
+              style: TextStyle(color: CfColors.textSecondary),
+            ),
           ),
           FilledButton(
             style: FilledButton.styleFrom(
@@ -1705,13 +1841,15 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     final success = await resetClipToOriginal(ref, clip.id);
     if (!mounted) return;
     if (!success) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-        backgroundColor: CfColors.surfaceRaised,
-        content: Text(
-          'Reset klip gagal. Cek backend lalu coba lagi.',
-          style: TextStyle(color: CfColors.textPrimary),
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          backgroundColor: CfColors.surfaceRaised,
+          content: Text(
+            'Reset klip gagal. Cek backend lalu coba lagi.',
+            style: TextStyle(color: CfColors.textPrimary),
+          ),
         ),
-      ));
+      );
       return;
     }
 
@@ -1735,13 +1873,15 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     ref.invalidate(clipsProvider(null));
     await _setupVideoForClip(cleared, forceReload: true);
     if (!mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
-      backgroundColor: CfColors.surfaceRaised,
-      content: Text(
-        'Klip direset ke kondisi asli.',
-        style: TextStyle(color: CfColors.textPrimary),
+    ScaffoldMessenger.of(context).showSnackBar(
+      const SnackBar(
+        backgroundColor: CfColors.surfaceRaised,
+        content: Text(
+          'Klip direset ke kondisi asli.',
+          style: TextStyle(color: CfColors.textPrimary),
+        ),
       ),
-    ));
+    );
   }
 
   /// Dua pratinjau berdampingan: Live Edit (proxy + overlay live) dan Preview Motion (hasil render).
@@ -1788,8 +1928,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     } else {
       motion = _MotionStagePlaceholder(
         hasPlan: clip.hasMotionPlan,
-        checking: clip.hasMotionPlan &&
-            !_motionChecked.contains(clip.id),
+        checking: clip.hasMotionPlan && !_motionChecked.contains(clip.id),
         rendering: rendering,
         onRender: () => _renderMotionPreview(clip),
       );
@@ -2238,7 +2377,9 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                             ref
                                 .read(activeSourceIdProvider.notifier)
                                 .setSourceId(source.id);
-                            ref.read(selectedClipIdProvider.notifier).select(clip.id);
+                            ref
+                                .read(selectedClipIdProvider.notifier)
+                                .select(clip.id);
                             setState(() {
                               _showProjectsOverview = false;
                               _currentIndex = cIdx;
@@ -2376,8 +2517,10 @@ class _ReviewCompactView extends StatelessWidget {
     List<ClipAngle> angles, {
     required bool live,
     List<(int, int)> suppressSplitRanges,
-  })? onAnglesChanged;
-  final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
+  })?
+  onAnglesChanged;
+  final void Function(Map<String, dynamic> plan, String? previewPath)?
+  onMotionPlanUpdated;
   final ValueChanged<Map<String, dynamic>>? onGamingTranscriptApplied;
   final VoidCallback? onApplyStyleToAll;
   final bool isBatchMotion;
@@ -2410,7 +2553,12 @@ class _ReviewCompactView extends StatelessWidget {
       minTop: 200,
       minBottom: 140,
       top: Padding(
-        padding: const EdgeInsets.fromLTRB(CfSpace.s3, CfSpace.s2, CfSpace.s3, 0),
+        padding: const EdgeInsets.fromLTRB(
+          CfSpace.s3,
+          CfSpace.s2,
+          CfSpace.s3,
+          0,
+        ),
         child: stage,
       ),
       middle: transport,
@@ -2530,7 +2678,7 @@ class _ReviewCompactView extends StatelessWidget {
               ],
             ),
           ),
-    );
+        );
   }
 }
 
@@ -2578,8 +2726,10 @@ class _ReviewDesktopView extends StatelessWidget {
     List<ClipAngle> angles, {
     required bool live,
     List<(int, int)> suppressSplitRanges,
-  })? onAnglesChanged;
-  final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
+  })?
+  onAnglesChanged;
+  final void Function(Map<String, dynamic> plan, String? previewPath)?
+  onMotionPlanUpdated;
   final ValueChanged<Map<String, dynamic>>? onGamingTranscriptApplied;
   final VoidCallback? onApplyStyleToAll;
   final bool isBatchMotion;
@@ -2698,12 +2848,22 @@ class _ReviewDesktopView extends StatelessWidget {
             minTop: 240,
             minBottom: 130,
             top: Padding(
-              padding: const EdgeInsets.fromLTRB(CfSpace.s4, CfSpace.s3, CfSpace.s4, 0),
+              padding: const EdgeInsets.fromLTRB(
+                CfSpace.s4,
+                CfSpace.s3,
+                CfSpace.s4,
+                0,
+              ),
               child: stage,
             ),
             middle: transport,
             bottom: Padding(
-              padding: const EdgeInsets.fromLTRB(CfSpace.s2, 0, CfSpace.s2, CfSpace.s2),
+              padding: const EdgeInsets.fromLTRB(
+                CfSpace.s2,
+                0,
+                CfSpace.s2,
+                CfSpace.s2,
+              ),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -2760,7 +2920,11 @@ class _ReviewDesktopView extends StatelessWidget {
                   ),
                   child: Row(
                     children: [
-                      const Icon(LucideIcons.slidersHorizontal, size: 14, color: CfColors.brand),
+                      const Icon(
+                        LucideIcons.slidersHorizontal,
+                        size: 14,
+                        color: CfColors.brand,
+                      ),
                       const SizedBox(width: 6),
                       const Expanded(
                         child: Text(
@@ -2773,7 +2937,10 @@ class _ReviewDesktopView extends StatelessWidget {
                         ),
                       ),
                       Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
                         decoration: BoxDecoration(
                           color: CfColors.brand.withValues(alpha: 0.15),
                           borderRadius: CfRadius.bXs,
@@ -2792,75 +2959,76 @@ class _ReviewDesktopView extends StatelessWidget {
                 ),
                 Expanded(
                   child: ListView(
-              padding: const EdgeInsets.all(CfSpace.s3),
-              children: [
-                _ClipMetadataEditorCard(clip: clip),
-                const SizedBox(height: CfSpace.s3),
-                _InspectorSection(
-                  id: 'clip_range',
-                  icon: LucideIcons.moveHorizontal,
-                  title: 'Clip Range',
-                  badge: formatDurationShortMs(clip.endMs - clip.startMs),
-                  badgeColor: CfColors.brand,
-                  child: ClipRangePanel(
-                    startMs: clip.startMs,
-                    endMs: clip.endMs,
-                    sourceDurationMs: sourceDurationMs,
-                    isSaving: isTrimming,
-                    onPreviewSeek: onSeek,
-                    onApplyRange: onTrim,
-                  ),
-                ),
-                const SizedBox(height: CfSpace.s3),
-                _ClipMotionDirectorCard(
-                  clip: clip,
-                  onMotionPlanUpdated: onMotionPlanUpdated,
-                  onGamingTranscriptApplied: onGamingTranscriptApplied,
-                  onApplyStyleToAll: onApplyStyleToAll,
-                  candidateCount: candidates.length,
-                  isBatchMotion: isBatchMotion,
-                  batchMotionDone: batchMotionDone,
-                  batchMotionTotal: batchMotionTotal,
-                ),
-                const SizedBox(height: CfSpace.s3),
-                _ClipCaptionSettingsCard(clip: clip),
-                const SizedBox(height: CfSpace.s3),
-                _ActiveWordListenable(
-                  playback: playback,
-                  builder: (ms) => _ClipTranscriptCard(
-                    clip: clip,
-                    currentPlaybackMs: ms,
-                    onSeekWord: onSeek,
-                    onMotionPlanUpdated: onMotionPlanUpdated,
-                    onEditSpecChanged: onEditSpecChanged,
-                  ),
-                ),
-                const SizedBox(height: CfSpace.s3),
-                _InspectorSection(
-                  id: 'scores',
-                  icon: LucideIcons.gauge,
-                  title: 'Skor AI',
-                  badge: (clip.compositeScore ?? 0.0).toStringAsFixed(2),
-                  badgeColor: CfColors.brand,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    padding: const EdgeInsets.all(CfSpace.s3),
                     children: [
-                      if (clip.reason != null && clip.reason!.isNotEmpty) ...[
-                        Text(
-                          clip.reason!,
-                          style: const TextStyle(
-                            color: CfColors.textSecondary,
-                            fontSize: 11.5,
-                          ),
+                      _ClipMetadataEditorCard(clip: clip),
+                      const SizedBox(height: CfSpace.s3),
+                      _InspectorSection(
+                        id: 'clip_range',
+                        icon: LucideIcons.moveHorizontal,
+                        title: 'Clip Range',
+                        badge: formatDurationShortMs(clip.endMs - clip.startMs),
+                        badgeColor: CfColors.brand,
+                        child: ClipRangePanel(
+                          startMs: clip.startMs,
+                          endMs: clip.endMs,
+                          sourceDurationMs: sourceDurationMs,
+                          isSaving: isTrimming,
+                          onPreviewSeek: onSeek,
+                          onApplyRange: onTrim,
                         ),
-                        const SizedBox(height: CfSpace.s3),
-                      ],
-                      ScoreBarGroup(signals: signals, compact: false),
+                      ),
+                      const SizedBox(height: CfSpace.s3),
+                      _ClipMotionDirectorCard(
+                        clip: clip,
+                        onMotionPlanUpdated: onMotionPlanUpdated,
+                        onGamingTranscriptApplied: onGamingTranscriptApplied,
+                        onApplyStyleToAll: onApplyStyleToAll,
+                        candidateCount: candidates.length,
+                        isBatchMotion: isBatchMotion,
+                        batchMotionDone: batchMotionDone,
+                        batchMotionTotal: batchMotionTotal,
+                      ),
+                      const SizedBox(height: CfSpace.s3),
+                      _ClipCaptionSettingsCard(clip: clip),
+                      const SizedBox(height: CfSpace.s3),
+                      _ActiveWordListenable(
+                        playback: playback,
+                        builder: (ms) => _ClipTranscriptCard(
+                          clip: clip,
+                          currentPlaybackMs: ms,
+                          onSeekWord: onSeek,
+                          onMotionPlanUpdated: onMotionPlanUpdated,
+                          onEditSpecChanged: onEditSpecChanged,
+                        ),
+                      ),
+                      const SizedBox(height: CfSpace.s3),
+                      _InspectorSection(
+                        id: 'scores',
+                        icon: LucideIcons.gauge,
+                        title: 'Skor AI',
+                        badge: (clip.compositeScore ?? 0.0).toStringAsFixed(2),
+                        badgeColor: CfColors.brand,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
+                          children: [
+                            if (clip.reason != null &&
+                                clip.reason!.isNotEmpty) ...[
+                              Text(
+                                clip.reason!,
+                                style: const TextStyle(
+                                  color: CfColors.textSecondary,
+                                  fontSize: 11.5,
+                                ),
+                              ),
+                              const SizedBox(height: CfSpace.s3),
+                            ],
+                            ScoreBarGroup(signals: signals, compact: false),
+                          ],
+                        ),
+                      ),
                     ],
                   ),
-                ),
-              ],
-            ),
                 ),
               ],
             ),
@@ -3068,7 +3236,10 @@ class _ReviewAngleDialogState extends State<_ReviewAngleDialog> {
       actions: [
         TextButton(
           onPressed: () => Navigator.of(context).pop(),
-          child: const Text('Batal', style: TextStyle(color: CfColors.textSecondary)),
+          child: const Text(
+            'Batal',
+            style: TextStyle(color: CfColors.textSecondary),
+          ),
         ),
         FilledButton(
           style: FilledButton.styleFrom(backgroundColor: CfColors.brand),
@@ -3131,7 +3302,12 @@ class _InspectorSectionState extends State<_InspectorSection> {
           InkWell(
             onTap: () => setState(() => _open[widget.id] = !_isOpen),
             child: Padding(
-              padding: const EdgeInsets.fromLTRB(CfSpace.s3, 10, CfSpace.s2, 10),
+              padding: const EdgeInsets.fromLTRB(
+                CfSpace.s3,
+                10,
+                CfSpace.s2,
+                10,
+              ),
               child: Row(
                 children: [
                   Container(
@@ -3162,11 +3338,16 @@ class _InspectorSectionState extends State<_InspectorSection> {
                     ConstrainedBox(
                       constraints: const BoxConstraints(maxWidth: 110),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 6,
+                          vertical: 2,
+                        ),
                         decoration: BoxDecoration(
                           color: widget.badgeColor.withValues(alpha: 0.12),
                           borderRadius: CfRadius.bXs,
-                          border: Border.all(color: widget.badgeColor.withValues(alpha: 0.35)),
+                          border: Border.all(
+                            color: widget.badgeColor.withValues(alpha: 0.35),
+                          ),
                         ),
                         child: Text(
                           widget.badge!,
@@ -3201,7 +3382,12 @@ class _InspectorSectionState extends State<_InspectorSection> {
             alignment: Alignment.topCenter,
             child: _isOpen
                 ? Padding(
-                    padding: const EdgeInsets.fromLTRB(CfSpace.s3, 0, CfSpace.s3, CfSpace.s3),
+                    padding: const EdgeInsets.fromLTRB(
+                      CfSpace.s3,
+                      0,
+                      CfSpace.s3,
+                      CfSpace.s3,
+                    ),
                     child: widget.child,
                   )
                 : const SizedBox(width: double.infinity),
@@ -3935,7 +4121,8 @@ class _ClipMotionDirectorCard extends ConsumerStatefulWidget {
   });
 
   final Clip clip;
-  final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
+  final void Function(Map<String, dynamic> plan, String? previewPath)?
+  onMotionPlanUpdated;
 
   /// Setelah filter transcript gaming: update Live + bake ulang Preview Motion.
   final void Function(Map<String, dynamic> editSpec)? onGamingTranscriptApplied;
@@ -3955,16 +4142,28 @@ class _ClipMotionDirectorCard extends ConsumerStatefulWidget {
 class _ClipMotionDirectorCardState
     extends ConsumerState<_ClipMotionDirectorCard> {
   bool _isGenerating = false;
+  bool _isCancellingMotion = false;
   bool _isRevising = false;
   bool _isFilteringTranscript = false;
   String? _selectedBeatId;
   Map<String, dynamic>? _generatedPlan;
+  String? _activeMotionTaskId;
+  CancelToken? _motionCancelToken;
   final TextEditingController _reviseController = TextEditingController();
 
   @override
   void dispose() {
+    _motionCancelToken?.cancel('disposed');
     _reviseController.dispose();
     super.dispose();
+  }
+
+  Future<void> _handleCancelMotion() async {
+    if (!_isGenerating || _isCancellingMotion) return;
+    final tid = _activeMotionTaskId;
+    setState(() => _isCancellingMotion = true);
+    await cancelClipMotionPlan(ref, widget.clip.id, taskId: tid);
+    _motionCancelToken?.cancel('user_cancelled');
   }
 
   @override
@@ -4002,7 +4201,8 @@ class _ClipMotionDirectorCardState
         );
         return;
       }
-      final drop = (res['drop_word_idxs'] as List?)
+      final drop =
+          (res['drop_word_idxs'] as List?)
               ?.map((e) => (e as num?)?.toInt())
               .whereType<int>()
               .toList() ??
@@ -4025,10 +4225,10 @@ class _ClipMotionDirectorCardState
           content: Text(
             mode == GamingTranscriptMode.gamerOnly
                 ? (partial
-                    ? 'Mode gamer saja disimpan, filter AI belum selesai — coba lagi.'
-                    : (n > 0
-                        ? 'Dialog game dibuang ($n kata, $engine). Live + Motion diperbarui.'
-                        : 'Tidak ada dialog game terdeteksi ($engine).'))
+                      ? 'Mode gamer saja disimpan, filter AI belum selesai — coba lagi.'
+                      : (n > 0
+                            ? 'Dialog game dibuang ($n kata, $engine). Live + Motion diperbarui.'
+                            : 'Tidak ada dialog game terdeteksi ($engine).'))
                 : 'Caption menampilkan gamer + suara game.',
           ),
           duration: const Duration(seconds: 3),
@@ -4041,9 +4241,22 @@ class _ClipMotionDirectorCardState
   }
 
   Future<void> _handleGenerateMotion() async {
-    setState(() => _isGenerating = true);
+    final tid = newClientTaskId('motion_${widget.clip.id}');
+    final token = CancelToken();
+    setState(() {
+      _isGenerating = true;
+      _isCancellingMotion = false;
+      _activeMotionTaskId = tid;
+      _motionCancelToken = token;
+    });
     try {
-      final res = await generateClipMotionPlan(ref, widget.clip.id);
+      final res = await generateClipMotionPlan(
+        ref,
+        widget.clip.id,
+        taskId: tid,
+        cancelToken: token,
+      );
+      if (token.isCancelled || _isCancellingMotion) return;
       if (mounted) {
         if (res != null && res['plan'] != null) {
           final plan = res['plan'] as Map<String, dynamic>;
@@ -4061,17 +4274,20 @@ class _ClipMotionDirectorCardState
           final tierPrefix = tier == 'cloud_primary'
               ? '$engine'
               : tier == 'cloud_fallback'
-                  ? 'Fallback $engine'
-                  : tier == 'local'
-                      ? 'Lokal $engine'
-                      : 'Rule-based';
+              ? 'Fallback $engine'
+              : tier == 'local'
+              ? 'Lokal $engine'
+              : 'Rule-based';
 
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Row(
                 children: [
-                  const Icon(LucideIcons.sparkles,
-                      color: Colors.greenAccent, size: 18),
+                  const Icon(
+                    LucideIcons.sparkles,
+                    color: Colors.greenAccent,
+                    size: 18,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -4085,34 +4301,49 @@ class _ClipMotionDirectorCardState
             ),
           );
         } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text(
-                'Gagal merancang AI Motion. Respons kosong dari server.',
-              ),
-              backgroundColor: CfColors.error,
+          await showTaskFailureDialog(
+            context,
+            report: TaskFailureReport.fromException(
+              whatFailed: 'Generate AI Motion Gagal',
+              clipLabel: widget.clip.title ?? widget.clip.id,
+              stage: 'AI Motion Director',
+              error: 'Respons kosong dari server saat merancang motion.',
             ),
+            onRetry: _handleGenerateMotion,
           );
         }
       }
     } catch (e) {
       if (!mounted) return;
-      final msg = e is ApiException
-          ? e.message
-          : e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            msg.isNotEmpty
-                ? 'Gagal AI Motion: $msg'
-                : 'Gagal merancang AI Motion. Periksa koneksi atau status AI di Settings.',
+      if ((e is ApiException && e.isCancelled) || _isCancellingMotion) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'Generate AI Motion dibatalkan. Hasil sebelumnya dipertahankan.',
+            ),
+            backgroundColor: CfColors.surfaceHigh,
+            duration: Duration(seconds: 3),
           ),
-          backgroundColor: CfColors.error,
-          duration: const Duration(seconds: 6),
-        ),
-      );
+        );
+      } else {
+        await showTaskFailureDialog(
+          context,
+          report: TaskFailureReport.fromException(
+            whatFailed: 'Generate AI Motion Gagal',
+            clipLabel: widget.clip.title ?? widget.clip.id,
+            stage: 'AI Motion Director',
+            error: e,
+          ),
+          onRetry: _handleGenerateMotion,
+        );
+      }
     } finally {
-      if (mounted) setState(() => _isGenerating = false);
+      if (mounted) {
+        setState(() {
+          _isGenerating = false;
+          _isCancellingMotion = false;
+        });
+      }
     }
   }
 
@@ -4157,7 +4388,10 @@ class _ClipMotionDirectorCardState
 
   Future<void> _handleSaveBeatAsTemplate(Map<String, dynamic> beatMap) async {
     final beatId = beatMap['beat_id'] ?? 'beat';
-    final family = beatMap['family']?.toString() ?? beatMap['camera']?.toString() ?? 'portrait_broll_duotone';
+    final family =
+        beatMap['family']?.toString() ??
+        beatMap['camera']?.toString() ??
+        'portrait_broll_duotone';
     final name = 'Template $family ($beatId)';
     final signature = '${family}_${DateTime.now().millisecondsSinceEpoch}';
 
@@ -4207,18 +4441,18 @@ class _ClipMotionDirectorCardState
     final badgeLabel = tier == 'cloud_primary'
         ? engine
         : tier == 'cloud_fallback'
-            ? 'Fallback: $engine'
-            : tier == 'local'
-                ? 'Lokal: $engine'
-                : 'Rule-based';
+        ? 'Fallback: $engine'
+        : tier == 'local'
+        ? 'Lokal: $engine'
+        : 'Rule-based';
 
     final badgeColor = tier == 'cloud_primary'
         ? CfColors.brand
         : tier == 'cloud_fallback'
-            ? Colors.cyanAccent
-            : tier == 'local'
-                ? Colors.orangeAccent
-                : CfColors.textSecondary;
+        ? Colors.cyanAccent
+        : tier == 'local'
+        ? Colors.orangeAccent
+        : CfColors.textSecondary;
 
     return _InspectorSection(
       id: 'motion',
@@ -4237,7 +4471,8 @@ class _ClipMotionDirectorCardState
             ),
             const SizedBox(height: CfSpace.s3),
             ClipStylePicker(
-              enabled: !_isGenerating &&
+              enabled:
+                  !_isGenerating &&
                   !_isFilteringTranscript &&
                   !widget.isBatchMotion,
               onGamingTranscriptModeChanged: _handleGamingTranscriptMode,
@@ -4270,7 +4505,8 @@ class _ClipMotionDirectorCardState
                       fontSize: 12,
                     ),
                   ),
-                  onPressed: (_isGenerating ||
+                  onPressed:
+                      (_isGenerating ||
                           _isFilteringTranscript ||
                           widget.isBatchMotion)
                       ? null
@@ -4302,7 +4538,10 @@ class _ClipMotionDirectorCardState
                   _isGenerating
                       ? 'Merancang motion dengan AI...'
                       : 'Generate AI Motion',
-                  style: const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                  style: const TextStyle(
+                    fontWeight: FontWeight.bold,
+                    fontSize: 12,
+                  ),
                 ),
                 onPressed: (_isGenerating || widget.isBatchMotion)
                     ? null
@@ -4311,7 +4550,12 @@ class _ClipMotionDirectorCardState
             ),
             if (_isGenerating) ...[
               const SizedBox(height: CfSpace.s3),
-              MotionGenerationProgress(clipId: widget.clip.id),
+              MotionGenerationProgress(
+                clipId: widget.clip.id,
+                taskId: _activeMotionTaskId,
+                onCancel: _handleCancelMotion,
+                isCancelling: _isCancellingMotion,
+              ),
             ],
           ] else ...[
             Container(
@@ -4326,7 +4570,11 @@ class _ClipMotionDirectorCardState
                 children: [
                   Row(
                     children: [
-                      const Icon(LucideIcons.palette, size: 13, color: CfColors.brand),
+                      const Icon(
+                        LucideIcons.palette,
+                        size: 13,
+                        color: CfColors.brand,
+                      ),
                       const SizedBox(width: 6),
                       Expanded(
                         child: Text(
@@ -4368,22 +4616,31 @@ class _ClipMotionDirectorCardState
                           });
                         },
                         child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 6,
+                            vertical: 3,
+                          ),
                           decoration: BoxDecoration(
                             color: isSelected
                                 ? CfColors.brand.withValues(alpha: 0.25)
                                 : CfColors.surface,
                             borderRadius: BorderRadius.circular(4),
                             border: Border.all(
-                              color: isSelected ? CfColors.brand : CfColors.border,
+                              color: isSelected
+                                  ? CfColors.brand
+                                  : CfColors.border,
                             ),
                           ),
                           child: Text(
                             '$bId · $displayName',
                             style: TextStyle(
-                              color: isSelected ? CfColors.brand : CfColors.textSecondary,
+                              color: isSelected
+                                  ? CfColors.brand
+                                  : CfColors.textSecondary,
                               fontSize: 10,
-                              fontWeight: isSelected ? FontWeight.bold : FontWeight.normal,
+                              fontWeight: isSelected
+                                  ? FontWeight.bold
+                                  : FontWeight.normal,
                             ),
                           ),
                         ),
@@ -4394,14 +4651,20 @@ class _ClipMotionDirectorCardState
                     const SizedBox(height: 8),
                     Builder(
                       builder: (context) {
-                        final selectedBeatMap = beats.cast<Map<String, dynamic>?>().firstWhere(
+                        final selectedBeatMap = beats
+                            .cast<Map<String, dynamic>?>()
+                            .firstWhere(
                               (b) => b?['beat_id'] == _selectedBeatId,
                               orElse: () => null,
                             );
-                        if (selectedBeatMap == null) return const SizedBox.shrink();
+                        if (selectedBeatMap == null)
+                          return const SizedBox.shrink();
 
                         final why = selectedBeatMap['why']?.toString();
-                        final repairs = (selectedBeatMap['repairs_applied'] as List<dynamic>?) ?? [];
+                        final repairs =
+                            (selectedBeatMap['repairs_applied']
+                                as List<dynamic>?) ??
+                            [];
 
                         return Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
@@ -4432,27 +4695,56 @@ class _ClipMotionDirectorCardState
                                 child: Wrap(
                                   spacing: 4,
                                   runSpacing: 2,
-                                  children: repairs.map((r) => Container(
-                                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-                                    decoration: BoxDecoration(
-                                      color: CfColors.brand.withValues(alpha: 0.15),
-                                      borderRadius: BorderRadius.circular(3),
-                                    ),
-                                    child: Text('$r', style: const TextStyle(color: CfColors.brand, fontSize: 9)),
-                                  )).toList(),
+                                  children: repairs
+                                      .map(
+                                        (r) => Container(
+                                          padding: const EdgeInsets.symmetric(
+                                            horizontal: 4,
+                                            vertical: 2,
+                                          ),
+                                          decoration: BoxDecoration(
+                                            color: CfColors.brand.withValues(
+                                              alpha: 0.15,
+                                            ),
+                                            borderRadius: BorderRadius.circular(
+                                              3,
+                                            ),
+                                          ),
+                                          child: Text(
+                                            '$r',
+                                            style: const TextStyle(
+                                              color: CfColors.brand,
+                                              fontSize: 9,
+                                            ),
+                                          ),
+                                        ),
+                                      )
+                                      .toList(),
                                 ),
                               ),
                             ],
                             SizedBox(
                               width: double.infinity,
                               child: OutlinedButton.icon(
-                                icon: const Icon(LucideIcons.bookmarkPlus, size: 12),
-                                label: const Text('Simpan Beat ke Library Template', style: TextStyle(fontSize: 10)),
-                                style: OutlinedButton.styleFrom(
-                                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
-                                  side: const BorderSide(color: CfColors.border),
+                                icon: const Icon(
+                                  LucideIcons.bookmarkPlus,
+                                  size: 12,
                                 ),
-                                onPressed: () => _handleSaveBeatAsTemplate(selectedBeatMap),
+                                label: const Text(
+                                  'Simpan Beat ke Library Template',
+                                  style: TextStyle(fontSize: 10),
+                                ),
+                                style: OutlinedButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 6,
+                                    vertical: 6,
+                                  ),
+                                  side: const BorderSide(
+                                    color: CfColors.border,
+                                  ),
+                                ),
+                                onPressed: () =>
+                                    _handleSaveBeatAsTemplate(selectedBeatMap),
                               ),
                             ),
                             const SizedBox(height: 6),
@@ -4465,17 +4757,28 @@ class _ClipMotionDirectorCardState
                         Expanded(
                           child: TextField(
                             controller: _reviseController,
-                            style: const TextStyle(color: CfColors.textPrimary, fontSize: 11),
+                            style: const TextStyle(
+                              color: CfColors.textPrimary,
+                              fontSize: 11,
+                            ),
                             decoration: InputDecoration(
                               hintText: 'Instruksi revisi $_selectedBeatId...',
-                              hintStyle: const TextStyle(color: CfColors.textTertiary, fontSize: 11),
+                              hintStyle: const TextStyle(
+                                color: CfColors.textTertiary,
+                                fontSize: 11,
+                              ),
                               isDense: true,
-                              contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                              contentPadding: const EdgeInsets.symmetric(
+                                horizontal: 8,
+                                vertical: 6,
+                              ),
                               filled: true,
                               fillColor: CfColors.surface,
                               border: OutlineInputBorder(
                                 borderRadius: BorderRadius.circular(4),
-                                borderSide: const BorderSide(color: CfColors.border),
+                                borderSide: const BorderSide(
+                                  color: CfColors.border,
+                                ),
                               ),
                             ),
                           ),
@@ -4485,17 +4788,30 @@ class _ClipMotionDirectorCardState
                           style: ElevatedButton.styleFrom(
                             backgroundColor: CfColors.brand,
                             foregroundColor: Colors.black,
-                            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 8,
+                              vertical: 8,
+                            ),
                             minimumSize: Size.zero,
                           ),
-                          onPressed: _isRevising ? null : () => _handleReviseBeat(_selectedBeatId!),
+                          onPressed: _isRevising
+                              ? null
+                              : () => _handleReviseBeat(_selectedBeatId!),
                           child: _isRevising
                               ? const SizedBox(
                                   width: 12,
                                   height: 12,
-                                  child: CircularProgressIndicator(strokeWidth: 2),
+                                  child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ),
                                 )
-                              : const Text('Revisi', style: TextStyle(fontSize: 11, fontWeight: FontWeight.bold)),
+                              : const Text(
+                                  'Revisi',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.bold,
+                                  ),
+                                ),
                         ),
                       ],
                     ),
@@ -4511,14 +4827,18 @@ class _ClipMotionDirectorCardState
                 Expanded(
                   child: Text(
                     'Hasil motion diputar di pane Preview Motion. Pilih beat untuk merevisinya.',
-                    style: TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
+                    style: TextStyle(
+                      color: CfColors.textTertiary,
+                      fontSize: 10.5,
+                    ),
                   ),
                 ),
               ],
             ),
             const SizedBox(height: CfSpace.s3),
             ClipStylePicker(
-              enabled: !_isGenerating &&
+              enabled:
+                  !_isGenerating &&
                   !_isFilteringTranscript &&
                   !widget.isBatchMotion,
               onGamingTranscriptModeChanged: _handleGamingTranscriptMode,
@@ -4551,7 +4871,8 @@ class _ClipMotionDirectorCardState
                       fontSize: 12,
                     ),
                   ),
-                  onPressed: (_isGenerating ||
+                  onPressed:
+                      (_isGenerating ||
                           _isFilteringTranscript ||
                           widget.isBatchMotion)
                       ? null
@@ -4569,7 +4890,12 @@ class _ClipMotionDirectorCardState
             ),
             if (_isGenerating) ...[
               const SizedBox(height: CfSpace.s3),
-              MotionGenerationProgress(clipId: widget.clip.id),
+              MotionGenerationProgress(
+                clipId: widget.clip.id,
+                taskId: _activeMotionTaskId,
+                onCancel: _handleCancelMotion,
+                isCancelling: _isCancellingMotion,
+              ),
             ],
           ],
         ],
@@ -5010,8 +5336,13 @@ class _ClipCaptionSettingsCardState
                     minimumSize: const Size(44, 44),
                   ),
                   onPressed: () {
-                    ref.read(selectedClipIdProvider.notifier).select(widget.clip.id);
-                    context.go('/editor?clipId=${widget.clip.id}', extra: widget.clip);
+                    ref
+                        .read(selectedClipIdProvider.notifier)
+                        .select(widget.clip.id);
+                    context.go(
+                      '/editor?clipId=${widget.clip.id}',
+                      extra: widget.clip,
+                    );
                   },
                   child: const Icon(LucideIcons.sliders, size: 16),
                 ),
@@ -5037,7 +5368,8 @@ class _ClipTranscriptCard extends ConsumerStatefulWidget {
   final Clip clip;
   final int currentPlaybackMs;
   final ValueChanged<int>? onSeekWord;
-  final void Function(Map<String, dynamic> plan, String? previewPath)? onMotionPlanUpdated;
+  final void Function(Map<String, dynamic> plan, String? previewPath)?
+  onMotionPlanUpdated;
   final ValueChanged<Map<String, dynamic>>? onEditSpecChanged;
 
   @override
@@ -5048,14 +5380,26 @@ class _ClipTranscriptCard extends ConsumerStatefulWidget {
 class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
   bool _isGenerating = false;
   bool _isGeneratingText = false;
+  bool _isCancellingMotion = false;
+  String? _activeMotionTaskId;
+  CancelToken? _motionCancelToken;
   bool _isParagraphMode = false;
   final TextEditingController _paragraphController = TextEditingController();
   bool _isApplyingParagraph = false;
 
   @override
   void dispose() {
+    _motionCancelToken?.cancel('disposed');
     _paragraphController.dispose();
     super.dispose();
+  }
+
+  Future<void> _handleCancelMotion() async {
+    if (!_isGenerating || _isCancellingMotion) return;
+    final tid = _activeMotionTaskId;
+    setState(() => _isCancellingMotion = true);
+    await cancelClipMotionPlan(ref, widget.clip.id, taskId: tid);
+    _motionCancelToken?.cancel('user_cancelled');
   }
 
   String _buildFullText(
@@ -5119,24 +5463,40 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
   }
 
   Future<void> _handleGenerateTextAndMotion() async {
+    final tid = newClientTaskId('motion_txt_${widget.clip.id}');
+    final token = CancelToken();
     setState(() {
       _isGenerating = true;
       _isGeneratingText = true;
+      _isCancellingMotion = false;
+      _activeMotionTaskId = tid;
+      _motionCancelToken = token;
     });
     try {
       // 1. Generate Teks Judul & Hook Headline
-      final textRes = await generateClipText(ref, widget.clip.id);
+      final textRes = await generateClipText(
+        ref,
+        widget.clip.id,
+        cancelToken: token,
+      );
+      if (token.isCancelled || _isCancellingMotion) return;
       if (mounted) setState(() => _isGeneratingText = false);
 
-      final newHook = textRes?['hook_headline'] as String? ??
-          textRes?['title'] as String?;
+      final newHook =
+          textRes?['hook_headline'] as String? ?? textRes?['title'] as String?;
       if (newHook != null && newHook.trim().isNotEmpty && mounted) {
         // Segera tampilkan penanda HOOK di timeline (jangan tunggu refresh provider).
         widget.onEditSpecChanged?.call({'hook_headline': newHook.trim()});
       }
 
       // 2. Generate Semantic Motion Plan (Framing Kamera 1.22x, Tipografi Kinetic Slam, Foley SFX, Primitif Rive)
-      final motionRes = await generateClipMotionPlan(ref, widget.clip.id);
+      final motionRes = await generateClipMotionPlan(
+        ref,
+        widget.clip.id,
+        taskId: tid,
+        cancelToken: token,
+      );
+      if (token.isCancelled || _isCancellingMotion) return;
 
       if (mounted) {
         if (textRes != null || motionRes != null) {
@@ -5145,23 +5505,33 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
           if (plan != null) {
             widget.onMotionPlanUpdated?.call(plan, previewPath);
           }
-          final tier = textRes?['director_tier'] ?? plan?['director_tier'] ?? 'cloud_primary';
-          final engine = textRes?['director_engine'] ?? plan?['director_engine'] ?? 'Gemini AI';
+          final tier =
+              textRes?['director_tier'] ??
+              plan?['director_tier'] ??
+              'cloud_primary';
+          final engine =
+              textRes?['director_engine'] ??
+              plan?['director_engine'] ??
+              'Gemini AI';
           final beats = (plan?['beats'] as List<dynamic>?)?.length ?? 0;
 
           final tierPrefix = tier == 'cloud_primary'
               ? '$engine'
               : tier == 'cloud_fallback'
-                  ? 'Fallback $engine'
-                  : tier == 'local'
-                      ? 'Lokal $engine'
-                      : 'Rule-based';
+              ? 'Fallback $engine'
+              : tier == 'local'
+              ? 'Lokal $engine'
+              : 'Rule-based';
 
           ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(
               content: Row(
                 children: [
-                  const Icon(LucideIcons.sparkles, color: Colors.greenAccent, size: 18),
+                  const Icon(
+                    LucideIcons.sparkles,
+                    color: Colors.greenAccent,
+                    size: 18,
+                  ),
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
@@ -5175,36 +5545,49 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
             ),
           );
         } else {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(
-              content: Text('Gagal membuat teks & motion AI. Pastikan server aktif.'),
-              backgroundColor: CfColors.error,
+          await showTaskFailureDialog(
+            context,
+            report: TaskFailureReport.fromException(
+              whatFailed: 'Generate Teks & Motion AI Gagal',
+              clipLabel: widget.clip.title ?? widget.clip.id,
+              stage: 'AI Text & Motion Director',
+              error: 'Server tidak mengembalikan hasil teks atau motion.',
             ),
+            onRetry: _handleGenerateTextAndMotion,
           );
         }
       }
     } catch (e) {
       if (mounted) {
-        final msg = e is ApiException
-            ? e.message
-            : e.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text(
-              msg.isNotEmpty
-                  ? 'Gagal teks/motion AI: $msg'
-                  : 'Gagal membuat teks & motion AI. Pastikan server aktif.',
+        if ((e is ApiException && e.isCancelled) || _isCancellingMotion) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(
+              content: Text('Pembuatan teks & motion AI dibatalkan.'),
+              backgroundColor: CfColors.surfaceHigh,
+              duration: Duration(seconds: 3),
             ),
-            backgroundColor: CfColors.error,
-            duration: const Duration(seconds: 6),
-          ),
-        );
+          );
+        } else {
+          await showTaskFailureDialog(
+            context,
+            report: TaskFailureReport.fromException(
+              whatFailed: 'Generate Teks & Motion AI Gagal',
+              clipLabel: widget.clip.title ?? widget.clip.id,
+              stage: _isGeneratingText
+                  ? 'Generate Judul & Hook AI'
+                  : 'AI Motion Director',
+              error: e,
+            ),
+            onRetry: _handleGenerateTextAndMotion,
+          );
+        }
       }
     } finally {
       if (mounted) {
         setState(() {
           _isGenerating = false;
           _isGeneratingText = false;
+          _isCancellingMotion = false;
         });
       }
     }
@@ -5518,10 +5901,10 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
                           child: Text(
                             _fmtMs(seg.first.startMs),
                             style: TextStyle(
-                              color: widget.currentPlaybackMs >=
+                              color:
+                                  widget.currentPlaybackMs >=
                                           seg.first.startMs &&
-                                      widget.currentPlaybackMs <=
-                                          seg.last.endMs
+                                      widget.currentPlaybackMs <= seg.last.endMs
                                   ? CfColors.selection
                                   : CfColors.textTertiary,
                               fontSize: 10,
@@ -5539,10 +5922,11 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
                               _TranscriptWordToken(
                                 text: overrideMap[w.idx]?.text ?? w.word,
                                 deleted: overrideMap[w.idx]?.delete == true,
-                                edited: overrideMap[w.idx]?.text != null &&
+                                edited:
+                                    overrideMap[w.idx]?.text != null &&
                                     overrideMap[w.idx]!.text != w.word,
-                                current: widget.currentPlaybackMs >=
-                                        w.startMs &&
+                                current:
+                                    widget.currentPlaybackMs >= w.startMs &&
                                     widget.currentPlaybackMs <= w.endMs,
                                 interpolated: w.interpolated,
                                 onTap: () => _showWordEditDialog(
@@ -5550,8 +5934,7 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
                                   ref,
                                   widget.clip,
                                   w,
-                                  isDeleted:
-                                      overrideMap[w.idx]?.delete == true,
+                                  isDeleted: overrideMap[w.idx]?.delete == true,
                                   overriddenText: overrideMap[w.idx]?.text,
                                   onSeekWord: widget.onSeekWord,
                                   allWords: words,
@@ -5561,8 +5944,7 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
                                   widget.clip.id,
                                   CaptionOverride(
                                     idx: w.idx,
-                                    delete:
-                                        overrideMap[w.idx]?.delete != true,
+                                    delete: overrideMap[w.idx]?.delete != true,
                                   ),
                                 ),
                               ),
@@ -5696,8 +6078,12 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
                   label: const Text('Sisipkan', style: TextStyle(fontSize: 11)),
                   onPressed: words.isEmpty
                       ? null
-                      : () =>
-                            _showAddWordDialog(context, ref, widget.clip, words),
+                      : () => _showAddWordDialog(
+                          context,
+                          ref,
+                          widget.clip,
+                          words,
+                        ),
                 ),
                 if (overrides.isNotEmpty)
                   TextButton.icon(
@@ -5833,7 +6219,12 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
             const SizedBox(height: CfSpace.s3),
             MotionGenerationProgress(
               clipId: widget.clip.id,
-              prefixStage: _isGeneratingText ? 'Membuat judul & hook dengan AI' : null,
+              taskId: _activeMotionTaskId,
+              onCancel: _handleCancelMotion,
+              isCancelling: _isCancellingMotion,
+              prefixStage: _isGeneratingText
+                  ? 'Membuat judul & hook dengan AI'
+                  : null,
             ),
           ],
         ],
@@ -5995,8 +6386,8 @@ class _TypoReviewDialogState extends State<_TypoReviewDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final local = widget.engine.contains('qwen') ||
-        widget.engine.startsWith('ollama');
+    final local =
+        widget.engine.contains('qwen') || widget.engine.startsWith('ollama');
     return AlertDialog(
       backgroundColor: CfColors.surface,
       titlePadding: const EdgeInsets.fromLTRB(20, 18, 20, 4),
@@ -6233,7 +6624,8 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
     required List<TranscriptWord> displayWords,
   }) {
     final beatItems = _extractBeatItems(activeBeat, clip);
-    final headlineText = (activeBeat?['content']?['headline'] as List<dynamic>?)?.join(' ') ??
+    final headlineText =
+        (activeBeat?['content']?['headline'] as List<dynamic>?)?.join(' ') ??
         clip.hookHeadline ??
         clip.title ??
         'INVESTASI COMPOUNDING';
@@ -6413,25 +6805,33 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
     }
 
     final family = activeBeat?['family']?.toString();
-    final customScale = (activeBeat?['custom']?['video']?['scale_to'] as num?)?.toDouble();
+    final customScale = (activeBeat?['custom']?['video']?['scale_to'] as num?)
+        ?.toDouble();
     final cameraType = activeBeat?['camera']?.toString() ?? 'CAM_STATIC_FULL';
-    final cameraScale = customScale ?? (
-      family == 'portrait_broll_duotone' ? 1.25 :
-      family == 'icon_hero_zoom' ? 1.18 :
-      family == 'hand_circle_emphasis' ? 1.15 :
-      family == 'badge_pills' ? 1.12 :
-      family == 'duotone_flash_hit' ? 1.10 :
-      (cameraType == 'CAM_PUNCH_IN_SPEAKER' ? 1.25 : (cameraType == 'CAM_PAN_DOCUMENT' ? 1.12 : 1.0))
-    );
+    final cameraScale =
+        customScale ??
+        (family == 'portrait_broll_duotone'
+            ? 1.25
+            : family == 'icon_hero_zoom'
+            ? 1.18
+            : family == 'hand_circle_emphasis'
+            ? 1.15
+            : family == 'badge_pills'
+            ? 1.12
+            : family == 'duotone_flash_hit'
+            ? 1.10
+            : (cameraType == 'CAM_PUNCH_IN_SPEAKER'
+                  ? 1.25
+                  : (cameraType == 'CAM_PAN_DOCUMENT' ? 1.12 : 1.0)));
 
     final beatTypo = activeBeat?['typography']?.toString() ?? '';
     final effectivePreset = beatTypo == 'TYPO_KINETIC_SLAM'
         ? 'popping'
         : beatTypo == 'TYPO_HIGHLIGHT_BOX'
-            ? 'highlight_box'
-            : beatTypo == 'TYPO_STICKER_WORD'
-                ? 'bold_bounce'
-                : presetStyle;
+        ? 'highlight_box'
+        : beatTypo == 'TYPO_STICKER_WORD'
+        ? 'bold_bounce'
+        : presetStyle;
 
     final canvasTheme =
         clip.motionSpec?['canvas_theme']?.toString() ?? 'THEME_CLEAN_STUDIO';
@@ -6563,7 +6963,10 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                 ),
 
               // Efek dari track Efek timeline yang aktif di posisi playback
-              if (TimelineEffect.activeAt(clip.editSpec, widget.currentPlaybackMs)
+              if (TimelineEffect.activeAt(
+                    clip.editSpec,
+                    widget.currentPlaybackMs,
+                  )
                   case final fx when fx.isNotEmpty)
                 Positioned.fill(
                   child: IgnorePointer(
@@ -6710,7 +7113,9 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                 _MotionLivePrimitivesLayer(
                   activeBeat: activeBeat,
                   themeColor: themeColor,
-                  captionY: (460 * positionY - 20).clamp(60.0, 410.0).toDouble(),
+                  captionY: (460 * positionY - 20)
+                      .clamp(60.0, 410.0)
+                      .toDouble(),
                 ),
 
               // 6. Indikator Live Beat Gerakan AI & SFX
@@ -6719,11 +7124,16 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                   top: 36,
                   left: 12,
                   child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 6,
+                      vertical: 3,
+                    ),
                     decoration: BoxDecoration(
                       color: Colors.black.withValues(alpha: 0.8),
                       borderRadius: BorderRadius.circular(4),
-                      border: Border.all(color: themeColor.withValues(alpha: 0.6)),
+                      border: Border.all(
+                        color: themeColor.withValues(alpha: 0.6),
+                      ),
                     ),
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
@@ -6776,7 +7186,6 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
     bool hasUnderline = false;
     bool hasCircle = false;
 
-
     for (final p in primitives) {
       if (p is Map<String, dynamic>) {
         final asset = p['asset_file']?.toString() ?? '';
@@ -6828,7 +7237,10 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                     child: Opacity(
                       opacity: val.clamp(0.0, 1.0),
                       child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 12,
+                          vertical: 6,
+                        ),
                         decoration: BoxDecoration(
                           color: Colors.black.withValues(alpha: 0.85),
                           borderRadius: BorderRadius.circular(16),
@@ -6848,33 +7260,40 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                               family == 'icon_hero_zoom'
                                   ? 'assets/motion_icons/png/chart_growth.png'
                                   : family == 'badge_pills'
-                                      ? 'assets/stickers/png/badge_pill_red.png'
-                                      : family == 'hand_circle_emphasis'
-                                          ? 'assets/stickers/png/hand_drawn_red_oval.png'
-                                          : family == 'duotone_flash_hit'
-                                              ? 'assets/motion_icons/png/fire_effort.png'
-                                              : family == 'interlude_icon_row'
-                                                  ? 'assets/motion_icons/png/target_bullseye.png'
-                                                  : 'assets/motion_icons/png/lightbulb_idea.png',
+                                  ? 'assets/stickers/png/badge_pill_red.png'
+                                  : family == 'hand_circle_emphasis'
+                                  ? 'assets/stickers/png/hand_drawn_red_oval.png'
+                                  : family == 'duotone_flash_hit'
+                                  ? 'assets/motion_icons/png/fire_effort.png'
+                                  : family == 'interlude_icon_row'
+                                  ? 'assets/motion_icons/png/target_bullseye.png'
+                                  : 'assets/motion_icons/png/lightbulb_idea.png',
                               width: 18,
                               height: 18,
                               fit: BoxFit.contain,
-                              errorBuilder: (context, error, stackTrace) => const Icon(
-                                LucideIcons.sparkles,
-                                size: 14,
-                                color: Colors.amber,
-                              ),
+                              errorBuilder: (context, error, stackTrace) =>
+                                  const Icon(
+                                    LucideIcons.sparkles,
+                                    size: 14,
+                                    color: Colors.amber,
+                                  ),
                             ),
                             const SizedBox(width: 6),
                             Flexible(
                               child: Text(
-                                family == 'icon_hero_zoom' ? 'FORMULA COMPOUND' :
-                                family == 'badge_pills' ? 'STRATEGI INVESTASI' :
-                                family == 'hand_circle_emphasis' ? 'FAKTA KUNCI' :
-                                family == 'quote_serif_over_blur' ? 'PRINSIP PENTING' :
-                                family == 'duotone_flash_hit' ? 'PERHATIKAN INI!' :
-                                family == 'interlude_icon_row' ? 'LANGKAH UTAMA' :
-                                family.replaceAll('_', ' ').toUpperCase(),
+                                family == 'icon_hero_zoom'
+                                    ? 'FORMULA COMPOUND'
+                                    : family == 'badge_pills'
+                                    ? 'STRATEGI INVESTASI'
+                                    : family == 'hand_circle_emphasis'
+                                    ? 'FAKTA KUNCI'
+                                    : family == 'quote_serif_over_blur'
+                                    ? 'PRINSIP PENTING'
+                                    : family == 'duotone_flash_hit'
+                                    ? 'PERHATIKAN INI!'
+                                    : family == 'interlude_icon_row'
+                                    ? 'LANGKAH UTAMA'
+                                    : family.replaceAll('_', ' ').toUpperCase(),
                                 style: TextStyle(
                                   color: themeColor,
                                   fontSize: 10,
@@ -6909,7 +7328,10 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                   return Transform.translate(
                     offset: Offset(0, -6 * (1.0 - (val * 2 - 1).abs())),
                     child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 3,
+                      ),
                       decoration: BoxDecoration(
                         color: themeColor,
                         borderRadius: BorderRadius.circular(12),
@@ -6928,11 +7350,12 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                             width: 16,
                             height: 16,
                             fit: BoxFit.contain,
-                            errorBuilder: (context, error, stackTrace) => const Icon(
-                              LucideIcons.arrowDown,
-                              size: 14,
-                              color: Colors.black,
-                            ),
+                            errorBuilder: (context, error, stackTrace) =>
+                                const Icon(
+                                  LucideIcons.arrowDown,
+                                  size: 14,
+                                  color: Colors.black,
+                                ),
                           ),
                           const SizedBox(width: 4),
                           const Text(
@@ -6984,7 +7407,8 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                       width: 22,
                       height: 22,
                       fit: BoxFit.contain,
-                      errorBuilder: (context, error, stackTrace) => const Text('🔥', style: TextStyle(fontSize: 16)),
+                      errorBuilder: (context, error, stackTrace) =>
+                          const Text('🔥', style: TextStyle(fontSize: 16)),
                     ),
                   ),
                 );
@@ -7002,7 +7426,9 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
               decoration: BoxDecoration(
                 color: Colors.black.withValues(alpha: 0.8),
                 borderRadius: BorderRadius.circular(16),
-                border: Border.all(color: Colors.redAccent.withValues(alpha: 0.6)),
+                border: Border.all(
+                  color: Colors.redAccent.withValues(alpha: 0.6),
+                ),
               ),
               child: Row(
                 mainAxisSize: MainAxisSize.min,
@@ -7012,7 +7438,11 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                     width: 14,
                     height: 14,
                     fit: BoxFit.contain,
-                    errorBuilder: (context, error, stackTrace) => const Icon(LucideIcons.heart, size: 12, color: Colors.redAccent),
+                    errorBuilder: (context, error, stackTrace) => const Icon(
+                      LucideIcons.heart,
+                      size: 12,
+                      color: Colors.redAccent,
+                    ),
                   ),
                   const SizedBox(width: 4),
                   const Text(
@@ -7054,7 +7484,10 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                     ),
                     borderRadius: BorderRadius.circular(2),
                     boxShadow: [
-                      BoxShadow(color: themeColor.withValues(alpha: 0.6), blurRadius: 4),
+                      BoxShadow(
+                        color: themeColor.withValues(alpha: 0.6),
+                        blurRadius: 4,
+                      ),
                     ],
                   ),
                 ),
@@ -7074,7 +7507,9 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                 'assets/stickers/png/hand_drawn_red_oval.png',
                 fit: BoxFit.contain,
                 errorBuilder: (context, error, stackTrace) => CustomPaint(
-                  painter: _HandDrawnSketchOvalPainter(color: const Color(0xFFE11D2E)),
+                  painter: _HandDrawnSketchOvalPainter(
+                    color: const Color(0xFFE11D2E),
+                  ),
                 ),
               ),
             ),
@@ -7098,7 +7533,10 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
             right: 0,
             child: Center(
               child: Container(
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
                   color: const Color(0xFFE11D48),
                   borderRadius: BorderRadius.circular(20),
@@ -7128,8 +7566,6 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
               ),
             ),
           ),
-
-
 
         // 9. SFX Audio Foley Pill Indicator
         if (sfx != null && sfx.isNotEmpty)
@@ -7272,20 +7708,25 @@ class _ReviewPreviewStage extends StatelessWidget {
                   const SizedBox(width: 6),
                   Expanded(
                     child: Text.rich(
-                      TextSpan(children: [
-                        TextSpan(
-                          text: title,
-                          style: const TextStyle(
-                            color: CfColors.textPrimary,
-                            fontSize: 12,
-                            fontWeight: FontWeight.w600,
+                      TextSpan(
+                        children: [
+                          TextSpan(
+                            text: title,
+                            style: const TextStyle(
+                              color: CfColors.textPrimary,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w600,
+                            ),
                           ),
-                        ),
-                        TextSpan(
-                          text: '  $subtitle',
-                          style: const TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
-                        ),
-                      ]),
+                          TextSpan(
+                            text: '  $subtitle',
+                            style: const TextStyle(
+                              color: CfColors.textTertiary,
+                              fontSize: 10.5,
+                            ),
+                          ),
+                        ],
+                      ),
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                     ),
@@ -7299,7 +7740,9 @@ class _ReviewPreviewStage extends StatelessWidget {
           Expanded(
             child: Padding(
               padding: const EdgeInsets.all(CfSpace.s2),
-              child: Center(child: AspectRatio(aspectRatio: 9 / 16, child: child)),
+              child: Center(
+                child: AspectRatio(aspectRatio: 9 / 16, child: child),
+              ),
             ),
           ),
         ],
@@ -7325,14 +7768,22 @@ class _StageTag extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: TextStyle(color: color, fontSize: 9.5, fontWeight: FontWeight.w700),
+        style: TextStyle(
+          color: color,
+          fontSize: 9.5,
+          fontWeight: FontWeight.w700,
+        ),
       ),
     );
   }
 }
 
 class _StageIconButton extends StatelessWidget {
-  const _StageIconButton({required this.icon, required this.tooltip, this.onPressed});
+  const _StageIconButton({
+    required this.icon,
+    required this.tooltip,
+    this.onPressed,
+  });
 
   /// null = sedang memproses (spinner).
   final IconData? icon;
@@ -7353,7 +7804,10 @@ class _StageIconButton extends StatelessWidget {
           ? const SizedBox(
               width: 12,
               height: 12,
-              child: CircularProgressIndicator(strokeWidth: 1.6, color: CfColors.brand),
+              child: CircularProgressIndicator(
+                strokeWidth: 1.6,
+                color: CfColors.brand,
+              ),
             )
           : Icon(icon),
     );
@@ -7384,7 +7838,10 @@ class _MotionStagePlaceholder extends StatelessWidget {
           const SizedBox(
             width: 26,
             height: 26,
-            child: CircularProgressIndicator(strokeWidth: 2.4, color: CfColors.brand),
+            child: CircularProgressIndicator(
+              strokeWidth: 2.4,
+              color: CfColors.brand,
+            ),
           ),
           const SizedBox(height: CfSpace.s3),
           Text(
@@ -7424,7 +7881,10 @@ class _MotionStagePlaceholder extends StatelessWidget {
               backgroundColor: CfColors.brand,
               foregroundColor: Colors.black,
               visualDensity: VisualDensity.compact,
-              textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w700),
+              textStyle: const TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
+              ),
             ),
             onPressed: onRender,
             icon: const Icon(LucideIcons.play, size: 14),
@@ -7442,7 +7902,10 @@ class _MotionStagePlaceholder extends StatelessWidget {
       child: Center(
         child: FittedBox(
           fit: BoxFit.scaleDown,
-          child: Padding(padding: const EdgeInsets.all(CfSpace.s3), child: body),
+          child: Padding(
+            padding: const EdgeInsets.all(CfSpace.s3),
+            child: body,
+          ),
         ),
       ),
     );
@@ -7487,16 +7950,21 @@ class _ReviewTransportBar extends StatelessWidget {
     return '${(s ~/ 60).toString().padLeft(2, '0')}:${(s % 60).toString().padLeft(2, '0')}.$cs';
   }
 
-  Widget _icon(IconData icon, String tip, VoidCallback? onTap, {Color? color, double size = 18}) =>
-      IconButton(
-        tooltip: tip,
-        onPressed: onTap,
-        iconSize: size,
-        visualDensity: VisualDensity.compact,
-        color: color ?? CfColors.textPrimary,
-        disabledColor: CfColors.textTertiary.withValues(alpha: 0.5),
-        icon: Icon(icon),
-      );
+  Widget _icon(
+    IconData icon,
+    String tip,
+    VoidCallback? onTap, {
+    Color? color,
+    double size = 18,
+  }) => IconButton(
+    tooltip: tip,
+    onPressed: onTap,
+    iconSize: size,
+    visualDensity: VisualDensity.compact,
+    color: color ?? CfColors.textPrimary,
+    disabledColor: CfColors.textTertiary.withValues(alpha: 0.5),
+    icon: Icon(icon),
+  );
 
   @override
   Widget build(BuildContext context) {
@@ -7551,16 +8019,18 @@ class _ReviewTransportBar extends StatelessWidget {
         ),
         const SizedBox(width: 10),
         Text.rich(
-          TextSpan(children: [
-            TextSpan(
-              text: _fmt(rel),
-              style: const TextStyle(color: CfColors.textPrimary),
-            ),
-            TextSpan(
-              text: ' / ${_fmt(dur)}',
-              style: const TextStyle(color: CfColors.textTertiary),
-            ),
-          ]),
+          TextSpan(
+            children: [
+              TextSpan(
+                text: _fmt(rel),
+                style: const TextStyle(color: CfColors.textPrimary),
+              ),
+              TextSpan(
+                text: ' / ${_fmt(dur)}',
+                style: const TextStyle(color: CfColors.textTertiary),
+              ),
+            ],
+          ),
           style: const TextStyle(fontSize: 12.5, fontFamily: 'GeistMono'),
         ),
       ],
@@ -7577,7 +8047,7 @@ class _ReviewTransportBar extends StatelessWidget {
       ),
       child: LayoutBuilder(
         builder: (context, box) {
-          final wide = box.maxWidth >= 640;
+          final wide = box.maxWidth >= 960;
           final actions = Row(
             mainAxisSize: MainAxisSize.min,
             children: wide
@@ -7612,9 +8082,24 @@ class _ReviewTransportBar extends StatelessWidget {
                     ),
                   ]
                 : [
-                    _icon(LucideIcons.x, 'Tolak', onReject, color: CfColors.error),
-                    _icon(LucideIcons.check, 'Approve', onApprove, color: CfColors.brand),
-                    _icon(LucideIcons.rotateCcw, 'Reset klip ke asli', onReset, color: CfColors.warning),
+                    _icon(
+                      LucideIcons.x,
+                      'Tolak',
+                      onReject,
+                      color: CfColors.error,
+                    ),
+                    _icon(
+                      LucideIcons.check,
+                      'Approve',
+                      onApprove,
+                      color: CfColors.brand,
+                    ),
+                    _icon(
+                      LucideIcons.rotateCcw,
+                      'Reset klip ke asli',
+                      onReset,
+                      color: CfColors.warning,
+                    ),
                     _icon(LucideIcons.edit3, 'Buka di Editor', onOpenEditor),
                   ],
           );
@@ -7622,7 +8107,19 @@ class _ReviewTransportBar extends StatelessWidget {
             return Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Row(children: [nav, const Spacer(), actions]),
+                Row(
+                  children: [
+                    Flexible(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        alignment: Alignment.centerLeft,
+                        child: nav,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                    actions,
+                  ],
+                ),
                 FittedBox(fit: BoxFit.scaleDown, child: playback),
               ],
             );
@@ -7631,8 +8128,14 @@ class _ReviewTransportBar extends StatelessWidget {
             children: [
               nav,
               const SizedBox(width: CfSpace.s2),
-              playback,
-              const Spacer(),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  alignment: Alignment.centerLeft,
+                  child: playback,
+                ),
+              ),
+              const SizedBox(width: CfSpace.s2),
               actions,
             ],
           );
@@ -7678,7 +8181,11 @@ class _ActionChipButton extends StatelessWidget {
               const SizedBox(width: 5),
               Text(
                 label,
-                style: TextStyle(color: fg, fontSize: 12, fontWeight: FontWeight.w700),
+                style: TextStyle(
+                  color: fg,
+                  fontSize: 12,
+                  fontWeight: FontWeight.w700,
+                ),
               ),
             ],
           ),
@@ -7745,7 +8252,9 @@ class _StudioVignetteBackground extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = canvasTheme == 'THEME_MINIMAL_DARK' || canvasTheme == 'THEME_NEON_CYBER';
+    final isDark =
+        canvasTheme == 'THEME_MINIMAL_DARK' ||
+        canvasTheme == 'THEME_NEON_CYBER';
     return Container(
       decoration: BoxDecoration(
         gradient: RadialGradient(
@@ -7762,16 +8271,38 @@ class _StudioVignetteBackground extends StatelessWidget {
 
 String _resolveMotionIconAsset(String text, {String? explicitIconId}) {
   const validIcons = {
-    'brain_mindset', 'chart_drop', 'chart_growth', 'check_verified', 'clock_time',
-    'coffee_energy', 'cross_wrong', 'deal_handshake', 'dumbbell_gym', 'fire_effort',
-    'gamepad_play', 'house', 'laptop_work', 'lightbulb_idea', 'medical_health',
-    'money_stack', 'reading', 'sleeping', 'smartphone_scroll', 'storefront_shop',
-    'target_bullseye', 'trophy_winner', 'university', 'warning_alert'
+    'brain_mindset',
+    'chart_drop',
+    'chart_growth',
+    'check_verified',
+    'clock_time',
+    'coffee_energy',
+    'cross_wrong',
+    'deal_handshake',
+    'dumbbell_gym',
+    'fire_effort',
+    'gamepad_play',
+    'house',
+    'laptop_work',
+    'lightbulb_idea',
+    'medical_health',
+    'money_stack',
+    'reading',
+    'sleeping',
+    'smartphone_scroll',
+    'storefront_shop',
+    'target_bullseye',
+    'trophy_winner',
+    'university',
+    'warning_alert',
   };
 
   // 1. Jika ada icon ID eksplisit dari micro_items (misal "deal_handshake", "chart_growth", dll)
   if (explicitIconId != null && explicitIconId.isNotEmpty) {
-    final cleanId = explicitIconId.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '');
+    final cleanId = explicitIconId.toLowerCase().replaceAll(
+      RegExp(r'[^a-z0-9_]'),
+      '',
+    );
     if (validIcons.contains(cleanId)) {
       return 'assets/motion_icons/png/$cleanId.png';
     }
@@ -7790,92 +8321,187 @@ String _resolveMotionIconAsset(String text, {String? explicitIconId}) {
   final clean = text.toLowerCase().replaceAll(RegExp(r'[^a-z0-9_]'), '');
 
   // Finansial & Investasi
-  if (clean.contains('uang') || clean.contains('cuan') || clean.contains('modal') ||
-      clean.contains('duit') || clean.contains('gaji') || clean.contains('profit') ||
-      clean.contains('cash') || clean.contains('rupiah') || clean.contains('miliar') ||
-      clean.contains('juta') || clean.contains('ribu') || clean.contains('tabung') ||
-      clean.contains('deposito') || clean.contains('biaya') || clean.contains('nominal')) {
+  if (clean.contains('uang') ||
+      clean.contains('cuan') ||
+      clean.contains('modal') ||
+      clean.contains('duit') ||
+      clean.contains('gaji') ||
+      clean.contains('profit') ||
+      clean.contains('cash') ||
+      clean.contains('rupiah') ||
+      clean.contains('miliar') ||
+      clean.contains('juta') ||
+      clean.contains('ribu') ||
+      clean.contains('tabung') ||
+      clean.contains('deposito') ||
+      clean.contains('biaya') ||
+      clean.contains('nominal')) {
     return 'assets/motion_icons/png/money_stack.png';
   }
-  if (clean.contains('saham') || clean.contains('invest') || clean.contains('growth') ||
-      clean.contains('omset') || clean.contains('bullish') || clean.contains('grafik') ||
-      clean.contains('chart') || clean.contains('return') || clean.contains('compound') ||
-      clean.contains('bunga') || clean.contains('majemuk') || clean.contains('tambah') ||
-      clean.contains('pangkat') || clean.contains('rumus') || clean.contains('formula') ||
-      clean.contains('hasil') || clean.contains('untung') || clean.contains('persen') ||
-      clean.contains('naik') || clean.contains('lonjak')) {
+  if (clean.contains('saham') ||
+      clean.contains('invest') ||
+      clean.contains('growth') ||
+      clean.contains('omset') ||
+      clean.contains('bullish') ||
+      clean.contains('grafik') ||
+      clean.contains('chart') ||
+      clean.contains('return') ||
+      clean.contains('compound') ||
+      clean.contains('bunga') ||
+      clean.contains('majemuk') ||
+      clean.contains('tambah') ||
+      clean.contains('pangkat') ||
+      clean.contains('rumus') ||
+      clean.contains('formula') ||
+      clean.contains('hasil') ||
+      clean.contains('untung') ||
+      clean.contains('persen') ||
+      clean.contains('naik') ||
+      clean.contains('lonjak')) {
     return 'assets/motion_icons/png/chart_growth.png';
   }
-  if (clean.contains('rugi') || clean.contains('turun') || clean.contains('anjlok') ||
-      clean.contains('loss') || clean.contains('bangkrut') || clean.contains('minus')) {
+  if (clean.contains('rugi') ||
+      clean.contains('turun') ||
+      clean.contains('anjlok') ||
+      clean.contains('loss') ||
+      clean.contains('bangkrut') ||
+      clean.contains('minus')) {
     return 'assets/motion_icons/png/chart_drop.png';
   }
-  if (clean.contains('dagang') || clean.contains('bisnis') || clean.contains('deal') ||
-      clean.contains('jual') || clean.contains('nego') || clean.contains('usaha') ||
-      clean.contains('partner') || clean.contains('handshake') || clean.contains('kontrak') ||
+  if (clean.contains('dagang') ||
+      clean.contains('bisnis') ||
+      clean.contains('deal') ||
+      clean.contains('jual') ||
+      clean.contains('nego') ||
+      clean.contains('usaha') ||
+      clean.contains('partner') ||
+      clean.contains('handshake') ||
+      clean.contains('kontrak') ||
       clean.contains('rekan')) {
     return 'assets/motion_icons/png/deal_handshake.png';
   }
-  if (clean.contains('sukses') || clean.contains('menang') || clean.contains('juara') ||
-      clean.contains('goal') || clean.contains('piala') || clean.contains('prestasi') ||
-      clean.contains('kaya') || clean.contains('capai')) {
+  if (clean.contains('sukses') ||
+      clean.contains('menang') ||
+      clean.contains('juara') ||
+      clean.contains('goal') ||
+      clean.contains('piala') ||
+      clean.contains('prestasi') ||
+      clean.contains('kaya') ||
+      clean.contains('capai')) {
     return 'assets/motion_icons/png/trophy_winner.png';
   }
-  if (clean.contains('target') || clean.contains('tujuan') || clean.contains('visi') ||
-      clean.contains('sasaran') || clean.contains('bullseye') || clean.contains('fokus') ||
-      clean.contains('poin') || clean.contains('langkah') || clean.contains('step')) {
+  if (clean.contains('target') ||
+      clean.contains('tujuan') ||
+      clean.contains('visi') ||
+      clean.contains('sasaran') ||
+      clean.contains('bullseye') ||
+      clean.contains('fokus') ||
+      clean.contains('poin') ||
+      clean.contains('langkah') ||
+      clean.contains('step')) {
     return 'assets/motion_icons/png/target_bullseye.png';
   }
-  if (clean.contains('ide') || clean.contains('solusi') || clean.contains('kreatif') ||
-      clean.contains('inovasi') || clean.contains('insight') || clean.contains('tips') ||
-      clean.contains('trik') || clean.contains('strategi') || clean.contains('cara')) {
+  if (clean.contains('ide') ||
+      clean.contains('solusi') ||
+      clean.contains('kreatif') ||
+      clean.contains('inovasi') ||
+      clean.contains('insight') ||
+      clean.contains('tips') ||
+      clean.contains('trik') ||
+      clean.contains('strategi') ||
+      clean.contains('cara')) {
     return 'assets/motion_icons/png/lightbulb_idea.png';
   }
-  if (clean.contains('mindset') || clean.contains('otak') || clean.contains('logika') ||
-      clean.contains('mental') || clean.contains('pikir') || clean.contains('cerdas') ||
-      clean.contains('filosofi') || clean.contains('paham')) {
+  if (clean.contains('mindset') ||
+      clean.contains('otak') ||
+      clean.contains('logika') ||
+      clean.contains('mental') ||
+      clean.contains('pikir') ||
+      clean.contains('cerdas') ||
+      clean.contains('filosofi') ||
+      clean.contains('paham')) {
     return 'assets/motion_icons/png/brain_mindset.png';
   }
-  if (clean.contains('kuliah') || clean.contains('kampus') || clean.contains('sekolah') ||
-      clean.contains('univ') || clean.contains('akademik')) {
+  if (clean.contains('kuliah') ||
+      clean.contains('kampus') ||
+      clean.contains('sekolah') ||
+      clean.contains('univ') ||
+      clean.contains('akademik')) {
     return 'assets/motion_icons/png/university.png';
   }
-  if (clean.contains('pulang') || clean.contains('rumah') || clean.contains('home') ||
-      clean.contains('kos') || clean.contains('kamar')) {
+  if (clean.contains('pulang') ||
+      clean.contains('rumah') ||
+      clean.contains('home') ||
+      clean.contains('kos') ||
+      clean.contains('kamar')) {
     return 'assets/motion_icons/png/house.png';
   }
-  if (clean.contains('belajar') || clean.contains('buku') || clean.contains('baca') ||
-      clean.contains('study') || clean.contains('ilmu') || clean.contains('edukasi')) {
+  if (clean.contains('belajar') ||
+      clean.contains('buku') ||
+      clean.contains('baca') ||
+      clean.contains('study') ||
+      clean.contains('ilmu') ||
+      clean.contains('edukasi')) {
     return 'assets/motion_icons/png/reading.png';
   }
-  if (clean.contains('turu') || clean.contains('tidur') || clean.contains('istirahat') ||
-      clean.contains('rebahan') || clean.contains('sleep')) {
+  if (clean.contains('turu') ||
+      clean.contains('tidur') ||
+      clean.contains('istirahat') ||
+      clean.contains('rebahan') ||
+      clean.contains('sleep')) {
     return 'assets/motion_icons/png/sleeping.png';
   }
-  if (clean.contains('waktu') || clean.contains('jam') || clean.contains('durasi') ||
-      clean.contains('time') || clean.contains('deadline') || clean.contains('tahun') ||
-      clean.contains('bulan') || clean.contains('hari') || clean.contains('lama')) {
+  if (clean.contains('waktu') ||
+      clean.contains('jam') ||
+      clean.contains('durasi') ||
+      clean.contains('time') ||
+      clean.contains('deadline') ||
+      clean.contains('tahun') ||
+      clean.contains('bulan') ||
+      clean.contains('hari') ||
+      clean.contains('lama')) {
     return 'assets/motion_icons/png/clock_time.png';
   }
-  if (clean.contains('kerja') || clean.contains('coding') || clean.contains('kantor') ||
-      clean.contains('remote') || clean.contains('laptop') || clean.contains('work')) {
+  if (clean.contains('kerja') ||
+      clean.contains('coding') ||
+      clean.contains('kantor') ||
+      clean.contains('remote') ||
+      clean.contains('laptop') ||
+      clean.contains('work')) {
     return 'assets/motion_icons/png/laptop_work.png';
   }
-  if (clean.contains('effort') || clean.contains('semangat') || clean.contains('api') ||
-      clean.contains('hustle') || clean.contains('disiplin') || clean.contains('konsisten')) {
+  if (clean.contains('effort') ||
+      clean.contains('semangat') ||
+      clean.contains('api') ||
+      clean.contains('hustle') ||
+      clean.contains('disiplin') ||
+      clean.contains('konsisten')) {
     return 'assets/motion_icons/png/fire_effort.png';
   }
-  if (clean.contains('benar') || clean.contains('valid') || clean.contains('oke') ||
-      clean.contains('done') || clean.contains('centang') || clean.contains('setuju') ||
-      clean.contains('terbukti') || clean.contains('fakta')) {
+  if (clean.contains('benar') ||
+      clean.contains('valid') ||
+      clean.contains('oke') ||
+      clean.contains('done') ||
+      clean.contains('centang') ||
+      clean.contains('setuju') ||
+      clean.contains('terbukti') ||
+      clean.contains('fakta')) {
     return 'assets/motion_icons/png/check_verified.png';
   }
-  if (clean.contains('bahaya') || clean.contains('awas') || clean.contains('risiko') ||
-      clean.contains('masalah') || clean.contains('error') || clean.contains('warning')) {
+  if (clean.contains('bahaya') ||
+      clean.contains('awas') ||
+      clean.contains('risiko') ||
+      clean.contains('masalah') ||
+      clean.contains('error') ||
+      clean.contains('warning')) {
     return 'assets/motion_icons/png/warning_alert.png';
   }
-  if (clean.contains('salah') || clean.contains('jangan') || clean.contains('gagal') ||
-      clean.contains('stop') || clean.contains('tolak') || clean.contains('bukan')) {
+  if (clean.contains('salah') ||
+      clean.contains('jangan') ||
+      clean.contains('gagal') ||
+      clean.contains('stop') ||
+      clean.contains('tolak') ||
+      clean.contains('bukan')) {
     return 'assets/motion_icons/png/cross_wrong.png';
   }
 
@@ -7900,13 +8526,17 @@ class _StudioInterludeCanvas extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final isDark = canvasTheme == 'THEME_MINIMAL_DARK' || canvasTheme == 'THEME_NEON_CYBER';
+    final isDark =
+        canvasTheme == 'THEME_MINIMAL_DARK' ||
+        canvasTheme == 'THEME_NEON_CYBER';
     final cardBg = isDark ? const Color(0xFF1E2433) : Colors.white;
     final textColor = isDark ? Colors.white : const Color(0xFF0F172A);
 
     return Stack(
       children: [
-        Positioned.fill(child: _StudioVignetteBackground(canvasTheme: canvasTheme)),
+        Positioned.fill(
+          child: _StudioVignetteBackground(canvasTheme: canvasTheme),
+        ),
         Center(
           child: Container(
             width: 232,
@@ -7931,7 +8561,10 @@ class _StudioInterludeCanvas extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
                   decoration: BoxDecoration(
                     color: const Color(0xFFE11D2E),
                     borderRadius: BorderRadius.circular(12),
@@ -7966,17 +8599,32 @@ class _StudioInterludeCanvas extends StatelessWidget {
                   ...items.take(4).map((it) {
                     final parts = it.contains(':') ? it.split(':') : <String>[];
                     final explicitIcon = parts.length > 1 ? parts[0] : null;
-                    final rawText = parts.length > 1 ? parts.sublist(1).join(':') : it;
-                    final cleanText = rawText.replaceAll(RegExp(r'^\d+\s*\|\s*'), '').replaceAll(RegExp(r'^[^\w]+'), '').trim();
-                    final iconAsset = _resolveMotionIconAsset(cleanText, explicitIconId: explicitIcon);
+                    final rawText = parts.length > 1
+                        ? parts.sublist(1).join(':')
+                        : it;
+                    final cleanText = rawText
+                        .replaceAll(RegExp(r'^\d+\s*\|\s*'), '')
+                        .replaceAll(RegExp(r'^[^\w]+'), '')
+                        .trim();
+                    final iconAsset = _resolveMotionIconAsset(
+                      cleanText,
+                      explicitIconId: explicitIcon,
+                    );
                     return Container(
                       margin: const EdgeInsets.only(bottom: 8),
-                      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 10,
+                        vertical: 7,
+                      ),
                       decoration: BoxDecoration(
-                        color: isDark ? const Color(0xFF283144) : const Color(0xFFF1F5F9),
+                        color: isDark
+                            ? const Color(0xFF283144)
+                            : const Color(0xFFF1F5F9),
                         borderRadius: BorderRadius.circular(10),
                         border: Border.all(
-                          color: isDark ? Colors.white10 : const Color(0xFFE2E8F0),
+                          color: isDark
+                              ? Colors.white10
+                              : const Color(0xFFE2E8F0),
                         ),
                       ),
                       child: Row(
@@ -7986,14 +8634,15 @@ class _StudioInterludeCanvas extends StatelessWidget {
                             width: 26,
                             height: 26,
                             fit: BoxFit.contain,
-                            errorBuilder: (context, error, stackTrace) => Container(
-                              width: 8,
-                              height: 8,
-                              decoration: const BoxDecoration(
-                                color: Color(0xFFE11D2E),
-                                shape: BoxShape.circle,
-                              ),
-                            ),
+                            errorBuilder: (context, error, stackTrace) =>
+                                Container(
+                                  width: 8,
+                                  height: 8,
+                                  decoration: const BoxDecoration(
+                                    color: Color(0xFFE11D2E),
+                                    shape: BoxShape.circle,
+                                  ),
+                                ),
                           ),
                           const SizedBox(width: 8),
                           Expanded(
@@ -8050,7 +8699,9 @@ class _SplitScreenCanvas extends StatelessWidget {
   Widget build(BuildContext context) {
     return Stack(
       children: [
-        Positioned.fill(child: _StudioVignetteBackground(canvasTheme: canvasTheme)),
+        Positioned.fill(
+          child: _StudioVignetteBackground(canvasTheme: canvasTheme),
+        ),
         // Frame Kartu Video di sebelah Kiri
         Positioned(
           left: 10,
@@ -8122,16 +8773,26 @@ class _SplitScreenCanvas extends StatelessWidget {
             children: items.take(3).map((it) {
               final parts = it.contains(':') ? it.split(':') : <String>[];
               final explicitIcon = parts.length > 1 ? parts[0] : null;
-              final rawText = parts.length > 1 ? parts.sublist(1).join(':') : it;
-              final cleanText = rawText.replaceAll(RegExp(r'^[^\w]+'), '').trim();
-              final iconAsset = _resolveMotionIconAsset(cleanText, explicitIconId: explicitIcon);
+              final rawText = parts.length > 1
+                  ? parts.sublist(1).join(':')
+                  : it;
+              final cleanText = rawText
+                  .replaceAll(RegExp(r'^[^\w]+'), '')
+                  .trim();
+              final iconAsset = _resolveMotionIconAsset(
+                cleanText,
+                explicitIconId: explicitIcon,
+              );
               return Container(
                 width: double.infinity,
                 padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 7),
                 decoration: BoxDecoration(
                   color: Colors.white,
                   borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: const Color(0xFFE11D2E), width: 1.5),
+                  border: Border.all(
+                    color: const Color(0xFFE11D2E),
+                    width: 1.5,
+                  ),
                   boxShadow: [
                     BoxShadow(
                       color: Colors.black.withValues(alpha: 0.12),
@@ -8148,11 +8809,15 @@ class _SplitScreenCanvas extends StatelessWidget {
                       width: 24,
                       height: 24,
                       fit: BoxFit.contain,
-                      errorBuilder: (context, error, stackTrace) => const SizedBox.shrink(),
+                      errorBuilder: (context, error, stackTrace) =>
+                          const SizedBox.shrink(),
                     ),
                     const SizedBox(height: 3),
                     Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 2),
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 5,
+                        vertical: 2,
+                      ),
                       decoration: BoxDecoration(
                         color: const Color(0xFFE11D2E),
                         borderRadius: BorderRadius.circular(6),
@@ -8227,9 +8892,7 @@ class _BlurQuoteCanvas extends StatelessWidget {
         ),
         // Translucent dark tint
         Positioned.fill(
-          child: Container(
-            color: Colors.black.withValues(alpha: 0.35),
-          ),
+          child: Container(color: Colors.black.withValues(alpha: 0.35)),
         ),
         // Center Floating Editorial Quote Card
         Center(
@@ -8253,7 +8916,10 @@ class _BlurQuoteCanvas extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Container(
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 3,
+                  ),
                   decoration: BoxDecoration(
                     color: const Color(0xFFE11D2E),
                     borderRadius: BorderRadius.circular(10),

@@ -521,6 +521,79 @@ pub fn apply_climax_boost(candidates: &mut [CandidateWindow]) {
     }
 }
 
+/// Referensi klip yang sudah tersimpan di project untuk mencegah duplikasi saat generasi inkremental.
+#[derive(Debug, Clone)]
+pub struct ExistingClipRef {
+    pub start_s: f64,
+    pub end_s: f64,
+    pub text: String,
+    pub fingerprint: Option<String>,
+}
+
+/// Sidik jari deterministik FNV-1a untuk mendeteksi segmen/teks klip yang sama.
+pub fn clip_fingerprint(start_s: f64, end_s: f64, text: &str) -> String {
+    let start_bucket = (start_s * 2.0).round() as i64;
+    let end_bucket = (end_s * 2.0).round() as i64;
+    let norm_words: Vec<String> = text
+        .split_whitespace()
+        .take(12)
+        .map(|w| {
+            w.trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase()
+        })
+        .filter(|w| !w.is_empty())
+        .collect();
+    let canonical = format!("{start_bucket}:{end_bucket}:{}", norm_words.join(" "));
+    let mut hash: u64 = 0xcbf29ce484222325;
+    for b in canonical.as_bytes() {
+        hash ^= *b as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    format!("{hash:016x}")
+}
+
+/// Cek apakah kandidat beririsan atau duplikat dengan salah satu klip yang sudah ada.
+pub fn is_duplicate_of_existing(
+    cand: &CandidateWindow,
+    existing: &[ExistingClipRef],
+    max_overlap: f64,
+    max_jaccard: f64,
+) -> bool {
+    let cand_fp = clip_fingerprint(cand.start_s, cand.end_s, &cand.text);
+    existing.iter().any(|e| {
+        if let Some(fp) = e.fingerprint.as_deref() {
+            if !fp.is_empty() && fp == cand_fp {
+                return true;
+            }
+        }
+        if (cand.start_s - e.start_s).abs() < 1.5 && (cand.end_s - e.end_s).abs() < 1.5 {
+            return true;
+        }
+        if calculate_overlap(e.start_s, e.end_s, cand.start_s, cand.end_s) > max_overlap {
+            return true;
+        }
+        !cand.text.trim().is_empty()
+            && !e.text.trim().is_empty()
+            && word_jaccard_similarity(&cand.text, &e.text) > max_jaccard
+    })
+}
+
+/// Saring kandidat yang tidak berduplikasi dengan klip yang sudah ada sebelum masuk shortlist LLM.
+pub fn filter_non_duplicate_candidates(
+    candidates: Vec<CandidateWindow>,
+    existing: &[ExistingClipRef],
+    max_overlap: f64,
+    max_jaccard: f64,
+) -> Vec<CandidateWindow> {
+    if existing.is_empty() {
+        return candidates;
+    }
+    candidates
+        .into_iter()
+        .filter(|c| !is_duplicate_of_existing(c, existing, max_overlap, max_jaccard))
+        .collect()
+}
+
 /// PRD Bagian 6 (Langkah 8 & OPT-08): Seleksi klip akhir greedy + pengisian ulang bila kurang target.
 pub fn select_final_clips(
     candidates: Vec<CandidateWindow>,
@@ -532,17 +605,57 @@ pub fn select_final_clips(
 }
 
 pub fn select_final_clips_with_dedup(
-    mut candidates: Vec<CandidateWindow>,
+    candidates: Vec<CandidateWindow>,
     target_count: usize,
     min_gap_s: f64,
     score_threshold: f32,
     max_jaccard: f64,
 ) -> Vec<CandidateWindow> {
+    select_incremental_clips_with_dedup(
+        candidates,
+        &[],
+        target_count,
+        min_gap_s,
+        score_threshold,
+        max_jaccard,
+    )
+}
+
+/// Seleksi klip tambahan (inkremental) yang menghormati klip yang sudah ada dan menolak duplikasi.
+pub fn select_incremental_clips(
+    candidates: Vec<CandidateWindow>,
+    existing: &[ExistingClipRef],
+    needed_count: usize,
+    min_gap_s: f64,
+    score_threshold: f32,
+) -> Vec<CandidateWindow> {
+    select_incremental_clips_with_dedup(
+        candidates,
+        existing,
+        needed_count,
+        min_gap_s,
+        score_threshold,
+        0.40,
+    )
+}
+
+pub fn select_incremental_clips_with_dedup(
+    mut candidates: Vec<CandidateWindow>,
+    existing: &[ExistingClipRef],
+    target_count: usize,
+    min_gap_s: f64,
+    score_threshold: f32,
+    max_jaccard: f64,
+) -> Vec<CandidateWindow> {
+    if target_count == 0 || candidates.is_empty() {
+        return Vec::new();
+    }
     candidates.sort_by(|a, b| b.score.total_cmp(&a.score));
 
     let pick = |pool: &[CandidateWindow],
                 picked: &mut Vec<CandidateWindow>,
                 gap: f64,
+                max_overlap: f64,
                 thresh: f32,
                 jaccard: f64| {
         for c in pool {
@@ -556,14 +669,21 @@ pub fn select_final_clips_with_dedup(
             if picked.iter().any(|p| (p.start_s - c.start_s).abs() < 0.75) {
                 continue;
             }
-            let is_far_enough = picked.iter().all(|p| {
+            // Tolak bila overlap atau duplikat dengan klip yang sudah ada sebelumnya
+            if is_duplicate_of_existing(c, existing, max_overlap, jaccard) {
+                continue;
+            }
+            let far_from_existing = existing.iter().all(|e| {
+                c.start_s >= e.end_s + gap || c.end_s + gap <= e.start_s
+            });
+            let far_from_picked = picked.iter().all(|p| {
                 c.start_s >= p.end_s + gap || c.end_s + gap <= p.start_s
             });
             let is_duplicate = !c.text.is_empty()
                 && picked.iter().any(|p| {
                     !p.text.is_empty() && word_jaccard_similarity(&c.text, &p.text) > jaccard
                 });
-            if is_far_enough && !is_duplicate {
+            if far_from_existing && far_from_picked && !is_duplicate {
                 picked.push(c.clone());
             }
         }
@@ -571,7 +691,7 @@ pub fn select_final_clips_with_dedup(
 
     let mut picked: Vec<CandidateWindow> = Vec::new();
     // Pass 1: ketat (skor & gap penuh)
-    pick(&candidates, &mut picked, min_gap_s, score_threshold, max_jaccard);
+    pick(&candidates, &mut picked, min_gap_s, 0.25, score_threshold, max_jaccard);
 
     // Pass 2: longgarkan ambang skor bila kurang target
     if picked.len() < target_count {
@@ -579,19 +699,33 @@ pub fn select_final_clips_with_dedup(
             &candidates,
             &mut picked,
             min_gap_s,
+            0.25,
             (score_threshold * 0.55).max(0.18),
             max_jaccard,
         );
     }
 
-    // Pass 3: longgarkan jarak (60% gap) agar video pendek bisa mendekati target
+    // Pass 3: longgarkan jarak (55% gap) agar video pendek/penambahan target bisa mendekati target
     if picked.len() < target_count {
         pick(
             &candidates,
             &mut picked,
-            (min_gap_s * 0.55).max(5.0),
+            (min_gap_s * 0.55).max(4.0),
+            0.25,
             (score_threshold * 0.45).max(0.12),
             (max_jaccard + 0.1).min(0.55),
+        );
+    }
+
+    // Pass 4 (khusus inkremental saat sudah ada klip): isi celah tanpa tumpang tindih
+    if !existing.is_empty() && picked.len() < target_count {
+        pick(
+            &candidates,
+            &mut picked,
+            0.0,
+            0.15,
+            0.05,
+            (max_jaccard + 0.15).min(0.60),
         );
     }
 
@@ -832,5 +966,72 @@ mod tests {
 
         let max_score = compute_composite_score_advanced(&signals, &weights, true);
         assert_eq!(max_score, 0.95);
+    }
+
+    #[test]
+    fn incremental_selection_skips_existing_and_picks_new() {
+        let mk = |start: f64, end: f64, score: f32, text: &str| CandidateWindow {
+            start_s: start,
+            end_s: end,
+            signals: ClipSignals::default(),
+            score,
+            reason: text.into(),
+            text: text.into(),
+        };
+        let existing = vec![
+            ExistingClipRef {
+                start_s: 10.0,
+                end_s: 35.0,
+                text: "kalimat pembuka yang sudah dipilih sebelumnya".into(),
+                fingerprint: Some(clip_fingerprint(10.0, 35.0, "kalimat pembuka yang sudah dipilih sebelumnya")),
+            },
+            ExistingClipRef {
+                start_s: 120.0,
+                end_s: 150.0,
+                text: "momen klimaks kedua yang sudah diedit user".into(),
+                fingerprint: None,
+            },
+        ];
+        let cands = vec![
+            // Duplikat persis & beririsan dengan existing
+            mk(10.2, 35.1, 0.99, "kalimat pembuka yang sudah dipilih sebelumnya"),
+            mk(125.0, 155.0, 0.95, "momen klimaks kedua yang sudah diedit"),
+            // Kandidat baru yang aman
+            mk(55.0, 80.0, 0.88, "pembahasan baru topik investasi jangka panjang"),
+            mk(180.0, 210.0, 0.82, "tips praktis mengatur keuangan bulanan rumah tangga"),
+            mk(250.0, 280.0, 0.76, "kesimpulan menarik dari wawancara narasumber"),
+        ];
+
+        let filtered = filter_non_duplicate_candidates(cands.clone(), &existing, 0.35, 0.40);
+        assert_eq!(filtered.len(), 3);
+
+        let picked = select_incremental_clips(filtered, &existing, 2, 10.0, 0.50);
+        assert_eq!(picked.len(), 2);
+        assert!(picked.iter().all(|p| p.start_s != 10.2 && p.start_s != 125.0));
+        assert_eq!(picked[0].start_s, 55.0);
+        assert_eq!(picked[1].start_s, 180.0);
+    }
+
+    #[test]
+    fn incremental_selection_reports_fewer_when_exhausted() {
+        let mk = |start: f64, end: f64, score: f32, text: &str| CandidateWindow {
+            start_s: start,
+            end_s: end,
+            signals: ClipSignals::default(),
+            score,
+            reason: text.into(),
+            text: text.into(),
+        };
+        let existing = vec![ExistingClipRef {
+            start_s: 0.0,
+            end_s: 30.0,
+            text: "klip pertama".into(),
+            fingerprint: None,
+        }];
+        let cands = vec![mk(35.0, 60.0, 0.7, "klip kedua unik")];
+        // Minta 5 tambahan tetapi hanya 1 kandidat non-duplikat tersedia
+        let picked = select_incremental_clips(cands, &existing, 5, 10.0, 0.30);
+        assert_eq!(picked.len(), 1);
+        assert_eq!(picked[0].start_s, 35.0);
     }
 }

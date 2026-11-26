@@ -54,6 +54,36 @@ void main() {
       expect(container.read(activeBakeTaskProvider)?.percent, 100.0);
       expect(container.read(activeBakeTaskProvider)?.eventSequence, 8);
     });
+
+    test('parses eta_s, stalled, and waiting_for_resource metadata', () {
+      final container = ProviderContainer();
+      addTearDown(container.dispose);
+
+      final notifier = container.read(activeBakeTaskProvider.notifier);
+      notifier.start(
+        taskKey: 'clip-2',
+        clipId: 'clip-2',
+        title: 'Bake Preview',
+      );
+      notifier.applyProgressPayload(
+        'clip-2',
+        {
+          'stage': 'waiting',
+          'phase': 'stalled',
+          'percent': 40.0,
+          'eta_s': 18,
+          'stalled': true,
+          'queue_position': 2,
+          'wait_reason': 'Menunggu slot encoder FFmpeg',
+        },
+        eventSequence: 10,
+      );
+      final task = container.read(activeBakeTaskProvider);
+      expect(task?.etaSeconds, 18);
+      expect(task?.stalled, isTrue);
+      expect(task?.queuePosition, 2);
+      expect(task?.waitReason, 'Menunggu slot encoder FFmpeg');
+    });
   });
 
   testWidgets(
@@ -172,9 +202,12 @@ void main() {
                   'amf': 'unavailable',
                 },
                 'resource_pressure': {
-                  'level': 'high',
-                  'free_ram_mb': 1420,
-                  'free_disk_mb': 20480,
+                  'pressure': 'high',
+                  'ram_total_mb': 16384,
+                  'ram_available_mb': 1420,
+                  'ram_used_pct': 91,
+                  'disk_free_mb': 20480,
+                  'active_interactive_jobs': 1,
                 },
                 'storage': {
                   'previews_bytes': 10485760,

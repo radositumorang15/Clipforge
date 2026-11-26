@@ -204,13 +204,15 @@ impl JobQueue {
     }
 
     pub async fn reap_stale_jobs(pool: &DbPool, timeout: Duration) -> Result<u64, CoreError> {
-        // 1. Selesaikan job-job orphan yang sourcenya sudah berstatus 'ready' atau klip sudah ada di DB
+        // 1. Selesaikan job-job ingest orphan yang sourcenya sudah berstatus 'ready' atau klip sudah ada di DB.
+        // Jangan tutup job 'analyze' inkremental karena source memang sudah 'ready' dan sudah memiliki klip.
         let _ = sqlx::query(
             r#"
             UPDATE jobs j
             SET state = 'done', stage = 'done', progress = 1.0, stage_label = 'Selesai'
             FROM sources s
             WHERE (j.payload->>'source_id')::uuid = s.id
+              AND j.kind = 'ingest'
               AND j.state IN ('queued', 'running')
               AND (s.status = 'ready' OR EXISTS (SELECT 1 FROM clips WHERE clips.source_id = s.id))
             "#,
@@ -218,13 +220,14 @@ impl JobQueue {
         .execute(pool)
         .await;
 
-        // 2. Gagalkan job-job orphan yang sourcenya sudah 'failed'
+        // 2. Gagalkan job-job ingest orphan yang sourcenya sudah 'failed'
         let _ = sqlx::query(
             r#"
             UPDATE jobs j
             SET state = 'failed', stage = 'failed', last_error = 'Source failed in prior run'
             FROM sources s
             WHERE (j.payload->>'source_id')::uuid = s.id
+              AND j.kind = 'ingest'
               AND j.state IN ('queued', 'running')
               AND s.status = 'failed'
             "#,

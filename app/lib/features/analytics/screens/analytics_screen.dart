@@ -67,6 +67,61 @@ class AnalyticsScreen extends ConsumerWidget {
           child: ListView(
             padding: const EdgeInsets.all(CfSpace.s4),
             children: [
+              if (analyticsAsync.isLoading ||
+                  allClipsAsync.isLoading ||
+                  sourcesAsync.isLoading)
+                const Padding(
+                  padding: EdgeInsets.only(bottom: CfSpace.s3),
+                  child: LinearProgressIndicator(
+                    minHeight: 2,
+                    color: CfColors.brand,
+                    backgroundColor: CfColors.surfaceHigh,
+                  ),
+                ),
+              if (analyticsAsync.hasError ||
+                  allClipsAsync.hasError ||
+                  sourcesAsync.hasError)
+                Container(
+                  margin: const EdgeInsets.only(bottom: CfSpace.s3),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: CfSpace.s3,
+                    vertical: CfSpace.s2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: CfColors.error.withValues(alpha: 0.14),
+                    borderRadius: CfRadius.bMd,
+                    border: Border.all(
+                      color: CfColors.error.withValues(alpha: 0.5),
+                    ),
+                  ),
+                  child: Row(
+                    children: [
+                      const Icon(
+                        LucideIcons.alertCircle,
+                        size: 16,
+                        color: CfColors.error,
+                      ),
+                      const SizedBox(width: CfSpace.s2),
+                      const Expanded(
+                        child: Text(
+                          'Gagal memuat sebagian data analytics dari backend.',
+                          style: TextStyle(
+                            color: CfColors.textPrimary,
+                            fontSize: 12,
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        onPressed: () {
+                          ref.invalidate(allClipsProvider);
+                          ref.invalidate(sourcesProvider);
+                          ref.invalidate(analyticsProvider);
+                        },
+                        child: const Text('Coba lagi'),
+                      ),
+                    ],
+                  ),
+                ),
               // Kartu Ringkasan Metrik Nyata dari Database
               Row(
                 children: [

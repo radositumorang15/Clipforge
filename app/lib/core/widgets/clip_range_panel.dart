@@ -247,13 +247,17 @@ class _ClipRangePanelState extends State<ClipRangePanel> {
                 child: Row(
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
-                    const Text(
-                      'Durasi klip',
-                      style: TextStyle(
-                        color: CfColors.textSecondary,
-                        fontSize: 11,
+                    const Expanded(
+                      child: Text(
+                        'Durasi klip',
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: CfColors.textSecondary,
+                          fontSize: 11,
+                        ),
                       ),
                     ),
+                    const SizedBox(width: 6),
                     Text(
                       formatDurationShortMs(durMs),
                       style: const TextStyle(

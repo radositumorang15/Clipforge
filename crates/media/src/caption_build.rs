@@ -508,8 +508,8 @@ pub fn stanza_side(
 ) -> &'static str {
     match (custom, s.card, align) {
         (true, _, _) | (_, true, _) => "center",
-        // Opening wide (0–4.5s): teks di ruang negatif atas-tengah (top_shadow).
-        (_, _, "left" | "auto") if s.start_s < 4.5 => "center",
+        // Opening wide (0–4.5s): teks di ruang negatif atas-tengah (top_shadow), kecuali B-roll.
+        (_, _, "left" | "auto") if s.start_s < 4.5 && !s.broll => "center",
         (_, _, "auto") => {
             let start_left = auto_start_left(face_cx);
             let i = alt_i.unwrap_or(0);

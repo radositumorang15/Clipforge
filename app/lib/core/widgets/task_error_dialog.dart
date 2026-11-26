@@ -1,12 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../network/api_client.dart';
 import '../theme/cf_colors.dart';
 
 /// Struktur pesan kegagalan 7-bagian sesuai PRD §13.7:
 /// 1) apa yang gagal, 2) klip mana, 3) tahap apa, 4) alasan singkat,
 /// 5) apakah data/preview lama tetap aman, 6) aksi lanjut (Coba Lagi / Fallback CPU),
-/// 7) detail teknis opsional yang bisa disalin.
+/// 7) detail teknis + correlation ID opsional yang bisa disalin.
 class TaskFailureReport {
   const TaskFailureReport({
     required this.whatFailed,
@@ -15,6 +16,7 @@ class TaskFailureReport {
     required this.reason,
     required this.safeStateNote,
     required this.nextActionHint,
+    this.correlationId,
     this.technicalDetails,
   });
 
@@ -24,7 +26,37 @@ class TaskFailureReport {
   final String reason;
   final String safeStateNote;
   final String nextActionHint;
+  final String? correlationId;
   final String? technicalDetails;
+
+  /// Bangun laporan dari exception apa pun (`ApiException`, `String`, dll.) dengan
+  /// mapping error & correlation ID yang konsisten di seluruh layar.
+  factory TaskFailureReport.fromException({
+    required String whatFailed,
+    required String clipLabel,
+    required String stage,
+    required Object error,
+    String? correlationId,
+    bool previousPreviewSafe = true,
+  }) {
+    final cid = correlationId ??
+        (error is ApiException ? error.requestId : null) ??
+        kClipforgeSessionId;
+    final rawMsg = error is ApiException
+        ? error.message
+        : error.toString().replaceFirst(RegExp(r'^Exception:\s*'), '');
+    final statusSuffix = error is ApiException && error.statusCode != null
+        ? ' [HTTP ${error.statusCode}${error.code != null ? ' ${error.code}' : ''}]'
+        : '';
+    return TaskFailureReport.fromError(
+      whatFailed: whatFailed,
+      clipLabel: clipLabel,
+      stage: stage,
+      rawError: '$rawMsg$statusSuffix',
+      correlationId: cid,
+      previousPreviewSafe: previousPreviewSafe,
+    );
+  }
 
   /// Bangun pesan terklasifikasi dari error mentah & konteks tahap.
   factory TaskFailureReport.fromError({
@@ -32,6 +64,7 @@ class TaskFailureReport {
     required String clipLabel,
     required String stage,
     String? rawError,
+    String? correlationId,
     bool previousPreviewSafe = true,
   }) {
     final lower = (rawError ?? '').toLowerCase();
@@ -44,8 +77,10 @@ class TaskFailureReport {
         lower.contains('no space') ||
         lower.contains('enospc') ||
         lower.contains('penuh');
+    final isConflict = lower.contains('conflict') || lower.contains('409');
     final isTimeout = lower.contains('timeout') || lower.contains('timed out');
     final isNet = lower.contains('connection') ||
+        lower.contains('koneksi') ||
         lower.contains('socket') ||
         lower.contains('offline') ||
         lower.contains('503');
@@ -54,21 +89,31 @@ class TaskFailureReport {
         ? 'Ruang penyimpanan tidak cukup saat menulis hasil render.'
         : isGpu
             ? 'Encoder GPU mengalami kendala sesi atau memori video (VRAM).'
-            : isTimeout
-                ? 'Proses melebihi batas waktu atau antrean sedang padat.'
-                : isNet
-                    ? 'Koneksi ke layanan backend terputus sementara.'
-                    : 'Encoder atau pipeline mengalami error pada tahap ini.';
+            : isConflict
+                ? 'Terjadi konflik versi edit atau status task saat menyimpan perubahan.'
+                : isTimeout
+                    ? 'Proses melebihi batas waktu atau antrean sedang padat.'
+                    : isNet
+                        ? 'Koneksi ke layanan backend terputus sementara.'
+                        : 'Encoder atau pipeline mengalami error pada tahap ini.';
 
     final nextActionHint = isDisk
         ? 'Kosongkan sebagian ruang disk (atau bersihkan cache preview di Pengaturan) lalu coba lagi.'
         : isGpu
             ? 'Coba lagi; sistem akan otomatis mengalihkan ke mode CPU software fallback yang lebih stabil.'
-            : 'Klik Coba Lagi atau gunakan mode Profil Low di Pengaturan bila beban CPU/GPU tinggi.';
+            : isConflict
+                ? 'Muat ulang status terbaru lalu ulangi aksi Anda.'
+                : 'Klik Coba Lagi atau gunakan mode Profil Low di Pengaturan bila beban CPU/GPU tinggi.';
 
     final safeStateNote = previousPreviewSafe
         ? 'Data edit dan preview valid sebelumnya tetap tersimpan aman.'
         : 'File edit Anda di database tetap aman; file hasil gagal tidak disimpan separuh.';
+
+    final cid = correlationId ?? kClipforgeSessionId;
+    final trimmed = rawError?.trim() ?? '';
+    final details = trimmed.isNotEmpty
+        ? '$trimmed\nID Korelasi: $cid'
+        : 'ID Korelasi: $cid';
 
     return TaskFailureReport(
       whatFailed: whatFailed,
@@ -77,7 +122,8 @@ class TaskFailureReport {
       reason: reason,
       safeStateNote: safeStateNote,
       nextActionHint: nextActionHint,
-      technicalDetails: rawError?.trim().isNotEmpty == true ? rawError!.trim() : null,
+      correlationId: cid,
+      technicalDetails: details,
     );
   }
 }
@@ -144,13 +190,15 @@ class _TaskFailureDialogState extends State<_TaskFailureDialog> {
       ),
       content: SizedBox(
         width: 440,
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
+        child: SingleChildScrollView(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
             _row('Klip / Item', r.clipLabel),
             _row('Tahap', r.stage),
             _row('Penyebab', r.reason),
+            if (r.correlationId != null) _row('ID Korelasi', r.correlationId!),
             const SizedBox(height: 8),
             Container(
               padding: const EdgeInsets.all(10),
@@ -228,6 +276,7 @@ class _TaskFailureDialogState extends State<_TaskFailureDialog> {
                 ),
             ],
           ],
+        ),
         ),
       ),
       actions: [
