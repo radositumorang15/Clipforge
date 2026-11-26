@@ -11,6 +11,7 @@ pub struct FeatureFlags {
     pub matte_disk_cache: bool,
     pub resource_monitor: bool,
     pub rotating_logs: bool,
+    pub ai_director_v2: bool,
 }
 
 impl Default for FeatureFlags {
@@ -22,6 +23,7 @@ impl Default for FeatureFlags {
             matte_disk_cache: true,
             resource_monitor: true,
             rotating_logs: true,
+            ai_director_v2: false,
         }
     }
 }
@@ -51,6 +53,7 @@ impl FeatureFlags {
             matte_disk_cache: parse_bool_env(lookup("CLIPFORGE_FLAG_MATTE_DISK_CACHE"), d.matte_disk_cache),
             resource_monitor: parse_bool_env(lookup("CLIPFORGE_FLAG_RESOURCE_MONITOR"), d.resource_monitor),
             rotating_logs: parse_bool_env(lookup("CLIPFORGE_FLAG_ROTATING_LOGS"), d.rotating_logs),
+            ai_director_v2: parse_bool_env(lookup("CLIPFORGE_FLAG_AI_DIRECTOR_V2"), d.ai_director_v2),
         }
     }
 }
@@ -80,6 +83,11 @@ mod tests {
         assert!(flags.matte_disk_cache);
         assert!(flags.resource_monitor);
         assert!(flags.rotating_logs);
+        assert!(!flags.ai_director_v2);
+
+        let env_v2 = HashMap::from([("CLIPFORGE_FLAG_AI_DIRECTOR_V2", "true".to_string())]);
+        let flags_v2 = FeatureFlags::from_lookup(|k| env_v2.get(k).cloned());
+        assert!(flags_v2.ai_director_v2);
     }
 }
 

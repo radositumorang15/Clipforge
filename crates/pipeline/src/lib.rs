@@ -970,6 +970,146 @@ impl PipelineOrchestrator {
 
 
 
+    /// Experimental additive AI Director V2 selector for Gaming only (`CLIPFORGE_FLAG_AI_DIRECTOR_V2=true`).
+    /// Returns `None` on empty/error so the caller falls back cleanly to V1.
+    #[allow(clippy::too_many_arguments)]
+    async fn try_run_v2_gaming_selection(
+        &self,
+        main_job_id: Option<Uuid>,
+        llm: &OllamaLlm,
+        brief: &Brief,
+        all_words: &[TranscriptWord],
+        rms_profile: &[f32],
+        duration_s: f64,
+        min_duration: f64,
+        max_duration: f64,
+        needed_count: usize,
+        existing_refs: &[ExistingClipRef],
+        provenance_out: &mut Vec<((f64, f64), serde_json::Value)>,
+    ) -> Option<Vec<CandidateWindow>> {
+        let cfg = clipforge_scoring::event_selector::EventSelectorConfig::for_preset(
+            min_duration,
+            max_duration,
+        );
+        let (mut v2_cands, rej_build) =
+            clipforge_scoring::event_selector::build_v2_candidates(rms_profile, duration_s, &cfg);
+        if v2_cands.is_empty() {
+            warn!(
+                "AI Director V2 returned 0 Gaming candidates (rejected={}); falling back to V1",
+                rej_build.len()
+            );
+            return None;
+        }
+
+        // Filter out candidates overlapping existing incremental clips
+        v2_cands.retain(|c| {
+            !existing_refs.iter().any(|e| {
+                clipforge_scoring::calculate_overlap(e.start_s, e.end_s, c.start_s, c.end_s) > 0.35
+            })
+        });
+        if v2_cands.is_empty() {
+            warn!("AI Director V2 has 0 fresh non-duplicate candidates; falling back to V1");
+            return None;
+        }
+
+        let goal_multiplier = match brief.video_goal {
+            Goal::Viral => 1.25,
+            Goal::BestHighlights => 1.15,
+            Goal::Entertainment => 1.10,
+            Goal::Education => 1.05,
+        };
+        let brief_context = format!(
+            "Niche: {}. Video Goal: {}. Target Audience: {}. Custom Prompt: {}",
+            brief.niche.as_str(),
+            brief.video_goal.as_str(),
+            brief.target_audience,
+            brief.custom_prompt
+        );
+
+        let total_v2 = v2_cands.len().max(1);
+        for (i, c) in v2_cands.iter_mut().enumerate() {
+            let mut text = window_text(all_words, c.start_s, c.end_s);
+            if text.trim().is_empty() {
+                text = nearest_window_text(all_words, c.start_s, c.end_s, 12.0);
+            }
+            c.text = text;
+            if i % 4 == 0 {
+                self.set_progress(
+                    main_job_id,
+                    "analyze",
+                    0.40 + 0.35 * (i as f32 / total_v2 as f32),
+                    &format!("Evaluasi kandidat V2 {}/{}...", i + 1, total_v2),
+                )
+                .await;
+            }
+            if !c.text.trim().is_empty() {
+                if let Ok(eval) = llm
+                    .evaluate_window_text(&c.text, &brief_context, brief.language.as_str())
+                    .await
+                {
+                    c.text_hook = Some(eval.composite_text_hook_with_goal(goal_multiplier));
+                }
+            }
+        }
+
+        let res = clipforge_scoring::event_selector::select_v2_final_clips(
+            v2_cands,
+            duration_s,
+            needed_count,
+            &cfg,
+            0.40,
+        );
+        if res.selected.is_empty() {
+            warn!(
+                "AI Director V2 final selection returned 0 clips (rejected={}); falling back to V1",
+                res.rejected.len()
+            );
+            return None;
+        }
+
+        info!(
+            "AI Director V2 Gaming active: selected={} rejected={} spike_override={} pairs>30%={}",
+            res.selected.len(),
+            res.rejected.len(),
+            cfg.use_core_peak_spike_override,
+            res.metrics.pairs_over_30pct
+        );
+
+        let mut out = Vec::with_capacity(res.selected.len());
+        for c in res.selected {
+            provenance_out.push((
+                (c.start_s, c.end_s),
+                serde_json::json!({
+                    "selector_version": "v2_phase2a_exp",
+                    "spike_override": cfg.use_core_peak_spike_override,
+                    "event_core_id": c.core.id,
+                    "core_start_s": c.core.core_start_s,
+                    "core_end_s": c.core.core_end_s,
+                    "peak_s": c.core.peak_s,
+                    "trimmed_for_overlap": c.trimmed_for_overlap,
+                    "normalized_signal_strength": c.normalized_signal_strength(),
+                }),
+            ));
+            out.push(CandidateWindow {
+                start_s: c.start_s,
+                end_s: c.end_s,
+                signals: ClipSignals {
+                    audio_energy: Some(c.audio_energy),
+                    scene_motion: None,
+                    audio_event: None,
+                    visual_epic: None,
+                    text_hook: c.text_hook,
+                    speech_density: Some(c.speech_density),
+                    energy_spike: Some(c.energy_spike),
+                },
+                score: c.final_score,
+                reason: format!("v2_event_core:{}", c.core.id),
+                text: c.text,
+            });
+        }
+        Some(out)
+    }
+
     /// Tahap 2: Transkripsi Whisper & Evaluasi Momen AI Sepanjang Video (PRD OPT-01 s/d OPT-13)
 
     pub async fn process_transcribe_and_analyze(
@@ -1409,6 +1549,32 @@ impl PipelineOrchestrator {
             weights.text_hook = 0.05;
         }
         let is_best_highlights = brief.video_goal == Goal::BestHighlights;
+        let llm = OllamaLlm::new(&self.config.ollama_url, &self.config.ollama_model);
+        let use_v2_gaming = clipforge_core::feature_flags().ai_director_v2
+            && brief.niche == clipforge_core::Niche::Gaming;
+        let mut v2_provenance: Vec<((f64, f64), serde_json::Value)> = Vec::new();
+        let v2_selected_clips = if use_v2_gaming {
+            self.try_run_v2_gaming_selection(
+                main_job_id,
+                &llm,
+                &brief,
+                &all_words,
+                &rms_profile,
+                duration_s,
+                min_duration,
+                max_duration,
+                needed_count,
+                &existing_refs,
+                &mut v2_provenance,
+            )
+            .await
+        } else {
+            None
+        };
+
+        let selected_clips = if let Some(v2_clips) = v2_selected_clips {
+            v2_clips
+        } else {
         let facts = MediaFacts {
             duration_s,
             words: &all_words,
@@ -1686,6 +1852,8 @@ impl PipelineOrchestrator {
             min_gap,
             0.32, // ambang lebih longgar; fill-pass akan mengisi sisa
         );
+        selected_clips
+        };
 
 
 
@@ -1831,7 +1999,12 @@ impl PipelineOrchestrator {
                 features.extra.insert("hook_headline".to_string(), serde_json::json!(hh));
 
             }
-
+            if let Some((_, prov)) = v2_provenance
+                .iter()
+                .find(|((s, e), _)| (*s - clip.start_s).abs() < 1e-3 && (*e - clip.end_s).abs() < 1e-3)
+            {
+                features.extra.insert("ai_director_provenance".to_string(), prov.clone());
+            }
             let features_val = serde_json::to_value(&features).unwrap_or_default();
 
 
