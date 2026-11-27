@@ -1068,13 +1068,20 @@ impl PipelineOrchestrator {
 
 
 
-        // Panggil sidecar Whisper dengan token dari config
+        // Panggil sidecar Whisper dengan token dari config (gunakan path absolut agar sidecar dengan CWD berbeda tetap menemukannya)
+        let abs_audio_proxy = std::fs::canonicalize(&audio_proxy)
+            .map(|p| p.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+            .unwrap_or_else(|_| {
+                std::env::current_dir()
+                    .map(|d| d.join(&audio_proxy).to_string_lossy().to_string())
+                    .unwrap_or_else(|_| audio_proxy.to_string_lossy().to_string())
+            });
         let transcribe_started_at = std::time::Instant::now();
         let transcribe_res = client
             .post(&sidecar_url)
             .header("X-Sidecar-Token", &self.config.sidecar_token)
             .json(&serde_json::json!({
-                "audio_path": audio_proxy.to_string_lossy().to_string(),
+                "audio_path": abs_audio_proxy,
                 "language": whisper_lang,
                 "model": "large-v3-turbo",
                 "compute_type": "int8",
