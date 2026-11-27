@@ -1711,3 +1711,41 @@ fn phase_cross_video_v1_vs_v2_90_180() {
         );
     }
 }
+
+#[test]
+fn phase2b3_recommended_reserve_and_non_gameplay_filter() {
+    // 1. Commercial/promo phrases flag suspected_non_gameplay and demote to Reserve
+    let promo = event_selector::detect_suspected_non_gameplay(
+        "Jangan lupa top up murah pakai kode promo di link di deskripsi ya guys",
+    );
+    assert!(promo.suspected_non_gameplay);
+    assert!(promo.promo_score >= 4);
+
+    // 2. Creator-chat words alone (subscribe, donasi, saweria, trakteer, follow) do NOT flag
+    let chat_only = event_selector::detect_suspected_non_gameplay(
+        "Makasih donasi saweria dan trakteer nya, jangan lupa subscribe ya cuy",
+    );
+    assert!(!chat_only.suspected_non_gameplay);
+    assert_eq!(chat_only.promo_score, 1);
+
+    // 3. assign_v2_tiers: Recommended = unflagged up to cap; Reserve = flagged + excess unflagged
+    let texts = vec![
+        "Clutch gila triple kill mantap",
+        "Top up diamond murah cek deskripsi sekarang",
+        "Hampir mati untung dodge",
+        "Reaksi lucu pas kalah",
+        "Momen keempat unflagged melebihi cap",
+    ];
+    let tiered = event_selector::assign_v2_tiers(&texts, 2);
+    assert_eq!(tiered.len(), 5);
+    assert_eq!(tiered[0].clip_index, 0);
+    assert_eq!(tiered[0].tier, event_selector::ClipTier::Recommended);
+    assert_eq!(tiered[1].clip_index, 2);
+    assert_eq!(tiered[1].tier, event_selector::ClipTier::Recommended);
+
+    // Remaining 3 must all be Reserve: excess unflagged (idx 3, 4) + flagged promo (idx 1)
+    assert!(tiered[2..].iter().all(|t| t.tier == event_selector::ClipTier::Reserve));
+    let promo_entry = tiered.iter().find(|t| t.clip_index == 1).unwrap();
+    assert!(promo_entry.promo.suspected_non_gameplay);
+    assert_eq!(promo_entry.tier, event_selector::ClipTier::Reserve);
+}

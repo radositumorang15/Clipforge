@@ -1018,3 +1018,134 @@ pub fn enforce_post_finishing_overlap_guard(
         None
     }
 }
+
+/// Output tier for V2 clips: non-gameplay filter + count cap (not an absolute quality claim).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClipTier {
+    Recommended,
+    Reserve,
+}
+
+impl ClipTier {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ClipTier::Recommended => "recommended",
+            ClipTier::Reserve => "reserve",
+        }
+    }
+}
+
+/// Result of transcript-based non-gameplay / sponsor / promo detection.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PromoCheckResult {
+    pub promo_score: u32,
+    pub suspected_non_gameplay: bool,
+    pub matched_phrases: Vec<String>,
+}
+
+/// General Indonesian sponsor/promo/CTA detector (English-only streams are not covered).
+/// Single mild creator-chat words ("subscribe", "follow ...") score 1 (< 2) and do not flag.
+pub fn detect_suspected_non_gameplay(text: &str) -> PromoCheckResult {
+    const STRONG_COMMERCIAL: &[&str] = &[
+        "top up",
+        "topup",
+        "top-up",
+        "kode promo",
+        "diskon",
+        "voucher",
+        "cashback",
+        "gratis ongkir",
+        "link di deskripsi",
+        "link ada di deskripsi",
+        "cek deskripsi",
+        "di deskripsi",
+        "download sekarang",
+        "download gratis",
+        "install sekarang",
+        "daftar sekarang",
+        "beli sekarang",
+        "order sekarang",
+        "promo",
+        "endorse",
+        "sponsor",
+        "paid promote",
+        "giveaway",
+        "diamond murah",
+        "uc murah",
+        "klik link",
+    ];
+    const MILD_CTA_OUTRO: &[&str] = &[
+        "subscribe",
+        "like dan share",
+        "jangan lupa like",
+        "lonceng notifikasi",
+        "follow instagram",
+        "follow tiktok",
+        "terima kasih sudah menonton",
+        "sampai jumpa",
+    ];
+
+    let normalized = text
+        .to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    let mut matched = Vec::new();
+    let mut score = 0u32;
+    for &p in STRONG_COMMERCIAL {
+        if normalized.contains(p) {
+            matched.push(p.to_string());
+            score += 2;
+        }
+    }
+    for &p in MILD_CTA_OUTRO {
+        if normalized.contains(p) {
+            matched.push(p.to_string());
+            score += 1;
+        }
+    }
+
+    PromoCheckResult {
+        promo_score: score,
+        suspected_non_gameplay: score >= 2,
+        matched_phrases: matched,
+    }
+}
+
+/// Tier assignment for a single V2 clip index in score-sorted order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TieredV2Clip {
+    pub clip_index: usize,
+    pub tier: ClipTier,
+    pub promo: PromoCheckResult,
+}
+
+/// Partition V2 clips into `Recommended` (unflagged, up to `recommended_cap`) and
+/// `Reserve` (all `suspected_non_gameplay` clips plus excess unflagged clips beyond cap).
+/// Returns entries ordered `Recommended` first, then `Reserve`.
+pub fn assign_v2_tiers(texts: &[&str], recommended_cap: usize) -> Vec<TieredV2Clip> {
+    let mut recommended = Vec::new();
+    let mut reserve = Vec::new();
+
+    for (idx, &txt) in texts.iter().enumerate() {
+        let promo = detect_suspected_non_gameplay(txt);
+        if !promo.suspected_non_gameplay && recommended.len() < recommended_cap {
+            recommended.push(TieredV2Clip {
+                clip_index: idx,
+                tier: ClipTier::Recommended,
+                promo,
+            });
+        } else {
+            reserve.push(TieredV2Clip {
+                clip_index: idx,
+                tier: ClipTier::Reserve,
+                promo,
+            });
+        }
+    }
+
+    recommended.extend(reserve);
+    recommended
+}

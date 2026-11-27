@@ -1067,16 +1067,27 @@ impl PipelineOrchestrator {
             return None;
         }
 
+        let texts: Vec<&str> = res.selected.iter().map(|c| c.text.as_str()).collect();
+        let recommended_cap = (needed_count / 2).max(4);
+        let tiered = clipforge_scoring::event_selector::assign_v2_tiers(&texts, recommended_cap);
+
         info!(
-            "AI Director V2 Gaming active: selected={} rejected={} spike_override={} pairs>30%={}",
+            "AI Director V2 Gaming active: selected={} rejected={} spike_override={} pairs>30%={} rec_cap={}",
             res.selected.len(),
             res.rejected.len(),
             cfg.use_core_peak_spike_override,
-            res.metrics.pairs_over_30pct
+            res.metrics.pairs_over_30pct,
+            recommended_cap
         );
 
         let mut out = Vec::with_capacity(res.selected.len());
-        for c in res.selected {
+        for t in tiered {
+            let c = &res.selected[t.clip_index];
+            let effective_score = if t.promo.suspected_non_gameplay {
+                (c.final_score - 0.50).max(0.01)
+            } else {
+                c.final_score
+            };
             provenance_out.push((
                 (c.start_s, c.end_s),
                 serde_json::json!({
@@ -1088,6 +1099,10 @@ impl PipelineOrchestrator {
                     "peak_s": c.core.peak_s,
                     "trimmed_for_overlap": c.trimmed_for_overlap,
                     "normalized_signal_strength": c.normalized_signal_strength(),
+                    "tier": t.tier.as_str(),
+                    "suspected_non_gameplay": t.promo.suspected_non_gameplay,
+                    "promo_score": t.promo.promo_score,
+                    "promo_matches": t.promo.matched_phrases,
                 }),
             ));
             out.push(CandidateWindow {
@@ -1102,9 +1117,9 @@ impl PipelineOrchestrator {
                     speech_density: Some(c.speech_density),
                     energy_spike: Some(c.energy_spike),
                 },
-                score: c.final_score,
+                score: effective_score,
                 reason: format!("v2_event_core:{}", c.core.id),
-                text: c.text,
+                text: c.text.clone(),
             });
         }
         Some(out)
@@ -2029,6 +2044,12 @@ impl PipelineOrchestrator {
                 .iter()
                 .find(|((s, e), _)| (*s - clip.start_s).abs() < 1e-3 && (*e - clip.end_s).abs() < 1e-3)
             {
+                if let Some(tier) = prov.get("tier") {
+                    features.extra.insert("tier".to_string(), tier.clone());
+                }
+                if let Some(sng) = prov.get("suspected_non_gameplay") {
+                    features.extra.insert("suspected_non_gameplay".to_string(), sng.clone());
+                }
                 features.extra.insert("ai_director_provenance".to_string(), prov.clone());
             }
             let features_val = serde_json::to_value(&features).unwrap_or_default();
