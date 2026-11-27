@@ -1,0 +1,79 @@
+{
+  "id": "gaming_arcade_retro",
+  "name": "Gaming Arcade Retro",
+  "description": "Nuansa arcade kompetitif dengan warna kuning, cyan, dan magenta serta tipografi build yang dinamis.",
+  "source": "custom",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": true,
+    "sfx": true,
+    "asset_slots": false
+  },
+  "camera": {
+    "mode": "smooth",
+    "punch_zoom": 1.0,
+    "cut_min_ms": 6000,
+    "cut_max_ms": 9000,
+    "framing": null,
+    "split_screen": false,
+    "split_every": 6,
+    "opening_zoom": 1.0,
+    "opening_ms": 0
+  },
+  "grade": {
+    "preset": "dark_moody",
+    "intensity": 0.45,
+    "vignette": 0.25,
+    "grain": 0.05,
+    "right_shadow": 0.0,
+    "right_shadow_fade_ms": 0,
+    "side_vignette": 0.0,
+    "top_shadow": 0.0,
+    "top_shadow_fade_ms": 0,
+    "text_side_shadow": 0.0
+  },
+  "reference": null,
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Archivo Black",
+    "support_font": "Montserrat",
+    "emphasis_size": 132.0,
+    "support_size": 46.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": false,
+    "emphasis_uppercase": true,
+    "position_y": 0.56,
+    "shadow": 0.66,
+    "outline": 1.0,
+    "apply_to_karaoke": true,
+    "layout": "build",
+    "accent_color": "#FFD400",
+    "accent_style": "box",
+    "accent_font": null,
+    "accent_label": "COMBO",
+    "accent_every": 2,
+    "glow": 0.18,
+    "glow_color": "#FFD400",
+    "hook_title": false,
+    "hook_behind": false,
+    "caption_behind": false,
+    "palette": [
+      "#FFD400",
+      "#00E5FF",
+      "#FF4D9D"
+    ],
+    "align": "center",
+    "reveal_scale": 0.34,
+    "text_anim": "pop"
+  },
+  "effects": {
+    "hit_frames": 3,
+    "hit_style": "glitch_rec",
+    "text_card_every_s": 0,
+    "cut_flash_every": 0
+  },
+  "director_notes": "Pertahankan layout gaming: facecam di area atas dan gameplay di area bawah. Jangan mengubah grid, jangan membuat split-screen dua pembicara, dan jangan memakai jump-cut agresif; kamera harus smooth dan hampir statis. Terapkan gaya tipografi dan efek hanya pada kata atau momen yang benar-benar penting. Ikuti transcript mode yang dipilih pengguna; jangan mengarang dialog game. Gunakan warna arcade secara bergantian pada kata kunci, bukan pada setiap kata. Efek glitch harus pendek dan jarang agar HUD, skor, dan detail gameplay tetap terbaca."
+}

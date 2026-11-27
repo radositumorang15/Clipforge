@@ -18,6 +18,12 @@ const BUILTIN_JSON: &[&str] = &[
     include_str!("../styles/cinematic_letterbox.json"),
     include_str!("../styles/bold_hype.json"),
     include_str!("../styles/gaming.json"),
+    include_str!("../styles/gaming_neon_pulse.json"),
+    include_str!("../styles/gaming_clean_esports.json"),
+    include_str!("../styles/gaming_dark_clutch.json"),
+    include_str!("../styles/gaming_arcade_retro.json"),
+    include_str!("../styles/gaming_cinematic_story.json"),
+    include_str!("../styles/gaming_minimal_focus.json"),
 ];
 
 pub const DEFAULT_STYLE_ID: &str = "explainer";

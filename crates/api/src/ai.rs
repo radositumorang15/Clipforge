@@ -22,6 +22,11 @@ use crate::AppState;
 const KEYRING_SERVICE: &str = "clipforge";
 const KEYRING_USER: &str = "gemini_api_key";
 
+/// Kembalikan `true` untuk style bawaan `gaming` maupun varian `gaming_*`.
+fn is_gaming_style(id: &str) -> bool {
+    id == "gaming" || id.starts_with("gaming_")
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AiSettings {
     #[serde(default = "default_billing_tier")]
@@ -934,7 +939,11 @@ async fn generate_motion_plan_inner(
         })
         .or_else(|| {
             // Default Gaming: suara gamer saja.
-            (payload.style_id.as_deref() == Some("gaming")).then_some("gamer_only")
+            payload
+                .style_id
+                .as_deref()
+                .is_some_and(is_gaming_style)
+                .then_some("gamer_only")
         });
     let mut style = payload
         .style_id
@@ -942,7 +951,7 @@ async fn generate_motion_plan_inner(
         .and_then(|id| styles.get(id))
         .or_else(|| styles.get(clipforge_motion::style::DEFAULT_STYLE_ID));
     if let (Some(s), Some(mode)) = (style.as_mut(), gaming_transcript_mode) {
-        if s.id == "gaming" {
+        if is_gaming_style(&s.id) {
             let note = match mode {
                 "with_game" => {
                     "TRANSCRIPT: Captionkan ucapan gamer/streamer DAN dialog/announcer/NPC dari dalam game. \
@@ -964,7 +973,7 @@ async fn generate_motion_plan_inner(
     let mut gaming_drop_idxs: Vec<i64> = Vec::new();
     let mut transcript = transcript;
     if gaming_transcript_mode == Some("gamer_only")
-        && style.as_ref().is_some_and(|s| s.id == "gaming")
+        && style.as_ref().is_some_and(|s| is_gaming_style(&s.id))
     {
         set_motion_progress(
             &state,
@@ -1550,7 +1559,7 @@ async fn generate_motion_plan_inner(
 
     // Gaya Gaming: paksa crop_mode + layout facecam/game + angle split full-klip.
     let style_id = payload.style_id.as_deref().or(style.as_ref().map(|s| s.id.as_str()));
-    if style_id == Some("gaming") {
+    if style_id.is_some_and(is_gaming_style) {
         if let Err(e) = ensure_gaming_edit_spec(
             &state,
             &clip_id,

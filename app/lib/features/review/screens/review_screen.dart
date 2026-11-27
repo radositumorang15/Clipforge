@@ -29,6 +29,7 @@ import '../../../core/theme/cf_space.dart';
 import '../../../core/theme/cf_track_colors.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/capcut_caption_overlay.dart';
+import '../../../core/widgets/clip_range_panel.dart';
 import '../../../core/models/timeline_effects.dart';
 import '../../../core/motion/clip_edit_controller.dart';
 import '../../../core/widgets/motion_generation_progress.dart';
@@ -228,7 +229,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             .map((s) => (s['name'] as String?) ?? styleId)
             .firstOrNull ??
         styleId;
-    final gamingMode = styleId == 'gaming'
+    final gamingMode = isGamingStyleId(styleId)
         ? ref.read(selectedGamingTranscriptModeProvider)
         : null;
 
@@ -547,6 +548,35 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         clipNative: false,
       ));
 
+      // Prioritaskan file sumber penuh (downloads) sebelum clip_cuts agar preview di luar IN/OUT tetap jalan.
+      final sources = ref.read(sourcesProvider).value ?? const <Source>[];
+      Source? src;
+      for (final s in sources) {
+        if (s.id == clip.sourceId) {
+          src = s;
+          break;
+        }
+      }
+      if (src != null && src.filePath.isNotEmpty) {
+        if (!kIsWeb) {
+          attempts.add((
+            label: 'local-source',
+            file: File(src.filePath),
+            url: null,
+            clipNative: false,
+          ));
+        }
+        final srcUrl = _workspaceUrlFromAbs(src.filePath, mediaHost);
+        if (srcUrl != null) {
+          attempts.add((
+            label: 'source',
+            file: null,
+            url: '$srcUrl$bust',
+            clipNative: false,
+          ));
+        }
+      }
+
       final cutRel = clip.clipCutUrl ??
           (clip.hasClipCut ? '/workspace/clip_cuts/${clip.id}.mp4' : null);
       if (!kIsWeb) {
@@ -581,35 +611,6 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           url: cutRel.startsWith('http') ? cutRel : '$mediaHost$cutRel$bust',
           clipNative: true,
         ));
-      }
-
-      // Fallback terakhir: file sumber penuh di downloads (seek ke startMs).
-      final sources = ref.read(sourcesProvider).value ?? const <Source>[];
-      Source? src;
-      for (final s in sources) {
-        if (s.id == clip.sourceId) {
-          src = s;
-          break;
-        }
-      }
-      if (src != null && src.filePath.isNotEmpty) {
-        if (!kIsWeb) {
-          attempts.add((
-            label: 'local-source',
-            file: File(src.filePath),
-            url: null,
-            clipNative: false,
-          ));
-        }
-        final srcUrl = _workspaceUrlFromAbs(src.filePath, mediaHost);
-        if (srcUrl != null) {
-          attempts.add((
-            label: 'source',
-            file: null,
-            url: '$srcUrl$bust',
-            clipNative: false,
-          ));
-        }
       }
 
       VideoPlayerController? newController;
@@ -764,6 +765,55 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     if (_currentIndex < totalClips - 1) _selectIndex(_currentIndex + 1);
   }
 
+  int _sourceDurationMsFor(Clip clip) {
+    final sources = ref.read(sourcesProvider).value ?? const <Source>[];
+    for (final s in sources) {
+      if (s.id == clip.sourceId && s.durationSec != null && s.durationSec! > 0) {
+        return (s.durationSec! * 1000).round();
+      }
+    }
+    final c = _videoController;
+    if (c != null && c.value.isInitialized && !_videoIsClipNative) {
+      return c.value.duration.inMilliseconds;
+    }
+    return 0;
+  }
+
+  Map<String, dynamic>? _shiftMotionBeatsForTrim(
+    Map<String, dynamic>? motionSpec,
+    int oldStartMs,
+    int newStartMs,
+    int newEndMs,
+  ) {
+    if (motionSpec == null || oldStartMs == newStartMs) return motionSpec;
+    final delta = oldStartMs - newStartMs;
+    final newDur = (newEndMs - newStartMs).clamp(1000, 1 << 30);
+    final next = Map<String, dynamic>.from(motionSpec);
+    final rawBeats = next['beats'];
+    if (rawBeats is List) {
+      final shifted = <Map<String, dynamic>>[];
+      for (final b in rawBeats) {
+        if (b is! Map) continue;
+        final m = Map<String, dynamic>.from(b);
+        final bs = (m['start_ms'] as num?)?.toInt();
+        final be = (m['end_ms'] as num?)?.toInt();
+        if (bs != null && be != null) {
+          final ns = (bs + delta).clamp(0, newDur);
+          final ne = (be + delta).clamp(0, newDur);
+          if (ne > ns) {
+            m['start_ms'] = ns;
+            m['end_ms'] = ne;
+            shifted.add(m);
+          }
+        } else {
+          shifted.add(m);
+        }
+      }
+      next['beats'] = shifted;
+    }
+    return next;
+  }
+
   Future<void> _handleTrim(Clip clip, {int? startMs, int? endMs}) async {
     final newStart = startMs ?? clip.startMs;
     final newEnd = endMs ?? clip.endMs;
@@ -781,10 +831,17 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
       );
       if (!mounted) return;
       if (trim.ok) {
+        final shiftedMotion = _shiftMotionBeatsForTrim(
+          clip.motionSpec,
+          clip.startMs,
+          newStart,
+          newEnd,
+        );
         final updated = clip.copyWith(
           startMs: newStart,
           endMs: newEnd,
           durationMs: newEnd - newStart,
+          motionSpec: shiftedMotion,
           editRev: trim.editRev ?? clip.editRev,
           motionRev: trim.motionRev ?? clip.motionRev,
         );
@@ -792,11 +849,17 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         _seedEditConfirmed(updated);
         setState(() {
           _trimOverrides[clip.id] = updated;
+          if (updated.hasMotionPlan) _motionStale.add(clip.id);
         });
         _playbackMs.value = newStart;
         ref.invalidate(clipsProvider(ref.read(activeSourceIdProvider)));
         ref.invalidate(allClipsProvider);
+        ref.invalidate(motionTextLayoutProvider(clip.id));
+        ref.invalidate(clipCaptionsProvider(clip.id));
         _setupVideoForClip(updated);
+        if (updated.hasMotionPlan) {
+          unawaited(_renderMotionPreview(updated, force: true));
+        }
       }
     } finally {
       if (mounted) setState(() => _isTrimming = false);
@@ -1518,6 +1581,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             playback: _playbackMs,
             stage: stage,
             transport: transport,
+            sourceDurationMs: _sourceDurationMsFor(clip),
+            isTrimming: _isTrimming,
             onRefresh: handleRefresh,
             onApprove: () => _handleApprove(clip, candidates.length),
             onReject: () => _handleReject(clip, candidates.length),
@@ -1548,6 +1613,8 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
             playback: _playbackMs,
             stage: stage,
             transport: transport,
+            sourceDurationMs: _sourceDurationMsFor(clip),
+            isTrimming: _isTrimming,
             onSelectCandidate: (i) {
               _selectIndex(i);
               _setupVideoForClip(candidates[i]);
@@ -2272,6 +2339,8 @@ class _ReviewCompactView extends StatelessWidget {
     required this.playback,
     required this.stage,
     required this.transport,
+    this.sourceDurationMs = 0,
+    this.isTrimming = false,
     required this.onRefresh,
     required this.onApprove,
     required this.onReject,
@@ -2294,6 +2363,8 @@ class _ReviewCompactView extends StatelessWidget {
   final ValueListenable<int> playback;
   final Widget stage;
   final Widget transport;
+  final int sourceDurationMs;
+  final bool isTrimming;
   final Future<void> Function() onRefresh;
   final VoidCallback onApprove;
   final VoidCallback onReject;
@@ -2371,6 +2442,7 @@ class _ReviewCompactView extends StatelessWidget {
                   clip: clip,
                   currentPlaybackMs: playback.value,
                   videoController: videoController,
+                  sourceDurationMs: sourceDurationMs,
                   existingClips: candidates,
                   onSeek: onSeek ?? (_) {},
                   onTrim: onTrim,
@@ -2379,6 +2451,23 @@ class _ReviewCompactView extends StatelessWidget {
                   onEditSpecChanged: onEditSpecChanged,
                   onAngleTap: onAngleTap,
                   onAnglesChanged: onAnglesChanged,
+                ),
+                const SizedBox(height: CfSpace.s4),
+
+                _InspectorSection(
+                  id: 'clip_range',
+                  icon: LucideIcons.moveHorizontal,
+                  title: 'Clip Range',
+                  badge: formatDurationShortMs(clip.endMs - clip.startMs),
+                  badgeColor: CfColors.brand,
+                  child: ClipRangePanel(
+                    startMs: clip.startMs,
+                    endMs: clip.endMs,
+                    sourceDurationMs: sourceDurationMs,
+                    isSaving: isTrimming,
+                    onPreviewSeek: onSeek,
+                    onApplyRange: onTrim,
+                  ),
                 ),
                 const SizedBox(height: CfSpace.s4),
 
@@ -2455,6 +2544,8 @@ class _ReviewDesktopView extends StatelessWidget {
     required this.playback,
     required this.stage,
     required this.transport,
+    this.sourceDurationMs = 0,
+    this.isTrimming = false,
     required this.onSelectCandidate,
     required this.onTrim,
     this.onSeek,
@@ -2476,6 +2567,8 @@ class _ReviewDesktopView extends StatelessWidget {
   final ValueListenable<int> playback;
   final Widget stage;
   final Widget transport;
+  final int sourceDurationMs;
+  final bool isTrimming;
   final ValueChanged<int> onSelectCandidate;
   final Future<void> Function(int startMs, int endMs) onTrim;
   final ValueChanged<int>? onSeek;
@@ -2629,6 +2722,7 @@ class _ReviewDesktopView extends StatelessWidget {
                       clip: clip,
                       currentPlaybackMs: playback.value,
                       videoController: videoController,
+                      sourceDurationMs: sourceDurationMs,
                       existingClips: candidates,
                       onSeek: onSeek ?? (_) {},
                       onTrim: onTrim,
@@ -2701,6 +2795,22 @@ class _ReviewDesktopView extends StatelessWidget {
               padding: const EdgeInsets.all(CfSpace.s3),
               children: [
                 _ClipMetadataEditorCard(clip: clip),
+                const SizedBox(height: CfSpace.s3),
+                _InspectorSection(
+                  id: 'clip_range',
+                  icon: LucideIcons.moveHorizontal,
+                  title: 'Clip Range',
+                  badge: formatDurationShortMs(clip.endMs - clip.startMs),
+                  badgeColor: CfColors.brand,
+                  child: ClipRangePanel(
+                    startMs: clip.startMs,
+                    endMs: clip.endMs,
+                    sourceDurationMs: sourceDurationMs,
+                    isSaving: isTrimming,
+                    onPreviewSeek: onSeek,
+                    onApplyRange: onTrim,
+                  ),
+                ),
                 const SizedBox(height: CfSpace.s3),
                 _ClipMotionDirectorCard(
                   clip: clip,

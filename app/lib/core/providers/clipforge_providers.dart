@@ -674,6 +674,9 @@ Future<bool> deleteClipStyle(WidgetRef ref, String id) async {
 }
 
 /// Meminta AI Creative Director untuk generate SemanticMotionPlan v2 (PRD v3.0 §11 & §12.2)
+bool isGamingStyleId(String? id) =>
+    id == 'gaming' || (id?.startsWith('gaming_') ?? false);
+
 Future<Map<String, dynamic>?> generateClipMotionPlan(
   WidgetRef ref,
   String clipId, {
@@ -684,7 +687,7 @@ Future<Map<String, dynamic>?> generateClipMotionPlan(
   final api = ref.read(apiClientProvider);
   final sid = styleId ?? ref.read(selectedClipStyleProvider);
   final gamingMode = gamingTranscriptMode ??
-      (sid == 'gaming'
+      (isGamingStyleId(sid)
           ? ref.read(selectedGamingTranscriptModeProvider)
           : null);
   try {

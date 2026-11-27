@@ -29,6 +29,7 @@ import '../../../core/theme/cf_radius.dart';
 import '../../../core/theme/cf_space.dart';
 import '../../../core/widgets/cf_button.dart';
 import '../../../core/widgets/capcut_caption_overlay.dart';
+import '../../../core/widgets/clip_range_panel.dart';
 import '../../../core/widgets/floating_progress_chip.dart';
 import '../../../core/widgets/task_error_dialog.dart';
 import '../../../core/models/timeline_effects.dart';
@@ -260,7 +261,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final styleMap = style is Map ? Map<String, dynamic>.from(style) : null;
     final styleId = styleMap?['id'] as String? ??
         clip.editSpec?['style_id'] as String?;
-    if (styleId == 'gaming') return 'gaming';
+    if (isGamingStyleId(styleId)) return 'gaming';
     final cam = styleMap?['camera'];
     final framing = cam is Map ? cam['framing'] as String? : null;
     return switch (framing) {
@@ -882,7 +883,57 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
   }
 
+  static const int _rangeTab = 8;
   static const int _angleTab = 7;
+
+  int _sourceDurationMsFor(Clip clip) {
+    final sources = ref.read(sourcesProvider).value ?? const <cf_src.Source>[];
+    for (final s in sources) {
+      if (s.id == clip.sourceId && s.durationSec != null && s.durationSec! > 0) {
+        return (s.durationSec! * 1000).round();
+      }
+    }
+    final c = _videoController;
+    if (c != null && c.value.isInitialized) {
+      return c.value.duration.inMilliseconds;
+    }
+    return 0;
+  }
+
+  Map<String, dynamic>? _shiftMotionBeatsForTrim(
+    Map<String, dynamic>? motionSpec,
+    int oldStartMs,
+    int newStartMs,
+    int newEndMs,
+  ) {
+    if (motionSpec == null || oldStartMs == newStartMs) return motionSpec;
+    final delta = oldStartMs - newStartMs;
+    final newDur = math.max(1000, newEndMs - newStartMs);
+    final next = Map<String, dynamic>.from(motionSpec);
+    final rawBeats = next['beats'];
+    if (rawBeats is List) {
+      final shifted = <Map<String, dynamic>>[];
+      for (final b in rawBeats) {
+        if (b is! Map) continue;
+        final m = Map<String, dynamic>.from(b);
+        final bs = (m['start_ms'] as num?)?.toInt();
+        final be = (m['end_ms'] as num?)?.toInt();
+        if (bs != null && be != null) {
+          final ns = (bs + delta).clamp(0, newDur);
+          final ne = (be + delta).clamp(0, newDur);
+          if (ne > ns) {
+            m['start_ms'] = ns;
+            m['end_ms'] = ne;
+            shifted.add(m);
+          }
+        } else {
+          shifted.add(m);
+        }
+      }
+      next['beats'] = shifted;
+    }
+    return next;
+  }
   static const int _mediaTab = 6;
   Timer? _angleSave;
   double _angleGestureZoom = 1.0;
@@ -4212,21 +4263,38 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       if (!mounted) return;
       if (trim.ok) {
         _adoptEditRev(clip.id, trim.editRev, motionRev: trim.motionRev);
+        final shiftedMotion = _shiftMotionBeatsForTrim(
+          clip.motionSpec,
+          clip.startMs,
+          startMs,
+          endMs,
+        );
+        final updatedClip = clip.copyWith(
+          startMs: startMs,
+          endMs: endMs,
+          durationMs: endMs - startMs,
+          motionSpec: shiftedMotion,
+          editRev: trim.editRev ?? clip.editRev,
+          motionRev: trim.motionRev ?? clip.motionRev,
+        );
         setState(() {
           _pendingTrimStartMs = startMs;
           _pendingTrimEndMs = endMs;
-          _currentClip = clip.copyWith(
-            startMs: startMs,
-            endMs: endMs,
-            durationMs: endMs - startMs,
-            editRev: trim.editRev ?? clip.editRev,
-            motionRev: trim.motionRev ?? clip.motionRev,
-          );
+          _currentClip = updatedClip;
+          if (_previewBakeMode) {
+            _previewBakeMode = false;
+          }
         });
+        _syncLiveProxyVolume();
         _playbackMs.value = startMs;
         ref.invalidate(clipsProvider(ref.read(activeSourceIdProvider)));
         ref.invalidate(allClipsProvider);
-        _setupVideoForClip(_currentClip!);
+        ref.invalidate(motionTextLayoutProvider(clip.id));
+        ref.invalidate(clipCaptionsProvider(clip.id));
+        _setupVideoForClip(updatedClip);
+        if (updatedClip.hasMotionPlan || _motionPreviewUrl != null) {
+          _markBakeStale();
+        }
       }
     } finally {
       if (mounted) setState(() => _isTrimming = false);
@@ -4276,6 +4344,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         return 'Media';
       case _angleTab:
         return 'Angle';
+      case _rangeTab:
+        return 'Range';
       default:
         return 'Editor';
     }
@@ -6691,9 +6761,42 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             },
           ),
         );
+      case _rangeTab:
+        return _buildRangePanel(isDesktop);
       default:
         return _buildFormatPanel(isDesktop);
     }
+  }
+
+  Widget _buildRangePanel(bool isDesktop) {
+    final clip = _currentClip;
+    if (clip == null) return _buildFormatPanel(isDesktop);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        _panelHeader('Clip Range', isDesktop: isDesktop),
+        Expanded(
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.all(CfSpace.s4),
+            child: ClipRangePanel(
+              startMs: clip.startMs,
+              endMs: clip.endMs,
+              sourceDurationMs: _sourceDurationMsFor(clip),
+              isSaving: _isTrimming,
+              onPreviewSeek: (ms) {
+                if (_previewBakeMode) {
+                  setState(() => _previewBakeMode = false);
+                  _syncLiveProxyVolume();
+                }
+                _playbackMs.value = ms;
+                _videoController?.seekTo(Duration(milliseconds: ms));
+              },
+              onApplyRange: (s, e) => _handleTimelineTrim(clip, s, e),
+            ),
+          ),
+        ),
+      ],
+    );
   }
 
   Widget _panelHeader(String title, {required bool isDesktop}) {
@@ -10060,7 +10163,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 }
               }
             },
+            sourceDurationMs: _sourceDurationMsFor(clip),
+            onTrimDragStart: () {
+              if (_previewBakeMode && mounted) {
+                setState(() => _previewBakeMode = false);
+                _syncLiveProxyVolume();
+              }
+            },
             onSeek: (value) {
+              if (_previewBakeMode &&
+                  (value < clip.startMs || value > clip.endMs)) {
+                setState(() => _previewBakeMode = false);
+                _syncLiveProxyVolume();
+              }
               _playbackMs.value = value;
               if (!_previewBakeMode) {
                 _videoController?.seekTo(Duration(milliseconds: value));
@@ -10096,6 +10211,7 @@ class _EditorToolTabs extends StatelessWidget {
       {'icon': LucideIcons.subtitles, 'label': 'Captions'},
       {'icon': LucideIcons.imagePlus, 'label': 'Media'},
       {'icon': LucideIcons.scanFace, 'label': 'Angle'},
+      {'icon': LucideIcons.moveHorizontal, 'label': 'Range'},
     ];
 
     return Container(
@@ -10141,6 +10257,7 @@ class _EditorToolTabsVertical extends StatelessWidget {
       {'icon': LucideIcons.subtitles, 'label': 'Captions'},
       {'icon': LucideIcons.imagePlus, 'label': 'Media'},
       {'icon': LucideIcons.scanFace, 'label': 'Angle'},
+      {'icon': LucideIcons.moveHorizontal, 'label': 'Range'},
     ];
 
     return ListView.builder(

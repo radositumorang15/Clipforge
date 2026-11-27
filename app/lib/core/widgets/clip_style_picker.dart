@@ -97,7 +97,7 @@ class ClipStylePicker extends ConsumerWidget {
             style: const TextStyle(color: CfColors.textTertiary, fontSize: 10.5),
           ),
         ],
-        if (selected == 'gaming') ...[
+        if (isGamingStyleId(selected)) ...[
           const SizedBox(height: CfSpace.s3),
           const Text(
             'Mode transcript',
