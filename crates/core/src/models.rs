@@ -801,6 +801,10 @@ pub struct Brief {
 
     pub caption_preset: String,
 
+    #[serde(default = "default_selection_engine")]
+
+    pub selection_engine: String,
+
 }
 
 
@@ -824,6 +828,12 @@ fn default_brief_clip_count() -> u8 {
 fn default_caption_preset() -> String {
 
     "futuristic".to_string()
+
+}
+
+fn default_selection_engine() -> String {
+
+    "v1".to_string()
 
 }
 
@@ -856,6 +866,8 @@ impl Default for Brief {
             custom_prompt: String::new(),
 
             caption_preset: default_caption_preset(),
+
+            selection_engine: default_selection_engine(),
 
         }
 
@@ -1019,6 +1031,24 @@ impl Brief {
 
 
 
+        if let Some(engine) = v.get("selection_engine").and_then(|val| val.as_str()) {
+
+            let trimmed = engine.trim().to_lowercase();
+
+            if trimmed == "v2" {
+
+                brief.selection_engine = "v2".to_string();
+
+            } else {
+
+                brief.selection_engine = "v1".to_string();
+
+            }
+
+        }
+
+
+
         Ok(brief)
 
     }
@@ -1056,6 +1086,8 @@ impl Brief {
             layout: "auto_frame".to_string(),
 
             export_resolution: "1080p".to_string(),
+
+            selection_engine: self.selection_engine.clone(),
 
         }
 
@@ -1120,6 +1152,10 @@ pub struct SourceOptions {
     #[serde(default = "default_export_resolution")]
 
     pub export_resolution: String,
+
+    #[serde(default = "default_selection_engine")]
+
+    pub selection_engine: String,
 
 }
 
@@ -1220,6 +1256,8 @@ impl Default for SourceOptions {
             layout: default_layout(),
 
             export_resolution: default_export_resolution(),
+
+            selection_engine: default_selection_engine(),
 
         }
 

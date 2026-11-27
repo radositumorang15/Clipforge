@@ -47,6 +47,17 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   int _clipCount = 5;
   String _targetClipDuration = 'Auto (AI)';
   String _selectedNiche = 'Podcast & Talk';
+  String _selectedEngine = 'v1';
+  static const List<({String id, String label, String hint})> _engineOptions = [
+    (id: 'v1', label: 'Standar (V1)', hint: 'Stabil, untuk semua kategori'),
+    (
+      id: 'v2',
+      label: 'Director V2 (eksperimental)',
+      hint: 'Khusus Gaming · 90-180s. Momen audio kuat lebih terjaga; hasil dibagi Rekomendasi & Cadangan',
+    ),
+  ];
+  bool get _v2Applicable =>
+      _selectedNiche == 'Gaming & Stream' && _targetClipDuration == '90-180s';
   String _selectedVideoGoal = 'Viral / FYP';
   final TextEditingController _audienceController = TextEditingController();
   final TextEditingController _customPromptController = TextEditingController();
@@ -171,6 +182,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     _clipCount = s.clipCount;
     _targetClipDuration = s.targetClipDuration;
     _selectedNiche = s.selectedNiche;
+    _selectedEngine = s.selectedEngine;
     _selectedVideoGoal = s.selectedVideoGoal;
     _selectedLanguage = s.selectedLanguage;
     _selectedAspectRatio = s.selectedAspectRatio;
@@ -200,6 +212,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
           clipCount: _clipCount,
           targetClipDuration: _targetClipDuration,
           selectedNiche: _selectedNiche,
+          selectedEngine: _selectedEngine,
           selectedVideoGoal: _selectedVideoGoal,
           selectedLanguage: _selectedLanguage,
           selectedAspectRatio: _selectedAspectRatio,
@@ -485,6 +498,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
             'target_clip_count': _clipCount,
             'target_duration': _targetClipDuration,
             'niche': _selectedNiche,
+            'selection_engine': (_selectedEngine == 'v2' && _v2Applicable) ? 'v2' : 'v1',
             'video_goal': _selectedVideoGoal,
             'target_audience': _audienceController.text.trim(),
             'custom_prompt': _customPromptController.text.trim(),
@@ -910,6 +924,54 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                   : null,
             );
           }).toList(),
+        ),
+        const SizedBox(height: 16),
+        const Text(
+          'ENGINE SELEKSI',
+          style: TextStyle(
+            color: CfColors.textTertiary,
+            fontSize: 11,
+            fontWeight: FontWeight.bold,
+            letterSpacing: 0.8,
+          ),
+        ),
+        const SizedBox(height: 8),
+        Wrap(
+          spacing: 8,
+          runSpacing: 8,
+          children: _engineOptions.map((e) {
+            final active = _selectedEngine == e.id;
+            return ChoiceChip(
+              label: Text(e.label),
+              selected: active,
+              selectedColor: const Color(0xFF2563EB),
+              backgroundColor: CfColors.surfaceRaised,
+              labelStyle: TextStyle(
+                color: active
+                    ? Colors.white
+                    : (enabled ? CfColors.textPrimary : CfColors.textTertiary),
+                fontSize: 12,
+                fontWeight: FontWeight.w500,
+              ),
+              onSelected: enabled
+                  ? (_) {
+                      _selectedEngine = e.id;
+                      onStateChanged();
+                    }
+                  : null,
+            );
+          }).toList(),
+        ),
+        const SizedBox(height: 4),
+        Text(
+          _selectedEngine == 'v2' && !_v2Applicable
+              ? 'V2 hanya aktif untuk Gaming & Stream dengan durasi 90-180s. Selain itu otomatis memakai V1.'
+              : _engineOptions.firstWhere((e) => e.id == _selectedEngine).hint,
+          style: TextStyle(
+            color: enabled ? CfColors.textSecondary : CfColors.textTertiary,
+            fontSize: 11,
+            height: 1.35,
+          ),
         ),
         const SizedBox(height: 16),
 

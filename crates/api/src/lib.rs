@@ -600,7 +600,7 @@ async fn update_source_options(
     let allowed = [
         "target_clip_count", "clip_count", "duration_preset", "target_duration", "niche", "video_goal",
         "target_audience", "custom_prompt", "aspect_ratio", "background_mode",
-        "layout", "export_resolution", "crop_mode", "language", "platform",
+        "layout", "export_resolution", "crop_mode", "language", "platform", "selection_engine",
     ];
     let mut sanitized = serde_json::Map::new();
     for key in allowed {
