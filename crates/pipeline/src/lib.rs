@@ -1069,197 +1069,151 @@ impl PipelineOrchestrator {
 
 
         // Panggil sidecar Whisper dengan token dari config
-
+        let transcribe_started_at = std::time::Instant::now();
         let transcribe_res = client
-
             .post(&sidecar_url)
-
             .header("X-Sidecar-Token", &self.config.sidecar_token)
-
             .json(&serde_json::json!({
-
                 "audio_path": audio_proxy.to_string_lossy().to_string(),
-
                 "language": whisper_lang,
-
                 "model": "large-v3-turbo",
-
                 "compute_type": "int8",
-
                 "word_timestamps": true
-
             }))
-
             .send()
-
             .await;
-
-
 
         let mut transcription_succeeded = false;
 
+        match transcribe_res {
+            Err(e) => {
+                error!("Whisper sidecar request failed ({}): {}", sidecar_url, e);
+            }
+            Ok(res) if !res.status().is_success() => {
+                let status = res.status();
+                let err_body = res.text().await.unwrap_or_default();
+                error!("Whisper sidecar HTTP error {} ({}): {}", status, sidecar_url, err_body);
+            }
+            Ok(res) => match res.json::<serde_json::Value>().await {
+                Err(e) => {
+                    error!("Whisper sidecar response JSON parse failed: {}", e);
+                }
+                Ok(body) => {
+                    if let Some(job_id) = body.get("job_id").and_then(|v| v.as_str()) {
+                        info!("Whisper job started with id: {}", job_id);
 
+                        let mut sidecar_guard = ingest::SidecarJobGuard::new(client.clone(), &self.config.sidecar_url, &self.config.sidecar_token, job_id);
+                        let poll_every = tokio::time::Duration::from_millis(1500);
+                        let max_attempts = ((duration_s * 2.0).max(1800.0) / 1.5) as u32;
+                        let mut attempts = 0u32;
+                        let mut last_logged_bucket = -1i32;
 
-        if let Ok(res) = transcribe_res {
+                        while attempts < max_attempts {
+                            tokio::time::sleep(poll_every).await;
+                            attempts += 1;
 
-            if let Ok(body) = res.json::<serde_json::Value>().await {
+                            let check_url = format!("{}/v1/jobs/{}", self.config.sidecar_url.trim_end_matches('/'), job_id);
+                            let chk_res = client
+                                .get(&check_url)
+                                .header("X-Sidecar-Token", &self.config.sidecar_token)
+                                .send()
+                                .await;
 
-                if let Some(job_id) = body.get("job_id").and_then(|v| v.as_str()) {
-
-                    info!("Whisper job started with id: {}", job_id);
-
-
-
-                    let mut sidecar_guard = ingest::SidecarJobGuard::new(client.clone(), &self.config.sidecar_url, &self.config.sidecar_token, job_id);
-                    let poll_every = tokio::time::Duration::from_millis(1500);
-                    let max_attempts = ((duration_s * 2.0).max(1800.0) / 1.5) as u32;
-                    let mut attempts = 0u32;
-                    let mut last_logged_bucket = -1i32;
-
-                    while attempts < max_attempts {
-                        tokio::time::sleep(poll_every).await;
-                        attempts += 1;
-
-                        let check_url = format!("{}/v1/jobs/{}", self.config.sidecar_url.trim_end_matches('/'), job_id);
-                        let chk_res = client
-                            .get(&check_url)
-                            .header("X-Sidecar-Token", &self.config.sidecar_token)
-                            .send()
-                            .await;
-
-                        if let Ok(chk) = chk_res {
-                            if chk.status() == reqwest::StatusCode::NOT_FOUND {
-                                sidecar_guard.disarm();
-                                warn!("Whisper job {} not found on sidecar (404), aborting poll", job_id);
-                                break;
-                            }
-                            if let Ok(data) = chk.json::<serde_json::Value>().await {
-                                let pct = data.get("pct").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                                let dev_str = data.get("device").and_then(|v| v.as_str()).unwrap_or("cuda").to_uppercase();
-                                let overall_p = 0.55 + (pct / 100.0) * 0.15;
-                                let label = format!("Mentranskripsi audio ({}) {:.0}%", dev_str, pct);
-                                let bucket = (pct / 10.0).floor() as i32;
-                                if pct > 0.0 && bucket > last_logged_bucket {
-                                    last_logged_bucket = bucket;
-                                    self.log_step(
-                                        main_job_id,
-                                        "transcribe",
-                                        overall_p,
-                                        &label,
-                                        &format!("Faster-Whisper {} sedang memproses audio ({:.0}%)...", dev_str, pct),
-                                    ).await;
-                                } else {
-                                    self.set_progress(main_job_id, "transcribe", overall_p, &label).await;
+                            match chk_res {
+                                Err(e) => {
+                                    warn!("Whisper poll failed for job {}: {}", job_id, e);
                                 }
-
-                                let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("");
-                                if status == "done" || status == "failed" {
-                                    sidecar_guard.disarm();
-                                }
-
-                                if status == "done" {
-
-                                    let dev_str = data.get("result").and_then(|r| r.get("device")).and_then(|v| v.as_str()).unwrap_or("cuda").to_uppercase();
-                                    info!("Transcription job {} finished successfully on device: {}", job_id, dev_str);
-
-
-
-                                    if let Some(segments) = data
-
-                                        .get("result")
-
-                                        .and_then(|r| r.get("segments"))
-
-                                        .and_then(|s| s.as_array())
-
-                                    {
-
-                                        let mut w_idx = 0;
-
-                                        for seg in segments {
-
-                                            if let Some(words) = seg.get("words").and_then(|w| w.as_array()) {
-
-                                                for w in words {
-
-                                                    let word_text = w.get("word").and_then(|v| v.as_str()).unwrap_or("").trim();
-
-                                                    let w_start = w.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0);
-
-                                                    let w_end = w.get("end").and_then(|v| v.as_f64()).unwrap_or(w_start + 0.25);
-
-                                                    if !word_text.is_empty() {
-
-                                                        sqlx::query(
-
-                                                            r#"
-
-                                                            INSERT INTO transcript_words (source_id, idx, start_s, end_s, word)
-
-                                                            VALUES ($1, $2, $3::numeric, $4::numeric, $5)
-
-                                                            ON CONFLICT (source_id, idx) DO UPDATE
-
-                                                            SET start_s = EXCLUDED.start_s, end_s = EXCLUDED.end_s, word = EXCLUDED.word
-
-                                                            "#
-
-                                                        )
-
-                                                        .bind(source_id)
-
-                                                        .bind(w_idx)
-
-                                                        .bind(w_start)
-
-                                                        .bind(w_end)
-
-                                                        .bind(word_text)
-
-                                                        .execute(&self.pool)
-
-                                                        .await
-
-                                                        .map_err(|e| CoreError::ExternalService(format!("Failed to save word: {}", e)))?;
-
-                                                        w_idx += 1;
-
-                                                    }
-
-                                                }
-
-                                            }
-
+                                Ok(chk) => {
+                                    if chk.status() == reqwest::StatusCode::NOT_FOUND {
+                                        sidecar_guard.disarm();
+                                        warn!("Whisper job {} not found on sidecar (404), aborting poll", job_id);
+                                        break;
+                                    }
+                                    if let Ok(data) = chk.json::<serde_json::Value>().await {
+                                        let pct = data.get("pct").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                                        let dev_str = data.get("device").and_then(|v| v.as_str()).unwrap_or("cuda").to_uppercase();
+                                        let overall_p = 0.55 + (pct / 100.0) * 0.15;
+                                        let label = format!("Mentranskripsi audio ({}) {:.0}%", dev_str, pct);
+                                        let bucket = (pct / 10.0).floor() as i32;
+                                        if pct > 0.0 && bucket > last_logged_bucket {
+                                            last_logged_bucket = bucket;
+                                            self.log_step(
+                                                main_job_id,
+                                                "transcribe",
+                                                overall_p,
+                                                &label,
+                                                &format!("Faster-Whisper {} sedang memproses audio ({:.0}%)...", dev_str, pct),
+                                            ).await;
+                                        } else {
+                                            self.set_progress(main_job_id, "transcribe", overall_p, &label).await;
                                         }
 
-                                        info!("Saved {} transcript words to database", w_idx);
+                                        let status = data.get("status").and_then(|v| v.as_str()).unwrap_or("");
+                                        if status == "done" || status == "failed" {
+                                            sidecar_guard.disarm();
+                                        }
 
+                                        if status == "done" {
+                                            let dev_str = data.get("result").and_then(|r| r.get("device")).and_then(|v| v.as_str()).unwrap_or("cuda").to_uppercase();
+                                            info!("Transcription job {} finished on device: {} in {:.2}s", job_id, dev_str, transcribe_started_at.elapsed().as_secs_f64());
+
+                                            let mut w_idx = 0;
+                                            if let Some(segments) = data
+                                                .get("result")
+                                                .and_then(|r| r.get("segments"))
+                                                .and_then(|s| s.as_array())
+                                            {
+                                                for seg in segments {
+                                                    if let Some(words) = seg.get("words").and_then(|w| w.as_array()) {
+                                                        for w in words {
+                                                            let word_text = w.get("word").and_then(|v| v.as_str()).unwrap_or("").trim();
+                                                            let w_start = w.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                                                            let w_end = w.get("end").and_then(|v| v.as_f64()).unwrap_or(w_start + 0.25);
+                                                            if !word_text.is_empty() {
+                                                                sqlx::query(
+                                                                    r#"
+                                                                    INSERT INTO transcript_words (source_id, idx, start_s, end_s, word)
+                                                                    VALUES ($1, $2, $3::numeric, $4::numeric, $5)
+                                                                    ON CONFLICT (source_id, idx) DO UPDATE
+                                                                    SET start_s = EXCLUDED.start_s, end_s = EXCLUDED.end_s, word = EXCLUDED.word
+                                                                    "#
+                                                                )
+                                                                .bind(source_id)
+                                                                .bind(w_idx)
+                                                                .bind(w_start)
+                                                                .bind(w_end)
+                                                                .bind(word_text)
+                                                                .execute(&self.pool)
+                                                                .await
+                                                                .map_err(|e| CoreError::ExternalService(format!("Failed to save word: {}", e)))?;
+                                                                w_idx += 1;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            info!("Saved {} transcript words to database in {:.2}s", w_idx, transcribe_started_at.elapsed().as_secs_f64());
+                                            if w_idx > 0 {
+                                                transcription_succeeded = true;
+                                            } else {
+                                                warn!("Whisper transcription returned 0 words (empty transcript) on device {}", dev_str);
+                                            }
+                                            break;
+                                        } else if status == "failed" {
+                                            let err_msg = data.get("error").and_then(|v| v.as_str()).unwrap_or("Sidecar job failed");
+                                            warn!("Whisper transcription failed: {}", err_msg);
+                                            break;
+                                        }
                                     }
-
-                                    transcription_succeeded = true;
-
-                                    break;
-
-                                } else if status == "failed" {
-
-                                    let err_msg = data.get("error").and_then(|v| v.as_str()).unwrap_or("Sidecar job failed");
-
-                                    warn!("Whisper transcription failed: {}", err_msg);
-
-                                    break;
-
                                 }
-
                             }
-
                         }
-
+                    } else {
+                        error!("Whisper sidecar response missing job_id: {}", body);
                     }
-
                 }
-
             }
-
         }
 
 
