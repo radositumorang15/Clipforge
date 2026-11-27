@@ -1749,3 +1749,49 @@ fn phase2b3_recommended_reserve_and_non_gameplay_filter() {
     assert!(promo_entry.promo.suspected_non_gameplay);
     assert_eq!(promo_entry.tier, event_selector::ClipTier::Reserve);
 }
+
+#[test]
+fn phase2b4_recommended_always_outscores_reserve_and_selection_engine_defaults() {
+    // 1. Every Recommended score (even final_score = 0.0) > every Reserve score (even final_score = 1.0)
+    let min_rec = event_selector::effective_tier_score(0.0, event_selector::ClipTier::Recommended);
+    let max_res = event_selector::effective_tier_score(1.0, event_selector::ClipTier::Reserve);
+    assert!(
+        min_rec > max_res,
+        "Expected min recommended ({}) > max reserve ({})",
+        min_rec,
+        max_res
+    );
+    for a in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+        for b in [0.0f32, 0.25, 0.5, 0.75, 1.0] {
+            let rec_s = event_selector::effective_tier_score(a, event_selector::ClipTier::Recommended);
+            let res_s = event_selector::effective_tier_score(b, event_selector::ClipTier::Reserve);
+            assert!(rec_s > res_s);
+        }
+    }
+
+    // 2. Brief::from_options defaults selection_engine to "v1" when omitted,
+    //    and preserves "v2" when explicitly requested.
+    let brief_old = clipforge_core::Brief::from_options(&serde_json::json!({
+        "niche": "gaming",
+        "duration_preset": "90-180s"
+    }))
+    .expect("legacy options without selection_engine must remain valid");
+    assert_eq!(brief_old.selection_engine, "v1");
+
+    let brief_v2 = clipforge_core::Brief::from_options(&serde_json::json!({
+        "niche": "gaming",
+        "duration_preset": "90-180s",
+        "selection_engine": "v2"
+    }))
+    .unwrap();
+    assert_eq!(brief_v2.selection_engine, "v2");
+
+    let brief_other = clipforge_core::Brief::from_options(&serde_json::json!({
+        "niche": "podcast",
+        "duration_preset": "90-180s",
+        "selection_engine": "v2"
+    }))
+    .unwrap();
+    assert_eq!(brief_other.selection_engine, "v2");
+    assert_ne!(brief_other.niche, clipforge_core::Niche::Gaming);
+}

@@ -1014,28 +1014,60 @@ impl PipelineOrchestrator {
             brief.custom_prompt
         );
 
-        let total_v2 = v2_cands.len().max(1);
+        // Pengaman laptop 4 GB: urutkan menurut kekuatan sinyal audio, batasi evaluasi LLM maks 60 kandidat,
+        // dan hentikan panggilan LLM setelah 3 kegagalan beruntun (circuit breaker).
+        v2_cands.sort_by(|a, b| {
+            b.normalized_signal_strength()
+                .partial_cmp(&a.normalized_signal_strength())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+        const MAX_V2_LLM_CANDIDATES: usize = 60;
+        const MAX_CONSECUTIVE_LLM_FAILURES: usize = 3;
+        let eval_limit = v2_cands.len().min(MAX_V2_LLM_CANDIDATES).max(1);
+        let mut consecutive_llm_failures = 0usize;
+        let mut circuit_broken = false;
+
         for (i, c) in v2_cands.iter_mut().enumerate() {
             let mut text = window_text(all_words, c.start_s, c.end_s);
             if text.trim().is_empty() {
                 text = nearest_window_text(all_words, c.start_s, c.end_s, 12.0);
             }
             c.text = text;
+            if circuit_broken || i >= MAX_V2_LLM_CANDIDATES {
+                continue;
+            }
             if i % 4 == 0 {
                 self.set_progress(
                     main_job_id,
                     "analyze",
-                    0.40 + 0.35 * (i as f32 / total_v2 as f32),
-                    &format!("Evaluasi kandidat V2 {}/{}...", i + 1, total_v2),
+                    0.40 + 0.35 * (i as f32 / eval_limit as f32),
+                    &format!("Evaluasi kandidat V2 {}/{}...", i + 1, eval_limit),
                 )
                 .await;
             }
             if !c.text.trim().is_empty() {
-                if let Ok(eval) = llm
+                match llm
                     .evaluate_window_text(&c.text, &brief_context, brief.language.as_str())
                     .await
                 {
-                    c.text_hook = Some(eval.composite_text_hook_with_goal(goal_multiplier));
+                    Ok(eval) => {
+                        consecutive_llm_failures = 0;
+                        c.text_hook = Some(eval.composite_text_hook_with_goal(goal_multiplier));
+                    }
+                    Err(e) => {
+                        consecutive_llm_failures += 1;
+                        warn!(
+                            "V2 evaluate_window_text gagal ({}/{}): {}",
+                            consecutive_llm_failures, MAX_CONSECUTIVE_LLM_FAILURES, e
+                        );
+                        if consecutive_llm_failures >= MAX_CONSECUTIVE_LLM_FAILURES {
+                            warn!(
+                                "V2 LLM circuit breaker aktif setelah {} kegagalan beruntun; lanjut tanpa text_hook untuk sisa kandidat",
+                                MAX_CONSECUTIVE_LLM_FAILURES
+                            );
+                            circuit_broken = true;
+                        }
+                    }
                 }
             }
         }
@@ -1071,11 +1103,8 @@ impl PipelineOrchestrator {
         let mut out = Vec::with_capacity(res.selected.len());
         for t in tiered {
             let c = &res.selected[t.clip_index];
-            let effective_score = if t.promo.suspected_non_gameplay {
-                (c.final_score - 0.50).max(0.01)
-            } else {
-                c.final_score
-            };
+            let effective_score =
+                clipforge_scoring::event_selector::effective_tier_score(c.final_score, t.tier);
             provenance_out.push((
                 (c.start_s, c.end_s),
                 serde_json::json!({
@@ -1553,9 +1582,14 @@ impl PipelineOrchestrator {
         }
         let is_best_highlights = brief.video_goal == Goal::BestHighlights;
         let llm = OllamaLlm::new(&self.config.ollama_url, &self.config.ollama_model);
-        let use_v2_gaming = clipforge_core::feature_flags().ai_director_v2
-            && brief.niche == clipforge_core::Niche::Gaming
+        let requested_v2 = brief.selection_engine.eq_ignore_ascii_case("v2");
+        let v2_eligible = brief.niche == clipforge_core::Niche::Gaming
             && brief.duration_preset == clipforge_core::DurationPreset::S90_180;
+        if requested_v2 && !v2_eligible {
+            warn!("V2 dipilih tapi tidak berlaku (niche/durasi), memakai V1");
+        }
+        let use_v2_gaming =
+            (requested_v2 || clipforge_core::feature_flags().ai_director_v2) && v2_eligible;
         let mut v2_provenance: Vec<((f64, f64), serde_json::Value)> = Vec::new();
         let v2_selected_clips = if use_v2_gaming {
             self.try_run_v2_gaming_selection(
@@ -1575,6 +1609,11 @@ impl PipelineOrchestrator {
             None
         };
 
+        let actual_engine = if v2_selected_clips.is_some() {
+            "v2"
+        } else {
+            "v1"
+        };
         let selected_clips = if let Some(v2_clips) = v2_selected_clips {
             v2_clips
         } else {
@@ -2027,6 +2066,10 @@ impl PipelineOrchestrator {
                 features.extra.insert("hook_headline".to_string(), serde_json::json!(hh));
 
             }
+            features.extra.insert(
+                "selection_engine".to_string(),
+                serde_json::json!(actual_engine),
+            );
             if let Some((_, prov)) = v2_provenance
                 .iter()
                 .find(|((s, e), _)| (*s - clip.start_s).abs() < 1e-3 && (*e - clip.end_s).abs() < 1e-3)

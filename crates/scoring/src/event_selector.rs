@@ -1149,3 +1149,13 @@ pub fn assign_v2_tiers(texts: &[&str], recommended_cap: usize) -> Vec<TieredV2Cl
     recommended.extend(reserve);
     recommended
 }
+
+/// Map a V2 clip's `final_score` (clamped `[0.0, 1.0]`) into an effective DB score so that
+/// every `Recommended` clip (`[0.5, 1.0]`) strictly outscores every `Reserve` clip (`[0.0, 0.49]`).
+pub fn effective_tier_score(final_score: f32, tier: ClipTier) -> f32 {
+    let s = final_score.clamp(0.0, 1.0);
+    match tier {
+        ClipTier::Recommended => 0.5 + 0.5 * s,
+        ClipTier::Reserve => 0.49 * s,
+    }
+}
