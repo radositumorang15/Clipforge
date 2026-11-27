@@ -216,6 +216,8 @@ class ClipTimeline extends StatefulWidget {
     this.onFlashBlurChanged,
     this.onFlashBlurTap,
     this.onEditSpecChanged,
+    this.onTrimDragStart,
+    this.sourceDurationMs,
     this.controller,
     this.fitHeight = false,
   });
@@ -228,6 +230,8 @@ class ClipTimeline extends StatefulWidget {
   final int currentPlaybackMs;
   final ValueChanged<int> onSeek;
   final Future<void> Function(int startMs, int endMs) onTrim;
+  final VoidCallback? onTrimDragStart;
+  final int? sourceDurationMs;
   final VideoPlayerController? videoController;
 
   /// Playhead eksternal (mis. Preview Bake) — jarum ikut tanpa rebuild penuh.
@@ -378,9 +382,10 @@ class _ClipTimelineState extends State<ClipTimeline>
 
   int get _srcDur {
     final c = widget.videoController;
-    return (c != null && c.value.isInitialized)
+    final playerDur = (c != null && c.value.isInitialized)
         ? c.value.duration.inMilliseconds
         : 0;
+    return math.max(playerDur, widget.sourceDurationMs ?? 0);
   }
 
   int get _totalMs {
@@ -1663,6 +1668,10 @@ class _ClipTimelineState extends State<ClipTimeline>
     _dragging = true;
     _dragTrack = t;
     _dragMode = mode;
+    if (t == _Track.video &&
+        (mode == _DragMode.left || mode == _DragMode.right)) {
+      widget.onTrimDragStart?.call();
+    }
     final groupMove = mode == _DragMode.move && _isSel(seg.id) && _multi.isNotEmpty;
     if (groupMove) {
       if (_selectedId != seg.id) {

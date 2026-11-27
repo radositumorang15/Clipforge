@@ -1303,7 +1303,8 @@ async fn update_clip(
         .map_err(|e| CoreError::ExternalService(format!("begin tx: {e}")))?;
 
     let row = sqlx::query(
-        r#"SELECT edit_spec, motion_spec,
+        r#"SELECT start_s::float8 AS start_s, end_s::float8 AS end_s,
+                  edit_spec, motion_spec,
                   COALESCE(edit_rev, 0)::bigint AS edit_rev,
                   COALESCE(motion_rev, 0)::bigint AS motion_rev
            FROM clips WHERE id = $1 FOR UPDATE"#,
@@ -1317,9 +1318,12 @@ async fn update_clip(
         return Err(CoreError::NotFound(format!("Clip {clip_id} not found")).into());
     };
 
+    let old_start_ms: i64 = (row.get::<f64, _>("start_s") * 1000.0).round() as i64;
+    let old_end_ms: i64 = (row.get::<f64, _>("end_s") * 1000.0).round() as i64;
     let mut edit_rev: i64 = row.get("edit_rev");
     let mut motion_rev: i64 = row.get("motion_rev");
     let existing_edit: serde_json::Value = row.get("edit_spec");
+    let existing_motion: Option<serde_json::Value> = row.get("motion_spec");
 
     if payload.edit_spec.is_some() {
         if let Some(client_rev) = payload.edit_rev {
@@ -1394,6 +1398,9 @@ async fn update_clip(
             .await
             .map_err(|e| CoreError::ExternalService(format!("update hashtags: {e}")))?;
     }
+    let trim_changed = payload.start_ms.is_some() || payload.end_ms.is_some();
+    let new_start_ms = payload.start_ms.unwrap_or(old_start_ms);
+    let new_end_ms = payload.end_ms.unwrap_or(old_end_ms);
     if let Some(s) = payload.start_ms {
         sqlx::query("UPDATE clips SET start_s = $1::numeric WHERE id = $2")
             .bind(s as f64 / 1000.0)
@@ -1409,6 +1416,53 @@ async fn update_clip(
             .execute(&mut *tx)
             .await
             .map_err(|e| CoreError::ExternalService(format!("update end_s: {e}")))?;
+    }
+    if trim_changed && payload.edit_spec.is_none() {
+        sqlx::query("UPDATE clips SET edit_rev = edit_rev + 1 WHERE id = $1")
+            .bind(clip_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("bump edit_rev: {e}")))?;
+        edit_rev += 1;
+    }
+    if new_start_ms != old_start_ms && payload.motion_spec.is_none() {
+        if let Some(mut ms_val) = existing_motion {
+            if let Some(obj) = ms_val.as_object_mut() {
+                let delta = old_start_ms - new_start_ms;
+                let new_dur = (new_end_ms - new_start_ms).max(1000);
+                if let Some(beats) = obj.get_mut("beats").and_then(|v| v.as_array_mut()) {
+                    let mut shifted = Vec::with_capacity(beats.len());
+                    for mut b in beats.drain(..) {
+                        if let Some(bm) = b.as_object_mut() {
+                            if let (Some(bs), Some(be)) = (
+                                bm.get("start_ms").and_then(|v| v.as_i64()),
+                                bm.get("end_ms").and_then(|v| v.as_i64()),
+                            ) {
+                                let ns = (bs + delta).clamp(0, new_dur);
+                                let ne = (be + delta).clamp(0, new_dur);
+                                if ne > ns {
+                                    bm.insert("start_ms".into(), serde_json::json!(ns));
+                                    bm.insert("end_ms".into(), serde_json::json!(ne));
+                                    shifted.push(b);
+                                }
+                                continue;
+                            }
+                        }
+                        shifted.push(b);
+                    }
+                    *beats = shifted;
+                }
+            }
+            sqlx::query(
+                r#"UPDATE clips SET motion_spec = $1, motion_rev = motion_rev + 1 WHERE id = $2"#,
+            )
+            .bind(ms_val)
+            .bind(clip_id)
+            .execute(&mut *tx)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("shift motion_spec: {e}")))?;
+            motion_rev += 1;
+        }
     }
     if let Some(mut spec) = payload.edit_spec {
         if let Some(caps) = spec.get_mut("captions") {
