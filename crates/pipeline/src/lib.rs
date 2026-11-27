@@ -984,7 +984,6 @@ impl PipelineOrchestrator {
         min_duration: f64,
         max_duration: f64,
         needed_count: usize,
-        existing_refs: &[ExistingClipRef],
         provenance_out: &mut Vec<((f64, f64), serde_json::Value)>,
     ) -> Option<Vec<CandidateWindow>> {
         let cfg = clipforge_scoring::event_selector::EventSelectorConfig::for_preset(
@@ -998,17 +997,6 @@ impl PipelineOrchestrator {
                 "AI Director V2 returned 0 Gaming candidates (rejected={}); falling back to V1",
                 rej_build.len()
             );
-            return None;
-        }
-
-        // Filter out candidates overlapping existing incremental clips
-        v2_cands.retain(|c| {
-            !existing_refs.iter().any(|e| {
-                clipforge_scoring::calculate_overlap(e.start_s, e.end_s, c.start_s, c.end_s) > 0.35
-            })
-        });
-        if v2_cands.is_empty() {
-            warn!("AI Director V2 has 0 fresh non-duplicate candidates; falling back to V1");
             return None;
         }
 
@@ -1579,8 +1567,7 @@ impl PipelineOrchestrator {
                 duration_s,
                 min_duration,
                 max_duration,
-                needed_count,
-                &existing_refs,
+                brief.clip_count as usize,
                 &mut v2_provenance,
             )
             .await

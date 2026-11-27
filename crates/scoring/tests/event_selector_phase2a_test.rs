@@ -5,7 +5,7 @@ use clipforge_core::{ClipSignals, Niche};
 use clipforge_scoring::{
     CandidateWindow, MediaFacts, NicheProfile, SignalWeights, adaptive_min_gap_s,
     apply_climax_boost, build_windows, compute_composite_score_advanced, compute_percentile_ranks,
-    select_diverse_shortlist, select_incremental_clips,
+    select_diverse_shortlist, select_final_clips,
 };
 use event_selector::{
     EventCore, EventSelectorConfig, RejectionReason, build_v2_candidates,
@@ -229,7 +229,7 @@ fn phase2a_red_hulk_hug_30_60_and_90_180_and_v1_gta_baseline() {
     apply_climax_boost(&mut v1_cands);
     let v1_short = select_diverse_shortlist(v1_cands, 160, 0.45);
     let min_gap = adaptive_min_gap_s(duration_s, 50, (min_d + max_d) / 2.0);
-    let v1_final = select_incremental_clips(v1_short, &[], 50, min_gap, 0.32);
+    let v1_final = select_final_clips(v1_short, 50, min_gap, 0.32);
     assert_eq!(v1_final.len(), 31, "V1 baseline must preserve exact 31 clips");
 
     // 2. Phase 2A with 30-60s preset (explicitly enabling Spike Override for 30-60s Red Hulk check; default is OFF).
@@ -510,7 +510,7 @@ fn phase2a_end_to_end_with_v1_shortlist_mock_llm_and_v1_incremental() {
 
     // 4. V1 select_incremental_clips (unchanged!)
     let min_gap = adaptive_min_gap_s(duration_s, 50, 135.0);
-    let final_clips = select_incremental_clips(cands, &[], 50, min_gap, 0.32);
+    let final_clips = select_final_clips(cands, 50, min_gap, 0.32);
     assert!(!final_clips.is_empty());
     assert!(final_clips.iter().all(|c| c.reason.starts_with("v2_event_core:")));
     assert!(final_clips.iter().any(|c| c.signals.text_hook == Some(0.96)), "Mock LLM high text_hook survives to final clips");
@@ -749,7 +749,7 @@ fn phase2a_experimental_v1_vs_v2_full_comparison_and_compatibility() {
         let mut llm_calls = 0usize;
         let eval = run_instrumented_mock_llm(short, &weights, &mut llm_calls);
         let min_gap = adaptive_min_gap_s(duration_s, 50, 135.0);
-        select_incremental_clips(eval, &[], 50, min_gap, 0.32)
+        select_final_clips(eval, 50, min_gap, 0.32)
     };
     let v1_run_b = {
         let cands = build_v1_candidates_for_preset(&rms, duration_s, 90.0, 180.0, false);
@@ -757,7 +757,7 @@ fn phase2a_experimental_v1_vs_v2_full_comparison_and_compatibility() {
         let mut llm_calls = 0usize;
         let eval = run_instrumented_mock_llm(short, &weights, &mut llm_calls);
         let min_gap = adaptive_min_gap_s(duration_s, 50, 135.0);
-        select_incremental_clips(eval, &[], 50, min_gap, 0.32)
+        select_final_clips(eval, 50, min_gap, 0.32)
     };
     assert_eq!(v1_run_a.len(), 31, "Original GTA V1 90-180s baseline must remain 31 clips");
     assert_eq!(fnv1a_fingerprint(&v1_run_a), fnv1a_fingerprint(&v1_run_b));
@@ -779,7 +779,7 @@ fn phase2a_experimental_v1_vs_v2_full_comparison_and_compatibility() {
         let v1_short_count = v1_short.len();
         let mut v1_llm_calls = 0usize;
         let v1_eval = run_instrumented_mock_llm(v1_short.clone(), &weights, &mut v1_llm_calls);
-        let v1_final = select_incremental_clips(v1_eval.clone(), &[], 50, min_gap, 0.32);
+        let v1_final = select_final_clips(v1_eval.clone(), 50, min_gap, 0.32);
 
         // Trace V1 event recall and stage-by-stage rejection reasons
         let mut v1_hits = Vec::new();
@@ -832,7 +832,7 @@ fn phase2a_experimental_v1_vs_v2_full_comparison_and_compatibility() {
             let v2_short_count = v2_short.len();
             let mut v2_llm_calls = 0usize;
             let v2_eval = run_instrumented_mock_llm(v2_short, &weights, &mut v2_llm_calls);
-            let v2_final = select_incremental_clips(v2_eval, &[], 50, min_gap, 0.32);
+            let v2_final = select_final_clips(v2_eval, 50, min_gap, 0.32);
 
             let mut v2_hits = Vec::new();
             let mut v2_event_reasons = Vec::new();
@@ -1013,7 +1013,7 @@ fn phase2a_red_hulk_downstream_trace_and_export() {
                 c.score = compute_composite_score_advanced(&c.signals, &weights, false);
             }
             apply_climax_boost(&mut eval_no_llm);
-            let final_clips = select_incremental_clips(eval_no_llm.clone(), &[], 50, min_gap, 0.32);
+            let final_clips = select_final_clips(eval_no_llm.clone(), 50, min_gap, 0.32);
 
             if let Some(c) = eval_no_llm.iter().find(|c| c.start_s <= 4530.4 && c.end_s >= 4537.4) {
                 let in_final = final_clips.iter().any(|f| f.start_s <= 4530.4 && f.end_s >= 4537.4);
@@ -1204,7 +1204,7 @@ fn phase2a_real_llm_downstream_metrics_and_v2_selection_sim() {
             let post_llm_passing: Vec<CandidateWindow> = evaluated.iter().filter(|c| c.score >= 0.32).cloned().collect();
             let (rec_s4, _) = recall_count(&post_llm_passing);
 
-            let final_clips = select_incremental_clips(evaluated.clone(), &[], 50, min_gap, 0.32);
+            let final_clips = select_final_clips(evaluated.clone(), 50, min_gap, 0.32);
             let (rec_s5, hits_s5) = recall_count(&final_clips);
             let (pairs30, max_ov) = pairwise_overlap_stats(&final_clips);
             let uniq = unique_coverage_s(&final_clips, duration_s);
@@ -1370,7 +1370,7 @@ fn phase2a2_equal_budget_and_frozen_holdout_validation() {
             c.score = compute_composite_score_advanced(&c.signals, &weights, false);
         }
         apply_climax_boost(&mut v1_short);
-        let v1_final = select_incremental_clips(v1_short, &[], 50, min_gap, 0.32);
+        let v1_final = select_final_clips(v1_short, 50, min_gap, 0.32);
 
         let v1_pairs_full: Vec<(f64, f64)> = v1_final.iter().map(|c| (c.start_s, c.end_s)).collect();
         let (v1_dev_full, v1_dev_hits) = count_hits(&v1_pairs_full, &dev_events);
@@ -1680,7 +1680,7 @@ fn phase_cross_video_v1_vs_v2_90_180() {
         }
         apply_climax_boost(&mut v1_eval);
         let min_gap = adaptive_min_gap_s(dur, 50, 135.0);
-        let v1_final = select_incremental_clips(v1_eval, &[], 50, min_gap, 0.32);
+        let v1_final = select_final_clips(v1_eval, 50, min_gap, 0.32);
         let v1_uniq = unique_coverage_s(&v1_final, dur);
 
         // V2 90-180s (SpikeOvr=OFF default) + post-finishing guard
