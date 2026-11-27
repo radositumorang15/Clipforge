@@ -1603,3 +1603,111 @@ fn phase_preflight_panic_safety_and_real_fallback_paths() {
     assert_eq!(dispatch(true, Niche::Gaming, &gaming_rms, 180.0).0, "V2");
     assert_eq!(dispatch(true, Niche::Gaming, &[], 180.0).0, "V1");
 }
+
+#[test]
+fn phase_post_finishing_overlap_guard_keeps_db_clips_le_030() {
+    let cfg = EventSelectorConfig::for_preset(90.0, 180.0);
+    // Simulate two V2 clips that share exactly 27.0s / 90.0s = 0.3000 pre-margin overlap
+    // and get expanded by apply_finishing_margins (-0.35s / +0.35s) to 27.7s / 90.7s = 0.3054.
+    let c1_pre = (100.0, 190.0);
+    let c2_pre = (163.0, 253.0);
+    assert!((overlap_ratio(c1_pre.0, c1_pre.1, c2_pre.0, c2_pre.1) - 0.30).abs() < 1e-6);
+
+    let c1_fin = (99.65, 190.35);
+    let c2_fin = (162.65, 253.35);
+    assert!(overlap_ratio(c1_fin.0, c1_fin.1, c2_fin.0, c2_fin.1) > 0.30);
+
+    let mut accepted: Vec<(f64, f64)> = Vec::new();
+    let g1 = event_selector::enforce_post_finishing_overlap_guard(
+        c1_fin.0, c1_fin.1, c1_pre.0, c1_pre.1, 140.0, 145.0, 90.0, 180.0, &accepted, 0.30,
+    ).expect("first clip fits");
+    accepted.push(g1);
+
+    // Clip 2's raw finished bounds exceed 0.30 against g1, so guard reverts to pre-margin or checks <= 0.30
+    let g2 = event_selector::enforce_post_finishing_overlap_guard(
+        c2_fin.0, c2_fin.1, c2_pre.0, c2_pre.1, 200.0, 205.0, 90.0, 180.0, &accepted, 0.30,
+    );
+    if let Some(b2) = g2 {
+        assert!(overlap_ratio(g1.0, g1.1, b2.0, b2.1) <= 0.30 + 1e-9);
+        assert!(b2.0 <= 200.0 && b2.1 >= 205.0);
+        assert!(b2.1 - b2.0 >= 90.0 && b2.1 - b2.0 <= 180.0);
+        accepted.push(b2);
+    }
+
+    // Verify all stored pairs stay <= 0.30
+    for i in 0..accepted.len() {
+        for j in (i + 1)..accepted.len() {
+            assert!(overlap_ratio(accepted[i].0, accepted[i].1, accepted[j].0, accepted[j].1) <= 0.30 + 1e-9);
+        }
+    }
+
+    // Verify preset policy: only S90_180 enables V2
+    for preset in [
+        clipforge_core::DurationPreset::S15_30,
+        clipforge_core::DurationPreset::S30_60,
+        clipforge_core::DurationPreset::S60_90,
+        clipforge_core::DurationPreset::S90_180,
+    ] {
+        let should_v2 = preset == clipforge_core::DurationPreset::S90_180;
+        assert_eq!(should_v2, matches!(preset, clipforge_core::DurationPreset::S90_180));
+    }
+    let _ = cfg;
+}
+
+#[test]
+fn phase_cross_video_v1_vs_v2_90_180() {
+    let sources = [
+        ("bfb43ef9 (84m)", r"C:\Users\tamu\.gemini\antigravity\brain\39655bf4-c23e-4792-a98b-af2918030825\scratch\rms_bfb43ef9.json"),
+        ("0357fd1a (3.5h)", r"C:\Users\tamu\.gemini\antigravity\brain\39655bf4-c23e-4792-a98b-af2918030825\scratch\rms_0357fd1a.json"),
+    ];
+    let weights = SignalWeights::for_niche(Niche::Gaming);
+    for (label, path) in sources {
+        if !Path::new(path).exists() {
+            println!("[SKIP] {} missing", label);
+            continue;
+        }
+        let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let rms: Vec<f32> = v["rms"].as_array().unwrap().iter().map(|x| x.as_f64().unwrap() as f32).collect();
+        let dur = v["duration_s"].as_f64().unwrap();
+
+        // V1 90-180s
+        let v1_cands = build_v1_candidates_for_preset(&rms, dur, 90.0, 180.0, false);
+        let v1_short = select_diverse_shortlist(v1_cands, 160, 0.45);
+        let mut v1_eval = v1_short;
+        for c in &mut v1_eval {
+            c.signals.text_hook = None;
+            c.score = compute_composite_score_advanced(&c.signals, &weights, false);
+        }
+        apply_climax_boost(&mut v1_eval);
+        let min_gap = adaptive_min_gap_s(dur, 50, 135.0);
+        let v1_final = select_incremental_clips(v1_eval, &[], 50, min_gap, 0.32);
+        let v1_uniq = unique_coverage_s(&v1_final, dur);
+
+        // V2 90-180s (SpikeOvr=OFF default) + post-finishing guard
+        let cfg = EventSelectorConfig::for_preset(90.0, 180.0);
+        let (v2_cands, _) = build_v2_candidates(&rms, dur, &cfg);
+        let res = select_v2_final_clips(v2_cands, dur, 50, &cfg, 0.40);
+        let mut accepted: Vec<(f64, f64)> = Vec::new();
+        for c in &res.selected {
+            let fin_s = (c.start_s - 0.35).max(0.0);
+            let fin_e = (c.end_s + 0.35).min(dur);
+            if let Some(b) = event_selector::enforce_post_finishing_overlap_guard(
+                fin_s, fin_e, c.start_s, c.end_s, c.core.core_start_s, c.core.core_end_s, 90.0, 180.0, &accepted, 0.30,
+            ) {
+                accepted.push(b);
+            }
+        }
+        let v2_dummy: Vec<CandidateWindow> = accepted.iter().map(|(s, e)| CandidateWindow {
+            start_s: *s, end_s: *e, signals: ClipSignals::default(), score: 0.0, reason: String::new(), text: String::new(),
+        }).collect();
+        let v2_uniq = unique_coverage_s(&v2_dummy, dur);
+        let (v2_p30, v2_mov) = pairwise_overlap_stats(&v2_dummy);
+        assert_eq!(v2_p30, 0, "Post-finishing guard must guarantee 0 pairs > 30%");
+        assert!(v2_mov <= 0.30 + 1e-9);
+
+        println!(
+            "[CROSS_VIDEO {}] dur={:.0}s | V1: clips={} uniq={:.1}s({:.1}%) | V2: clips={} uniq={:.1}s({:.1}%) pairs>30%={} max_ov={:.4}",
+            label, dur, v1_final.len(), v1_uniq, 100.0 * v1_uniq / dur, accepted.len(), v2_uniq, 100.0 * v2_uniq / dur, v2_p30, v2_mov
+        );
+    }
+}

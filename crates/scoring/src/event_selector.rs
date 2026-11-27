@@ -982,3 +982,39 @@ pub fn select_v2_final_clips(
         metrics,
     }
 }
+
+/// Post-finishing overlap & invariant guard after `apply_finishing_margins`.
+/// Ensures DB-stored V2 clips never exceed `max_overlap` (0.30), never cut the event core,
+/// and stay within `[min_dur, max_dur]`.
+#[allow(clippy::too_many_arguments)]
+pub fn enforce_post_finishing_overlap_guard(
+    finished_start: f64,
+    finished_end: f64,
+    pre_margin_start: f64,
+    pre_margin_end: f64,
+    core_start_s: f64,
+    core_end_s: f64,
+    min_dur: f64,
+    max_dur: f64,
+    accepted: &[(f64, f64)],
+    max_overlap: f64,
+) -> Option<(f64, f64)> {
+    let valid_candidate = |s: f64, e: f64| -> bool {
+        let dur = e - s;
+        s <= core_start_s + 1e-6
+            && e + 1e-6 >= core_end_s
+            && dur >= min_dur - 1e-6
+            && dur <= max_dur + 1e-6
+            && accepted
+                .iter()
+                .all(|&(as_, ae_)| overlap_ratio(as_, ae_, s, e) <= max_overlap + 1e-9)
+    };
+
+    if valid_candidate(finished_start, finished_end) {
+        Some((finished_start, finished_end))
+    } else if valid_candidate(pre_margin_start, pre_margin_end) {
+        Some((pre_margin_start, pre_margin_end))
+    } else {
+        None
+    }
+}

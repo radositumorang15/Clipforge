@@ -1551,7 +1551,8 @@ impl PipelineOrchestrator {
         let is_best_highlights = brief.video_goal == Goal::BestHighlights;
         let llm = OllamaLlm::new(&self.config.ollama_url, &self.config.ollama_model);
         let use_v2_gaming = clipforge_core::feature_flags().ai_director_v2
-            && brief.niche == clipforge_core::Niche::Gaming;
+            && brief.niche == clipforge_core::Niche::Gaming
+            && brief.duration_preset == clipforge_core::DurationPreset::S90_180;
         let mut v2_provenance: Vec<((f64, f64), serde_json::Value)> = Vec::new();
         let v2_selected_clips = if use_v2_gaming {
             self.try_run_v2_gaming_selection(
@@ -1856,28 +1857,53 @@ impl PipelineOrchestrator {
         };
 
 
-
         self.log_step(
-
             main_job_id,
-
             "analyze",
-
             0.92,
-
             "Menghasilkan Metadata Klip",
-
             &format!("Membuat judul cerdas untuk {} klip terpilih...", selected_clips.len()),
-
         ).await;
 
-
+        let mut v2_accepted_finished: Vec<(f64, f64)> = Vec::new();
 
         for (idx, clip) in selected_clips.iter().enumerate() {
-
-            // Terapkan finishing margin (0.3s sebelum, 0.4s setelah)
-
-            let (finished_start, finished_end) = apply_finishing_margins(clip.start_s, clip.end_s, duration_s);
+            // Terapkan finishing margin (0.3s sebelum, 0.4s setelah) + V2 post-finishing guard
+            let (raw_fin_start, raw_fin_end) = apply_finishing_margins(clip.start_s, clip.end_s, duration_s);
+            let matched_prov = v2_provenance
+                .iter()
+                .find(|((s, e), _)| (*s - clip.start_s).abs() < 1e-3 && (*e - clip.end_s).abs() < 1e-3)
+                .map(|(_, p)| p);
+            let (finished_start, finished_end) = if let Some(prov) = matched_prov {
+                let cs = prov.get("core_start_s").and_then(|v| v.as_f64()).unwrap_or(clip.start_s);
+                let ce = prov.get("core_end_s").and_then(|v| v.as_f64()).unwrap_or(clip.end_s);
+                match clipforge_scoring::event_selector::enforce_post_finishing_overlap_guard(
+                    raw_fin_start,
+                    raw_fin_end,
+                    clip.start_s,
+                    clip.end_s,
+                    cs,
+                    ce,
+                    min_duration,
+                    max_duration,
+                    &v2_accepted_finished,
+                    0.30,
+                ) {
+                    Some(bounds) => {
+                        v2_accepted_finished.push(bounds);
+                        bounds
+                    }
+                    None => {
+                        warn!(
+                            "Post-finishing V2 overlap/invariant guard skipped clip [{:.2}, {:.2}]",
+                            raw_fin_start, raw_fin_end
+                        );
+                        continue;
+                    }
+                }
+            } else {
+                (raw_fin_start, raw_fin_end)
+            };
 
 
 
