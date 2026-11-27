@@ -15,6 +15,7 @@ class StudioSession {
     this.clipCount = 5,
     this.targetClipDuration = 'Auto (AI)',
     this.selectedNiche = 'Podcast & Talk',
+    this.selectedEngine = 'v1',
     this.selectedVideoGoal = 'Viral / FYP',
     this.selectedLanguage = 'id (Indonesia)',
     this.selectedAspectRatio = '9:16 (Vertical Shorts)',
@@ -42,6 +43,7 @@ class StudioSession {
   final int clipCount;
   final String targetClipDuration;
   final String selectedNiche;
+  final String selectedEngine;
   final String selectedVideoGoal;
   final String selectedLanguage;
   final String selectedAspectRatio;
@@ -77,6 +79,7 @@ class StudioSession {
     int? clipCount,
     String? targetClipDuration,
     String? selectedNiche,
+    String? selectedEngine,
     String? selectedVideoGoal,
     String? selectedLanguage,
     String? selectedAspectRatio,
@@ -104,6 +107,7 @@ class StudioSession {
       clipCount: clipCount ?? this.clipCount,
       targetClipDuration: targetClipDuration ?? this.targetClipDuration,
       selectedNiche: selectedNiche ?? this.selectedNiche,
+      selectedEngine: selectedEngine ?? this.selectedEngine,
       selectedVideoGoal: selectedVideoGoal ?? this.selectedVideoGoal,
       selectedLanguage: selectedLanguage ?? this.selectedLanguage,
       selectedAspectRatio: selectedAspectRatio ?? this.selectedAspectRatio,
@@ -164,6 +168,7 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
     int? clipCount,
     String? targetClipDuration,
     String? selectedNiche,
+    String? selectedEngine,
     String? selectedVideoGoal,
     String? selectedLanguage,
     String? selectedAspectRatio,
