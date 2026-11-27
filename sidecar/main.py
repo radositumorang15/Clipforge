@@ -286,17 +286,37 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
                     chunk_arr = chunk_arr.astype(np.float32) / 32768.0
                     if len(chunk_arr) < 1600:
                         return []
-                    segs, _ = model.transcribe(chunk_arr, language=whisper_lang, word_timestamps=True)
+                    try:
+                        segs, _ = model.transcribe(chunk_arr, language=whisper_lang, word_timestamps=True)
+                        segs = list(segs)
+                    except IndexError:
+                        # faster-whisper word_timestamps alignment can fail on quiet/non-speech chunks;
+                        # fall back to segment-level timestamps for this chunk only so earlier chunks aren't lost.
+                        segs, _ = model.transcribe(chunk_arr, language=whisper_lang, word_timestamps=False)
+                        segs = list(segs)
                     res = []
                     for s in segs:
                         w_list = []
-                        if s.words:
+                        if getattr(s, "words", None):
                             for w in s.words:
                                 w_list.append({
                                     "word": w.word,
                                     "start": round(w.start + offset_s, 3),
                                     "end": round(w.end + offset_s, 3),
                                     "probability": getattr(w, "probability", 1.0),
+                                })
+                        elif s.text and s.text.strip():
+                            tokens = s.text.strip().split()
+                            dur = max(0.05, float(s.end) - float(s.start))
+                            step = dur / max(1, len(tokens))
+                            for i, tok in enumerate(tokens):
+                                ws = float(s.start) + i * step
+                                we = ws + step
+                                w_list.append({
+                                    "word": tok,
+                                    "start": round(ws + offset_s, 3),
+                                    "end": round(we + offset_s, 3),
+                                    "probability": 0.5,
                                 })
                         res.append({
                             "id": len(output_segments) + len(res),
