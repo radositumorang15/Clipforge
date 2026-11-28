@@ -525,10 +525,14 @@ pub async fn export_source_pack_handler(
 
         let file = File::create(&out_zip_clone).map_err(|e| e.to_string())?;
         let mut zip = zip::ZipWriter::new(file);
-        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let opts = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated)
+            .large_file(true);
         // MP4 sudah terkompresi — Stored jauh lebih cepat & hemat RAM/CPU.
-        let stored =
-            SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        // Aktifkan `large_file(true)` (ZIP64) agar video sumber & offset > 4 GB tidak gagal.
+        let stored = SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored)
+            .large_file(true);
 
         zip.start_file("manifest.json", opts)
             .map_err(|e| e.to_string())?;
