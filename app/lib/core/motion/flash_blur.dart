@@ -145,11 +145,14 @@ class FlashBlurSampler {
 
   final Map<String, dynamic>? motionSpec;
 
-  List<FlashBlurMomentView> get moments =>
+  late final List<FlashBlurMomentView> moments =
       FlashBlurMomentView.fromMotionSpec(motionSpec);
 
+  late final List<FlashBlurMomentView> _enabledMoments =
+      moments.where((m) => m.enabled).toList(growable: false);
+
   FlashBlurSample sampleAt(int clipRelativeMs) {
-    final list = moments.where((m) => m.enabled).toList();
+    final list = _enabledMoments;
     if (list.isEmpty) return FlashBlurSample.none;
     FlashBlurMomentView? best;
     var bestDist = 1 << 30;

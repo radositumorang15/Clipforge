@@ -12,6 +12,7 @@ members = [
     "crates/api",
     "crates/daemon",
     "crates/motion",
+    "crates/thumbnail",
 ]
 
 [workspace.package]
@@ -31,6 +32,7 @@ clipforge-youtube = { path = "crates/youtube" }
 clipforge-pipeline = { path = "crates/pipeline" }
 clipforge-api = { path = "crates/api" }
 clipforge-motion = { path = "crates/motion" }
+clipforge-thumbnail = { path = "crates/thumbnail" }
 
 tokio = { version = "1.43", features = ["full"] }
 serde = { version = "1.0", features = ["derive"] }

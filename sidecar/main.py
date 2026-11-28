@@ -101,6 +101,12 @@ class FacesRequest(BaseModel):
     end: float
     fps: Optional[float] = 2.0
 
+class GamingRegionsRequest(BaseModel):
+    video_path: str
+    start: float = 0.0
+    end: float = 60.0
+    fps: float = 1.5
+
 class DiarizeRequest(BaseModel):
     audio_path: str
     max_speakers: Optional[int] = 2
@@ -527,6 +533,24 @@ def faces(req: FacesRequest):
     finally:
         cap.release()
     return {"boxes": boxes, "second": second}
+
+
+@app.post("/v1/gaming/regions", dependencies=[Depends(verify_token)])
+def gaming_regions(req: GamingRegionsRequest):
+    """Deteksi dan tracking region facecam + gameplay untuk Gaming Motion Engine."""
+    validate_safe_path(req.video_path)
+    try:
+        from gaming_regions import analyze_gaming_regions
+        return analyze_gaming_regions(
+            req.video_path,
+            start=req.start,
+            end=req.end,
+            fps=req.fps,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except ImportError as e:
+        raise HTTPException(status_code=501, detail=f"Dependency belum tersedia: {e}")
 
 @app.post("/v1/diarize", dependencies=[Depends(verify_token)])
 def diarize(req: DiarizeRequest):

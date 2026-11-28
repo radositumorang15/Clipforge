@@ -5,6 +5,10 @@
 
 pub mod broll;
 pub mod director;
+pub mod gaming_composition;
+pub mod gaming_composition_planner;
+pub mod gaming_motion_template;
+pub mod gaming_region_tracker;
 pub mod gaming_transcript;
 pub mod keyword_fx;
 pub mod pacing;

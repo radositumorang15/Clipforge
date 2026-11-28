@@ -26,6 +26,7 @@ reqwest = { workspace = true }
 base64 = "0.22"
 
 clipforge-motion = { workspace = true }
+clipforge-thumbnail = { workspace = true }
 keyring = { version = "3", features = ["windows-native", "apple-native", "linux-native-sync-persistent"] }
 zip = { workspace = true }
 tokio-util = { workspace = true }

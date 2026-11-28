@@ -349,6 +349,7 @@ dependencies = [
  "clipforge-motion",
  "clipforge-pipeline",
  "clipforge-queue",
+ "clipforge-thumbnail",
  "keyring",
  "reqwest",
  "serde",
@@ -509,6 +510,21 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "clipforge-thumbnail"
+version = "0.1.0"
+dependencies = [
+ "chrono",
+ "clipforge-core",
+ "clipforge-media",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]

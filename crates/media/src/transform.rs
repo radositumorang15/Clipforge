@@ -1435,6 +1435,135 @@ impl TimedEffect {
         };
         parts.iter().map(|p| format!(",{p}:{en}")).collect()
     }
+
+    /// Jika efek ini merupakan pengali luminance `geq` berpola `16 + (lum - 16) * factor`,
+    /// kembalikan ekspresi `factor` (sudah termasuk band Y & jendela waktu jika ada)
+    /// agar beberapa efek `geq` berurutan dapat digabung menjadi satu pass FFmpeg.
+    fn geq_luminance_factor(&self) -> Option<String> {
+        let i = self.intensity.clamp(0.0, 1.0);
+        if i <= 0.001 {
+            return None;
+        }
+        let p = self.preset.as_str();
+        let (factor, y_band): (String, Option<(u32, u32)>) = if p == "right_shadow"
+            || p.starts_with("right_shadow_fade_")
+            || p.starts_with("right_shadow_band_")
+        {
+            let (fade, band) = parse_right_shadow_preset(p);
+            let fade_expr = match fade {
+                Some(s) => format!("min(1\\,T/{s:.3})"),
+                None => "1".into(),
+            };
+            let i_eff = (i * 0.85).clamp(0.0, 0.92);
+            (
+                format!(
+                    "max(0\\,1-{i_eff:.3}*{fade_expr}*pow(clip((X/W-0.68)/0.32\\,0\\,1)\\,1.15))"
+                ),
+                band,
+            )
+        } else if p == "side_vignette" || p.starts_with("side_vignette_band_") {
+            let band = p.strip_prefix("side_vignette_band_").and_then(|rest| {
+                let mut parts = rest.split('_');
+                let top: u32 = parts.next()?.parse().ok()?;
+                let bot: u32 = parts.next()?.parse().ok()?;
+                (bot > top).then_some((top, bot))
+            });
+            (
+                format!("(1-{i:.3}*pow(clip((abs(X/W-0.5)-0.28)/0.22\\,0\\,1)\\,1.3))"),
+                band,
+            )
+        } else if p == "top_shadow" || p.starts_with("top_shadow_fade_") {
+            let fade_s = p
+                .strip_prefix("top_shadow_fade_")
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|ms| *ms >= 50.0)
+                .map(|ms| ms / 1000.0);
+            let fade = match fade_s {
+                Some(s) => format!("min(1\\,T/{s:.3})"),
+                None => "1".into(),
+            };
+            (
+                format!("(1-{i:.3}*{fade}*pow(clip((0.22-Y/H)/0.22\\,0\\,1)\\,1.15))"),
+                None,
+            )
+        } else if p.starts_with("text_side_shadow_left") || p.starts_with("text_side_shadow_right")
+        {
+            use crate::caption_build::{
+                SHADOW_FADE_OUT_S, SHADOW_LEFT_WIPE_S, SHADOW_RIGHT_WIPE_S,
+            };
+            let left = p.contains("shadow_left");
+            let band = parse_text_side_shadow_band(p);
+            let wipe = if left {
+                SHADOW_LEFT_WIPE_S
+            } else {
+                SHADOW_RIGHT_WIPE_S
+            };
+            let u_in = format!(
+                "min(1\\,max(0\\,(T-{s:.3})/{w:.3}))",
+                s = self.start_s,
+                w = wipe
+            );
+            let fin = format!("({u_in})*({u_in})*(3-2*({u_in}))");
+            let u_out = format!(
+                "min(1\\,max(0\\,({e:.3}-T)/{fo:.3}))",
+                e = self.end_s,
+                fo = SHADOW_FADE_OUT_S
+            );
+            let fout = format!("({u_out})*({u_out})*(3-2*({u_out}))");
+            let i_eff = i.clamp(0.0, 1.0);
+            let band_w = 0.48;
+            let raw = if left {
+                format!(
+                    "(1-{i_eff:.3}*{fout}*pow(clip(({band_w}*{fin}-X/W)/max({band_w}*{fin}\\,0.01)\\,0\\,1)\\,1.05))"
+                )
+            } else {
+                format!(
+                    "(1-{i_eff:.3}*{fout}*pow(clip((X/W-(1-{band_w}*{fin}))/max({band_w}*{fin}\\,0.01)\\,0\\,1)\\,1.05))"
+                )
+            };
+            (raw, band)
+        } else {
+            return None;
+        };
+
+        let banded = match y_band {
+            Some((top, bot)) => format!("if(between(Y\\,{top}\\,{bot})\\,{factor}\\,1)"),
+            None => factor,
+        };
+        let timed = if self.end_s > self.start_s {
+            format!(
+                "if(between(T\\,{:.3}\\,{:.3})\\,{banded}\\,1)",
+                self.start_s, self.end_s
+            )
+        } else {
+            banded
+        };
+        Some(timed)
+    }
+}
+
+/// Gabungkan seluruh efek `geq` luminance-multiplier dalam satu daftar efek menjadi
+/// satu filter `geq` tunggal (`16+(lum(X,Y)-16)*(f1)*(f2)...`) tanpa mengubah urutan
+/// atau hasil visual efek lainnya.
+fn append_effects_merged(out: &mut String, effects: &[TimedEffect]) {
+    let mut geq_factors: Vec<String> = Vec::new();
+    let mut geq_sources: Vec<&TimedEffect> = Vec::new();
+    for fx in effects {
+        if let Some(f) = fx.geq_luminance_factor() {
+            geq_factors.push(f);
+            geq_sources.push(fx);
+        } else {
+            out.push_str(&fx.filter_chain());
+        }
+    }
+    if geq_sources.len() == 1 {
+        out.push_str(&geq_sources[0].filter_chain());
+    } else if geq_sources.len() > 1 {
+        let combined = geq_factors.join("*");
+        out.push_str(&format!(
+            ",geq=lum='16+(lum(X\\,Y)-16)*({combined})':cb='cb(X\\,Y)':cr='cr(X\\,Y)'"
+        ));
+    }
 }
 
 /// Video/foto tambahan (B-roll, stiker) dari track Media timeline; waktu relatif awal klip (detik).
@@ -2546,7 +2675,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             ));
             // Cover shadow di `[bfit]` (tinggi = frame video aktif), baru di-overlay ke blur.
             // Ini menjamin shadow menutupi full strip video dan TIDAK merembes ke band blur.
-            let mut cover = String::new();
+            let mut cover_effects: Vec<TimedEffect> = Vec::new();
             for fx in p.effects {
                 if is_letterbox_fit_cover(&fx.preset) {
                     // Unbanded: geq relatif ke ukuran strip fit (bukan kanvas 9:16).
@@ -2566,15 +2695,16 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
                                 fx.preset.clone()
                             }
                         });
-                    let applied = TimedEffect {
+                    cover_effects.push(TimedEffect {
                         preset,
                         intensity: fx.intensity,
                         start_s: fx.start_s,
                         end_s: fx.end_s,
-                    };
-                    cover.push_str(&applied.filter_chain());
+                    });
                 }
             }
+            let mut cover = String::new();
+            append_effects_merged(&mut cover, &cover_effects);
             if cover.is_empty() {
                 "[bblur][bfit]overlay=(W-w)/2:(H-h)/2,setsar=1".to_string()
             } else {
@@ -2595,8 +2725,13 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             format!("{src}{shift}{base_crop},scale={wm}:{fhm}:flags=lanczos,pad={wm}:{hm}:0:(oh-ih)/2:color=black,setsar=1")
         }
     };
+    let cam_scale_flags = if p.target_w < 1080 {
+        "bicubic"
+    } else {
+        "lanczos"
+    };
     let mut v = format!(
-        "{base},scale=w='{zw}':h='{zh}':eval=frame:flags=lanczos,crop={wm}:{hm}:x='{cx}':y='{cy}':exact=1"
+        "{base},scale=w='{zw}':h='{zh}':eval=frame:flags={cam_scale_flags},crop={wm}:{hm}:x='{cx}':y='{cy}':exact=1"
     );
     // Sumber beresolusi rendah yang diperbesar (mis. crop 9:16 dari 1080p = 608px -> 1080px) terlihat lembek.
     let upscale = p.src_size.map_or(1.0, |(sw, sh)| {
@@ -2693,46 +2828,45 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     // Pad/Square: banding Y ke pita letterbox.
     let shadow_band = letterbox_content_y_band(p.fill, p.target_w, p.target_h);
     let cover_on_fit = matches!(p.fill, BaseFill::BlurFill);
+    let mut vcam_effects: Vec<TimedEffect> = Vec::new();
     for fx in p.effects {
         if cover_on_fit && is_letterbox_fit_cover(&fx.preset) {
             continue;
         }
-        let chain = if let Some((top, bot)) = shadow_band {
+        let resolved = if let Some((top, bot)) = shadow_band {
             if fx.preset == "right_shadow" || fx.preset.starts_with("right_shadow_fade_") {
-                let banded = TimedEffect {
+                TimedEffect {
                     preset: right_shadow_band_preset(&fx.preset, top, bot),
                     intensity: fx.intensity,
                     start_s: fx.start_s,
                     end_s: fx.end_s,
-                };
-                banded.filter_chain()
+                }
             } else if fx.preset.starts_with("text_side_shadow_left")
                 || fx.preset.starts_with("text_side_shadow_right")
             {
-                let banded = TimedEffect {
+                TimedEffect {
                     preset: text_side_shadow_band_preset(&fx.preset, top, bot),
                     intensity: fx.intensity,
                     start_s: fx.start_s,
                     end_s: fx.end_s,
-                };
-                banded.filter_chain()
+                }
             } else if fx.preset == "side_vignette" {
                 // Pad/Square: side vignette juga hanya di pita konten.
-                let banded = TimedEffect {
+                TimedEffect {
                     preset: format!("side_vignette_band_{top}_{bot}"),
                     intensity: fx.intensity,
                     start_s: fx.start_s,
                     end_s: fx.end_s,
-                };
-                banded.filter_chain()
+                }
             } else {
-                fx.filter_chain()
+                fx.clone()
             }
         } else {
-            fx.filter_chain()
+            fx.clone()
         };
-        v.push_str(&chain);
+        vcam_effects.push(resolved);
     }
+    append_effects_merged(&mut v, &vcam_effects);
     v.push_str("[vcam]");
     chains.push(v);
 
@@ -4436,5 +4570,33 @@ mod tests {
         assert!(mixes[2] > mixes[1] && mixes[2] > mixes[3]);
         let mid = flashes[2];
         assert!((mid.start_s - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn merges_multiple_geq_luminance_effects_into_single_pass() {
+        let mut out = String::new();
+        let fx = vec![
+            TimedEffect {
+                preset: "side_vignette".into(),
+                intensity: 0.10,
+                start_s: 0.0,
+                end_s: 10.0,
+            },
+            TimedEffect {
+                preset: "top_shadow_fade_900".into(),
+                intensity: 0.35,
+                start_s: 0.0,
+                end_s: 10.0,
+            },
+            TimedEffect {
+                preset: "text_side_shadow_right".into(),
+                intensity: 0.36,
+                start_s: 1.0,
+                end_s: 5.0,
+            },
+        ];
+        append_effects_merged(&mut out, &fx);
+        assert_eq!(out.matches("geq=").count(), 1, "expected single geq pass: {out}");
+        assert!(out.contains("16+(lum(X\\,Y)-16)*("), "{out}");
     }
 }

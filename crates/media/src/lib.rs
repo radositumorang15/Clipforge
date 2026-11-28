@@ -12,6 +12,7 @@ pub mod caption;
 pub mod caption_build;
 pub mod caption_lockup;
 mod font_widths;
+pub mod gaming_composition_render;
 pub mod hw_profile;
 pub mod motion_ass;
 pub mod motion_scene;
@@ -21,6 +22,7 @@ pub mod text_layout;
 pub mod transform;
 mod win_job;
 
+pub use clipforge_motion::gaming_composition;
 pub use clipforge_motion::resolve::{ResolvedMotionPlan, WordTimestamp};
 pub use hw_profile::{
     acquire_media_permit, acquire_media_permit_observed, acquire_prioritized_permit,

@@ -25,12 +25,14 @@ use tracing::{Instrument, info};
 use uuid::Uuid;
 
 pub mod ai;
+pub mod gaming_composition_api;
 pub mod hook;
 pub mod media;
 pub mod motion_templates;
 pub mod pack;
 pub mod styles;
 pub mod task_cancel;
+pub mod thumbnail;
 
 /// Resolve path video sumber (absolut, relatif `./workspace/...`, atau basename di downloads).
 fn resolve_media_path(work_dir: &std::path::Path, raw: &str) -> std::path::PathBuf {
@@ -277,6 +279,19 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/clips/{id}/motion/concepts", post(ai::suggest_motion_concepts))
         .route("/api/v1/clips/{id}/motion/plan", post(ai::generate_motion_plan_handler))
         .route("/api/v1/clips/{id}/motion/plan/cancel", post(cancel_motion_plan_handler))
+        .route(
+            "/api/v1/clips/{id}/gaming-composition",
+            get(gaming_composition_api::get_gaming_composition_handler)
+                .put(gaming_composition_api::put_gaming_composition_handler),
+        )
+        .route(
+            "/api/v1/clips/{id}/gaming-composition/plan",
+            post(gaming_composition_api::plan_gaming_composition_handler),
+        )
+        .route(
+            "/api/v1/clips/{id}/gaming-composition/preview",
+            post(gaming_composition_api::preview_gaming_composition_handler),
+        )
         .route("/api/v1/clips/{id}/motion/progress", get(ai::get_motion_progress_handler))
         .route("/api/v1/tasks/{task_id}/progress", get(get_task_progress_handler))
         .route("/api/v1/tasks/{task_id}/cancel", post(cancel_task_handler))
@@ -309,6 +324,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/settings", get(get_settings).put(update_settings))
         .route("/api/v1/analytics", get(get_analytics))
         .route("/ws", get(ws_handler))
+        .merge(thumbnail::router())
         .nest_service("/workspace", ServeDir::new(work_dir.clone()))
         .nest_service("/media", ServeDir::new(work_dir))
         .layer(CorsLayer::permissive())
@@ -2335,11 +2351,20 @@ async fn update_clip_edit_handler(
     if let Some(new_spec) = payload.edit_spec
         && let Some(obj) = new_spec.as_object()
     {
+        let touched_camera = obj.contains_key("reframe") || obj.contains_key("gaming_layout");
+        let explicit_gme = obj
+            .get("gaming_composition_active")
+            .and_then(|v| v.as_bool())
+            == Some(true);
         for (k, v) in obj {
             if k != "captions" {
                 bump_edit_rev = true;
             }
             current_spec[k] = v.clone();
+        }
+        if touched_camera && !explicit_gme && current_spec.get("gaming_composition").is_some() {
+            current_spec["gaming_composition_active"] = serde_json::json!(false);
+            bump_edit_rev = true;
         }
     }
 

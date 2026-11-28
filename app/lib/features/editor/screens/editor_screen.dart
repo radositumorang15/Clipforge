@@ -47,6 +47,7 @@ import '../widgets/motion_text_layer.dart';
 import '../widgets/text_motion_curves.dart';
 import '../../../core/models/clip_angle.dart';
 import '../../../core/models/gaming_layout.dart';
+import '../../../core/widgets/gaming_composition_panel.dart';
 import '../../../core/motion/clip_edit_controller.dart';
 import '../../../core/motion/editor_scene_source.dart';
 import '../../../core/motion/flash_blur.dart';
@@ -57,6 +58,7 @@ import '../../../core/widgets/mirror_video.dart';
 import '../widgets/angle_panel.dart';
 import '../widgets/gaming_split_view.dart';
 import '../../../core/providers/media_providers.dart';
+import '../../thumbnail_studio/widgets/generate_thumbnail_button.dart';
 
 class EditorScreen extends ConsumerStatefulWidget {
   const EditorScreen({super.key, this.initialClip, this.clipId});
@@ -2472,9 +2474,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       ...?clip.editSpec,
       'crop_mode': 'gaming',
       'gaming_layout': next.toJson(),
+      if (!live) 'gaming_composition_active': false,
     };
     _currentClip = clip.copyWith(editSpec: spec);
     _preferLiveForGamingEdit();
+    if (!live) _markBakeStale();
     if (live) {
       setState(() {});
       return;
@@ -2711,7 +2715,11 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     if (!live) {
       _pushEditUndo('angle');
     }
-    final spec = {...?clip.editSpec, 'reframe': ClipAngle.toEditSpec(angles)};
+    final spec = {
+      ...?clip.editSpec,
+      'reframe': ClipAngle.toEditSpec(angles),
+      if (!live) 'gaming_composition_active': false,
+    };
     // Angle → edit_spec.reframe + kunci beat (waktu relatif klip).
     Map<String, dynamic>? motion = live
         ? clip.motionSpec
@@ -2734,7 +2742,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     _currentClip = clip.copyWith(editSpec: spec, motionSpec: motion);
     _anglesLive.value = List<ClipAngle>.from(angles);
     if (_isGamingMode) _preferLiveForGamingEdit();
-    if (!_angleDirty) {
+    if (!live) _markBakeStale();
+    if (!_angleDirty || !live) {
       setState(() => _angleDirty = true);
     }
     if (live) {
@@ -4798,6 +4807,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ),
           ),
           const SizedBox(width: 8),
+          GenerateThumbnailAction(clip: _currentClip),
           Padding(
             padding: const EdgeInsets.only(top: 10, bottom: 10, right: 12),
             child: ElevatedButton(
@@ -10384,6 +10394,27 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ),
           ),
         ],
+        if (_selectedCropMode == 'gaming' ||
+            isGamingStyleId(ref.watch(selectedClipStyleProvider)))
+          GamingCompositionPanel(
+            clipId: clip.id,
+            playheadMs: _playbackMs.value,
+            isActiveOverride:
+                (_currentClip?.editSpec?['gaming_composition_active'] as bool?),
+            onCompositionSynced: () async {
+              _markBakeStale();
+              await _reloadClipAfterMotionConflict(clip.id);
+              if (!mounted) return;
+              final fresh = _currentClip;
+              if (fresh != null) {
+                setState(() {
+                  _previewBakeMode = true;
+                  _anglesLive.value = ClipAngle.fromEditSpec(fresh.editSpec);
+                });
+                await _loadMotionPreview(fresh, render: true, background: false);
+              }
+            },
+          ),
         Expanded(
           child: ClipTimeline(
             fitHeight: true,
@@ -10755,6 +10786,8 @@ class _TabItem extends StatelessWidget {
             const SizedBox(height: 3),
             Text(
               label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 color: color,
                 fontSize: 10,

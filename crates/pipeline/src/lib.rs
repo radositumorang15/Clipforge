@@ -81,11 +81,22 @@ impl PreparedMotion {
 
 /// Samakan bake dengan Live: di mode gaming, isi celah tanpa angle split
 /// memakai default facecam/game (Live memakai fallback yang sama).
+fn is_gaming_composition_active(edit_spec: &serde_json::Value) -> bool {
+    edit_spec.get("gaming_composition").is_some()
+        && edit_spec
+            .get("gaming_composition_active")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true)
+}
+
 fn ensure_gaming_split_angles(
     angles: &mut Vec<ManualAngle>,
     edit_spec: &serde_json::Value,
     clip_dur_s: f64,
 ) {
+    if is_gaming_composition_active(edit_spec) {
+        return;
+    }
     let crop = edit_spec
         .get("crop_mode")
         .and_then(|v| v.as_str())
@@ -3624,7 +3635,6 @@ impl PipelineOrchestrator {
 
         let output_path = previews_dir.join(format!("{}_preview.mp4", clip_id));
         let key_path = previews_dir.join(format!("{}_preview.key", clip_id));
-        let _ = tokio::fs::remove_file(&key_path).await;
         let cache_key = range_s.is_none().then(|| {
             format!(
                 "{}:{}",
@@ -3632,6 +3642,71 @@ impl PipelineOrchestrator {
                 effective_profile.as_str()
             )
         });
+
+        // Gaming Motion Engine: render active GamingCompositionPlan instead of legacy GRID split,
+        // unless superseded by a manual Live camera edit (`gaming_composition_active == false`).
+        if clipforge_core::feature_flags().gaming_motion_engine
+            && is_gaming_composition_active(&raw_edit_spec)
+        {
+            if let Some(gc_val) = raw_edit_spec.get("gaming_composition") {
+                if let Ok(plan) =
+                    clipforge_media::gaming_composition::GamingCompositionPlan::parse_and_migrate(
+                        gc_val,
+                    )
+                {
+                    if !plan.segments.is_empty() && plan.validate().is_ok() {
+                        let comp_rev: u64 =
+                            plan.segments.iter().map(|s| s.revision).sum();
+                        let active_seg = plan
+                            .segments
+                            .iter()
+                            .find(|s| s.enabled)
+                            .or_else(|| plan.segments.first());
+                        let active_seg_id =
+                            active_seg.map(|s| s.id.as_str()).unwrap_or("none");
+                        let active_layout = active_seg
+                            .map(|s| format!("{:?}", s.layout))
+                            .unwrap_or_else(|| "OriginalFit".to_string());
+                        let quality = if target_w <= 540 {
+                            clipforge_media::gaming_composition_render::CompositionRenderQuality::PreviewLow
+                        } else {
+                            clipforge_media::gaming_composition_render::CompositionRenderQuality::PreviewStandard
+                        };
+                        let (qw, qh) = quality.dimensions();
+                        let src_dims = (1280u32, 720u32);
+                        info!(
+                            %clip_id,
+                            composition_revision = comp_rev,
+                            active_segment_id = active_seg_id,
+                            active_layout = %active_layout,
+                            source_dimensions = ?src_dims,
+                            output_dimensions = ?(qw, qh),
+                            renderer_selected = "gaming_composition_render",
+                            "Bake preview using Gaming Motion Engine"
+                        );
+                        report(PreviewStage::Render, 0.25);
+                        clipforge_media::gaming_composition_render::render_gaming_composition_to_file(
+                            &source_path,
+                            &output_path,
+                            &plan,
+                            src_dims,
+                            quality,
+                            Some((preview_start, preview_end)),
+                            None,
+                        )
+                        .await
+                        .map_err(|e| CoreError::ExternalService(e.to_string()))?;
+                        if let Some(key) = cache_key {
+                            let _ = tokio::fs::write(&key_path, key).await;
+                        }
+                        report(PreviewStage::Render, 1.0);
+                        return Ok(output_path);
+                    }
+                }
+            }
+        }
+
+        let _ = tokio::fs::remove_file(&key_path).await;
         let base_path = previews_dir.join(format!("{}_preview_base.mp4", clip_id));
         let base_tmp = previews_dir.join(format!("{}_preview_base.tmp.mp4", clip_id));
         let base_key_path = previews_dir.join(format!("{}_preview_base.key", clip_id));

@@ -139,10 +139,14 @@ List<TranscriptWord> composeCaptionWords(
   required int fallbackStartMs,
   List<String> fallback = const ['PREVIEW', 'SUBTITLE', 'CAPCUT'],
 }) {
-  final map = {
-    for (final o in overrides)
-      if (o.idx != null) o.idx!: o,
-  };
+  final map = <int, CaptionOverride>{};
+  final insertsByAfter = <int, List<CaptionOverride>>{};
+  for (final o in overrides) {
+    if (o.idx != null) map[o.idx!] = o;
+    if (o.afterIdx != null && o.text != null && o.text!.isNotEmpty) {
+      (insertsByAfter[o.afterIdx!] ??= []).add(o);
+    }
+  }
   final out = <TranscriptWord>[];
   for (final w in raw) {
     final o = map[w.idx];
@@ -157,18 +161,19 @@ List<TranscriptWord> composeCaptionWords(
         ),
       );
     }
-    for (final ins in overrides.where(
-      (ov) => ov.afterIdx == w.idx && ov.text != null && ov.text!.isNotEmpty,
-    )) {
-      out.add(
-        TranscriptWord(
-          idx: -1,
-          startMs: (w.startMs + w.endMs) ~/ 2,
-          endMs: w.endMs,
-          word: ins.text!,
-          interpolated: true,
-        ),
-      );
+    final inserts = insertsByAfter[w.idx];
+    if (inserts != null) {
+      for (final ins in inserts) {
+        out.add(
+          TranscriptWord(
+            idx: -1,
+            startMs: (w.startMs + w.endMs) ~/ 2,
+            endMs: w.endMs,
+            word: ins.text!,
+            interpolated: true,
+          ),
+        );
+      }
     }
   }
   if (out.isNotEmpty) return out;

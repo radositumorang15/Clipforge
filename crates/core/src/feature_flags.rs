@@ -12,6 +12,7 @@ pub struct FeatureFlags {
     pub resource_monitor: bool,
     pub rotating_logs: bool,
     pub ai_director_v2: bool,
+    pub gaming_motion_engine: bool,
 }
 
 impl Default for FeatureFlags {
@@ -24,6 +25,7 @@ impl Default for FeatureFlags {
             resource_monitor: true,
             rotating_logs: true,
             ai_director_v2: false,
+            gaming_motion_engine: true,
         }
     }
 }
@@ -54,6 +56,10 @@ impl FeatureFlags {
             resource_monitor: parse_bool_env(lookup("CLIPFORGE_FLAG_RESOURCE_MONITOR"), d.resource_monitor),
             rotating_logs: parse_bool_env(lookup("CLIPFORGE_FLAG_ROTATING_LOGS"), d.rotating_logs),
             ai_director_v2: parse_bool_env(lookup("CLIPFORGE_FLAG_AI_DIRECTOR_V2"), d.ai_director_v2),
+            gaming_motion_engine: parse_bool_env(
+                lookup("CLIPFORGE_FLAG_GAMING_MOTION_ENGINE"),
+                d.gaming_motion_engine,
+            ),
         }
     }
 }
@@ -84,10 +90,16 @@ mod tests {
         assert!(flags.resource_monitor);
         assert!(flags.rotating_logs);
         assert!(!flags.ai_director_v2);
+        assert!(flags.gaming_motion_engine);
 
         let env_v2 = HashMap::from([("CLIPFORGE_FLAG_AI_DIRECTOR_V2", "true".to_string())]);
         let flags_v2 = FeatureFlags::from_lookup(|k| env_v2.get(k).cloned());
         assert!(flags_v2.ai_director_v2);
+        assert!(flags_v2.gaming_motion_engine);
+
+        let env_gme_off = HashMap::from([("CLIPFORGE_FLAG_GAMING_MOTION_ENGINE", "false".to_string())]);
+        let flags_gme_off = FeatureFlags::from_lookup(|k| env_gme_off.get(k).cloned());
+        assert!(!flags_gme_off.gaming_motion_engine);
     }
 }
 
