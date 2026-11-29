@@ -436,22 +436,11 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     c.seekTo(Duration(milliseconds: start)).then((_) => c.play());
   }
 
-  /// Koreksi transkrip (override kata) ikut ke subtitle & teks motion: preview motion dirender
+  /// Jika koreksi transkrip mengubah `captions.overrides` pada klip ber-motion, bake preview
   /// ulang di latar, versi lama tetap diputar sampai yang baru siap.
-  void _listenCaptionEdits(Clip clip) {
-    ref.listen<AsyncValue<ClipCaptionsData?>>(clipCaptionsProvider(clip.id), (
-      prev,
-      next,
-    ) {
-      if (next.isLoading || !clip.hasMotionPlan) return;
-      final after = next.value?.editSpec.overrides;
-      if (after == null) return;
-      final sig = jsonEncode(after.map((e) => e.toJson()).toList());
-      final prevSig = _captionOverrideSig[clip.id];
-      _captionOverrideSig[clip.id] = sig;
-      // Cold start / data sama → jangan bake.
-      if (prevSig == null || prevSig == sig) return;
-      // Jaga salinan lokal agar captions.overrides ikut server (hindari wipe lewat timeline PUT).
+  void _scheduleCaptionMotionRebake(Clip clip, [List<CaptionOverride>? after]) {
+    if (!mounted || !clip.hasMotionPlan) return;
+    if (after != null) {
       final trim = _trimOverrides[clip.id];
       if (trim != null) {
         final caps = Map<String, dynamic>.from(
@@ -462,12 +451,36 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
           editSpec: {...?trim.editSpec, 'captions': caps},
         );
       }
-      setState(() => _motionStale.add(clip.id));
-      ref.invalidate(motionTextLayoutProvider(clip.id));
-      _captionMotionTimer?.cancel();
-      _captionMotionTimer = Timer(const Duration(milliseconds: 800), () {
-        if (mounted) _renderMotionPreview(clip, force: true);
-      });
+    }
+    setState(() => _motionStale.add(clip.id));
+    ref.invalidate(motionTextLayoutProvider(clip.id));
+    _captionMotionTimer?.cancel();
+    _captionMotionTimer = Timer(const Duration(milliseconds: 800), () {
+      if (mounted) _renderMotionPreview(clip, force: true);
+    });
+  }
+
+  void _listenCaptionEdits(Clip clip) {
+    ref.listen<Map<String, int>>(captionOverrideRevProvider, (prev, next) {
+      if (!clip.hasMotionPlan) return;
+      final beforeTick = prev?[clip.id] ?? 0;
+      final afterTick = next[clip.id] ?? 0;
+      if (afterTick <= beforeTick) return;
+      _scheduleCaptionMotionRebake(clip);
+    });
+    ref.listen<AsyncValue<ClipCaptionsData?>>(clipCaptionsProvider(clip.id), (
+      prev,
+      next,
+    ) {
+      if (next.isLoading || !clip.hasMotionPlan) return;
+      final after = next.value?.editSpec.overrides;
+      if (after == null) return;
+      final sig = jsonEncode(after.map((e) => e.toJson()).toList());
+      final prevSig = _captionOverrideSig[clip.id];
+      _captionOverrideSig[clip.id] = sig;
+      // Cold start / data sama → jangan bake ganda.
+      if (prevSig == null || prevSig == sig) return;
+      _scheduleCaptionMotionRebake(clip, after);
     });
   }
 

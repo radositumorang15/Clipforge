@@ -42,7 +42,7 @@ final dioProvider = Provider<Dio>((ref) {
     BaseOptions(
       baseUrl: _resolveBaseUrl(),
       connectTimeout: const Duration(seconds: 30),
-      receiveTimeout: const Duration(minutes: 45),
+      receiveTimeout: const Duration(hours: 2),
       sendTimeout: const Duration(minutes: 45),
       headers: {
         'Content-Type': 'application/json',

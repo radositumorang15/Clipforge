@@ -31,6 +31,12 @@ final clipResetTicksProvider =
       ClipResetTicksNotifier.new,
     );
 
+/// Tick per clip_id setelah override transkrip/kata berubah — Review & Editor wajib sync motion.
+final captionOverrideRevProvider =
+    NotifierProvider<ClipResetTicksNotifier, Map<String, int>>(
+      ClipResetTicksNotifier.new,
+    );
+
 /// Tick rev setelah PUT `/edit` / jalur server yang mengubah edit_spec —
 /// Editor mengadopsi ke ClipEditController lewat listen.
 class ClipServerRevTick {
@@ -828,6 +834,7 @@ Future<Map<String, dynamic>?> generateClipMotionPlan(
         // Selalu minta model baru — jangan reuse response cache director.
         'force_refresh': true,
       },
+      options: Options(receiveTimeout: const Duration(hours: 3)),
       cancelToken: cancelToken,
     );
     ref.invalidate(clipsProvider);
@@ -1178,11 +1185,15 @@ Future<({bool ok, int? editRev})> updateClipWordOverride(
 
     final res = await api.put<Map<String, dynamic>>(
       '/clips/$clipId/edit',
-      data: {'captions': updatedCaptions},
+      data: {
+        'captions': updatedCaptions,
+        'clear_overrides': rawOverrides.isEmpty,
+      },
     );
 
     final editRev = (res.data?['edit_rev'] as num?)?.toInt();
     _publishEditRev(ref, clipId, editRev);
+    ref.read(captionOverrideRevProvider.notifier).bump(clipId);
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
     ref.invalidate(motionTextLayoutProvider(clipId));
@@ -1235,11 +1246,12 @@ Future<({bool ok, int? editRev})> resetClipWordOverrides(
 
     final res = await api.put<Map<String, dynamic>>(
       '/clips/$clipId/edit',
-      data: {'captions': updatedCaptions},
+      data: {'captions': updatedCaptions, 'clear_overrides': true},
     );
 
     final editRev = (res.data?['edit_rev'] as num?)?.toInt();
     _publishEditRev(ref, clipId, editRev);
+    ref.read(captionOverrideRevProvider.notifier).bump(clipId);
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
     ref.invalidate(motionTextLayoutProvider(clipId));
@@ -1273,11 +1285,15 @@ Future<({bool ok, int? editRev})> applyAllWordOverrides(
 
     final res = await api.put<Map<String, dynamic>>(
       '/clips/$clipId/edit',
-      data: {'captions': updatedCaptions},
+      data: {
+        'captions': updatedCaptions,
+        'clear_overrides': overrides.isEmpty,
+      },
     );
 
     final editRev = (res.data?['edit_rev'] as num?)?.toInt();
     _publishEditRev(ref, clipId, editRev);
+    ref.read(captionOverrideRevProvider.notifier).bump(clipId);
     ref.invalidate(clipCaptionsProvider(clipId));
     ref.invalidate(clipTranscriptProvider(clipId));
     ref.invalidate(motionTextLayoutProvider(clipId));

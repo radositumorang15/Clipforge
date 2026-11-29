@@ -2312,6 +2312,8 @@ pub struct UpdateClipEditPayload {
     pub edit_spec: Option<serde_json::Value>,
     #[serde(default)]
     pub captions: Option<CaptionEditSpec>,
+    #[serde(default)]
+    pub clear_overrides: bool,
 }
 
 async fn update_clip_edit_handler(
@@ -2369,7 +2371,8 @@ async fn update_clip_edit_handler(
     }
 
     if let Some(mut captions) = payload.captions {
-        if captions.overrides.is_empty()
+        if !payload.clear_overrides
+            && captions.overrides.is_empty()
             && let Some(existing_cap) = current_spec.get("captions")
             && let Some(existing_ov) = existing_cap.get("overrides")
             && let Ok(ov_list) = serde_json::from_value::<

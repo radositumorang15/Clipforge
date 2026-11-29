@@ -378,26 +378,101 @@ async fn validate_rendered_video_with_audio(path: &Path, expect_audio: bool) -> 
 
 /// Teks motion buatan AI disalin dari transkrip saat plan dibuat; koreksi kata transkrip
 /// (`(kata asli, kata baru)`) diterapkan ke field teksnya saat render agar ikut terbarui.
+fn apply_phrase_fixes(s: &str, phrase_fixes: &[(String, String)]) -> String {
+    if phrase_fixes.is_empty() || s.is_empty() {
+        return s.to_string();
+    }
+    let mut out = s.to_string();
+    for (from, to) in phrase_fixes {
+        if from.is_empty() {
+            continue;
+        }
+        let lower_out = out.to_lowercase();
+        let lower_from = from.to_lowercase();
+        if let Some(pos) = lower_out.find(&lower_from) {
+            let matched = &out[pos..pos + from.len()];
+            let letters: Vec<char> = matched.chars().filter(|c| c.is_alphabetic()).collect();
+            let formatted = if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
+                to.to_uppercase()
+            } else if matched.chars().next().is_some_and(char::is_uppercase)
+                && !to.chars().any(char::is_uppercase)
+            {
+                let mut cs = to.chars();
+                match cs.next() {
+                    Some(f) => format!("{}{}", f.to_uppercase(), cs.as_str()),
+                    None => to.clone(),
+                }
+            } else {
+                to.clone()
+            };
+            let mut rebuilt = String::with_capacity(out.len() + formatted.len());
+            rebuilt.push_str(&out[..pos]);
+            rebuilt.push_str(&formatted);
+            rebuilt.push_str(&out[pos + from.len()..]);
+            out = rebuilt;
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
 fn apply_word_fixes(v: &mut serde_json::Value, fixes: &[(String, String)]) {
-    const TEXT_KEYS: &[&str] = &["text", "headline", "emphasis_words", "items", "label"];
+    apply_word_and_phrase_fixes(v, fixes, &[]);
+}
+
+fn apply_word_and_phrase_fixes(
+    v: &mut serde_json::Value,
+    fixes: &[(String, String)],
+    phrase_fixes: &[(String, String)],
+) {
+    const TEXT_KEYS: &[&str] = &[
+        "text",
+        "headline",
+        "emphasis_words",
+        "items",
+        "label",
+        "title",
+        "hook_title",
+        "caption",
+        "subtitle",
+        "phrase",
+        "words",
+    ];
     match v {
         serde_json::Value::Object(m) => {
             for (k, x) in m.iter_mut() {
                 match x {
-                    serde_json::Value::String(s) if TEXT_KEYS.contains(&k.as_str()) => *s = fix_words(s, fixes),
+                    serde_json::Value::String(s) if TEXT_KEYS.contains(&k.as_str()) => {
+                        let phased = apply_phrase_fixes(s, phrase_fixes);
+                        *s = fix_words(&phased, fixes);
+                    }
                     serde_json::Value::Array(a) if TEXT_KEYS.contains(&k.as_str()) => {
-                        for e in a {
+                        let mut only_strings = !a.is_empty();
+                        for e in a.iter_mut() {
                             match e {
-                                serde_json::Value::String(s) => *s = fix_words(s, fixes),
-                                other => apply_word_fixes(other, fixes),
+                                serde_json::Value::String(s) => {
+                                    let phased = apply_phrase_fixes(s, phrase_fixes);
+                                    *s = fix_words(&phased, fixes);
+                                }
+                                other => {
+                                    only_strings = false;
+                                    apply_word_and_phrase_fixes(other, fixes, phrase_fixes);
+                                }
                             }
                         }
+                        if only_strings {
+                            a.retain(|e| {
+                                e.as_str().map(|s| !s.trim().is_empty()).unwrap_or(true)
+                            });
+                        }
                     }
-                    other => apply_word_fixes(other, fixes),
+                    other => apply_word_and_phrase_fixes(other, fixes, phrase_fixes),
                 }
             }
         }
-        serde_json::Value::Array(a) => a.iter_mut().for_each(|x| apply_word_fixes(x, fixes)),
+        serde_json::Value::Array(a) => a
+            .iter_mut()
+            .for_each(|x| apply_word_and_phrase_fixes(x, fixes, phrase_fixes)),
         _ => {}
     }
 }
@@ -414,7 +489,9 @@ fn fix_words(s: &str, fixes: &[(String, String)]) -> String {
                 let letters: Vec<char> = word.chars().filter(|c| c.is_alphabetic()).collect();
                 if letters.len() > 1 && letters.iter().all(|c| c.is_uppercase()) {
                     out.push_str(&to.to_uppercase());
-                } else if word.chars().next().is_some_and(char::is_uppercase) {
+                } else if word.chars().next().is_some_and(char::is_uppercase)
+                    && !to.chars().any(char::is_uppercase)
+                {
                     let mut cs = to.chars();
                     if let Some(f) = cs.next() {
                         out.extend(f.to_uppercase());
@@ -495,6 +572,28 @@ mod word_fix_tests {
             spec["hook_title"]["text"],
             "NAH INI BUAT KALIMASADA AJA NIH"
         );
+    }
+
+    #[test]
+    fn fixes_multiword_replacements_and_insertions_preserving_case() {
+        let fixes = vec![
+            ("tikto".to_string(), "Tik Tok".to_string()),
+            ("noise".to_string(), String::new()),
+        ];
+        let phrases = vec![("orang baik".to_string(), "orang sangat baik".to_string())];
+        let mut spec = serde_json::json!({
+            "hook_title": { "text": "MAIN TIKTO BUAT ORANG BAIK", "start_ms": 0, "end_ms": 2000 },
+            "emphasis_words": ["tikto", "noise"],
+            "beats": [{
+                "content": { "headline": ["ORANG BAIK ITU"] },
+                "layers": [{ "title": "Main tikto yuk" }]
+            }]
+        });
+        apply_word_and_phrase_fixes(&mut spec, &fixes, &phrases);
+        assert_eq!(spec["hook_title"]["text"], "MAIN TIK TOK BUAT ORANG SANGAT BAIK");
+        assert_eq!(spec["beats"][0]["content"]["headline"][0], "ORANG SANGAT BAIK ITU");
+        assert_eq!(spec["beats"][0]["layers"][0]["title"], "Main Tik Tok yuk");
+        assert_eq!(spec["emphasis_words"], serde_json::json!(["Tik Tok"]));
     }
 }
 
@@ -3142,7 +3241,8 @@ impl PipelineOrchestrator {
         };
         // Pakai fixed_spec agar Live/Editor text-layout ikut koreksi transkrip (bukan KALIMAT lama).
         let layout = self.text_layout_for(&edit_spec, &fixed_spec, face.as_ref(), &video_path, (start_s, end_s)).await;
-        let caption_pages: &[CaptionPage] = if show_captions { &pages } else { &[] };
+        let has_lockup = clipforge_media::caption_lockup::lockup_style(Some(&fixed_spec)).is_some();
+        let caption_pages: &[CaptionPage] = if show_captions || has_lockup { &pages } else { &[] };
         Ok(describe_text_layout(
             caption_pages,
             Some(&fixed_spec),
@@ -3154,7 +3254,8 @@ impl PipelineOrchestrator {
         ))
     }
 
-    /// `motion_spec` dengan koreksi kata transkrip (override teks / hapus kata) diterapkan ke teks motion.
+    /// `motion_spec` dengan koreksi kata transkrip (edit satu/multi-kata, sisipan, maupun hapus kata)
+    /// diterapkan ke teks motion (`hook_title`, `beats`, `emphasis_words`, `layers`).
     async fn motion_spec_with_word_fixes(
         &self,
         clip_id: Uuid,
@@ -3171,46 +3272,99 @@ impl PipelineOrchestrator {
             .filter(|o| o.after_idx.is_none() && o.delete == Some(true))
             .filter_map(|o| o.idx)
             .collect();
+        let insertions: Vec<(i32, &str)> = overrides
+            .iter()
+            .filter(|o| o.after_idx.is_some() && o.delete != Some(true))
+            .filter_map(|o| {
+                let text = o.text.as_deref()?.trim();
+                (!text.is_empty()).then_some((o.after_idx?, text))
+            })
+            .collect();
         let mut spec = motion_spec.clone();
-        if edits.is_empty() && deletes.is_empty() {
+        if edits.is_empty() && deletes.is_empty() && insertions.is_empty() {
             return spec;
         }
-        let mut idx: Vec<i32> = edits.iter().map(|e| e.0).collect();
-        idx.extend(deletes.iter().copied());
-        idx.sort_unstable();
-        idx.dedup();
         let rows = sqlx::query(
             "SELECT t.idx, t.word FROM transcript_words t JOIN clips c ON c.source_id = t.source_id \
-             WHERE c.id = $1 AND t.idx = ANY($2)",
+             WHERE c.id = $1 AND t.end_s > c.start_s AND t.start_s < c.end_s ORDER BY t.idx ASC",
         )
         .bind(clip_id)
-        .bind(&idx)
         .fetch_all(&self.pool)
         .await
         .unwrap_or_default();
-        let orig: std::collections::HashMap<i32, String> =
-            rows.into_iter().map(|r| (r.get("idx"), r.get("word"))).collect();
-        let core = |s: &str| s.trim_matches(|c: char| !c.is_alphanumeric()).to_string();
+        let ordered: Vec<(i32, String)> = rows
+            .into_iter()
+            .map(|r| (r.get("idx"), r.get("word")))
+            .collect();
+        let orig: std::collections::HashMap<i32, String> = ordered.iter().cloned().collect();
+        let core = |s: &str| {
+            s.trim_matches(|c: char| !c.is_alphanumeric() && c != '_' && c != '\'' && c != '-')
+                .trim()
+                .to_string()
+        };
         let mut fixes: Vec<(String, String)> = edits
             .iter()
             .filter_map(|(i, text)| {
                 let (from, to) = (core(orig.get(i)?), core(text));
                 (!from.is_empty()
                     && !to.is_empty()
-                    && !to.contains(' ')
                     && from.to_lowercase() != to.to_lowercase())
                 .then_some((from, to))
             })
             .collect();
-        // Hapus kata: ganti ke string kosong agar hilang dari hook_title / lockup.
+        // Hapus kata: ganti ke string kosong agar hilang dari hook_title / lockup / emphasis.
         for i in &deletes {
             let from = core(orig.get(i).map(String::as_str).unwrap_or(""));
             if !from.is_empty() {
                 fixes.push((from, String::new()));
             }
         }
-        if !fixes.is_empty() {
-            apply_word_fixes(&mut spec, &fixes);
+        let mut phrase_fixes: Vec<(String, String)> = Vec::new();
+        if !insertions.is_empty() {
+            let mut grouped: std::collections::BTreeMap<i32, Vec<&str>> = Default::default();
+            for (after_idx, txt) in insertions {
+                grouped.entry(after_idx).or_default().push(txt);
+            }
+            for (after_idx, parts) in grouped {
+                let ins_joined = parts.join(" ");
+                let Some(pos) = ordered.iter().position(|(idx, _)| *idx == after_idx) else {
+                    continue;
+                };
+                let anchor_orig = core(&ordered[pos].1);
+                let anchor = edits
+                    .iter()
+                    .find(|(idx, _)| *idx == after_idx)
+                    .map(|(_, t)| core(t))
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| anchor_orig.clone());
+                if anchor.is_empty() {
+                    continue;
+                }
+                if pos + 1 < ordered.len() {
+                    let next_w = core(&ordered[pos + 1].1);
+                    if !next_w.is_empty() {
+                        phrase_fixes.push((
+                            format!("{anchor} {next_w}"),
+                            format!("{anchor} {ins_joined} {next_w}"),
+                        ));
+                    }
+                }
+                if pos > 0 {
+                    let prev_w = core(&ordered[pos - 1].1);
+                    if !prev_w.is_empty() {
+                        phrase_fixes.push((
+                            format!("{prev_w} {anchor}"),
+                            format!("{prev_w} {anchor} {ins_joined}"),
+                        ));
+                    }
+                }
+                if ordered.len() == 1 {
+                    fixes.push((anchor_orig, format!("{anchor} {ins_joined}")));
+                }
+            }
+        }
+        if !fixes.is_empty() || !phrase_fixes.is_empty() {
+            apply_word_and_phrase_fixes(&mut spec, &fixes, &phrase_fixes);
         }
         spec
     }

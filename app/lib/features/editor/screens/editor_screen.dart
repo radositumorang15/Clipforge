@@ -4328,9 +4328,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
       _currentClip = synced;
 
+      final capData = ref.read(clipCaptionsProvider(synced.id)).value ??
+          await ref.read(clipCaptionsProvider(synced.id).future);
       final latestOverrides =
-          ref.read(clipCaptionsProvider(synced.id)).value?.editSpec.overrides ??
-          const <CaptionOverride>[];
+          capData?.editSpec.overrides ?? const <CaptionOverride>[];
       final spec = CaptionEditSpec(
         preset: _captionPreset,
         activeWordColor: _captionActiveColor,
@@ -4658,6 +4659,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     // Koreksi transkrip → Live ikut provider; bake ulang Preview Motion (teks ASS + lockup).
     final listenClip = activeClip ?? _currentClip;
     if (listenClip != null && listenClip.hasMotionPlan) {
+      ref.listen<Map<String, int>>(captionOverrideRevProvider, (prev, next) {
+        final beforeTick = prev?[listenClip.id] ?? 0;
+        final afterTick = next[listenClip.id] ?? 0;
+        if (afterTick <= beforeTick) return;
+        ref.invalidate(motionTextLayoutProvider(listenClip.id));
+        _markBakeStale();
+      });
       ref.listen<
         AsyncValue<ClipCaptionsData?>
       >(clipCaptionsProvider(listenClip.id), (prev, next) {
@@ -4682,7 +4690,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           );
         }
         ref.invalidate(motionTextLayoutProvider(listenClip.id));
-        // Jangan auto-FFmpeg: Live ikut override; bake lewat tombol Motion.
         _markBakeStale();
       });
     }
