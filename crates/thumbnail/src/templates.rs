@@ -453,8 +453,27 @@ pub fn resolve_template_to_document(
         .map(|b| b.mode.eq_ignore_ascii_case("variety"))
         .unwrap_or(false);
 
-    let mut layers = Vec::with_capacity(tpl.layers.len());
-    for mut layer in tpl.layers.clone() {
+    let mut layers = Vec::with_capacity(tpl.layers.len() + 1);
+    let mut source_layers = tpl.layers.clone();
+    let has_facecam = source_layers
+        .iter()
+        .any(|l| l.layer_type == ThumbnailLayerType::FacecamCrop);
+    if !has_facecam && facecam_rect.is_some() {
+        let mut fc = ThumbnailLayer::base("facecam", ThumbnailLayerType::FacecamCrop);
+        fc.source = Some("facecam_source".to_string());
+        fc.crop_mode = Some("cover".to_string());
+        fc.x = 0.62;
+        fc.y = 0.06;
+        fc.width = 0.34;
+        fc.height = 0.68;
+        fc.outline = true;
+        fc.outline_color = Some(tpl.style.accent_color.clone());
+        fc.outline_width = Some(0.008);
+        fc.z_index = 2;
+        source_layers.push(fc);
+    }
+
+    for mut layer in source_layers {
         if let Some(txt) = &layer.text {
             let mut resolved = txt.clone();
             for (k, v) in &vars {
@@ -552,23 +571,23 @@ pub fn resolve_template_to_document(
                 ThumbnailLayerType::Text => {
                     layer.x = 0.07;
                     layer.width = 0.86;
-                    layer.height = 0.18;
-                    layer.font_size = Some(0.068);
+                    layer.height = 0.16;
+                    layer.font_size = Some(0.056);
                     layer.align = Some("center".to_string());
-                    layer.y = if variant_index % 2 == 1 { 0.10 } else { 0.68 };
+                    layer.y = if variant_index % 2 == 1 { 0.13 } else { 0.69 };
                 }
                 ThumbnailLayerType::AccentText => {
                     layer.x = 0.24;
                     layer.width = 0.52;
-                    layer.height = 0.065;
-                    layer.font_size = Some(0.038);
+                    layer.height = 0.06;
+                    layer.font_size = Some(0.036);
                     layer.align = Some("center".to_string());
                     if layer.id == "left_label" {
                         layer.y = 0.40;
                     } else if layer.id == "right_label" {
                         layer.y = 0.86;
                     } else {
-                        layer.y = if variant_index % 2 == 1 { 0.04 } else { 0.60 };
+                        layer.y = if variant_index % 2 == 1 { 0.05 } else { 0.61 };
                     }
                 }
                 _ => {}

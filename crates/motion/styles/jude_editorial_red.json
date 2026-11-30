@@ -1,0 +1,54 @@
+{
+  "id": "jude_editorial_red",
+  "name": "Jude Editorial Red",
+  "description": "Podcast 9:16 full-frame warm-key dengan tipografi editorial campuran: kata pendukung sans bold putih + kata kunci serif italic merah (#E02020) & hero putih besar, plus kartu jeda krem dengan lingkaran merah.",
+  "source": "builtin",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": false
+  },
+  "camera": {
+    "mode": "smooth",
+    "punch_zoom": 1.06,
+    "framing": "crop",
+    "split_screen": false
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Playfair Display",
+    "support_font": "Montserrat Bold",
+    "emphasis_size": 122.0,
+    "support_size": 58.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#E02020",
+    "uppercase": false,
+    "emphasis_uppercase": false,
+    "position_y": 0.62,
+    "shadow": 0.25,
+    "outline": 0.0,
+    "layout": "editorial_red",
+    "accent_color": null,
+    "accent_style": "serif",
+    "accent_font": "Playfair Display",
+    "accent_every": 2,
+    "align": "auto",
+    "text_anim": "jude_red"
+  },
+  "grade": {
+    "preset": "warm_cinematic",
+    "intensity": 0.45,
+    "vignette": 0.0,
+    "grain": 0.0
+  },
+  "effects": {
+    "hit_frames": 0,
+    "hit_style": "none",
+    "text_card_every_s": 0,
+    "end_fade_ms": 250,
+    "black_tail_ms": 300
+  },
+  "director_notes": "Gaya editorial modern: 9:16 penuh dengan warna hangat studio. Teks bertumpuk rapat mencampur sans bold putih (#FFFFFF) untuk kata penghubung, serif italic merah (#E02020) untuk frasa kunci, dan serif italic putih besar untuk kata klimaks, diselingi kartu jeda krem (#D5D4C8) dengan lingkaran merah (#9E1D22)."
+}

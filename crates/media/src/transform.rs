@@ -720,10 +720,18 @@ pub enum BaseFill {
     /// Crop (mengikuti wajah) ke bingkai potret ~3:4 selebar kanvas, pita hitam atas-bawah;
     /// B-roll sepenuh frame ikut dimuat ke bingkai yang sama.
     Frame34,
+    /// Kartu video 4:3 bersudut bulat (90% lebar kanvas, terpusat) di atas kanvas hitam murni.
+    CardInset,
 }
 
 /// Rasio lebar/tinggi bingkai `BaseFill::Frame34`.
 pub const FRAME34_ASPECT: f64 = 0.77;
+/// Rasio lebar/tinggi kartu `BaseFill::CardInset` (4:3).
+pub const CARD_INSET_ASPECT: f64 = 4.0 / 3.0;
+/// Lebar kartu `BaseFill::CardInset` terhadap lebar kanvas (90%).
+pub const CARD_INSET_WIDTH_PCT: f64 = 0.90;
+/// Radius sudut kartu terhadap lebar kanvas (8.7% → ~94px di 1080w, ~50px di 576w).
+pub const CARD_INSET_RADIUS_PCT: f64 = 0.087;
 
 impl BaseFill {
     pub fn from_crop_mode(mode: &str) -> Self {
@@ -735,6 +743,7 @@ impl BaseFill {
             "square_frame" | "square" => BaseFill::SquareFrame,
             "gaming" => BaseFill::Crop,
             "frame_3x4" => BaseFill::Frame34,
+            "card_inset" => BaseFill::CardInset,
             _ => BaseFill::Crop,
         }
     }
@@ -743,18 +752,29 @@ impl BaseFill {
     pub fn disables_split(&self) -> bool {
         matches!(
             self,
-            BaseFill::BlurFill | BaseFill::Pad(_) | BaseFill::SquareFrame
+            BaseFill::BlurFill | BaseFill::Pad(_) | BaseFill::SquareFrame | BaseFill::CardInset
         )
     }
 
     /// Mode yang memotong sumber sehingga perlu track wajah.
     pub fn follows_face(self) -> bool {
-        matches!(self, BaseFill::Crop | BaseFill::Frame34)
+        matches!(self, BaseFill::Crop | BaseFill::Frame34 | BaseFill::CardInset)
     }
 
     /// Tinggi bingkai video (px) di kanvas `w`x`h` bila video tidak memenuhi kanvas.
     pub fn frame_height(self, w: u32, h: u32) -> Option<u32> {
         (self == BaseFill::Frame34).then(|| even(w as f64 / FRAME34_ASPECT).min(h))
+    }
+
+    /// Ukuran `(card_w, card_h, corner_radius_px)` untuk `BaseFill::CardInset`.
+    pub fn card_rect(self, w: u32, h: u32) -> Option<(u32, u32, u32)> {
+        if self != BaseFill::CardInset {
+            return None;
+        }
+        let cw = even((w as f64 * CARD_INSET_WIDTH_PCT).min(w as f64));
+        let ch = even((cw as f64 / CARD_INSET_ASPECT).min(h as f64));
+        let r = (w as f64 * CARD_INSET_RADIUS_PCT).round().max(4.0) as u32;
+        Some((cw, ch, r))
     }
 }
 
@@ -1231,6 +1251,21 @@ impl TimedEffect {
                 ),
                 format!("colorbalance=bs={:.3}:rh={:.3}", 0.04 * i, 0.03 * i),
             ],
+            "low_key_neutral_warm" => vec![
+                format!(
+                    "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
+                    -0.03 * i,
+                    1.0 + 0.04 * i,
+                    1.0 - 0.14 * i
+                ),
+                format!(
+                    "colorbalance=rm={:.3}:rh={:.3}:bm={:.3}",
+                    0.025 * i,
+                    0.02 * i,
+                    -0.015 * i
+                ),
+            ],
+            "end_fade_to_black" => vec![],
             "clean_bright" => vec![format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3}", 0.04 * i, 1.0 + 0.05 * i, 1.0 + 0.12 * i)],
             "vignette" => vec![format!("vignette=angle={:.3}", 0.35 + 0.5 * i)],
             "grain" => vec![format!("noise=alls={:.0}:allf=t", 4.0 + 14.0 * i)],
@@ -2364,7 +2399,7 @@ fn letterbox_content_y_band(fill: BaseFill, w: u32, h: u32) -> Option<(u32, u32)
     let content_h = match fill {
         BaseFill::BlurFill | BaseFill::Pad(_) => even(w as f64 * 9.0 / 16.0).min(h),
         BaseFill::SquareFrame => even(w as f64).min(h),
-        BaseFill::Crop | BaseFill::Frame34 => return None,
+        BaseFill::Crop | BaseFill::Frame34 | BaseFill::CardInset => return None,
     };
     if content_h >= h.saturating_sub(4) {
         return None;
@@ -2505,7 +2540,11 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
 
     // 1. Reframe sumber ke rasio target / bingkai (mengikuti wajah bila ada)
     let frame_h = p.fill.frame_height(w, h);
-    let ca = frame_h.map_or(ta, |fh| w as f64 / fh as f64);
+    let card_rect = p.fill.card_rect(w, h);
+    let ca = match p.fill {
+        BaseFill::CardInset => CARD_INSET_ASPECT,
+        _ => frame_h.map_or(ta, |fh| w as f64 / fh as f64),
+    };
     let base_crop = match p.src_size {
         Some((sw, sh)) => {
             let (cw, ch) = if (sw as f64 / sh as f64) > ca {
@@ -2723,6 +2762,25 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         BaseFill::Frame34 => {
             let fhm = even(frame_h.unwrap_or(h) as f64 * margin).min(hm);
             format!("{src}{shift}{base_crop},scale={wm}:{fhm}:flags=lanczos,pad={wm}:{hm}:0:(oh-ih)/2:color=black,setsar=1")
+        }
+        BaseFill::CardInset => {
+            let (cw, ch, r) = card_rect.unwrap_or((even(wm as f64 * 0.9), even(wm as f64 * 0.9 / CARD_INSET_ASPECT), 94));
+            let cwm = even(cw as f64 * margin).min(wm);
+            let chm = even(ch as f64 * margin).min(hm);
+            let rm = ((r as f64 * margin).round() as u32).min(cwm / 2).min(chm / 2);
+            chains.push(format!(
+                "{src}{shift}{base_crop},scale={cwm}:{chm}:flags=lanczos,format=yuva420p[card_src]"
+            ));
+            chains.push(format!(
+                "color=c=white:s={cwm}x{chm}:d=0.04:r=30,format=gray,\
+                 geq='clip(255*({rm}+0.5-sqrt(pow(max(0\\,{rm}-X)+max(0\\,X-({cwm}-1-{rm}))\\,2)+pow(max(0\\,{rm}-Y)+max(0\\,Y-({chm}-1-{rm}))\\,2)))\\,0\\,255)',\
+                 loop=loop=-1:size=1[card_mask]"
+            ));
+            chains.push("[card_src][card_mask]alphamerge=shortest=1[card_rgba]".to_string());
+            chains.push(format!(
+                "color=c=black:s={wm}x{hm}:r=30,format=yuv420p[card_bg]"
+            ));
+            "[card_bg][card_rgba]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1".to_string()
         }
     };
     let cam_scale_flags = if p.target_w < 1080 {
@@ -2982,14 +3040,33 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         let (bw, bh) = (even(w as f64 * f), even(h as f64 * f));
         chains.push(format!("[vbsrc]scale={bw}:{bh}{unshift}[vbase]"));
     }
-    if ass.is_empty() {
+    let end_fade_suffix = p
+        .effects
+        .iter()
+        .find(|fx| fx.preset == "end_fade_to_black" && fx.end_s > fx.start_s)
+        .map(|fx| {
+            let st = (fx.start_s - off).max(0.0);
+            let d = (fx.end_s - fx.start_s).max(0.05);
+            let tail = if fx.intensity > 0.01 {
+                format!(",tpad=stop_mode=add:stop_duration={:.3}:color=black", fx.intensity.clamp(0.0, 2.0))
+            } else {
+                String::new()
+            };
+            format!(",fade=t=out:st={st:.3}:d={d:.3}{tail}")
+        })
+        .unwrap_or_default();
+
+    if ass.is_empty() && end_fade_suffix.is_empty() {
         chains.push(format!("[{last}]null{unshift}[vout]"));
+    } else if ass.is_empty() {
+        let f = end_fade_suffix.trim_start_matches(',');
+        chains.push(format!("[{last}]{f}{unshift}[vout]"));
     } else {
-        chains.push(format!("[{last}]{ass}{unshift}[vout]"));
+        chains.push(format!("[{last}]{ass}{unshift}{end_fade_suffix}[vout]"));
     }
     if has_clean {
         let ass_or_null = if ass.is_empty() { "null" } else { ass };
-        chains.push(format!("[{clean_last}]{ass_or_null}{unshift}[vclean]"));
+        chains.push(format!("[{clean_last}]{ass_or_null}{unshift}{end_fade_suffix}[vclean]"));
     }
 
     // 6. Audio: SFX dari plan + scene
@@ -3649,6 +3726,85 @@ mod tests {
         });
         assert!(g.filter_complex.contains("enable='between(t\\,5.500\\,9.000)'"));
         assert!(!g.filter_complex.contains("between(t\\,0.500\\,4.000)"));
+    }
+
+    #[test]
+    fn card_inset_builds_rounded_4x3_card_and_end_fade() {
+        let p = plan(vec![beat(0, 2000)]);
+        let fx = vec![
+            TimedEffect {
+                preset: "low_key_neutral_warm".into(),
+                intensity: 0.35,
+                start_s: 0.0,
+                end_s: 2.0,
+            },
+            TimedEffect {
+                preset: "end_fade_to_black".into(),
+                intensity: 0.30,
+                start_s: 1.67,
+                end_s: 2.0,
+            },
+        ];
+        let g = build_motion_graph(&GraphParams {
+            plan: &p,
+            angles: &[],
+            media: &[],
+            effects: &fx,
+            timeline_sfx: &[],
+            fill: BaseFill::CardInset,
+            scene: None,
+            face: None,
+            src_size: Some((1280, 720)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 2.0,
+            ass_suffix: "",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: false,
+            clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
+            face_bias_x: 0.5,
+            face_bias_schedule: &[],
+        });
+        assert!(g.filter_complex.contains("[card_src][card_mask]alphamerge=shortest=1[card_rgba]"));
+        assert!(g.filter_complex.contains("color=c=black:s=1080x1920"));
+        assert!(g.filter_complex.contains("fade=t=out:st=1.670:d=0.330"));
+        assert!(g.filter_complex.contains("tpad=stop_mode=add:stop_duration=0.300:color=black"));
+
+        if std::process::Command::new("ffmpeg").arg("-version").output().is_ok() {
+            let out = std::env::temp_dir().join("clipforge_card_inset_test.mp4");
+            let _ = std::fs::remove_file(&out);
+            let st = std::process::Command::new("ffmpeg")
+                .args([
+                    "-y",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    "testsrc=size=1280x720:rate=30:duration=2[out0];anullsrc=r=44100:cl=stereo:d=2[out1]",
+                    "-filter_complex",
+                    &g.filter_complex,
+                    "-map",
+                    "[vout]",
+                    "-map",
+                    "[aout]",
+                    "-c:v",
+                    "libx264",
+                    "-preset",
+                    "ultrafast",
+                ])
+                .arg(&out)
+                .output()
+                .expect("ffmpeg card_inset");
+            assert!(
+                st.status.success(),
+                "ffmpeg card_inset failed: {}",
+                String::from_utf8_lossy(&st.stderr)
+            );
+            let _ = std::fs::remove_file(&out);
+        }
     }
 
     #[test]

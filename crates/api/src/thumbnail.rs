@@ -127,14 +127,22 @@ async fn start_generation_handler(
     let raw_path: String = src_row.try_get("path").unwrap_or_default();
     let proxy_path: Option<String> = src_row.try_get("proxy_video_path").ok();
     let mut source_title: Option<String> = None;
+    let mut clip_facecam_rect: Option<clipforge_thumbnail::NormalizedRect> = None;
+    let mut clip_gameplay_rect: Option<clipforge_thumbnail::NormalizedRect> = None;
+
     if let Some(cid_str) = req.clip_id.as_deref()
         && let Ok(cid) = Uuid::parse_str(cid_str)
-        && let Ok(Some(crow)) = sqlx::query("SELECT title FROM clips WHERE id = $1")
+        && let Ok(Some(crow)) = sqlx::query("SELECT title, edit_spec FROM clips WHERE id = $1")
             .bind(cid)
             .fetch_optional(&state.pool)
             .await
     {
         source_title = crow.try_get("title").ok();
+        if let Ok(Some(spec)) = crow.try_get::<Option<serde_json::Value>, _>("edit_spec") {
+            let (fc, gp) = extract_reframe_rects_from_edit_spec(&spec);
+            clip_facecam_rect = fc;
+            clip_gameplay_rect = gp;
+        }
     }
 
     let source_path = proxy_path
@@ -195,6 +203,8 @@ async fn start_generation_handler(
             req,
             source_path,
             source_title,
+            clip_facecam_rect,
+            clip_gameplay_rect,
             cancel_token,
         )
         .await;
@@ -215,6 +225,8 @@ async fn run_thumbnail_job(
     req: GenerateThumbnailRequest,
     source_path: PathBuf,
     source_title: Option<String>,
+    clip_facecam_rect: Option<clipforge_thumbnail::NormalizedRect>,
+    clip_gameplay_rect: Option<clipforge_thumbnail::NormalizedRect>,
     cancel: crate::task_cancel::TaskCancellationToken,
 ) {
     let storage = ThumbnailStorage::new(&state.config.work_dir);
@@ -459,6 +471,9 @@ async fn run_thumbnail_job(
                     .unwrap_or_else(|| "MOMEN SERU!".to_string())
             });
 
+        let effective_focal = clip_gameplay_rect.as_ref().or(cand.focal_rect.as_ref());
+        let effective_facecam = clip_facecam_rect.as_ref().or(cand.facecam_rect.as_ref());
+
         let mut doc = resolve_template_to_document(
             tpl,
             &req.project_id,
@@ -471,8 +486,8 @@ async fn run_thumbnail_job(
             brand_kit.as_ref(),
             i,
             &req.aspect_ratio,
-            cand.focal_rect.as_ref(),
-            cand.facecam_rect.as_ref(),
+            effective_focal,
+            effective_facecam,
         );
 
         let sig = build_signature(&doc, cand.dhash, cand.dominant_colors.clone());
@@ -833,4 +848,53 @@ fn map_storage_err(err: StorageError) -> ApiError {
         StorageError::NotFound(msg) => CoreError::NotFound(msg).into(),
         other => CoreError::ExternalService(other.to_string()).into(),
     }
+}
+
+/// Extract exact facecam & gameplay ROIs from `clips.edit_spec.reframe` (Gaming split angle).
+fn extract_reframe_rects_from_edit_spec(
+    spec: &serde_json::Value,
+) -> (
+    Option<clipforge_thumbnail::NormalizedRect>,
+    Option<clipforge_thumbnail::NormalizedRect>,
+) {
+    let Some(reframe) = spec.get("reframe").and_then(|v| v.as_array()) else {
+        return (None, None);
+    };
+    let entry = reframe
+        .iter()
+        .find(|item| item.get("layout").and_then(|l| l.as_str()) == Some("split"))
+        .or_else(|| reframe.first());
+    let Some(e) = entry else {
+        return (None, None);
+    };
+
+    let fx = e.get("x").and_then(|v| v.as_f64()).unwrap_or(0.5);
+    let fy = e.get("y").and_then(|v| v.as_f64()).unwrap_or(0.5);
+    let fz = e.get("zoom").and_then(|v| v.as_f64()).unwrap_or(1.6).max(1.0);
+    let fw = (0.48 / fz).clamp(0.16, 0.55);
+    let fh = (0.62 / fz).clamp(0.20, 0.70);
+    let facecam = clipforge_thumbnail::NormalizedRect {
+        x: (fx - fw / 2.0).clamp(0.0, 1.0 - fw),
+        y: (fy - fh / 2.0).clamp(0.0, 1.0 - fh),
+        width: fw,
+        height: fh,
+    };
+
+    let gameplay = if e.get("layout").and_then(|l| l.as_str()) == Some("split") {
+        let gx = e.get("x2").and_then(|v| v.as_f64()).unwrap_or(0.5);
+        let gy = e.get("y2").and_then(|v| v.as_f64()).unwrap_or(0.5);
+        let gz = e.get("zoom2").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
+        let gw = (0.60 / gz).clamp(0.25, 0.85);
+        let gh = (0.75 / gz).clamp(0.30, 0.90);
+        Some(clipforge_thumbnail::NormalizedRect {
+            x: (gx - gw / 2.0).clamp(0.0, 1.0 - gw),
+            y: (gy - gh / 2.0).clamp(0.0, 1.0 - gh),
+            width: gw,
+            height: gh,
+        })
+    } else {
+        None
+    };
+
+    (Some(facecam), gameplay)
 }

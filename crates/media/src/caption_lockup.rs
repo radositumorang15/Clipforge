@@ -74,6 +74,12 @@ pub fn styles(t: &TypographyRules, res_x: u32, res_y: u32) -> String {
     if t.layout == "build" {
         return crate::caption_build::styles(t, res_x, res_y);
     }
+    if t.layout == "kinetic_lockups" || t.text_anim == "quote_card" {
+        return crate::caption_quote_card::styles(t, res_x, res_y);
+    }
+    if t.layout == "editorial_red" || t.text_anim == "jude_red" {
+        return crate::caption_editorial_red::styles(t, res_x, res_y);
+    }
     let k = res_x.min(res_y) as f64 / 1080.0;
     let back_alpha = (255.0 - 150.0 * t.shadow as f64).round().clamp(0.0, 255.0) as u8;
     let line = |name: &str, font: &str, size: f32, color: &str| {

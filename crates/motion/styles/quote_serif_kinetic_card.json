@@ -1,0 +1,65 @@
+{
+  "id": "quote_serif_kinetic_card",
+  "name": "Quote Serif Kinetic Card",
+  "description": "Kartu video 4:3 bersudut bulat di kanvas hitam 9:16, kamera terkunci tanpa cut/zoom. Teks kinetik 1-4 kata per blok: kata kecil (sans bold) + kata kunci besar (serif), [kurung]/\"kutip\", kata emas bercahaya, satu punch selebar kartu, dan fade ke hitam di akhir.",
+  "source": "builtin",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": false
+  },
+  "camera": {
+    "mode": "locked_single",
+    "punch_zoom": 1.0,
+    "framing": "card_inset",
+    "split_screen": false,
+    "card": {
+      "width_pct_canvas": 0.9,
+      "aspect_w_over_h": 1.3333,
+      "corner_radius_pct_canvas_w": 0.087,
+      "center_y_pct_canvas": 0.5,
+      "background": "#000000",
+      "border_width_px": 0,
+      "shadow": false
+    }
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Playfair Display",
+    "support_font": "Montserrat Bold",
+    "emphasis_size": 72.0,
+    "support_size": 34.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": false,
+    "emphasis_uppercase": true,
+    "position_y": 0.52,
+    "shadow": 0.0,
+    "outline": 0.0,
+    "layout": "kinetic_lockups",
+    "accent_color": "#FBF1BB",
+    "accent_style": "serif",
+    "accent_font": "Playfair Display",
+    "accent_every": 4,
+    "glow": 0.8,
+    "glow_color": "#F5C518",
+    "align": "auto",
+    "text_anim": "quote_card"
+  },
+  "grade": {
+    "preset": "low_key_neutral_warm",
+    "intensity": 0.35,
+    "vignette": 0.0,
+    "grain": 0.0
+  },
+  "effects": {
+    "hit_frames": 0,
+    "hit_style": "none",
+    "text_card_every_s": 0,
+    "end_fade_ms": 330,
+    "black_tail_ms": 450
+  },
+  "director_notes": "Sinematik dan tenang: kartu 4:3 bersudut bulat terkunci di kanvas hitam, semua gerak ada di teks kinetik. Satu kata kunci per blok (serif besar) + kata kecil (sans bold). Maksimal satu kata emas bercahaya (#FBF1BB/#F5C518) dan satu punch selebar kartu per klip. Teks muncul hard pop pada onset ucapan, keluar hard cut, lalu video dan teks fade ke hitam di akhir."
+}

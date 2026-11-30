@@ -173,7 +173,7 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
 /// Naikkan bila logika bake berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
 /// v13: Hook mandiri seperti Close — cold_open enabled selalu di-prepend.
 /// v16: Kinetik Grid 1 (klasik) vs Grid 2 (cut_flash_every=3).
-const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v16";
+const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v22";
 
 /// Hash FNV-1a 128-bit deterministik lintas build/versi Rust (pengganti DefaultHasher).
 fn deterministic_hash_hex(chunks: &[&[u8]]) -> String {
@@ -717,6 +717,7 @@ fn style_framing(motion_spec: &serde_json::Value) -> Option<&'static str> {
     match motion_spec.pointer("/clip_style/camera/framing")?.as_str()? {
         "letterbox" => Some("black"),
         "frame_3x4" => Some("frame_3x4"),
+        "card_inset" => Some("card_inset"),
         // Pakai "crop" (bukan alias "center") agar Flutter tab Format & BaseFill konsisten.
         "crop" => Some("crop"),
         "blur_fill" => Some("blur_fill"),
@@ -724,7 +725,7 @@ fn style_framing(motion_spec: &serde_json::Value) -> Option<&'static str> {
     }
 }
 
-/// Resolusi crop: gaming tetap dari edit; framing template `crop`/`frame_3x4` menang atas
+/// Resolusi crop: gaming tetap dari edit; framing template `crop`/`frame_3x4`/`card_inset` menang atas
 /// blur letterbox Studio (Cut Teks / Poins / Word Stack). Selain itu edit_spec menang.
 fn resolve_crop_mode(edit_spec: &serde_json::Value, motion_spec: &serde_json::Value) -> String {
     let edit = edit_spec
@@ -735,7 +736,7 @@ fn resolve_crop_mode(edit_spec: &serde_json::Value, motion_spec: &serde_json::Va
         return "gaming".into();
     }
     if let Some(sf) = style_framing(motion_spec) {
-        let force = matches!(sf, "crop" | "frame_3x4" | "center");
+        let force = matches!(sf, "crop" | "frame_3x4" | "center" | "card_inset");
         let edit_is_blur = matches!(edit, "" | "blur_fill" | "blur" | "blur_bg" | "auto_frame");
         if force || edit_is_blur || edit.is_empty() {
             return sf.into();
@@ -3475,6 +3476,16 @@ impl PipelineOrchestrator {
         let mut face_bias_schedule = Vec::new();
         // Build layouts: calm = pan+flash tiap cut; Grid 2 = flash jarang via cut_flash_every.
         if let Some(style) = clipforge_media::caption_lockup::lockup_style(Some(&fixed_spec)) {
+            if style.effects.end_fade_ms > 0 {
+                let clip_dur = (end_s - start_s).max(0.1);
+                let fade_d = (style.effects.end_fade_ms as f64 / 1000.0).min(clip_dur * 0.5);
+                effects.push(TimedEffect {
+                    preset: "end_fade_to_black".into(),
+                    intensity: style.effects.black_tail_ms as f64 / 1000.0,
+                    start_s: (clip_dur - fade_d).max(0.0),
+                    end_s: clip_dur,
+                });
+            }
             let strength = style.grade.text_side_shadow as f64;
             let calm = style.uses_calm_text_motion();
             let cut_flash_every = style.cut_flash_every();
@@ -3827,7 +3838,9 @@ impl PipelineOrchestrator {
                             clipforge_media::gaming_composition_render::CompositionRenderQuality::PreviewStandard
                         };
                         let (qw, qh) = quality.dimensions();
-                        let src_dims = (1280u32, 720u32);
+                        let src_dims = FfmpegMedia::probe_dimensions(&source_path)
+                            .await
+                            .unwrap_or((1280, 720));
                         info!(
                             %clip_id,
                             composition_revision = comp_rev,
@@ -3839,9 +3852,11 @@ impl PipelineOrchestrator {
                             "Bake preview using Gaming Motion Engine"
                         );
                         report(PreviewStage::Render, 0.25);
+                        let gc_base_tmp = previews_dir.join(format!("{}_gc_base.tmp.mp4", clip_id));
+                        let _ = tokio::fs::remove_file(&gc_base_tmp).await;
                         clipforge_media::gaming_composition_render::render_gaming_composition_to_file(
                             &source_path,
-                            &output_path,
+                            &gc_base_tmp,
                             &plan,
                             src_dims,
                             quality,
@@ -3850,6 +3865,89 @@ impl PipelineOrchestrator {
                         )
                         .await
                         .map_err(|e| CoreError::ExternalService(e.to_string()))?;
+
+                        // Sinkronkan watermark, media overlay, & caption dari Live ke hasil Bake Gaming Motion Engine.
+                        let ass_path = previews_dir.join(format!("{}_preview.ass", clip_id));
+                        let prepared = self
+                            .prepare_motion_render(
+                                clip_id,
+                                &source_path,
+                                start_s,
+                                end_s,
+                                &crop_mode,
+                                &motion_spec,
+                                &raw_edit_spec,
+                                with_captions,
+                                qw,
+                                qh,
+                                &ass_path,
+                            )
+                            .await?;
+
+                        let gc_final_tmp = if !prepared.media.is_empty() || prepared.ass_written {
+                            let gc_out_tmp = previews_dir.join(format!("{}_preview.tmp.mp4", clip_id));
+                            let _ = tokio::fs::remove_file(&gc_out_tmp).await;
+                            let dur = (preview_end - preview_start).max(0.1);
+                            let gc_opts = MotionRenderOptions {
+                                resolved: None,
+                                scene: None,
+                                face_track: None,
+                                time_offset_s: preview_start - start_s,
+                                progress: None,
+                                effects: &[],
+                                media: &prepared.media,
+                                timeline_sfx: &prepared.timeline_sfx,
+                                base_output: None,
+                                clean_output: None,
+                                angles: &[],
+                                draft: true,
+                                split_face_frac: None,
+                                split_horizontal: false,
+                                split_face_first: true,
+                                face_bias_schedule: &[],
+                            };
+                            let overlay_res = FfmpegMedia::render_clip_with_motion(
+                                &gc_base_tmp,
+                                &gc_out_tmp,
+                                0.0,
+                                dur,
+                                "crop",
+                                qw,
+                                qh,
+                                true,
+                                prepared.ass_written.then_some(ass_path.as_path()),
+                                None,
+                                gc_opts,
+                            )
+                            .await;
+                            let _ = tokio::fs::remove_file(&gc_base_tmp).await;
+                            overlay_res?;
+                            gc_out_tmp
+                        } else {
+                            gc_base_tmp
+                        };
+
+                        // Hook depan (footage / cold open) lalu close footage di akhir.
+                        self.prepend_hook_if_any(
+                            clip_id,
+                            &gc_final_tmp,
+                            &raw_edit_spec,
+                            Some(source_path.as_path()),
+                            (qw, qh),
+                            start_s,
+                        )
+                        .await;
+                        self.append_close_footage_if_any(
+                            clip_id,
+                            &gc_final_tmp,
+                            &raw_edit_spec,
+                            (qw, qh),
+                        )
+                        .await;
+
+                        validate_rendered_video(&gc_final_tmp).await?;
+                        replace_file(&gc_final_tmp, &output_path).await?;
+
                         if let Some(key) = cache_key {
                             let _ = tokio::fs::write(&key_path, key).await;
                         }

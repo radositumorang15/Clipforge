@@ -223,18 +223,7 @@ fn sync_plan_to_edit_spec(
         angles.push(angle);
     }
     if !angles.is_empty() {
-        let has_existing_non_gme = obj
-            .get("reframe")
-            .and_then(|v| v.as_array())
-            .is_some_and(|arr| {
-                arr.iter().any(|a| {
-                    a.get("layout").and_then(|l| l.as_str()) == Some("split")
-                })
-            });
-        // Jangan timpa koordinat kamera Live/Bake yang sudah ada bila sudah split.
-        if !has_existing_non_gme {
-            obj.insert("reframe".to_string(), serde_json::Value::Array(angles));
-        }
+        obj.insert("reframe".to_string(), serde_json::Value::Array(angles));
     }
 }
 

@@ -786,10 +786,10 @@ class ThumbnailStudioController extends Notifier<ThumbnailStudioState> {
   }) async {
     final doc = state.draftDocument;
     if (doc == null) return null;
+    _autosaveTimer?.cancel();
     state = state.copyWith(isExporting: true, clearError: true);
 
-    try {
-      final expectedRev = state.lastSavedRevision > 0 ? state.lastSavedRevision : doc.revision;
+    Future<ExportMetadata?> attempt(int expectedRev) async {
       final res = await _api.post<Map<String, dynamic>>(
         '/thumbnail/exports',
         data: {
@@ -805,14 +805,38 @@ class ThumbnailStudioController extends Notifier<ThumbnailStudioState> {
       );
       final metaJson = res.data?['metadata'] as Map<String, dynamic>?;
       final meta = metaJson != null ? ExportMetadata.fromJson(metaJson) : null;
+      final nextRev = expectedRev + 1;
       state = state.copyWith(
         isExporting: false,
         lastExport: meta,
+        lastSavedRevision: nextRev,
+        draftDocument: state.draftDocument?.copyWith(revision: nextRev),
         activeExportUrl: setAsActive ? meta?.downloadUrl : state.activeExportUrl,
         isDirty: false,
       );
       return meta;
+    }
+
+    final initialRev =
+        state.lastSavedRevision > 0 ? state.lastSavedRevision : doc.revision;
+    try {
+      return await attempt(initialRev);
     } catch (e) {
+      final match = RegExp(r'current\s+(\d+)').firstMatch(e.toString());
+      if (match != null) {
+        final currentRev = int.tryParse(match.group(1) ?? '');
+        if (currentRev != null && currentRev != initialRev) {
+          try {
+            return await attempt(currentRev);
+          } catch (retryErr) {
+            state = state.copyWith(
+              isExporting: false,
+              errorMessage: 'Gagal export thumbnail: $retryErr',
+            );
+            return null;
+          }
+        }
+      }
       state = state.copyWith(
         isExporting: false,
         errorMessage: 'Gagal export thumbnail: $e',

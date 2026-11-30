@@ -16,6 +16,8 @@ const BUILTIN_JSON: &[&str] = &[
     include_str!("../styles/explainer.json"),
     include_str!("../styles/premium_podcast.json"),
     include_str!("../styles/cinematic_letterbox.json"),
+    include_str!("../styles/quote_serif_kinetic_card.json"),
+    include_str!("../styles/jude_editorial_red.json"),
     include_str!("../styles/bold_hype.json"),
     include_str!("../styles/gaming.json"),
     include_str!("../styles/gaming_neon_pulse.json"),
@@ -75,9 +77,34 @@ pub struct GraphicsRules {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CardRules {
+    #[serde(default = "card_width_pct")]
+    pub width_pct_canvas: f32,
+    #[serde(default = "card_aspect")]
+    pub aspect_w_over_h: f32,
+    #[serde(default = "card_radius_pct")]
+    pub corner_radius_pct_canvas_w: f32,
+    #[serde(default = "card_center_y")]
+    pub center_y_pct_canvas: f32,
+    #[serde(default = "card_bg")]
+    pub background: String,
+    #[serde(default)]
+    pub border_width_px: u32,
+    #[serde(default)]
+    pub shadow: bool,
+}
+
+fn card_width_pct() -> f32 { 0.9 }
+fn card_aspect() -> f32 { 4.0 / 3.0 }
+fn card_radius_pct() -> f32 { 0.087 }
+fn card_center_y() -> f32 { 0.5 }
+fn card_bg() -> String { "#000000".into() }
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CameraRules {
     /// "smooth" (zoom pelan) | "jump_cut" (ganti framing seketika di batas kalimat)
     /// | "push_cut" (jump cut + dorongan zoom pelan terus-menerus di dalam tiap potongan)
+    /// | "locked_single" (kamera terkunci tanpa cut/zoom/drift)
     #[serde(default = "smooth")]
     pub mode: String,
     /// Zoom saat punch-in (1.0 = tanpa zoom).
@@ -87,7 +114,7 @@ pub struct CameraRules {
     pub cut_min_ms: u32,
     #[serde(default = "cut_max")]
     pub cut_max_ms: u32,
-    /// None = ikuti pengaturan klip; "crop" | "blur_fill" | "letterbox"
+    /// None = ikuti pengaturan klip; "crop" | "blur_fill" | "letterbox" | "frame_3x4" | "card_inset"
     #[serde(default)]
     pub framing: Option<String>,
     /// Sebagian potongan menjadi split-screen atas-bawah (hanya bila sumber berisi dua wajah).
@@ -103,6 +130,9 @@ pub struct CameraRules {
     /// Durasi zoom pembuka (ms). 0 = nonaktif meski `opening_zoom` > 1.
     #[serde(default)]
     pub opening_ms: u32,
+    /// Pengaturan kartu inset 4:3 bersudut bulat di kanvas 9:16 (untuk `framing = "card_inset"`).
+    #[serde(default)]
+    pub card: Option<CardRules>,
 }
 
 fn split_every() -> u32 { 3 }
@@ -123,6 +153,12 @@ pub struct EffectRules {
     /// Flash putih di hard cut: 0 = off (Kinetik Grid 1 klasik); 2–6 = tiap cut ke-N (Grid 2).
     #[serde(default)]
     pub cut_flash_every: u32,
+    /// Fade ke hitam di akhir klip (ms), diterapkan ke video dan teks sekaligus (0 = off).
+    #[serde(default)]
+    pub end_fade_ms: u32,
+    /// Ekor hitam di akhir setelah fade (ms, 0 = off).
+    #[serde(default)]
+    pub black_tail_ms: u32,
 }
 
 fn glitch_rec() -> String { "glitch_rec".into() }
@@ -134,6 +170,8 @@ impl Default for EffectRules {
             hit_style: glitch_rec(),
             text_card_every_s: 0,
             cut_flash_every: 0,
+            end_fade_ms: 0,
+            black_tail_ms: 0,
         }
     }
 }
@@ -310,6 +348,7 @@ impl Default for CameraRules {
             split_every: split_every(),
             opening_zoom: opening_zoom_default(),
             opening_ms: 0,
+            card: None,
         }
     }
 }
@@ -376,10 +415,20 @@ impl Default for GradeRules {
     }
 }
 
-pub const GRADE_PRESETS: &[&str] = &["none", "warm_cinematic", "dark_moody", "teal_orange", "clean_bright", "noir", "vibrant"];
+pub const GRADE_PRESETS: &[&str] = &[
+    "none",
+    "warm_cinematic",
+    "dark_moody",
+    "teal_orange",
+    "clean_bright",
+    "noir",
+    "vibrant",
+    "low_key_neutral_warm",
+];
 pub const FONTS: &[&str] = &[
     "Montserrat Black",
     "Montserrat ExtraBold",
+    "Montserrat Bold",
     "Montserrat",
     "Playfair Display",
     "Poppins Black",
@@ -391,9 +440,9 @@ pub const FONTS: &[&str] = &[
     "Crimson Text",
 ];
 pub const ACCENT_STYLES: &[&str] = &["color", "box", "serif"];
-pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked", "build"];
+pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked", "build", "kinetic_lockups", "editorial_red"];
 pub const ALIGNS: &[&str] = &["auto", "left", "center", "right"];
-pub const FRAMINGS: &[&str] = &["crop", "blur_fill", "letterbox", "frame_3x4"];
+pub const FRAMINGS: &[&str] = &["crop", "blur_fill", "letterbox", "frame_3x4", "card_inset"];
 
 impl ClipStyle {
     pub fn is_lockup(&self) -> bool {
@@ -427,17 +476,34 @@ impl ClipStyle {
         self.director_notes = self.director_notes.chars().take(1200).collect();
 
         let c = &mut self.camera;
-        if c.mode != "jump_cut" && c.mode != "push_cut" {
+        if !matches!(c.mode.as_str(), "jump_cut" | "push_cut" | "locked_single") {
             c.mode = "smooth".into();
         }
-        // Kinetik Grid 1 klasik memakai 1.25; jangan clamp ke 1.22 (itu yang meratakan v1).
-        c.punch_zoom = finite_or(c.punch_zoom, 1.12).clamp(1.0, 1.28);
-        c.opening_zoom = finite_or(c.opening_zoom, 1.0).clamp(1.0, 1.35);
-        c.opening_ms = if c.opening_zoom <= 1.02 { 0 } else { c.opening_ms.clamp(0, 3500) };
+        if c.mode == "locked_single" {
+            c.punch_zoom = 1.0;
+            c.opening_zoom = 1.0;
+            c.opening_ms = 0;
+            c.split_screen = false;
+        } else {
+            // Kinetik Grid 1 klasik memakai 1.25; jangan clamp ke 1.22 (itu yang meratakan v1).
+            c.punch_zoom = finite_or(c.punch_zoom, 1.12).clamp(1.0, 1.28);
+            c.opening_zoom = finite_or(c.opening_zoom, 1.0).clamp(1.0, 1.35);
+            c.opening_ms = if c.opening_zoom <= 1.02 { 0 } else { c.opening_ms.clamp(0, 3500) };
+        }
         c.cut_min_ms = c.cut_min_ms.clamp(1200, 6000);
         c.cut_max_ms = c.cut_max_ms.clamp(c.cut_min_ms + 500, 9000);
         c.framing = c.framing.take().filter(|f| FRAMINGS.contains(&f.as_str()));
         c.split_every = c.split_every.clamp(2, 6);
+        if let Some(card) = &mut c.card {
+            card.width_pct_canvas = finite_or(card.width_pct_canvas, 0.9).clamp(0.6, 1.0);
+            card.aspect_w_over_h = finite_or(card.aspect_w_over_h, 4.0 / 3.0).clamp(0.5, 2.0);
+            card.corner_radius_pct_canvas_w = finite_or(card.corner_radius_pct_canvas_w, 0.087).clamp(0.0, 0.2);
+            card.center_y_pct_canvas = finite_or(card.center_y_pct_canvas, 0.5).clamp(0.2, 0.8);
+            if !is_hex(&card.background) {
+                card.background = card_bg();
+            }
+            card.border_width_px = card.border_width_px.min(16);
+        }
 
         let t = &mut self.typography;
         if t.mode != "lockup" {
@@ -449,10 +515,11 @@ impl ClipStyle {
         if !FONTS.contains(&t.support_font.as_str()) {
             t.support_font = font_bold();
         }
-        t.emphasis_size = finite_or(t.emphasis_size, emph_size()).clamp(70.0, 200.0);
-        t.support_size = finite_or(t.support_size, sup_size()).clamp(30.0, 90.0);
+        let min_emph = if t.layout == "kinetic_lockups" { 56.0 } else { 70.0 };
+        t.emphasis_size = finite_or(t.emphasis_size, emph_size()).clamp(min_emph, 200.0);
+        t.support_size = finite_or(t.support_size, sup_size()).clamp(28.0, 90.0);
         if t.mode == "lockup" {
-            t.emphasis_size = t.emphasis_size.max((t.support_size * 2.2).round()).min(200.0);
+            t.emphasis_size = t.emphasis_size.max((t.support_size * 2.1).round()).min(200.0);
         }
         t.position_y = finite_or(t.position_y, pos_y()).clamp(0.3, 0.85);
         t.shadow = finite_or(t.shadow, shadow()).clamp(0.0, 1.0);
@@ -490,13 +557,15 @@ impl ClipStyle {
             t.align = auto();
         }
         t.reveal_scale = finite_or(t.reveal_scale, 0.0).clamp(0.0, 0.6);
-        const TEXT_ANIM_OK: &[&str] = &["", "calm_rise", "blurfade", "word_blur", "pop", "kinetic"];
+        const TEXT_ANIM_OK: &[&str] = &["", "calm_rise", "blurfade", "word_blur", "pop", "kinetic", "quote_card", "jude_red"];
         if !TEXT_ANIM_OK.contains(&t.text_anim.as_str()) {
             t.text_anim.clear();
         }
 
         let fx = &mut self.effects;
         fx.hit_frames = fx.hit_frames.min(4);
+        fx.end_fade_ms = fx.end_fade_ms.min(2000);
+        fx.black_tail_ms = fx.black_tail_ms.min(2000);
         // "none" valid bila tanpa hit frame (Podcast Calm).
         // "flash_orange" = kilatan oranye ~270ms; "orange_glitch" = flash oranye lalu glitch RGB.
         const HIT_OK: &[&str] = &["flash", "zoom_text", "none", "glitch_rec", "flash_orange", "orange_glitch"];
