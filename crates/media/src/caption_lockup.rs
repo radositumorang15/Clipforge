@@ -74,7 +74,7 @@ pub fn styles(t: &TypographyRules, res_x: u32, res_y: u32) -> String {
     if t.layout == "build" {
         return crate::caption_build::styles(t, res_x, res_y);
     }
-    if t.layout == "kinetic_lockups" || t.text_anim == "quote_card" {
+    if t.mode == "kinetic_lockups" || t.layout == "kinetic_lockups" || t.text_anim == "quote_card" {
         return crate::caption_quote_card::styles(t, res_x, res_y);
     }
     if t.layout == "editorial_red" || t.text_anim == "jude_red" {

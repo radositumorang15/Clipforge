@@ -2,6 +2,7 @@
 //! dan color grade. Gaya bawaan ikut terkompilasi; gaya hasil belajar dari video referensi
 //! disimpan di `<work_dir>/styles/<id>.json`.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -53,8 +54,26 @@ pub struct ClipStyle {
     #[serde(default)]
     pub director_notes: String,
     /// Video referensi asal gaya hasil belajar.
-    #[serde(default)]
-    pub reference: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reference: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transitions: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vignette: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schema_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_primitives: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_timeline: Option<serde_json::Value>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -133,6 +152,8 @@ pub struct CameraRules {
     /// Pengaturan kartu inset 4:3 bersudut bulat di kanvas 9:16 (untuk `framing = "card_inset"`).
     #[serde(default)]
     pub card: Option<CardRules>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 fn split_every() -> u32 { 3 }
@@ -202,7 +223,7 @@ pub struct TypographyRules {
     #[serde(default = "pos_y")]
     pub position_y: f32,
     /// 0..1 kekuatan bayangan lembut.
-    #[serde(default = "shadow")]
+    #[serde(default = "shadow", deserialize_with = "de_f32_or_null")]
     pub shadow: f32,
     /// Ketebalan outline px (0 = tanpa outline).
     #[serde(default)]
@@ -230,7 +251,7 @@ pub struct TypographyRules {
     #[serde(default = "accent_every")]
     pub accent_every: u32,
     /// 0..1 cahaya lembut di sekitar kata penekanan.
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_glow_f32")]
     pub glow: f32,
     /// Warna cahaya (None = warna kata; "#000000" = halo gelap).
     #[serde(default)]
@@ -263,6 +284,35 @@ pub struct TypographyRules {
     /// - `""`: legacy — calm hanya bila `id == podcast_calm_blurfade`
     #[serde(default)]
     pub text_anim: String,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn de_f32_or_null<'de, D>(de: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<f32>::deserialize(de)?.unwrap_or(0.0))
+}
+
+fn de_glow_f32<'de, D>(de: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(de)?;
+    if let Some(n) = v.as_f64() {
+        return Ok(n as f32);
+    }
+    if let Some(op) = v
+        .get("layers")
+        .and_then(|l| l.as_array())
+        .and_then(|a| a.first())
+        .and_then(|x| x.get("opacity"))
+        .and_then(|x| x.as_f64())
+    {
+        return Ok(op as f32);
+    }
+    Ok(0.0)
 }
 
 fn fixed() -> String { "fixed".into() }
@@ -277,7 +327,7 @@ pub struct GradeRules {
     pub preset: String,
     #[serde(default = "intensity")]
     pub intensity: f32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "de_f32_or_str_zero")]
     pub vignette: f32,
     #[serde(default)]
     pub grain: f32,
@@ -306,6 +356,16 @@ pub struct GradeRules {
     /// gelap dulu, lalu teks muncul; framing menggeser wajah ke sisi lawan.
     #[serde(default)]
     pub text_side_shadow: f32,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn de_f32_or_str_zero<'de, D>(de: D) -> Result<f32, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = serde_json::Value::deserialize(de)?;
+    Ok(v.as_f64().unwrap_or(0.0) as f32)
 }
 
 fn yes() -> bool { true }
@@ -349,6 +409,7 @@ impl Default for CameraRules {
             opening_zoom: opening_zoom_default(),
             opening_ms: 0,
             card: None,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -383,6 +444,7 @@ impl Default for TypographyRules {
             align: auto(),
             reveal_scale: 0.0,
             text_anim: String::new(),
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -411,6 +473,7 @@ impl Default for GradeRules {
             top_shadow: 0.0,
             top_shadow_fade_ms: 0,
             text_side_shadow: 0.0,
+            extra: BTreeMap::new(),
         }
     }
 }
@@ -433,11 +496,15 @@ pub const FONTS: &[&str] = &[
     "Playfair Display",
     "Poppins Black",
     "Poppins ExtraBold",
+    "Poppins Bold",
     "Poppins SemiBold",
     "Anton",
     "DM Serif Display",
     "Archivo Black",
     "Crimson Text",
+    "Newsreader",
+    "Newsreader Italic",
+    "Gelasio Bold",
 ];
 pub const ACCENT_STYLES: &[&str] = &["color", "box", "serif"];
 pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked", "build", "kinetic_lockups", "editorial_red"];
@@ -446,7 +513,33 @@ pub const FRAMINGS: &[&str] = &["crop", "blur_fill", "letterbox", "frame_3x4", "
 
 impl ClipStyle {
     pub fn is_lockup(&self) -> bool {
-        self.typography.mode == "lockup"
+        matches!(self.typography.mode.as_str(), "lockup" | "kinetic_lockups")
+    }
+
+    pub fn effective_end_fade_ms(&self) -> u32 {
+        if self.effects.end_fade_ms > 0 {
+            return self.effects.end_fade_ms;
+        }
+        self.transitions
+            .as_ref()
+            .and_then(|t| t.get("end_fade_to_black"))
+            .and_then(|e| e.get("duration_ms"))
+            .and_then(|v| v.as_u64())
+            .map(|v| (v as u32).min(2000))
+            .unwrap_or(0)
+    }
+
+    pub fn effective_black_tail_ms(&self) -> u32 {
+        if self.effects.black_tail_ms > 0 {
+            return self.effects.black_tail_ms;
+        }
+        self.transitions
+            .as_ref()
+            .and_then(|t| t.get("end_fade_to_black"))
+            .and_then(|e| e.get("black_tail_s"))
+            .and_then(|v| v.as_f64())
+            .map(|s| ((s * 1000.0).round() as u32).min(600))
+            .unwrap_or(0)
     }
 
     pub fn jump_cut(&self) -> bool {
@@ -506,7 +599,7 @@ impl ClipStyle {
         }
 
         let t = &mut self.typography;
-        if t.mode != "lockup" {
+        if !matches!(t.mode.as_str(), "lockup" | "kinetic_lockups") {
             t.mode = "karaoke".into();
         }
         if !FONTS.contains(&t.emphasis_font.as_str()) {
@@ -866,6 +959,15 @@ pub fn style_from_learned_json(mut v: serde_json::Value, name_hint: Option<&str>
         effects: EffectRules::default(),
         director_notes: String::new(),
         reference: None,
+        version: None,
+        layout: None,
+        transitions: None,
+        vignette: None,
+        audio: None,
+        schema_note: None,
+        text_primitives: None,
+        text_timeline: None,
+        extra: BTreeMap::new(),
     })
     .map_err(|e| e.to_string())?;
     coerce_like(&template, &mut v);
@@ -893,7 +995,7 @@ pub fn style_from_learned_json(mut v: serde_json::Value, name_hint: Option<&str>
     }
     let mut style: ClipStyle = serde_json::from_value(v).map_err(|e| format!("Gaya tidak valid: {e}"))?;
     style.source = "learned".into();
-    style.reference = reference;
+    style.reference = reference.map(serde_json::Value::String);
     style.typography.apply_to_karaoke = true;
     if !style.graphics.enabled {
         style.graphics.families.clear();
@@ -1570,21 +1672,25 @@ fn cut_composition(k: usize, style: &ClipStyle, dur_ms: u32, hold_z: f32) -> Cus
     }
 }
 
-/// Dorongan pelan di lantai zoom opening (smooth + caption_behind).
-fn soft_push_composition(z: f32, dur_ms: u32) -> CustomComposition {
-    let z = z.clamp(1.0, 1.35);
-    CustomComposition {
-        video: VideoTransform {
-            frame: FrameShape::Full,
-            scale_from: z,
-            scale_to: (z + 0.04).min(1.38),
-            dur_ms: dur_ms.max(800),
-            ease: Ease::InOutSine,
-            ..Default::default()
+/// Dorongan berkecepatan konstan yang menyambung antar beat (smooth + caption_behind).
+fn soft_push_composition(from: f32, dur_ms: u32) -> (CustomComposition, f32) {
+    let from = from.clamp(1.0, 1.35);
+    let to = (from + 0.012 * dur_ms as f32 / 1000.0).min(1.35);
+    (
+        CustomComposition {
+            video: VideoTransform {
+                frame: FrameShape::Full,
+                scale_from: from,
+                scale_to: to,
+                dur_ms: dur_ms.max(100),
+                ease: Ease::Linear,
+                ..Default::default()
+            },
+            layers: Vec::new(),
+            background: None,
         },
-        layers: Vec::new(),
-        background: None,
-    }
+        to,
+    )
 }
 
 /// `punch ≤ 1.02` → kamera statis (Poins setelah opening). Di atas itu: Ken Burns ringan.
@@ -1653,14 +1759,17 @@ fn apply_opening_zoom(beats: &mut Vec<MotionBeat>, style: &ClipStyle) {
     let first = &mut beats[0];
     let start = first.start_ms;
     let end = first.end_ms;
-    let rebase = |beats: &mut [MotionBeat], from: usize| {
+    let rebase = |beats: &mut [MotionBeat], from: usize, start_z: f32| {
         let mut k = 0usize;
+        let mut zc = start_z;
         for b in beats.iter_mut().skip(from) {
             let dur = b.end_ms.saturating_sub(b.start_ms);
             b.custom = Some(if style.jump_cut() {
                 cut_composition(k, style, dur, z)
             } else if style.typography.caption_behind {
-                soft_push_composition(z, dur)
+                let (c, to) = soft_push_composition(zc, dur);
+                zc = to;
+                c
             } else {
                 hold_composition(z)
             });
@@ -1675,17 +1784,20 @@ fn apply_opening_zoom(beats: &mut Vec<MotionBeat>, style: &ClipStyle) {
         if !first.repairs_applied.iter().any(|r| r == "style_opening_zoom") {
             first.repairs_applied.push("style_opening_zoom".into());
         }
-        rebase(beats, 1);
+        rebase(beats, 1, z);
         return;
     }
     let mut rest = first.clone();
     rest.beat_id = format!("{}_hold", first.beat_id);
     rest.start_ms = start + oms;
     rest.end_ms = end;
+    let mut zc = z;
     rest.custom = Some(if style.jump_cut() {
         cut_composition(0, style, end.saturating_sub(start + oms), z)
     } else if style.typography.caption_behind {
-        soft_push_composition(z, end.saturating_sub(start + oms))
+        let (c, to) = soft_push_composition(zc, end.saturating_sub(start + oms));
+        zc = to;
+        c
     } else {
         hold_composition(z)
     });
@@ -1696,7 +1808,7 @@ fn apply_opening_zoom(beats: &mut Vec<MotionBeat>, style: &ClipStyle) {
     first.repairs_applied.push("style_opening_zoom".into());
 
     beats.insert(1, rest);
-    rebase(beats, 2);
+    rebase(beats, 2, zc);
 }
 
 /// Saat caption/lockup: punch kamera pelan ke wajah pada kata penekanan (ikuti pembicara).
@@ -1710,7 +1822,6 @@ fn apply_caption_follow_camera(beats: &mut [MotionBeat], words: &[WordTimestamp]
         return;
     }
     let base = style.camera.opening_zoom.max(style.camera.punch_zoom).clamp(1.0, 1.3);
-    let punch = (base * 1.06).min(1.35);
     let stop = [
         "yang", "dan", "di", "ke", "dari", "itu", "ini", "ada", "juga", "udah", "sudah", "buat", "pada", "dengan",
         "the", "and", "for", "that", "this", "with", "from", "into", "about",
@@ -1747,6 +1858,13 @@ fn apply_caption_follow_camera(beats: &mut [MotionBeat], words: &[WordTimestamp]
         if beat.camera_keyframes.iter().any(|k| (k.t - t).abs() < 0.35) {
             continue;
         }
+        let beat_zoom = beat
+            .custom
+            .as_ref()
+            .map(|c| c.video.scale_from)
+            .unwrap_or(base)
+            .clamp(1.0, 1.35);
+        let punch = (beat_zoom * 1.05).min(1.38);
         beat.camera_keyframes.push(crate::spec::CameraKeyframe {
             t,
             zoom: punch,
@@ -1788,6 +1906,28 @@ mod tests {
             assert_eq!(s, before, "gaya bawaan {} harus sudah valid", before.id);
         }
         assert!(all.iter().any(|s| s.id == DEFAULT_STYLE_ID));
+    }
+
+    #[test]
+    fn quote_serif_kinetic_card_v2_round_trips_without_dropping_keys() {
+        let raw = include_str!("../styles/quote_serif_kinetic_card.json");
+        let mut s: ClipStyle = serde_json::from_str(raw).expect("parse v2 json");
+        s.sanitize();
+        let v = serde_json::to_value(&s).expect("serialize v2");
+        assert_eq!(v.get("version").and_then(|x| x.as_u64()), Some(2));
+        assert!(v.get("text_primitives").is_some(), "text_primitives harus dipertahankan");
+        assert!(v.get("text_timeline").and_then(|x| x.as_array()).is_some_and(|a| a.len() == 9));
+        let typo = v.get("typography").expect("typography");
+        assert!(typo.get("fonts").is_some(), "typography.fonts");
+        assert!(typo.get("sizes_relative_to_card_width").is_some(), "sizes_relative_to_card_width");
+        assert!(
+            typo.get("pacing").and_then(|p| p.get("phrase_accumulation")).is_some(),
+            "pacing.phrase_accumulation"
+        );
+        assert!(typo.get("keyword_choice").is_some(), "keyword_choice");
+        assert!(v.get("layout").and_then(|l| l.get("card")).is_some(), "layout.card");
+        assert!(v.get("transitions").and_then(|t| t.get("letter_wipe")).is_some(), "transitions.letter_wipe");
+        assert_eq!(s.effective_end_fade_ms(), 330);
     }
 
     #[test]

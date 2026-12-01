@@ -868,10 +868,13 @@ pub fn generate_caption_behind_ass(
     }
     let chosen = crate::caption_lockup::emphasis_words(motion_spec);
     let muted = |mid_s: f64| scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
-    let events = if style.typography.layout == "kinetic_lockups" || style.typography.text_anim == "quote_card" {
+    let events = if style.typography.mode == "kinetic_lockups"
+        || style.typography.layout == "kinetic_lockups"
+        || style.typography.text_anim == "quote_card"
+    {
         crate::caption_quote_card::events(pages, &style, &chosen, res_x, res_y, layout.face_cx, muted)
     } else if style.typography.layout == "editorial_red" || style.typography.text_anim == "jude_red" {
-        crate::caption_editorial_red::events(pages, &style, &chosen, res_x, res_y, muted)
+        crate::caption_editorial_red::events(pages, &style, &chosen, res_x, res_y, layout.face_cx, muted)
     } else if style.typography.layout == "build" {
         let cards = motion_spec.map(crate::transform::card_ranges).unwrap_or_default();
         let crossfade = if style.uses_calm_text_motion() {
@@ -1055,7 +1058,10 @@ pub fn generate_ass_full(
         if !style.typography.caption_behind {
             let chosen = crate::caption_lockup::emphasis_words(motion_spec);
             let muted = |mid_s: f64| scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
-            if style.typography.layout == "kinetic_lockups" || style.typography.text_anim == "quote_card" {
+            if style.typography.mode == "kinetic_lockups"
+                || style.typography.layout == "kinetic_lockups"
+                || style.typography.text_anim == "quote_card"
+            {
                 ass.push_str(&crate::caption_quote_card::events(
                     pages,
                     style,
@@ -1072,6 +1078,7 @@ pub fn generate_ass_full(
                     &chosen,
                     res_x,
                     res_y,
+                    layout.face_cx,
                     muted,
                 ));
             } else if style.typography.layout == "build" {

@@ -447,12 +447,28 @@ def _skin_ratio(bgr, box):
 FACE_MIN_SKIN = 0.12
 SECOND_FACE_MIN_SKIN = 0.25
 
+
+def _mouth_patch(gray_raw, box):
+    """Ambil patch grayscale 24x16 area mulut (ternormalisasi mean) untuk deteksi pembicara aktif."""
+    import cv2
+    import numpy as np
+    x, y, bw, bh = (int(v) for v in box[:4])
+    y1, y2 = y + int(bh * 0.58), y + int(bh * 0.92)
+    x1, x2 = x + int(bw * 0.25), x + int(bw * 0.75)
+    roi = gray_raw[max(0, y1):max(0, y2), max(0, x1):max(0, x2)]
+    if roi.size == 0 or roi.shape[0] < 4 or roi.shape[1] < 4:
+        return None
+    patch = cv2.resize(roi, (24, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
+    return patch - float(np.mean(patch))
+
+
 @app.post("/v1/faces", dependencies=[Depends(verify_token)])
 def faces(req: FacesRequest):
-    """Track wajah utama: sampel `fps` per detik di [start, end], koordinat dinormalisasi 0..1, `t` detik absolut."""
+    """Track wajah pembicara aktif: sampel `fps` per detik di [start, end], koordinat 0..1, `t` detik absolut."""
     validate_safe_path(req.video_path)
     try:
         import cv2
+        import numpy as np
     except ImportError:
         raise HTTPException(status_code=501, detail="opencv-python belum terpasang")
 
@@ -466,6 +482,7 @@ def faces(req: FacesRequest):
     boxes = []
     second = []
     prev = None
+    prev_mouths = []  # [(cx, cy, patch, ema_activity)]
     try:
         cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, req.start) * 1000.0)
         next_t = req.start
@@ -484,22 +501,51 @@ def faces(req: FacesRequest):
             fh, fw = frame.shape[:2]
             scale = 480.0 / fw if fw > 480 else 1.0
             small = cv2.resize(frame, (int(fw * scale), int(fh * scale))) if scale < 1.0 else frame
-            gray = cv2.equalizeHist(cv2.cvtColor(small, cv2.COLOR_BGR2GRAY))
+            gray_raw = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+            gray = cv2.equalizeHist(gray_raw)
             sh, sw = gray.shape[:2]
             found = [b for b in _detect_faces(gray, frontal, profile) if _skin_ratio(small, b) >= FACE_MIN_SKIN]
             if not found:
                 continue
 
-            def rank(b):
-                x, y, bw, bh, score = b
-                area = (bw * bh) / float(sw * sh)
-                if prev is None:
-                    return area * score
-                cx, cy = (x + bw / 2) / sw, (y + bh / 2) / sh
-                dist = ((cx - prev[0]) ** 2 + (cy - prev[1]) ** 2) ** 0.5
-                return area * score - dist * 0.05
+            # Hitung aktivitas gerak mulut per wajah untuk memilih pembicara aktif saat 2+ orang terlihat
+            curr_mouths = []
+            activities = []
+            for b in found:
+                bx, by, bbw, bbh, _ = b
+                cx, cy = (bx + bbw / 2) / sw, (by + bbh / 2) / sh
+                patch = _mouth_patch(gray_raw, b)
+                act = 0.0
+                if patch is not None and prev_mouths:
+                    best_prev = min(
+                        prev_mouths,
+                        key=lambda pm: (pm[0] - cx) ** 2 + (pm[1] - cy) ** 2,
+                    )
+                    if ((best_prev[0] - cx) ** 2 + (best_prev[1] - cy) ** 2) ** 0.5 < 0.12 and best_prev[2] is not None:
+                        diff = float(np.mean(np.abs(patch - best_prev[2]))) / 255.0
+                        act = 0.55 * best_prev[3] + 0.45 * diff
+                    else:
+                        act = 0.0
+                curr_mouths.append((cx, cy, patch, act))
+                activities.append(act)
+            prev_mouths = curr_mouths
 
-            main = max(found, key=rank)
+            def rank(idx):
+                x, y, bw, bh, score = found[idx]
+                area = (bw * bh) / float(sw * sh)
+                act = activities[idx] if len(found) >= 2 else 0.0
+                val = area * score + act * 0.40
+                if prev is not None:
+                    cx, cy = (x + bw / 2) / sw, (y + bh / 2) / sh
+                    dist = ((cx - prev[0]) ** 2 + (cy - prev[1]) ** 2) ** 0.5
+                    # Histeresis ringan agar tidak bolak-balik saat jeda napas, tetap kalah jika pembicara lain aktif
+                    if dist < 0.12:
+                        val += 0.012
+                    val -= dist * 0.03
+                return val
+
+            main_idx = max(range(len(found)), key=rank)
+            main = found[main_idx]
             x, y, bw, bh, score = main
             prev = ((x + bw / 2) / sw, (y + bh / 2) / sh)
             boxes.append({

@@ -173,7 +173,7 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
 /// Naikkan bila logika bake berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
 /// v13: Hook mandiri seperti Close — cold_open enabled selalu di-prepend.
 /// v16: Kinetik Grid 1 (klasik) vs Grid 2 (cut_flash_every=3).
-const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v22";
+const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v29";
 
 /// Hash FNV-1a 128-bit deterministik lintas build/versi Rust (pengganti DefaultHasher).
 fn deterministic_hash_hex(chunks: &[&[u8]]) -> String {
@@ -3106,7 +3106,7 @@ impl PipelineOrchestrator {
             }
         }
         let cache_dir = self.config.work_dir.join("faces");
-        let cache_path = cache_dir.join(format!("{mem_key}_v3.json"));
+        let cache_path = cache_dir.join(format!("{mem_key}_v4.json"));
         if let Ok(bytes) = tokio::fs::read(&cache_path).await {
             if let Ok(track) = serde_json::from_slice::<FaceTrack>(&bytes) {
                 if let Ok(mut guard) = FACE_MEM.lock() {
@@ -3476,12 +3476,13 @@ impl PipelineOrchestrator {
         let mut face_bias_schedule = Vec::new();
         // Build layouts: calm = pan+flash tiap cut; Grid 2 = flash jarang via cut_flash_every.
         if let Some(style) = clipforge_media::caption_lockup::lockup_style(Some(&fixed_spec)) {
-            if style.effects.end_fade_ms > 0 {
+            let end_fade_ms = style.effective_end_fade_ms();
+            if end_fade_ms > 0 {
                 let clip_dur = (end_s - start_s).max(0.1);
-                let fade_d = (style.effects.end_fade_ms as f64 / 1000.0).min(clip_dur * 0.5);
+                let fade_d = (end_fade_ms as f64 / 1000.0).min(clip_dur * 0.5);
                 effects.push(TimedEffect {
                     preset: "end_fade_to_black".into(),
-                    intensity: style.effects.black_tail_ms as f64 / 1000.0,
+                    intensity: style.effective_black_tail_ms() as f64 / 1000.0,
                     start_s: (clip_dur - fade_d).max(0.0),
                     end_s: clip_dur,
                 });

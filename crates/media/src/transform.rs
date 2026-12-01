@@ -520,6 +520,13 @@ pub fn build_camera_path(
                 off_y.push(ts, tb, py, y, Ease::InOutSine);
                 (pz, px, py, pt) = (z, x, y, tb);
             }
+            let rest = cz(vt.scale_to);
+            if (pz - rest).abs() > 1e-3 && be - pt > 0.5 {
+                let ts = (be - 0.8).max(pt + 0.1);
+                zoom.push(ts, be, pz, rest, Ease::InOutSine);
+                off_x.push(ts, be, px, 0.0, Ease::InOutSine);
+                off_y.push(ts, be, py, 0.0, Ease::InOutSine);
+            }
         } else {
             let from = cz(vt.scale_from);
             let to = cz(vt.scale_to);
@@ -1254,9 +1261,9 @@ impl TimedEffect {
             "low_key_neutral_warm" => vec![
                 format!(
                     "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
-                    -0.03 * i,
-                    1.0 + 0.04 * i,
-                    1.0 - 0.14 * i
+                    -0.10 * i,
+                    1.0 + 0.12 * i,
+                    1.0 - 0.50 * i
                 ),
                 format!(
                     "colorbalance=rm={:.3}:rh={:.3}:bm={:.3}",
@@ -2577,21 +2584,23 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     } else {
         z_raw
     };
-    let zw = format!("(trunc({wm}*({z})/2)*2)");
-    let zh = format!("(trunc({hm}*({z})/2)*2)");
+    let ss = if w <= 720 { 2.0 } else { 1.5 };
+    let (wms, hms) = (even(wm as f64 * ss), even(hm as f64 * ss));
+    let zw = format!("(trunc({wms}*({z})/2)*2)");
+    let zh = format!("(trunc({hms}*({z})/2)*2)");
     let fx = override_expr(cam.focus_x.expr(), &ang_fx);
     let fy = override_expr(cam.focus_y.expr(), &ang_fy);
-    let sx = cam.shake_expr(w as f64 / 1080.0, 17.0, 0.0);
-    let sy = cam.shake_expr(w as f64 / 1080.0, 13.0, 1.3);
+    let sx = cam.shake_expr(w as f64 / 1080.0 * ss, 17.0, 0.0);
+    let sy = cam.shake_expr(w as f64 / 1080.0 * ss, 13.0, 1.3);
     // Titik fokus digeser ke tengah frame seiring zoom (dibatasi tepi gambar)
     let cx = format!(
-        "clip({zw}*{fx}-{}{}\\,0\\,{zw}-{wm})",
-        wm / 2,
+        "clip({zw}*{fx}-{}{}\\,0\\,{zw}-{wms})",
+        wms / 2,
         sx.as_ref().map(|s| format!("+{s}")).unwrap_or_default()
     );
     let cy = format!(
-        "clip({zh}*{fy}-{}{}\\,0\\,{zh}-{hm})",
-        hm / 2,
+        "clip({zh}*{fy}-{}{}\\,0\\,{zh}-{hms})",
+        hms / 2,
         sy.as_ref().map(|s| format!("+{s}")).unwrap_or_default()
     );
     let off = p.time_offset_s.max(0.0);
@@ -2694,7 +2703,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         "[0:v]"
     };
     let base = match p.fill {
-        BaseFill::Crop => format!("{src}{shift}{base_crop},scale={wm}:{hm}:flags=lanczos,setsar=1"),
+        BaseFill::Crop => format!("{src}{shift}{base_crop},scale={wms}:{hms}:flags=lanczos,setsar=1"),
         BaseFill::BlurFill => {
             // CapCut-style: fit 16:9 + blur bg. Overscan + pan:
             // `base_x` = bias visual (0.5±PAN_AMP). Map ke posisi crop agar geser konten = ±4.6%:
@@ -2788,8 +2797,13 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     } else {
         "lanczos"
     };
+    let pre_cam = if matches!(p.fill, BaseFill::Crop) {
+        base
+    } else {
+        format!("{base},scale={wms}:{hms}:flags=bicubic")
+    };
     let mut v = format!(
-        "{base},scale=w='{zw}':h='{zh}':eval=frame:flags={cam_scale_flags},crop={wm}:{hm}:x='{cx}':y='{cy}':exact=1"
+        "{pre_cam},scale=w='{zw}':h='{zh}':eval=frame:flags={cam_scale_flags},crop={wms}:{hms}:x='{cx}':y='{cy}':exact=1,scale={wm}:{hm}:flags=lanczos"
     );
     // Sumber beresolusi rendah yang diperbesar (mis. crop 9:16 dari 1080p = 608px -> 1080px) terlihat lembek.
     let upscale = p.src_size.map_or(1.0, |(sw, sh)| {
@@ -3056,17 +3070,27 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         })
         .unwrap_or_default();
 
-    if ass.is_empty() && end_fade_suffix.is_empty() {
+    if !ass.is_empty() {
+        let (tw, th) = (w * 2, h * 2);
+        let (txt_fps, tmix_n) = if w <= 720 { (60, 2) } else { (120, 4) };
+        chains.push(format!(
+            "color=c=black@0:s={tw}x{th}:r={txt_fps}:d={:.3},setpts=PTS+{off:.4}/TB,format=gbrap,\
+             {ass}:alpha=1:original_size={w}x{h},\
+             premultiply=inplace=1,tmix=frames={tmix_n},unpremultiply=inplace=1,\
+             fps=30,scale={w}:{h}:flags=lanczos,format=rgba[vtxt]",
+            p.duration_s + 0.1
+        ));
+        chains.push(format!("[{last}][vtxt]overlay=format=auto:shortest=1[vtx]"));
+        last = "vtx".into();
+    }
+    if end_fade_suffix.is_empty() {
         chains.push(format!("[{last}]null{unshift}[vout]"));
-    } else if ass.is_empty() {
+    } else {
         let f = end_fade_suffix.trim_start_matches(',');
         chains.push(format!("[{last}]{f}{unshift}[vout]"));
-    } else {
-        chains.push(format!("[{last}]{ass}{unshift}{end_fade_suffix}[vout]"));
     }
     if has_clean {
-        let ass_or_null = if ass.is_empty() { "null" } else { ass };
-        chains.push(format!("[{clean_last}]{ass_or_null}{unshift}{end_fade_suffix}[vclean]"));
+        chains.push(format!("[{clean_last}]null{unshift}{end_fade_suffix}[vclean]"));
     }
 
     // 6. Audio: SFX dari plan + scene
@@ -4096,7 +4120,7 @@ mod tests {
         assert!(fc.contains("[vcam][mv0]overlay="), "{fc}");
         assert!(fc.contains("color=white@0.85"), "transisi flash");
         assert!(fc.contains("pad=1080:1920:(ow-iw)/2:'clip(1920*0.500-ih/2\\,0\\,oh-ih)':color=white"));
-        assert!(fc.contains("[mv2o]ass='x.ass'[vout]"), "ASS tetap paling atas: {fc}");
+        assert!(fc.contains("ass='x.ass'") && fc.contains("[mv2o][vtxt]overlay="), "ASS tetap paling atas: {fc}");
 
         // Mode behind: drift + di bawah media depan; edit_has_behind_media mendeteksi file terisi.
         let behind_spec = serde_json::json!({
@@ -4148,7 +4172,7 @@ mod tests {
         assert!(fb.contains("blend=all_mode=screen"), "screen blend asli: {fb}");
         assert!(fb.contains("[mv0o]"), "screen menghasilkan label keluaran: {fb}");
         assert!(fb.contains("fade=t=in"), "behind soft fade-in: {fb}");
-        assert!(fb.contains("crop=1080:"), "behind full-width box: {fb}");
+        assert!(fb.contains("scale=1080:1248"), "behind full-width box: {fb}");
         assert!(gb.media_inputs[0].path.ends_with("chart.mp4"), "behind di-overlay lebih dulu");
 
         // Mode grid: clip asli + B-roll di-hstack/vstack.
@@ -4244,7 +4268,7 @@ mod tests {
         let fc = &gc.filter_complex;
         assert!(gc.has_clean);
         assert!(fc.contains("split=2[vclpre][vbsrc]"), "latar Live dari cabang bersih: {fc}");
-        assert!(fc.contains("[vclpre]ass='x.ass'[vclean]"), "{fc}");
+        assert!(fc.contains("[vclpre]null[vclean]"), "{fc}");
         assert!(fc.contains("split=2[vmain][vcl]"), "clean split sebelum media: {fc}");
         assert!(fc.contains("[vcl][cv1]overlay="), "stiker ikut di clean plate: {fc}");
         assert!(!fc.contains("[vcl][mv0"), "aset behind tidak masuk clean plate: {fc}");
@@ -4349,7 +4373,7 @@ mod tests {
         });
         let fc = &g.filter_complex;
         assert!(fc.contains("split=2[vpre][vbsrc]"), "{fc}");
-        assert!(fc.contains("[vpre]ass='x.ass'[vout]"), "{fc}");
+        assert!(fc.contains("ass='x.ass'") && fc.contains("[vpre][vtxt]overlay="), "{fc}");
         let base = fc.split(';').find(|c| c.ends_with("[vbase]")).expect("rantai vbase");
         assert!(!base.contains("ass="), "{base}");
         assert!(base.contains("scale=540:960"), "{base}");

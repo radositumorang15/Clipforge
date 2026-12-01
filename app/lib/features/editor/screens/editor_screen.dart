@@ -4593,6 +4593,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _initEditSettingsFromClip(activeClip);
         _initCaptionsFromClip(activeClip);
       }
+    } else if (!activeClip.hasMotionPlan) {
+      final fresh = clips.where((c) => c.id == activeClip!.id).firstOrNull;
+      if (fresh != null && fresh.hasMotionPlan) {
+        final synced = activeClip.copyWith(
+          motionSpec: fresh.motionSpec,
+          motionRev: fresh.motionRev,
+        );
+        _currentClip = synced;
+        activeClip = synced;
+        _initEditSettingsFromClip(synced);
+      }
     }
 
     // Reset dari Review (atau layar lain): clear state lokal Editor agar media/motion hilang.

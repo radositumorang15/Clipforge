@@ -1,8 +1,18 @@
 {
   "id": "quote_serif_kinetic_card",
   "name": "Quote Serif Kinetic Card",
-  "description": "Kartu video 4:3 bersudut bulat di kanvas hitam 9:16, kamera terkunci tanpa cut/zoom. Teks kinetik 1-4 kata per blok: kata kecil (sans bold) + kata kunci besar (serif), [kurung]/\"kutip\", kata emas bercahaya, satu punch selebar kartu, dan fade ke hitam di akhir.",
-  "source": "builtin",
+  "description": "Kartu video bersudut bulat di kanvas hitam, teks serif kinetik: ketik+kursor, slide bermasker, sweep dim kanan-ke-kiri, tracking-out emas, expand penuh. v2 diukur frame per frame (30 fps).",
+  "source": "learned",
+  "reference": {
+    "file": "c6754bf0 (thequotebuddy_video_no_watermark.mp4)",
+    "size": [
+      576,
+      1024
+    ],
+    "fps": 30,
+    "duration_s": 17.0,
+    "measurement": "510 frame diekstrak; tepi kartu dari piksel non-hitam; pergeseran kamera via phase correlation; timing blok dari piksel putih; lebar teks per frame untuk kurva animasi; luma rata-rata untuk fade akhir. Resolusi rendah, font hanya perkiraan."
+  },
   "graphics": {
     "enabled": false,
     "families": [],
@@ -10,56 +20,514 @@
     "micro_items": false,
     "sfx": false
   },
+  "layout": {
+    "canvas": {
+      "aspect": "9:16",
+      "background": "#000000",
+      "blur_fill": false,
+      "note": "TERUKUR: latar hitam murni, bukan blur-fill"
+    },
+    "card": {
+      "width_pct_canvas": 0.9,
+      "aspect_w_over_h": 1.33,
+      "rect_px_at_576x1024": {
+        "x": 29,
+        "y": 317,
+        "w": 518,
+        "h": 390
+      },
+      "center_y_pct_canvas": 0.5,
+      "corner_radius_px_at_576w": 50,
+      "corner_radius_pct_canvas_w": 0.087,
+      "corner_radius_confidence": "ESTIMASI dari kurva tepi (+-5 px)",
+      "source_crop": "sumber 16:9 dipotong ke ~4:3 (sekitar 75% lebar), titik tengah mengikuti pembicara",
+      "shadow": {
+        "present": false,
+        "measured": "piksel kanvas di luar kartu tepat 0 (hitam murni), tanpa bayangan jatuh",
+        "confidence": "terukur"
+      },
+      "border": {
+        "width_px": 0,
+        "measured": "profil tepi kiri/atas: 0 lalu langsung isi video (~40-47), tanpa garis, rim terang, atau outline",
+        "confidence": "terukur"
+      }
+    }
+  },
   "camera": {
     "mode": "locked_single",
     "punch_zoom": 1.0,
+    "drift_per_shot": 0.0,
     "framing": "card_inset",
     "split_screen": false,
-    "card": {
-      "width_pct_canvas": 0.9,
-      "aspect_w_over_h": 1.3333,
-      "corner_radius_pct_canvas_w": 0.087,
-      "center_y_pct_canvas": 0.5,
-      "background": "#000000",
-      "border_width_px": 0,
-      "shadow": false
+    "reframe_levels": [
+      1.0
+    ],
+    "measured": "pergeseran latar rata-rata 0.11 px antar frame, maks 0.8 px: kamera terkunci, tanpa cut dan tanpa zoom",
+    "cuts": 0
+  },
+  "transitions": {
+    "camera_cut": {
+      "type": "none",
+      "flash": false,
+      "dissolve": false,
+      "zoom": false
+    },
+    "word_pop": {
+      "use": "kata kecil dan kata kunci biasa",
+      "mechanism": "kata/kelompok kata muncul keras (tanpa fade) pada onset ucapan; kelompok berikutnya menambah ke blok yang sama",
+      "example": "'time' di 1.63 s, 'to become' menyusul di 1.83 s (selisih 0.2 s)",
+      "tracking_drift_px_per_s": 17,
+      "confidence": "terukur di 1 blok"
+    },
+    "tracking_out_glow": {
+      "use": "kata emas (maks 1 per klip)",
+      "width_keyframes_px_at_576w": [
+        { "t_ms": 0, "w": 221 },
+        { "t_ms": 133, "w": 235 },
+        { "t_ms": 267, "w": 253 },
+        { "t_ms": 400, "w": 268 },
+        { "t_ms": 533, "w": 275 },
+        { "t_ms": 800, "w": 278 }
+      ],
+      "width_growth": 1.26,
+      "easing": "ease_out",
+      "glow_ramp": "intensitas naik sekitar 36% dalam 0.8 s lalu stabil",
+      "hold_s": 1.0,
+      "exit": "hard cut bersama blok",
+      "confidence": "terukur (lebar + piksel glow)"
+    },
+    "punch_expand": {
+      "use": "satu kata/frasa punch per klip, selebar kartu",
+      "width_keyframes_px_at_576w": [
+        { "t_ms": 0, "w": 26 },
+        { "t_ms": 67, "w": 123 },
+        { "t_ms": 133, "w": 238 },
+        { "t_ms": 200, "w": 396 },
+        { "t_ms": 267, "w": 493 }
+      ],
+      "final_width_pct_card": 0.95,
+      "duration_ms": 270,
+      "easing": "ease_out",
+      "hold_ms": 450,
+      "exit": "hard cut",
+      "confidence": "terukur (1 kejadian)"
+    },
+    "letter_wipe": {
+      "status": "DIKOREKSI setelah analisis frame per frame",
+      "variants": [
+        {
+          "id": "static_tail_dim",
+          "use": "[FORWARD], [courage]",
+          "mechanism": "huruf awal putih penuh, 30-45% huruf terakhir (termasuk kurung penutup) redup ~45% putih; zona redup TIDAK bergerak selama blok",
+          "evidence": "FORWARD: 'ARD]' abu stabil 4.47-4.93 s",
+          "confidence": "terukur visual"
+        },
+        {
+          "id": "sweep_dim_right_to_left",
+          "use": "\"VISION\"",
+          "mechanism": "setelah muncul putih penuh, huruf meredup satu per satu dari huruf TERAKHIR ke pertama dengan tepi gradien lembut; sekitar 1 huruf per 0.1 s; sisa huruf hilang sekaligus di akhir blok",
+          "evidence": "VISION: N redup 6.00, ON 6.10, ION 6.20, SION 6.33, blok hilang 6.57",
+          "confidence": "terukur visual"
+        },
+        {
+          "id": "fade_in_left_to_right",
+          "use": "yourself",
+          "mechanism": "muncul abu redup lalu memutih dari kiri ke kanan dalam ~0.5 s",
+          "confidence": "ESTIMASI"
+        }
+      ],
+      "rule": "pilih satu varian per blok; jangan semua blok memakai efek yang sama"
+    },
+    "end_fade_to_black": {
+      "start_s": 14.83,
+      "duration_ms": 330,
+      "curve": "linear",
+      "applies_to": "video dan teks sekaligus",
+      "mean_luma_keyframes": [
+        { "t_ms": 0, "v": 49.5 },
+        { "t_ms": 130, "v": 34.3 },
+        { "t_ms": 200, "v": 23.0 },
+        { "t_ms": 270, "v": 12.0 },
+        { "t_ms": 330, "v": 1.2 }
+      ],
+      "black_tail_s": 1.8,
+      "black_tail_note": "ada di referensi; untuk Shorts cukup 0.3-0.6 s",
+      "confidence": "terukur"
+    },
+    "none_used": [
+      "flash",
+      "zoom_punch",
+      "push_in",
+      "dissolve",
+      "whip",
+      "glitch",
+      "shake",
+      "sfx",
+      "music"
+    ],
+    "text_exit_hard_cut": {
+      "applies_to": "kata kecil (kicker) dan sisa kata kunci di akhir blok",
+      "mechanism": "hilang dalam 1-2 frame (<=67 ms)",
+      "not_applies_to": "kata kunci bervarian sweep_dim_right_to_left (meredup per huruf dulu)",
+      "confidence": "terukur"
+    },
+    "text_enter_type": {
+      "use": "kata kecil pembuka (kicker) di blok kicker+kata kunci",
+      "mechanism": "diketik huruf demi huruf dengan kursor '|' tipis putih di ujung; kursor berhenti dan hilang saat kata kunci muncul atau di akhir blok",
+      "font": "serif reguler (walk, peripheral, own) ATAU sans bold (time to become, instead of)",
+      "speed": "sekitar 33 huruf/s (walk: 4 huruf dalam 0.34 s)",
+      "evidence": "w| 3.53 s, wal| 3.73 s, walk| 3.87 s; 'peripheral' terbuka dari kiri ke kanan",
+      "confidence": "terukur visual (3 blok)"
     }
   },
   "typography": {
-    "mode": "lockup",
-    "emphasis_font": "Playfair Display",
-    "support_font": "Montserrat Bold",
-    "emphasis_size": 72.0,
-    "support_size": 34.0,
-    "color": "#FFFFFF",
-    "emphasis_color": "#FFFFFF",
-    "uppercase": false,
-    "emphasis_uppercase": true,
-    "position_y": 0.52,
-    "shadow": 0.0,
-    "outline": 0.0,
+    "mode": "kinetic_lockups",
     "layout": "kinetic_lockups",
-    "accent_color": "#FBF1BB",
-    "accent_style": "serif",
-    "accent_font": "Playfair Display",
-    "accent_every": 4,
-    "glow": 0.8,
-    "glow_color": "#F5C518",
-    "align": "auto",
-    "text_anim": "quote_card"
+    "fonts": {
+      "status": "dicocokkan visual dengan render kandidat; mirip, bukan identik (font asli kemungkinan berlisensi)",
+      "serif_regular": {
+        "pick": "Newsreader",
+        "fallback": ["Libre Caslon Text", "Playfair Display"],
+        "use": "kicker kecil, 'yourself', 'peripheral', 'walk forward with more', '[courage]'",
+        "tracking": "-0.01em (rapat)"
+      },
+      "serif_italic": {
+        "pick": "Newsreader Italic",
+        "use": "'and start', 'becoming', 'the man' (vertikal)"
+      },
+      "serif_bold": {
+        "pick": "Gelasio Bold",
+        "fallback": ["Libre Caslon Text Bold"],
+        "use": "'instead of', 'acting', 'like it', 'and putting it'",
+        "tracking": "-0.01em"
+      },
+      "serif_display_caps": {
+        "pick": "Playfair Display",
+        "fallback": ["Bodoni Moda"],
+        "use": "VISION, WANNA, BE, YOU, A MAN, GET IT!",
+        "tracking": "VISION 0.02em; A MAN/WANNA/BE/YOU 0.18-0.25em"
+      },
+      "sans_small_bold": {
+        "pick": "Poppins Bold",
+        "use": "'time to become' dan kicker sans lain"
+      },
+      "sans_heavy_bracket": {
+        "pick": "Archivo Black",
+        "fallback": ["Montserrat Black"],
+        "use": "[FORWARD], [OFF]; kurung siku ikut font ini"
+      },
+      "bundle_note": "font harus dibundel (TTF OFL dari Google Fonts) karena libass butuh TTF/OTF; fontsource hanya woff"
+    },
+    "sizes_at_576w": {
+      "support_text_height_px": 18,
+      "keyword_cap_height_px": 38,
+      "punch_cap_height_px": 94,
+      "support_pct_canvas_w": 0.031,
+      "keyword_cap_pct_canvas_w": 0.066,
+      "punch_cap_pct_canvas_w": 0.163,
+      "ratio_keyword_vs_support": 2.1,
+      "note": "tinggi bbox terukur; ukuran font = perkiraan (cap height ~0.7 em)"
+    },
+    "colors": {
+      "text": "#FFFFFF",
+      "wipe_unspoken": "#FFFFFF at 0.45",
+      "glow_core": "#FBF1BB",
+      "glow_halo": "#F5C518"
+    },
+    "glow": {
+      "layers": [
+        { "blur_px_at_576w": 14, "opacity": 0.8 },
+        { "blur_px_at_576w": 30, "opacity": 0.35 }
+      ],
+      "confidence": "ESTIMASI; warna inti terukur (251,241,187)"
+    },
+    "tracking": {
+      "keyword_serif_caps": "lebar 0.10-0.15 em",
+      "micro_caps": "0.3 em",
+      "support_sans": "rapat"
+    },
+    "shadow": null,
+    "outline": 0.0,
+    "placement": {
+      "band_y_pct_card": [0.46, 0.58],
+      "x": "bervariasi kiri/tengah/kanan mengikuti ruang kosong di samping wajah; teks boleh di atas pakaian gelap, jangan menutup wajah (wajah di 10-40% tinggi kartu)",
+      "anchored_to": "kartu video (bukan kanvas)"
+    },
+    "pacing": {
+      "words_per_block": "1-4",
+      "block_lifetime_s": { "min": 0.6, "max": 1.7, "typical": 1.2 },
+      "gap_between_blocks_s": { "min": 0.0, "max": 0.7, "typical": 0.5 },
+      "text_coverage_of_clip": 0.7,
+      "blocks_in_reference": 10,
+      "block_windows_s": [
+        [0.37, 1.13],
+        [1.63, 3.03],
+        [3.53, 5.23],
+        [5.5, 6.57],
+        [7.3, 7.97],
+        [8.47, 9.07],
+        [9.3, 10.67],
+        [10.9, 14.03],
+        [14.07, 14.83]
+      ],
+      "phrase_accumulation": "satu blok memegang frasa 2-4 kata yang menumpuk saat diucapkan (time -> time to become -> + A MAN) selama 1.0-1.7 s; JANGAN satu blok per kata"
+    },
+    "lockups": [
+      {
+        "id": "kicker_keyword_offset",
+        "desc": "kata kecil kiri-atas + kata kunci besar kanan-bawah, sedikit tumpang tindih",
+        "examples": ["and I was / LIKE", "walk / [FORWARD]", "own / yourself", "peripheral / \"VISION\""],
+        "freq": "dominan (~60% blok)"
+      },
+      {
+        "id": "punch_full_width",
+        "desc": "satu frasa pendek selebar 95% kartu, serif caps, abu-putih",
+        "examples": ["GET IT!"],
+        "budget": "maks 1 per klip"
+      },
+      {
+        "id": "glow_gold_word",
+        "desc": "serif caps ber-tracking lebar, emas bercahaya, di atas kata kecil bold",
+        "examples": ["time to become / A MAN"],
+        "budget": "maks 1 per 15 s"
+      },
+      {
+        "id": "cascade_decay",
+        "desc": "tiga baris turun, ukuran 100% / 60% / 45%",
+        "examples": ["instead of / acting / like it"],
+        "budget": "maks 1 per klip"
+      },
+      {
+        "id": "micro_caps_single",
+        "desc": "satu kata serif caps kecil dengan tracking sangat lebar",
+        "examples": ["YOU", "BE"]
+      },
+      {
+        "id": "italic_whisper",
+        "desc": "serif italic kecil, tanpa kata kunci",
+        "examples": ["and start", "becoming"]
+      }
+    ],
+    "emphasis_wrappers": {
+      "bracket": {
+        "use": "kata kunci aksi/hasil, huruf besar atau kecil",
+        "examples": ["[FORWARD]", "[courage]", "[OFF]"],
+        "budget": "sekitar 1 dari 3 blok"
+      },
+      "quotes": {
+        "use": "istilah/kutipan",
+        "examples": ["\"VISION\""],
+        "budget": "maks 1 per klip"
+      }
+    },
+    "keyword_choice": "satu kata kunci per blok: kata benda/kerja bermuatan makna. Kata fungsi (kalau, ya, iya, itu, dan, yang) tidak boleh jadi kata kunci dan hanya boleh jadi kicker kecil",
+    "sizes_relative_to_card_width": {
+      "keyword_cap_height": 0.073,
+      "support_text_height": 0.035,
+      "punch_cap_height": 0.18,
+      "note": "hasil klip pengguna (Resiko Batuk) terukur 0.047 untuk kata kunci dan ~0.020 untuk kata kecil = sekitar 64% dan 57% dari referensi"
+    }
+  },
+  "vignette": {
+    "type": "none"
   },
   "grade": {
     "preset": "low_key_neutral_warm",
-    "intensity": 0.35,
-    "vignette": 0.0,
-    "grain": 0.0
+    "intensity": 0.75,
+    "measured_on_output_excluding_text": {
+      "luma_percentiles": { "p1": 0, "p5": 0, "p25": 10, "p50": 43, "p75": 79, "p95": 105, "p99": 147 },
+      "mean_saturation_pct": 11.2,
+      "mean_rgb": [51, 46, 46],
+      "shadow_rgb_luma_lt_30": [10, 9, 9],
+      "mid_rgb_luma_80_140": [100, 90, 90],
+      "highlight_rgb_luma_gt_170": [198, 192, 185]
+    },
+    "look": "gelap (low-key), hitam menempel di 0 (p5=0), tanpa highlight terbakar (p99=147), warna hampir netral dengan sedikit hangat di midtone/highlight (R sekitar +10 di atas G/B), saturasi rendah (11%)",
+    "caveat": "diukur pada hasil akhir, tidak bisa dipisahkan dari footage sumber (studio gelap). Jangan menambah grade berat; cocokkan statistik di atas sebagai target dan jangan melampaui.",
+    "grain": 0.0,
+    "vignette": "tidak ada vignette terpisah yang terukur"
+  },
+  "audio": {
+    "music": false,
+    "sfx_on_cut": false,
+    "note": "hanya suara asli; tidak ada bed musik (jeda ucapan mencapai -70 dBFS)"
   },
   "effects": {
     "hit_frames": 0,
     "hit_style": "none",
-    "text_card_every_s": 0,
-    "end_fade_ms": 330,
-    "black_tail_ms": 450
+    "text_card_every_s": 0
   },
-  "director_notes": "Sinematik dan tenang: kartu 4:3 bersudut bulat terkunci di kanvas hitam, semua gerak ada di teks kinetik. Satu kata kunci per blok (serif besar) + kata kecil (sans bold). Maksimal satu kata emas bercahaya (#FBF1BB/#F5C518) dan satu punch selebar kartu per klip. Teks muncul hard pop pada onset ucapan, keluar hard cut, lalu video dan teks fade ke hitam di akhir."
+  "director_notes": "Sinematik dan tenang: kartu terkunci di kanvas hitam, semua gerak ada di teks. Satu kata kunci per blok, besar dan berserif; kata fungsi kecil dan tebal. Hemat efek: maksimal satu kata emas bercahaya dan satu punch selebar kartu per klip. Teks mengikuti onset ucapan, keluar dengan hard cut, lalu fade ke hitam di akhir. Hindari zoom, cut kamera, flash, glitch, dan musik. Efek visual saja tidak membuat konten orisinal: tetap butuh komentar atau konteks sendiri. v2: setiap blok memilih primitif BERBEDA; jangan ulang satu efek di semua blok. Kata fungsi (kalau, ya, itu, dan, yang) hanya jadi kicker kecil, kata kunci = kata benda/kerja bermakna.",
+  "schema_note": "v2: key baru typography.fonts, text_primitives, text_timeline. Sanitize/parser/renderer harus diubah untuk key ini.",
+  "version": 2,
+  "text_primitives": {
+    "caret_type": {
+      "desc": "huruf muncul satu per satu dari kiri; kursor '|' putih tipis (lebar ~2px, tinggi = x-height*1.3) menempel di huruf terakhir; kursor hilang <=0.1 s setelah huruf terakhir",
+      "cps": "33-41 huruf/s",
+      "samples": ["'and I was' 0.37-0.57 s", "'walk' 3.53-3.87 s", "'and putting it' 14.03-14.37 s"]
+    },
+    "pop": {
+      "desc": "muncul penuh dalam 1 frame, tanpa fade; kata tambahan ditambah ke kanan (append), kata sebelumnya tidak bergerak",
+      "samples": ["time 1.70", "to become 1.90", "walk 9.37, forward 9.67, with more 9.87"]
+    },
+    "fade_in_grey_to_white": {
+      "desc": "opacity 45% lalu 100% dalam ~0.13 s",
+      "samples": ["LIKE 0.63-0.77", "becoming 11.07-11.27"]
+    },
+    "slide_in_left_masked": {
+      "desc": "teks bergeser dari kiri ke posisi akhir dengan ease-out ~0.27 s, dipotong (clip) di tepi kiri kotak barisnya sehingga huruf kanan muncul lebih dulu",
+      "offset_awal": "sekitar -0.6 x lebar kata",
+      "samples": ["peripheral 5.33-5.60", "own 8.33-8.47", "and start 10.77-10.97"]
+    },
+    "slide_up_blur_masked": {
+      "desc": "naik dari bawah dalam kotak barisnya, ease-out, blur gerak ~4px hilang ke 0 dalam ~0.2 s",
+      "samples": ["yourself 8.53-8.73", "BE 12.37-12.6"]
+    },
+    "tail_dim_static": {
+      "desc": "huruf awal 100% putih, 30-45% huruf akhir 45% putih, tidak bergerak",
+      "samples": ["[FORWARD] ARD] 4.47-4.97", "[OFF] FF] 14.37-14.90", "[courage] age 10.17-10.57"]
+    },
+    "sweep_dim_rtl": {
+      "desc": "huruf meredup satu per satu dari huruf terakhir ke awal, tepi gradien lembut; ~1 huruf per 0.1 s sampai tersisa 3-4 huruf redup",
+      "samples": ["VISION: N 6.00, ON 6.10, ION 6.20, SION 6.33"]
+    },
+    "tracking_out_glow": {
+      "desc": "huruf kapital serif ber-tracking: dari rapat ke lebar selama ~0.9 s, ease-out, glow emas",
+      "samples": ["A MAN 2.10-3.00: lebar 221 -> 278 px"],
+      "glow": { "core": "#FBF1BB", "halo": "#F5C518", "blur_px": 10 }
+    },
+    "punch_expand": {
+      "desc": "kapital serif raksasa (tinggi huruf ~18% lebar kartu) membesar dari tengah dalam 270 ms lalu hold; sebagian huruf terpotong tepi kartu",
+      "samples": ["(GET IT!) 7.27-7.47 hold sampai 7.97"]
+    },
+    "word_swap_caps": {
+      "desc": "kata kapital berurutan, satu kata satu waktu menggantikan sebelumnya, tracking lebar, di tengah",
+      "samples": ["YOU 11.97, WANNA 12.17, BE 12.37 (masing-masing ~0.2 s)"]
+    },
+    "cascade_decay": {
+      "desc": "baris menumpuk ke bawah-kanan, tiap baris lebih kecil (~0.8x) dan rata kanan",
+      "samples": ["instead of 12.67, acting 13.37, like it 13.67"]
+    },
+    "vertical_rotated": {
+      "desc": "frasa kecil italic diputar sekitar -75 derajat naik di samping kata",
+      "samples": ["'the man' 11.67-11.97"]
+    },
+    "exit_fade_dim": {
+      "desc": "semua teks blok meredup ke ~45% dalam ~0.1-0.13 s lalu hilang",
+      "samples": ["blok 1 di 1.10-1.23", "blok 6 di 9.00-9.10", "blok 7 di 10.47-10.67"]
+    },
+    "exit_hard_cut": {
+      "desc": "hilang 1-2 frame",
+      "samples": ["A MAN 3.03", "[FORWARD] 5.03", "VISION 6.57", "GET IT! 8.00", "instead of 14.03"]
+    },
+    "exit_backspace": {
+      "desc": "kicker dihapus cepat dari kanan (ESTIMASI, 1 sampel)",
+      "samples": ["walk 5.17-5.30"]
+    },
+    "end_fade_to_black": {
+      "desc": "seluruh kartu + teks gelap ke hitam 330 ms mulai 14.83 s, ekor hitam ~1.8 s"
+    }
+  },
+  "text_timeline": [
+    {
+      "block": 1,
+      "t": [0.33, 1.13],
+      "layout": "kicker kiri-atas + kata kunci kanan-bawah",
+      "events": [
+        { "t": 0.37, "text": "and I was", "font": "serif_regular", "size": "support", "prim": "caret_type", "end": 0.57 },
+        { "t": 0.63, "text": "LIKE", "font": "serif_regular", "size": "keyword", "prim": "fade_in_grey_to_white", "end": 0.77 }
+      ],
+      "exit": "exit_fade_dim 1.10-1.23"
+    },
+    {
+      "block": 2,
+      "t": [1.5, 3.03],
+      "layout": "tengah",
+      "events": [
+        { "t": 1.7, "text": "time", "font": "sans_small_bold", "size": "support", "prim": "pop" },
+        { "t": 1.9, "text": "to become", "font": "sans_small_bold", "size": "support", "prim": "pop", "append": true },
+        { "t": 2.1, "text": "A MAN", "font": "serif_display_caps", "size": "keyword", "prim": "tracking_out_glow", "end": 3.0 }
+      ],
+      "exit": "exit_hard_cut 3.03"
+    },
+    {
+      "block": 3,
+      "t": [3.5, 5.27],
+      "layout": "kicker atas, kata kunci bawah kiri-tengah",
+      "events": [
+        { "t": 3.53, "text": "walk", "font": "serif_regular", "size": "support", "prim": "caret_type", "end": 3.87 },
+        { "t": 4.47, "text": "[FORWARD]", "font": "sans_heavy_bracket", "size": "keyword", "prim": "tail_dim_static", "dim_chars": 4 }
+      ],
+      "exit": "FORWARD exit_hard_cut 5.03; walk exit_backspace 5.17-5.30"
+    },
+    {
+      "block": 4,
+      "t": [5.37, 6.57],
+      "layout": "kicker atas, kata kunci bawah, selebar kartu",
+      "events": [
+        { "t": 5.33, "text": "peripheral", "font": "serif_regular", "size": "support", "prim": "slide_in_left_masked", "end": 5.6 },
+        { "t": 5.8, "text": "”VISION”", "font": "serif_display_caps", "size": "keyword", "prim": "pop" },
+        { "t": 6.0, "text": "VISION", "prim": "sweep_dim_rtl", "end": 6.33 }
+      ],
+      "exit": "exit_hard_cut 6.57"
+    },
+    {
+      "block": 5,
+      "t": [7.3, 7.97],
+      "layout": "penuh",
+      "events": [
+        { "t": 7.27, "text": "(GET IT!)", "font": "serif_display_caps", "size": "punch", "prim": "punch_expand", "end": 7.47 }
+      ],
+      "exit": "exit_hard_cut 8.00"
+    },
+    {
+      "block": 6,
+      "t": [8.37, 9.07],
+      "layout": "kicker kecil kiri, kata kunci besar di bawah",
+      "events": [
+        { "t": 8.33, "text": "own", "font": "serif_regular", "size": "support", "prim": "slide_in_left_masked", "end": 8.47 },
+        { "t": 8.53, "text": "yourself", "font": "serif_regular", "size": "keyword", "prim": "slide_up_blur_masked", "end": 8.73 }
+      ],
+      "exit": "exit_fade_dim 9.00-9.10"
+    },
+    {
+      "block": 7,
+      "t": [9.3, 10.67],
+      "layout": "frasa atas, kata kunci bawah",
+      "events": [
+        { "t": 9.37, "text": "walk", "font": "serif_regular", "size": "support", "prim": "pop" },
+        { "t": 9.67, "text": "forward", "prim": "pop", "append": true },
+        { "t": 9.87, "text": "with more", "prim": "pop", "append": true },
+        { "t": 10.17, "text": "[courage]", "font": "serif_regular", "size": "keyword", "prim": "tail_dim_static", "dim_chars": 3 }
+      ],
+      "exit": "exit_fade_dim 10.47-10.67"
+    },
+    {
+      "block": 8,
+      "t": [10.8, 14.03],
+      "layout": "campuran kanan lalu tengah",
+      "events": [
+        { "t": 10.77, "text": "and start", "font": "serif_italic", "size": "support", "prim": "slide_in_left_masked", "end": 10.97 },
+        { "t": 11.07, "text": "becoming", "font": "serif_italic", "size": "support+", "prim": "fade_in_grey_to_white", "end": 11.27 },
+        { "t": 11.67, "text": "the man", "font": "serif_italic", "size": "support", "prim": "vertical_rotated" },
+        { "t": 11.97, "text": "YOU", "prim": "word_swap_caps" },
+        { "t": 12.17, "text": "WANNA", "prim": "word_swap_caps" },
+        { "t": 12.37, "text": "BE", "prim": "slide_up_blur_masked", "end": 12.6 },
+        { "t": 12.67, "text": "instead of", "font": "serif_bold", "size": "keyword", "prim": "pop" },
+        { "t": 13.37, "text": "acting", "font": "serif_bold", "size": "cascade_decay", "prim": "cascade_decay" },
+        { "t": 13.67, "text": "like it", "font": "serif_bold", "size": "cascade_decay", "prim": "cascade_decay" }
+      ],
+      "exit": "exit_hard_cut 14.03"
+    },
+    {
+      "block": 9,
+      "t": [14.03, 14.83],
+      "layout": "kicker tengah, kata kunci kanan-bawah",
+      "events": [
+        { "t": 14.03, "text": "and putting it", "font": "serif_bold", "size": "support+", "prim": "caret_type", "end": 14.37 },
+        { "t": 14.37, "text": "[OFF]", "font": "sans_heavy_bracket", "size": "keyword", "prim": "tail_dim_static", "dim_chars": 3 }
+      ],
+      "exit": "end_fade_to_black 14.83-15.03"
+    }
+  ]
 }

@@ -1788,7 +1788,11 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   void _openEditor(Clip clip) {
     _videoController?.pause();
     _pauseMotion.value++;
-    final open = _localClipOverrides[clip.id] ?? clip;
+    var open = _localClipOverrides[clip.id] ?? clip;
+    final motionOverride = _motionPlanOverrides[clip.id];
+    if (motionOverride != null) {
+      open = open.copyWith(motionSpec: motionOverride);
+    }
     ref.read(selectedClipIdProvider.notifier).select(open.id);
     context.go('/editor?clipId=${open.id}', extra: open);
   }
