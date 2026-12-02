@@ -294,48 +294,77 @@ fn face_keyframes(track: &FaceTrack, axis_x: bool, deadzone: f64) -> Vec<(f64, f
     let mut samples: Vec<(f64, f64)> = track
         .samples
         .iter()
-        .filter(|s| s.t.is_finite() && s.cx.is_finite() && s.cy.is_finite())
+        .filter(|s| s.t.is_finite() && s.cx.is_finite() && s.cy.is_finite() && s.w >= 0.045)
         .map(|s| (s.t.max(0.0), if axis_x { s.cx } else { s.cy }.clamp(0.0, 1.0)))
         .collect();
+    if samples.is_empty() {
+        samples = track
+            .samples
+            .iter()
+            .filter(|s| s.t.is_finite() && s.cx.is_finite() && s.cy.is_finite())
+            .map(|s| (s.t.max(0.0), if axis_x { s.cx } else { s.cy }.clamp(0.0, 1.0)))
+            .collect();
+    }
     samples.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     if samples.is_empty() {
         return Vec::new();
     }
-    // Median filter 5 sampel untuk membuang deteksi meleset
-    let vals: Vec<f64> = samples.iter().map(|s| s.1).collect();
-    let smoothed: Vec<(f64, f64)> = samples
-        .iter()
-        .enumerate()
-        .map(|(i, s)| {
-            let lo = i.saturating_sub(2);
-            let hi = (i + 3).min(vals.len());
-            let mut win: Vec<f64> = vals[lo..hi].to_vec();
-            win.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            (s.0, win[win.len() / 2])
-        })
-        .collect();
-
-    let mut out = vec![(0.0, smoothed[0].1)];
-    let mut current = smoothed[0].1;
-    let mut pending: Option<(f64, usize)> = None;
-    for (i, (t, v)) in smoothed.iter().enumerate() {
-        if (v - current).abs() > deadzone {
-            match pending {
-                Some((start_t, start_i)) if i - start_i >= 1 => {
-                    // Waktu perpindahan = antara sampel lama terakhir dan sampel baru pertama
-                    let prev_t = if start_i > 0 { smoothed[start_i - 1].0 } else { start_t };
-                    out.push(((prev_t + start_t) / 2.0, *v));
-                    current = *v;
-                    pending = None;
-                }
-                None => pending = Some((*t, i)),
-                _ => {}
-            }
-        } else {
-            pending = None;
+    // Pecah per batas shot saat wajah melompat >= 0.16 agar median filter 5 sampel
+    // tidak melintasi pergantian kamera dan perpindahan terjadi tepat di frame cut.
+    let mut chunks: Vec<&[(f64, f64)]> = Vec::new();
+    let mut chunk_start = 0usize;
+    for i in 1..samples.len() {
+        if (samples[i].1 - samples[i - 1].1).abs() >= 0.16 {
+            chunks.push(&samples[chunk_start..i]);
+            chunk_start = i;
         }
     }
-    thin_keyframes(out, 0.9, 48)
+    chunks.push(&samples[chunk_start..]);
+
+    let mut out: Vec<(f64, f64)> = Vec::new();
+    for (c_idx, chunk) in chunks.iter().enumerate() {
+        if chunk.len() == 1 && c_idx > 0 && c_idx + 1 < chunks.len() {
+            // 1 sampel terisolasi di tengah klip = glitch detektor, abaikan.
+            continue;
+        }
+        let smoothed: Vec<(f64, f64)> = chunk
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let lo = i.saturating_sub(2);
+                let hi = (i + 3).min(chunk.len());
+                let mut win: Vec<f64> = chunk[lo..hi].iter().map(|x| x.1).collect();
+                win.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                (s.0, win[win.len() / 2])
+            })
+            .collect();
+        let start_t = if out.is_empty() {
+            0.0
+        } else {
+            let prev_t = chunks[c_idx - 1].last().map(|x| x.0).unwrap_or(smoothed[0].0);
+            (prev_t + smoothed[0].0) / 2.0
+        };
+        let mut current = smoothed[0].1;
+        out.push((start_t, current));
+        let mut pending: Option<(f64, usize)> = None;
+        for (i, (t, v)) in smoothed.iter().enumerate().skip(1) {
+            if (v - current).abs() > deadzone {
+                match pending {
+                    Some((pt, pi)) if i - pi >= 1 => {
+                        let prev_t = smoothed[pi - 1].0;
+                        out.push(((prev_t + pt) / 2.0, *v));
+                        current = *v;
+                        pending = None;
+                    }
+                    None => pending = Some((*t, i)),
+                    _ => {}
+                }
+            } else {
+                pending = None;
+            }
+        }
+    }
+    thin_keyframes(out, 0.55, 96)
 }
 
 /// Buang posisi yang hanya bertahan < `min_hold` detik (wajah utama berganti-ganti di wide shot), lalu
@@ -459,7 +488,29 @@ pub fn build_camera_path(
     face_bias_x: f64,
     face_bias_schedule: &[(f64, f64)],
 ) -> CameraPath {
-    let target_aspect = target_w as f64 / target_h as f64;
+    build_camera_path_with_crop_aspect(
+        plan,
+        face,
+        src_aspect,
+        target_w,
+        target_h,
+        face_bias_x,
+        face_bias_schedule,
+        None,
+    )
+}
+
+pub fn build_camera_path_with_crop_aspect(
+    plan: &ResolvedMotionPlan,
+    face: Option<&FaceTrack>,
+    src_aspect: Option<f64>,
+    target_w: u32,
+    target_h: u32,
+    face_bias_x: f64,
+    face_bias_schedule: &[(f64, f64)],
+    crop_aspect: Option<f64>,
+) -> CameraPath {
+    let target_aspect = crop_aspect.unwrap_or_else(|| target_w as f64 / target_h as f64);
     let mut zoom = Track::new(1.0);
     let mut tilt = Track::new(0.0);
     let mut off_x = Track::new(0.0);
@@ -612,12 +663,42 @@ pub fn build_camera_path(
             base_y = track_from_keyframes(&by, 0.5, 0.7);
 
             if !face_bias_schedule.is_empty() {
-                // Pan eased ±4.6% menjauhi teks; face_c_at menahan anchor di wajah.
-                let pan_base: Vec<(f64, f64)> = face_bias_schedule
+                // Gabungkan jadwal pan teks (±4.6%) DAN perubahan posisi wajah `kx`.
+                // Jika posisi wajah sumber melompat >= 0.16 (ganti shot), gunakan hard jump;
+                // jika wajah tetap dan hanya bias teks bergeser, pan halus dengan Ease::InOutSine.
+                let mut times: Vec<f64> = face_bias_schedule
                     .iter()
-                    .map(|&(t, b)| (t, to_base(face_c_at(t), cw, b.clamp(0.28, 0.72))))
+                    .map(|&(t, _)| t)
+                    .chain(kx.iter().map(|&(t, _)| t))
                     .collect();
-                base_x = track_from_bias_schedule(&pan_base);
+                times.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                times.dedup_by(|a, b| (*a - *b).abs() < 0.05);
+                let t0 = times.first().copied().unwrap_or(0.0);
+                let mut prev_c = face_c_at(t0);
+                let init_v = to_base(prev_c, cw, bias_at(t0, face_bias_schedule, bias0).clamp(0.28, 0.72));
+                let mut tr = Track::new(init_v);
+                let mut prev_t = t0;
+                let mut prev_v = init_v;
+                for t in times.into_iter().skip(1) {
+                    let c = face_c_at(t);
+                    let b = bias_at(t, face_bias_schedule, bias0).clamp(0.28, 0.72);
+                    let v = to_base(c, cw, b);
+                    if (v - prev_v).abs() < 1e-5 {
+                        prev_t = t;
+                        prev_c = c;
+                        continue;
+                    }
+                    if (c - prev_c).abs() >= 0.16 {
+                        tr.jump(t, v);
+                    } else {
+                        let t1 = t.max(prev_t + 0.05);
+                        tr.push(prev_t, t1, prev_v, v, Ease::InOutSine);
+                    }
+                    prev_t = t;
+                    prev_v = v;
+                    prev_c = c;
+                }
+                base_x = tr;
             } else {
                 let bx: Vec<(f64, f64)> = kx
                     .iter()
@@ -632,9 +713,9 @@ pub fn build_camera_path(
 
             // Fokus zoom mengikuti posisi wajah aktual di dalam jendela crop yang stabil,
             // sehingga wajah tetap di frame saat zoom walau base crop belum bergeser.
-            let to_focus = |t: f64, c: f64, win: f64, base: &Track, resting: f64| -> f64 {
+            let to_focus = |t: f64, c: f64, win: f64, base: &Track| -> f64 {
                 if win >= 0.999 {
-                    resting
+                    c.clamp(0.15, 0.85)
                 } else {
                     let x0 = base.value_at(t) * (1.0 - win);
                     ((c - x0) / win).clamp(0.1, 0.9)
@@ -642,17 +723,14 @@ pub fn build_camera_path(
             };
             let fx: Vec<(f64, f64)> = face_keyframes(face, true, 0.03 * cw)
                 .into_iter()
-                .map(|(t, c)| {
-                    let rest = bias_at(t, face_bias_schedule, bias0);
-                    (t, to_focus(t, c, cw, &base_x, rest))
-                })
+                .map(|(t, c)| (t, to_focus(t, c, cw, &base_x)))
                 .collect();
             let fy: Vec<(f64, f64)> = face_keyframes(face, false, 0.04 * ch)
                 .into_iter()
-                .map(|(t, c)| (t, to_focus(t, c, ch, &base_y, 0.5)))
+                .map(|(t, c)| (t, to_focus(t, (c + 0.04).min(0.85), ch, &base_y)))
                 .collect();
-            face_fx = track_from_keyframes(&fx, init_b, 0.5);
-            face_fy = track_from_keyframes(&fy, 0.5, 0.5);
+            face_fx = track_from_keyframes(&fx, fx.first().map(|k| k.1).unwrap_or(init_b), 0.5);
+            face_fy = track_from_keyframes(&fy, fy.first().map(|k| k.1).unwrap_or(0.42), 0.5);
         }
     }
 
@@ -2506,8 +2584,15 @@ fn parse_right_shadow_preset(p: &str) -> (Option<f64>, Option<(u32, u32)>) {
 pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let w = p.target_w;
     let h = p.target_h;
+    let ta = w as f64 / h as f64;
     let src_aspect = p.src_size.map(|(sw, sh)| sw as f64 / sh.max(1) as f64);
-    let cam = build_camera_path(
+    let frame_h = p.fill.frame_height(w, h);
+    let card_rect = p.fill.card_rect(w, h);
+    let ca = match p.fill {
+        BaseFill::CardInset => CARD_INSET_ASPECT,
+        _ => frame_h.map_or(ta, |fh| w as f64 / fh as f64),
+    };
+    let cam = build_camera_path_with_crop_aspect(
         p.plan,
         p.face,
         src_aspect,
@@ -2515,14 +2600,14 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         h,
         p.face_bias_x,
         p.face_bias_schedule,
+        Some(ca),
     );
     let mut chains: Vec<String> = Vec::new();
 
     // Angle manual: posisi jendela crop sumber (bx, by) + fokus zoom di frame target (fx, fy).
-    let ta = w as f64 / h as f64;
     let (win_w, win_h) = match src_aspect {
-        Some(a) if a > ta => (ta / a, 1.0),
-        Some(a) => (1.0, a / ta),
+        Some(a) if a > ca => (ca / a, 1.0),
+        Some(a) => (1.0, a / ca),
         None => (1.0, 1.0),
     };
     let to_base = |c: f64, win: f64| if win >= 0.999 { 0.5 } else { ((c - win / 2.0) / (1.0 - win)).clamp(0.0, 1.0) };
@@ -2556,12 +2641,6 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     }
 
     // 1. Reframe sumber ke rasio target / bingkai (mengikuti wajah bila ada)
-    let frame_h = p.fill.frame_height(w, h);
-    let card_rect = p.fill.card_rect(w, h);
-    let ca = match p.fill {
-        BaseFill::CardInset => CARD_INSET_ASPECT,
-        _ => frame_h.map_or(ta, |fh| w as f64 / fh as f64),
-    };
     let base_crop = match p.src_size {
         Some((sw, sh)) => {
             let (cw, ch) = if (sw as f64 / sh as f64) > ca {
@@ -2602,10 +2681,22 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let fy = override_expr(cam.focus_y.expr(), &ang_fy);
     let sx = cam.shake_expr(w as f64 / 1080.0 * ss, 17.0, 0.0);
     let sy = cam.shake_expr(w as f64 / 1080.0 * ss, 13.0, 1.3);
-    // Titik fokus digeser ke tengah frame seiring zoom (dibatasi tepi gambar)
+    // Titik fokus digeser ke posisi target (bias atau tengah) seiring zoom (dibatasi tepi gambar)
+    let anchor_x = if ang_fx.is_empty() && !p.face_bias_schedule.is_empty() {
+        let clamped: Vec<(f64, f64)> = p
+            .face_bias_schedule
+            .iter()
+            .map(|&(t, b)| (t, b.clamp(0.28, 0.72)))
+            .collect();
+        let bias_tr = track_from_bias_schedule(&clamped);
+        format!("{wms}*({})", bias_tr.expr())
+    } else if ang_fx.is_empty() && (p.face_bias_x - 0.5).abs() > 0.02 {
+        format!("{wms}*{:.3}", p.face_bias_x.clamp(0.28, 0.72))
+    } else {
+        (wms / 2).to_string()
+    };
     let cx = format!(
-        "clip({zw}*{fx}-{}{}\\,0\\,{zw}-{wms})",
-        wms / 2,
+        "clip({zw}*{fx}-{anchor_x}{}\\,0\\,{zw}-{wms})",
         sx.as_ref().map(|s| format!("+{s}")).unwrap_or_default()
     );
     let cy = format!(

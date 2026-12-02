@@ -421,16 +421,29 @@ def _face_cascades():
         )
     return _FACE_CASCADES
 
+def _box_iou(a, b):
+    ax1, ay1, aw, ah = a[:4]
+    bx1, by1, bw, bh = b[:4]
+    ix1, iy1 = max(ax1, bx1), max(ay1, by1)
+    ix2, iy2 = min(ax1 + aw, bx1 + bw), min(ay1 + ah, by1 + bh)
+    iw, ih = max(0, ix2 - ix1), max(0, iy2 - iy1)
+    inter = iw * ih
+    if inter <= 0:
+        return 0.0
+    return inter / float(aw * ah + bw * bh - inter)
+
 def _detect_faces(gray, frontal, profile):
-    """Kotak wajah (x, y, w, h, skor) dalam piksel; profil dicari di dua arah."""
+    """Kotak wajah (x, y, w, h, skor) dalam piksel; profil selalu dicari agar pembicara menyamping tidak hilang."""
     h, w = gray.shape[:2]
     min_size = (max(24, w // 20), max(24, w // 20))
     found = [(*b, 1.0) for b in frontal.detectMultiScale(gray, 1.1, 5, minSize=min_size)]
-    if not found:
-        found += [(*b, 0.7) for b in profile.detectMultiScale(gray, 1.1, 5, minSize=min_size)]
-        flipped = gray[:, ::-1].copy()
-        for (x, y, bw, bh) in profile.detectMultiScale(flipped, 1.1, 5, minSize=min_size):
-            found.append((w - x - bw, y, bw, bh, 0.7))
+    prof_boxes = [(*b, 0.85) for b in profile.detectMultiScale(gray, 1.1, 5, minSize=min_size)]
+    flipped = gray[:, ::-1].copy()
+    for (x, y, bw, bh) in profile.detectMultiScale(flipped, 1.1, 5, minSize=min_size):
+        prof_boxes.append((w - x - bw, y, bw, bh, 0.85))
+    for pb in prof_boxes:
+        if all(_box_iou(pb, fb) < 0.30 for fb in found):
+            found.append(pb)
     return found
 
 def _skin_ratio(bgr, box):
@@ -481,7 +494,10 @@ def faces(req: FacesRequest):
     step = 1.0 / fps
     boxes = []
     second = []
+    shot_cuts = []
     prev = None
+    prev_hist = None
+    last_switch_t = -999.0
     prev_mouths = []  # [(cx, cy, patch, ema_activity)]
     try:
         cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, req.start) * 1000.0)
@@ -501,10 +517,24 @@ def faces(req: FacesRequest):
             fh, fw = frame.shape[:2]
             scale = 480.0 / fw if fw > 480 else 1.0
             small = cv2.resize(frame, (int(fw * scale), int(fh * scale))) if scale < 1.0 else frame
+            hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
+            hist = cv2.calcHist([hsv], [0, 1], None, [16, 16], [0, 180, 0, 256])
+            cv2.normalize(hist, hist)
+            if prev_hist is not None:
+                bhat = cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA)
+                if bhat > 0.36:
+                    shot_cuts.append(round(frame_t, 3))
+                    prev = None
+                    prev_mouths = []
+            prev_hist = hist
+
             gray_raw = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
             gray = cv2.equalizeHist(gray_raw)
             sh, sw = gray.shape[:2]
-            found = [b for b in _detect_faces(gray, frontal, profile) if _skin_ratio(small, b) >= FACE_MIN_SKIN]
+            found = [
+                b for b in _detect_faces(gray, frontal, profile)
+                if (b[2] / sw) >= 0.045 and _skin_ratio(small, b) >= FACE_MIN_SKIN
+            ]
             if not found:
                 continue
 
@@ -534,20 +564,23 @@ def faces(req: FacesRequest):
                 x, y, bw, bh, score = found[idx]
                 area = (bw * bh) / float(sw * sh)
                 act = activities[idx] if len(found) >= 2 else 0.0
-                val = area * score + act * 0.40
+                val = area * score + act * 1.60
                 if prev is not None:
                     cx, cy = (x + bw / 2) / sw, (y + bh / 2) / sh
                     dist = ((cx - prev[0]) ** 2 + (cy - prev[1]) ** 2) ** 0.5
-                    # Histeresis ringan agar tidak bolak-balik saat jeda napas, tetap kalah jika pembicara lain aktif
+                    # Histeresis 1.2s agar tidak bolak-balik gelisah saat jeda napas/anggukan
                     if dist < 0.12:
-                        val += 0.012
-                    val -= dist * 0.03
+                        val += 0.025 if (frame_t - last_switch_t) < 1.2 else 0.010
+                    val -= dist * 0.025
                 return val
 
             main_idx = max(range(len(found)), key=rank)
             main = found[main_idx]
             x, y, bw, bh, score = main
-            prev = ((x + bw / 2) / sw, (y + bh / 2) / sh)
+            new_prev = ((x + bw / 2) / sw, (y + bh / 2) / sh)
+            if prev is not None and ((new_prev[0] - prev[0]) ** 2 + (new_prev[1] - prev[1]) ** 2) ** 0.5 >= 0.15:
+                last_switch_t = frame_t
+            prev = new_prev
             boxes.append({
                 "t": round(frame_t, 3),
                 "x": round(x / sw, 4),
@@ -578,7 +611,7 @@ def faces(req: FacesRequest):
                 })
     finally:
         cap.release()
-    return {"boxes": boxes, "second": second}
+    return {"boxes": boxes, "second": second, "shot_cuts": shot_cuts}
 
 
 @app.post("/v1/gaming/regions", dependencies=[Depends(verify_token)])
