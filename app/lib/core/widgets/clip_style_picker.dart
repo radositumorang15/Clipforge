@@ -13,7 +13,7 @@ import '../theme/cf_radius.dart';
 import '../theme/cf_space.dart';
 
 /// Pilihan gaya klip untuk AI Motion Director + aksi "Pelajari gaya baru" dari video referensi.
-class ClipStylePicker extends ConsumerWidget {
+class ClipStylePicker extends ConsumerStatefulWidget {
   const ClipStylePicker({
     super.key,
     this.enabled = true,
@@ -26,11 +26,85 @@ class ClipStylePicker extends ConsumerWidget {
   final ValueChanged<GamingTranscriptMode>? onGamingTranscriptModeChanged;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<ClipStylePicker> createState() => _ClipStylePickerState();
+}
+
+class _ClipStylePickerState extends ConsumerState<ClipStylePicker> {
+  String? _tabOverride;
+  String? _lastSelectedId;
+
+  static bool _isGamingEntry(Map<String, dynamic> s) {
+    final id = s['id']?.toString();
+    return isGamingStyleId(id) || (id?.contains('gaming') ?? false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final stylesAsync = ref.watch(clipStylesProvider);
     final selected = ref.watch(selectedClipStyleProvider);
     final styles = stylesAsync.value ?? const <Map<String, dynamic>>[];
     final current = styles.where((s) => s['id'] == selected).firstOrNull;
+    final enabled = widget.enabled;
+
+    if (_lastSelectedId != selected) {
+      _lastSelectedId = selected;
+      _tabOverride = isGamingStyleId(selected) ? 'gaming' : 'podcast';
+    }
+    final activeTab =
+        _tabOverride ?? (isGamingStyleId(selected) ? 'gaming' : 'podcast');
+
+    final gamingStyles = styles.where(_isGamingEntry).toList();
+    final podcastStyles = styles.where((s) => !_isGamingEntry(s)).toList();
+    final visibleStyles = activeTab == 'gaming' ? gamingStyles : podcastStyles;
+
+    Widget tabButton(String id, String label, IconData icon, int count) {
+      final active = activeTab == id;
+      return Expanded(
+        child: InkWell(
+          onTap: () => setState(() => _tabOverride = id),
+          borderRadius: const BorderRadius.all(CfRadius.sm),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+            decoration: BoxDecoration(
+              color: active
+                  ? CfColors.brand.withValues(alpha: 0.16)
+                  : Colors.transparent,
+              borderRadius: const BorderRadius.all(CfRadius.sm),
+              border: Border.all(
+                color: active
+                    ? CfColors.brand.withValues(alpha: 0.55)
+                    : Colors.transparent,
+              ),
+            ),
+            child: Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(
+                  icon,
+                  size: 12,
+                  color: active ? CfColors.brand : CfColors.textTertiary,
+                ),
+                const SizedBox(width: 5),
+                Flexible(
+                  child: Text(
+                    '$label ($count)',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: active ? CfColors.textPrimary : CfColors.textSecondary,
+                      fontSize: 11,
+                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
 
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -72,26 +146,57 @@ class ClipStylePicker extends ConsumerWidget {
         const SizedBox(height: CfSpace.s2),
         if (stylesAsync.isLoading && styles.isEmpty)
           const LinearProgressIndicator(minHeight: 2)
-        else
-          Wrap(
-            spacing: 6,
-            runSpacing: 6,
-            children: [
-              for (final s in styles)
-                _StyleChip(
-                  style: s,
-                  selected: s['id'] == selected,
-                  onTap: enabled
-                      ? () => ref
-                          .read(selectedClipStyleProvider.notifier)
-                          .select(s['id'] as String)
-                      : null,
-                  onDelete: enabled && s['source'] != 'builtin'
-                      ? () => _confirmDelete(context, ref, s)
-                      : null,
-                ),
-            ],
+        else ...[
+          Container(
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(
+              color: CfColors.surfaceRaised,
+              borderRadius: const BorderRadius.all(CfRadius.md),
+              border: Border.all(color: CfColors.border),
+            ),
+            child: Row(
+              children: [
+                tabButton('podcast', 'Podcast', LucideIcons.mic, podcastStyles.length),
+                const SizedBox(width: 4),
+                tabButton('gaming', 'Gaming', LucideIcons.gamepad2, gamingStyles.length),
+              ],
+            ),
           ),
+          const SizedBox(height: CfSpace.s2),
+          Container(
+            width: double.infinity,
+            padding: const EdgeInsets.all(8),
+            decoration: BoxDecoration(
+              color: CfColors.surfaceRaised.withValues(alpha: 0.55),
+              borderRadius: const BorderRadius.all(CfRadius.md),
+              border: Border.all(color: CfColors.border.withValues(alpha: 0.7)),
+            ),
+            child: visibleStyles.isEmpty
+                ? const Text(
+                    'Belum ada template di kategori ini.',
+                    style: TextStyle(color: CfColors.textTertiary, fontSize: 11),
+                  )
+                : Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      for (final s in visibleStyles)
+                        _StyleChip(
+                          style: s,
+                          selected: s['id'] == selected,
+                          onTap: enabled
+                              ? () => ref
+                                  .read(selectedClipStyleProvider.notifier)
+                                  .select(s['id'] as String)
+                              : null,
+                          onDelete: enabled && s['source'] != 'builtin'
+                              ? () => _confirmDelete(context, ref, s)
+                              : null,
+                        ),
+                    ],
+                  ),
+          ),
+        ],
         if (current != null &&
             (current['description'] as String? ?? '').isNotEmpty) ...[
           const SizedBox(height: CfSpace.s2),
@@ -133,7 +238,7 @@ class ClipStylePicker extends ConsumerWidget {
                                     .read(selectedGamingTranscriptModeProvider
                                         .notifier)
                                     .select(m);
-                                onGamingTranscriptModeChanged?.call(m);
+                                widget.onGamingTranscriptModeChanged?.call(m);
                               }
                             : null,
                         selectedColor: const Color(0xFF1E3A8A),

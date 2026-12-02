@@ -1376,26 +1376,8 @@ impl<'a> Builder<'a> {
         let t0 = if enter { bs } else { be.saturating_sub(dur) };
         let accent = self.accent();
         let paper = self.paper();
-        // Flash+blur cut: kilatan singkat + boxblur di video (lead/hold/tail ≈ dur).
+        // Flash+blur cut: visual diurus oleh `transform.rs` (flash_blur_moments), cukup tambahkan SFX agar tidak dobel blur.
         if kind.contains("FLASH_BLUR") || kind.contains("PORTRAIT_FLASH") {
-            let lead = (dur / 3).clamp(60, 120);
-            let hold = (dur / 4).clamp(40, 80);
-            let tail = dur.saturating_sub(lead + hold).max(80);
-            let blur0 = t0.saturating_sub(lead / 2);
-            let blur1 = t0 + hold + tail / 2;
-            self.scene.blur.push((blur0, blur1));
-            let (color, peak) = if kind.contains("PORTRAIT") {
-                ("#FFE8D0".to_string(), 0.75)
-            } else {
-                ("#FFFFFF".to_string(), 0.92)
-            };
-            self.scene.flashes.push(FlashEl {
-                kind: FlashKind::Flash,
-                color,
-                peak,
-                t0: t0.saturating_sub(20),
-                dur: (hold + lead / 2).max(80),
-            });
             self.add_sfx(tr.sfx.as_deref(), t0);
             return;
         }

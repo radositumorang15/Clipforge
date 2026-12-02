@@ -16,7 +16,7 @@ use crate::gaming_composition::{
     NormalizedRect, SegmentOrigin, SourceAnalysis, TransitionKind,
     GAMING_COMPOSITION_SCHEMA_VERSION,
 };
-use crate::gaming_motion_template::{find_motion_template, MotionSequence};
+use crate::gaming_motion_template::{find_motion_template, MotionSequence, MotionTrigger};
 use crate::gaming_region_tracker::MIN_AUTO_FACECAM_CONFIDENCE;
 
 /// Configuration data for a Gaming Motion Template (PRD §13).
@@ -568,6 +568,108 @@ pub fn plan_gaming_motion_with_template(
     hud_occlusion_risk: f32,
     existing_plan: Option<&GamingCompositionPlan>,
 ) -> GamingCompositionPlan {
+    plan_gaming_motion_with_template_signals(
+        clip_duration_ms,
+        motion_template_id,
+        layout_override,
+        analysis,
+        hud_occlusion_risk,
+        &[],
+        existing_plan,
+    )
+}
+
+fn build_segment_from_sequence(
+    seq: &MotionSequence,
+    s_ms: u32,
+    e_ms: u32,
+    layout_override: Option<CompositionLayout>,
+    analysis: &SourceAnalysis,
+    hud_occlusion_risk: f32,
+    template_name: &str,
+    confidence: f32,
+) -> (MotionSequence, CompositionSegment) {
+    let layout = layout_override.unwrap_or(seq.composition_layout);
+    let seg_dur = e_ms.saturating_sub(s_ms).max(200);
+    let seq_span = seq.end_ms.saturating_sub(seq.start_ms).max(200) as f64;
+    let kf_scale = seg_dur as f64 / seq_span;
+
+    let mut scaled_seq = seq.clone();
+    scaled_seq.start_ms = s_ms;
+    scaled_seq.end_ms = e_ms;
+    scaled_seq.composition_layout = layout;
+    for k in &mut scaled_seq.gameplay_keyframes {
+        k.timestamp_ms = ((k.timestamp_ms as f64 * kf_scale).round() as u32).min(seg_dur);
+    }
+    for k in &mut scaled_seq.facecam_keyframes {
+        k.timestamp_ms = ((k.timestamp_ms as f64 * kf_scale).round() as u32).min(seg_dur);
+    }
+
+    let seg_kfs: Vec<LayerKeyframe> = scaled_seq
+        .facecam_keyframes
+        .iter()
+        .map(|k| LayerKeyframe {
+            layer_id: "facecam_layer".to_string(),
+            time_ms: k.timestamp_ms,
+            x: Some(k.position_x),
+            y: Some(k.position_y),
+            width: None,
+            height: None,
+            scale: Some(k.scale_x),
+            opacity: Some(k.opacity),
+            easing: EasingKind::EaseOut,
+        })
+        .collect();
+
+    let seg = CompositionSegment {
+        id: scaled_seq.id.clone(),
+        start_ms: s_ms,
+        end_ms: e_ms,
+        layout,
+        origin: SegmentOrigin::Ai,
+        confidence,
+        scores: Some(ConfidenceScores {
+            event_confidence: confidence,
+            facecam_tracking_confidence: analysis
+                .facecam_region
+                .as_ref()
+                .map(|r| r.confidence)
+                .unwrap_or(0.5),
+            gameplay_region_confidence: analysis
+                .gameplay_region
+                .as_ref()
+                .map(|r| r.confidence)
+                .unwrap_or(0.8),
+            composition_fit_score: confidence,
+            hud_occlusion_risk: hud_occlusion_risk.clamp(0.0, 1.0),
+            transition_suitability: 0.90,
+            temporal_stability: 0.90,
+        }),
+        locked: false,
+        enabled: true,
+        revision: 1,
+        transition_in: scaled_seq.transition_in.clone(),
+        transition_out: scaled_seq.transition_out.clone(),
+        layers: build_layers_for_planner(layout, analysis),
+        keyframes: seg_kfs,
+        evidence: vec![format!("Template {} ({:?})", template_name, scaled_seq.trigger_type)],
+        warnings: vec![],
+    };
+    (scaled_seq, seg)
+}
+
+/// Generate a moment-driven `GamingCompositionPlan` from a Gaming Motion Studio template.
+/// Short clips scale the template sequences directly; longer clips use Anchor + Motif choreography
+/// so peak motifs keep crisp 1.8–3.2s timing anchored to audio/highlight signals.
+pub fn plan_gaming_motion_with_template_signals(
+    clip_duration_ms: u32,
+    motion_template_id: &str,
+    layout_override: Option<CompositionLayout>,
+    analysis: &SourceAnalysis,
+    hud_occlusion_risk: f32,
+    signals: &[GamingEventSignal],
+    existing_plan: Option<&GamingCompositionPlan>,
+) -> GamingCompositionPlan {
     let dur_ms = clip_duration_ms.max(1500);
     let def = find_motion_template(motion_template_id);
     let tpl_total = def
@@ -575,84 +677,170 @@ pub fn plan_gaming_motion_with_template(
         .last()
         .map(|s| s.end_ms)
         .unwrap_or(9000)
-        .max(1000) as f64;
-    let scale_t = dur_ms as f64 / tpl_total;
+        .max(1000);
+    let fc_conf = analysis
+        .facecam_region
+        .as_ref()
+        .map(|r| r.confidence)
+        .unwrap_or(0.55);
 
-    let mut sequences: Vec<MotionSequence> = Vec::with_capacity(def.motion_sequences.len());
-    let mut segments: Vec<CompositionSegment> = Vec::with_capacity(def.motion_sequences.len());
+    let mut sequences: Vec<MotionSequence> = Vec::new();
+    let mut segments: Vec<CompositionSegment> = Vec::new();
 
-    for (i, seq) in def.motion_sequences.iter().enumerate() {
-        let s_ms = ((seq.start_ms as f64 * scale_t).round() as u32).min(dur_ms.saturating_sub(200));
-        let e_ms = if i + 1 == def.motion_sequences.len() {
-            dur_ms
-        } else {
-            ((seq.end_ms as f64 * scale_t).round() as u32)
-                .max(s_ms + 200)
-                .min(dur_ms)
+    if dur_ms <= (tpl_total as f64 * 1.45).round() as u32 || def.motion_sequences.len() <= 1 {
+        let scale_t = dur_ms as f64 / tpl_total as f64;
+        for (i, seq) in def.motion_sequences.iter().enumerate() {
+            let s_ms = ((seq.start_ms as f64 * scale_t).round() as u32).min(dur_ms.saturating_sub(200));
+            let e_ms = if i + 1 == def.motion_sequences.len() {
+                dur_ms
+            } else {
+                ((seq.end_ms as f64 * scale_t).round() as u32)
+                    .max(s_ms + 200)
+                    .min(dur_ms)
+            };
+            let conf = if seq.trigger_type == MotionTrigger::Baseline {
+                (0.76 + fc_conf * 0.12).clamp(0.65, 0.92)
+            } else {
+                (0.84 + fc_conf * 0.10).clamp(0.75, 0.96)
+            };
+            let (s, seg) = build_segment_from_sequence(
+                seq,
+                s_ms,
+                e_ms,
+                layout_override,
+                analysis,
+                hud_occlusion_risk,
+                &def.name,
+                conf,
+            );
+            sequences.push(s);
+            segments.push(seg);
+        }
+    } else {
+        let baseline_seq = def
+            .motion_sequences
+            .iter()
+            .find(|s| s.trigger_type == MotionTrigger::Baseline)
+            .unwrap_or(&def.motion_sequences[0]);
+        let motifs: Vec<&MotionSequence> = {
+            let non_base: Vec<&MotionSequence> = def
+                .motion_sequences
+                .iter()
+                .filter(|s| s.trigger_type != MotionTrigger::Baseline)
+                .collect();
+            if non_base.is_empty() {
+                def.motion_sequences.iter().collect()
+            } else {
+                non_base
+            }
         };
-        let layout = layout_override.unwrap_or(seq.composition_layout);
 
-        let mut scaled_seq = seq.clone();
-        scaled_seq.start_ms = s_ms;
-        scaled_seq.end_ms = e_ms;
-        scaled_seq.composition_layout = layout;
-        for k in &mut scaled_seq.gameplay_keyframes {
-            k.timestamp_ms = ((k.timestamp_ms as f64 * scale_t).round() as u32).min(e_ms - s_ms);
+        // 1. Hook Burst (0..2.2s)
+        let hook_end = 2200u32.min(dur_ms.saturating_sub(1500));
+        let mut hook_seq = def.motion_sequences[0].clone();
+        hook_seq.id = format!("{}_hook", def.id);
+        let (s0, seg0) = build_segment_from_sequence(
+            &hook_seq,
+            0,
+            hook_end,
+            layout_override,
+            analysis,
+            hud_occlusion_risk,
+            &def.name,
+            (0.85 + fc_conf * 0.08).clamp(0.78, 0.95),
+        );
+        sequences.push(s0);
+        segments.push(seg0);
+
+        // 2. Collect peak anchor timestamps (min 5.5s spacing)
+        let mut peaks: Vec<(u32, f32)> = signals
+            .iter()
+            .filter(|s| s.start_ms >= hook_end + 1200 && s.start_ms + 2200 <= dur_ms.saturating_sub(1800))
+            .map(|s| {
+                let score = s.director_highlight_score.max(s.audio_energy).max(s.visual_activity);
+                (s.start_ms, score)
+            })
+            .filter(|&(_, sc)| sc >= 0.55)
+            .collect();
+        peaks.sort_by_key(|p| p.0);
+
+        let mut chosen_peaks: Vec<(u32, f32)> = Vec::new();
+        for (t, sc) in peaks {
+            if chosen_peaks.last().is_none_or(|&(pt, _)| t >= pt + 5500) {
+                chosen_peaks.push((t, sc));
+            }
         }
-        for k in &mut scaled_seq.facecam_keyframes {
-            k.timestamp_ms = ((k.timestamp_ms as f64 * scale_t).round() as u32).min(e_ms - s_ms);
+        if chosen_peaks.is_empty() {
+            let mut t = hook_end + 4000;
+            while t + 2600 <= dur_ms.saturating_sub(2000) {
+                chosen_peaks.push((t, 0.72));
+                t += 8500;
+            }
         }
 
-        let mut seg_kfs = Vec::new();
-        for k in &scaled_seq.facecam_keyframes {
-            seg_kfs.push(LayerKeyframe {
-                layer_id: "facecam_layer".to_string(),
-                time_ms: k.timestamp_ms,
-                x: Some(k.position_x),
-                y: Some(k.position_y),
-                width: None,
-                height: None,
-                scale: Some(k.scale_x),
-                opacity: Some(k.opacity),
-                easing: EasingKind::EaseOut,
-            });
+        // 3. Interleave Baseline Breathers + Fixed-Duration Peak Motifs
+        let mut cursor = hook_end;
+        for (idx, (peak_start, sig_score)) in chosen_peaks.into_iter().enumerate() {
+            if peak_start > cursor + 400 {
+                let mut base = baseline_seq.clone();
+                base.id = format!("{}_base_{idx}", def.id);
+                let (sb, segb) = build_segment_from_sequence(
+                    &base,
+                    cursor,
+                    peak_start,
+                    layout_override,
+                    analysis,
+                    hud_occlusion_risk,
+                    &def.name,
+                    (0.74 + fc_conf * 0.12).clamp(0.65, 0.90),
+                );
+                sequences.push(sb);
+                segments.push(segb);
+                cursor = peak_start;
+            }
+
+            let motif_tpl = motifs[idx % motifs.len()];
+            let motif_dur = motif_tpl
+                .end_ms
+                .saturating_sub(motif_tpl.start_ms)
+                .clamp(1800, 3200);
+            let motif_end = (cursor + motif_dur).min(dur_ms.saturating_sub(1200));
+            if motif_end > cursor + 500 {
+                let mut motif = motif_tpl.clone();
+                motif.id = format!("{}_peak_{idx}", def.id);
+                let (sm, segm) = build_segment_from_sequence(
+                    &motif,
+                    cursor,
+                    motif_end,
+                    layout_override,
+                    analysis,
+                    hud_occlusion_risk,
+                    &def.name,
+                    (0.80 + sig_score * 0.16).clamp(0.75, 0.98),
+                );
+                sequences.push(sm);
+                segments.push(segm);
+                cursor = motif_end;
+            }
         }
 
-        segments.push(CompositionSegment {
-            id: scaled_seq.id.clone(),
-            start_ms: s_ms,
-            end_ms: e_ms,
-            layout,
-            origin: SegmentOrigin::Ai,
-            confidence: 0.88,
-            scores: Some(ConfidenceScores {
-                event_confidence: 0.85,
-                facecam_tracking_confidence: analysis
-                    .facecam_region
-                    .as_ref()
-                    .map(|r| r.confidence)
-                    .unwrap_or(0.5),
-                gameplay_region_confidence: analysis
-                    .gameplay_region
-                    .as_ref()
-                    .map(|r| r.confidence)
-                    .unwrap_or(0.8),
-                composition_fit_score: 0.88,
-                hud_occlusion_risk: hud_occlusion_risk.clamp(0.0, 1.0),
-                transition_suitability: 0.90,
-                temporal_stability: 0.90,
-            }),
-            locked: false,
-            enabled: true,
-            revision: 1,
-            transition_in: scaled_seq.transition_in.clone(),
-            transition_out: scaled_seq.transition_out.clone(),
-            layers: build_layers_for_planner(layout, analysis),
-            keyframes: seg_kfs,
-            evidence: vec![format!("Template {} ({:?})", def.name, scaled_seq.trigger_type)],
-            warnings: vec![],
-        });
-        sequences.push(scaled_seq);
+        // 4. Payoff tail
+        if cursor < dur_ms {
+            let mut tail = baseline_seq.clone();
+            tail.id = format!("{}_tail", def.id);
+            let (st, segt) = build_segment_from_sequence(
+                &tail,
+                cursor,
+                dur_ms,
+                layout_override,
+                analysis,
+                hud_occlusion_risk,
+                &def.name,
+                (0.78 + fc_conf * 0.10).clamp(0.68, 0.92),
+            );
+            sequences.push(st);
+            segments.push(segt);
+        }
     }
 
     if let Some(prev) = existing_plan {

@@ -173,7 +173,7 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
 /// Naikkan bila logika bake berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
 /// v13: Hook mandiri seperti Close — cold_open enabled selalu di-prepend.
 /// v16: Kinetik Grid 1 (klasik) vs Grid 2 (cut_flash_every=3).
-const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v29";
+const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v30";
 
 /// Hash FNV-1a 128-bit deterministik lintas build/versi Rust (pengganti DefaultHasher).
 fn deterministic_hash_hex(chunks: &[&[u8]]) -> String {
@@ -3583,7 +3583,57 @@ impl PipelineOrchestrator {
             effects.len(),
             media.len()
         );
-        let mut angles = ManualAngle::from_edit_spec(raw_edit_spec, start_s, end_s - start_s);
+        let reframe_spec = if !is_gaming_composition_active(raw_edit_spec) {
+            if let Some(list) = raw_edit_spec.get("reframe").and_then(|v| v.as_array()) {
+                let manual_ranges: Vec<(i64, i64)> = list
+                    .iter()
+                    .filter(|seg| {
+                        !seg.get("id")
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|id| id.starts_with("gme_"))
+                    })
+                    .filter_map(|seg| Some((seg.get("start_ms")?.as_i64()?, seg.get("end_ms")?.as_i64()?)))
+                    .collect();
+                if manual_ranges.is_empty() {
+                    None
+                } else {
+                    let filtered: Vec<serde_json::Value> = list
+                        .iter()
+                        .filter(|seg| {
+                            let is_gme = seg
+                                .get("id")
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|id| id.starts_with("gme_"));
+                            if !is_gme {
+                                return true;
+                            }
+                            let (Some(s), Some(e)) = (
+                                seg.get("start_ms").and_then(|v| v.as_i64()),
+                                seg.get("end_ms").and_then(|v| v.as_i64()),
+                            ) else {
+                                return true;
+                            };
+                            !manual_ranges.iter().any(|&(ms, me)| ms < e && me > s)
+                        })
+                        .cloned()
+                        .collect();
+                    let mut cloned = raw_edit_spec.clone();
+                    if let Some(obj) = cloned.as_object_mut() {
+                        obj.insert("reframe".to_string(), serde_json::Value::Array(filtered));
+                    }
+                    Some(cloned)
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let mut angles = ManualAngle::from_edit_spec(
+            reframe_spec.as_ref().unwrap_or(raw_edit_spec),
+            start_s,
+            end_s - start_s,
+        );
         // Live gaming selalu split; bake harus sama di celah tanpa angle `layout: split`.
         ensure_gaming_split_angles(
             &mut angles,
@@ -3616,6 +3666,126 @@ impl PipelineOrchestrator {
             face_bias_schedule,
             fixed_spec,
         })
+    }
+
+    /// Render Gaming Motion Engine (`gaming_composition_render`) lalu kompositkan
+    /// watermark, media overlay, caption ASS, hook depan, dan close footage.
+    async fn render_gme_with_overlays(
+        &self,
+        clip_id: Uuid,
+        source_path: &Path,
+        out_tmp: &Path,
+        ass_path: &Path,
+        plan: &clipforge_media::gaming_composition::GamingCompositionPlan,
+        quality: clipforge_media::gaming_composition_render::CompositionRenderQuality,
+        start_s: f64,
+        end_s: f64,
+        range_start_s: f64,
+        range_end_s: f64,
+        crop_mode: &str,
+        motion_spec: &serde_json::Value,
+        raw_edit_spec: &serde_json::Value,
+        with_captions: bool,
+        draft: bool,
+    ) -> Result<(), CoreError> {
+        let (qw, qh) = quality.dimensions();
+        let src_dims = FfmpegMedia::probe_dimensions(source_path)
+            .await
+            .unwrap_or((1280, 720));
+        let gc_base_tmp = out_tmp.with_extension("gc_base.tmp.mp4");
+        let _ = tokio::fs::remove_file(&gc_base_tmp).await;
+        clipforge_media::gaming_composition_render::render_gaming_composition_to_file(
+            source_path,
+            &gc_base_tmp,
+            plan,
+            src_dims,
+            quality,
+            Some((range_start_s, range_end_s)),
+            None,
+        )
+        .await
+        .map_err(|e| CoreError::ExternalService(e.to_string()))?;
+
+        let prepared = self
+            .prepare_motion_render(
+                clip_id,
+                source_path,
+                start_s,
+                end_s,
+                crop_mode,
+                motion_spec,
+                raw_edit_spec,
+                with_captions,
+                qw,
+                qh,
+                ass_path,
+            )
+            .await?;
+
+        let _ = tokio::fs::remove_file(out_tmp).await;
+        if !prepared.media.is_empty() || prepared.ass_written || !prepared.timeline_sfx.is_empty() {
+            let dur = (range_end_s - range_start_s).max(0.1);
+            let gc_opts = MotionRenderOptions {
+                resolved: None,
+                scene: None,
+                face_track: None,
+                time_offset_s: range_start_s - start_s,
+                progress: None,
+                effects: &[],
+                media: &prepared.media,
+                timeline_sfx: &prepared.timeline_sfx,
+                base_output: None,
+                clean_output: None,
+                angles: &[],
+                draft,
+                split_face_frac: None,
+                split_horizontal: false,
+                split_face_first: true,
+                face_bias_schedule: &[],
+            };
+            let overlay_res = FfmpegMedia::render_clip_with_motion(
+                &gc_base_tmp,
+                out_tmp,
+                0.0,
+                dur,
+                "crop",
+                qw,
+                qh,
+                true,
+                prepared.ass_written.then_some(ass_path),
+                None,
+                gc_opts,
+            )
+            .await;
+            let _ = tokio::fs::remove_file(&gc_base_tmp).await;
+            overlay_res?;
+        } else {
+            tokio::fs::rename(&gc_base_tmp, out_tmp).await?;
+        }
+
+        if let Some(keep) = clipforge_media::transform::timeline_keep_ranges(raw_edit_spec, start_s, end_s) {
+            if let Err(e) = FfmpegMedia::cut_to_ranges(out_tmp, &keep, true).await {
+                let _ = tokio::fs::remove_file(out_tmp).await;
+                return Err(e);
+            }
+        }
+        self.prepend_hook_if_any(
+            clip_id,
+            out_tmp,
+            raw_edit_spec,
+            Some(source_path),
+            (qw, qh),
+            start_s,
+        )
+        .await;
+        self.append_close_footage_if_any(
+            clip_id,
+            out_tmp,
+            raw_edit_spec,
+            (qw, qh),
+        )
+        .await;
+        Ok(())
     }
 
     /// Mode Akurat: Render potongan pendek dengan caption terbakar untuk preview (FR-67)
@@ -3839,112 +4009,36 @@ impl PipelineOrchestrator {
                             clipforge_media::gaming_composition_render::CompositionRenderQuality::PreviewStandard
                         };
                         let (qw, qh) = quality.dimensions();
-                        let src_dims = FfmpegMedia::probe_dimensions(&source_path)
-                            .await
-                            .unwrap_or((1280, 720));
                         info!(
                             %clip_id,
                             composition_revision = comp_rev,
                             active_segment_id = active_seg_id,
                             active_layout = %active_layout,
-                            source_dimensions = ?src_dims,
                             output_dimensions = ?(qw, qh),
                             renderer_selected = "gaming_composition_render",
                             "Bake preview using Gaming Motion Engine"
                         );
                         report(PreviewStage::Render, 0.25);
-                        let gc_base_tmp = previews_dir.join(format!("{}_gc_base.tmp.mp4", clip_id));
-                        let _ = tokio::fs::remove_file(&gc_base_tmp).await;
-                        clipforge_media::gaming_composition_render::render_gaming_composition_to_file(
-                            &source_path,
-                            &gc_base_tmp,
-                            &plan,
-                            src_dims,
-                            quality,
-                            Some((preview_start, preview_end)),
-                            None,
-                        )
-                        .await
-                        .map_err(|e| CoreError::ExternalService(e.to_string()))?;
-
-                        // Sinkronkan watermark, media overlay, & caption dari Live ke hasil Bake Gaming Motion Engine.
+                        let gc_final_tmp = previews_dir.join(format!("{}_preview.tmp.mp4", clip_id));
                         let ass_path = previews_dir.join(format!("{}_preview.ass", clip_id));
-                        let prepared = self
-                            .prepare_motion_render(
-                                clip_id,
-                                &source_path,
-                                start_s,
-                                end_s,
-                                &crop_mode,
-                                &motion_spec,
-                                &raw_edit_spec,
-                                with_captions,
-                                qw,
-                                qh,
-                                &ass_path,
-                            )
-                            .await?;
-
-                        let gc_final_tmp = if !prepared.media.is_empty() || prepared.ass_written {
-                            let gc_out_tmp = previews_dir.join(format!("{}_preview.tmp.mp4", clip_id));
-                            let _ = tokio::fs::remove_file(&gc_out_tmp).await;
-                            let dur = (preview_end - preview_start).max(0.1);
-                            let gc_opts = MotionRenderOptions {
-                                resolved: None,
-                                scene: None,
-                                face_track: None,
-                                time_offset_s: preview_start - start_s,
-                                progress: None,
-                                effects: &[],
-                                media: &prepared.media,
-                                timeline_sfx: &prepared.timeline_sfx,
-                                base_output: None,
-                                clean_output: None,
-                                angles: &[],
-                                draft: true,
-                                split_face_frac: None,
-                                split_horizontal: false,
-                                split_face_first: true,
-                                face_bias_schedule: &[],
-                            };
-                            let overlay_res = FfmpegMedia::render_clip_with_motion(
-                                &gc_base_tmp,
-                                &gc_out_tmp,
-                                0.0,
-                                dur,
-                                "crop",
-                                qw,
-                                qh,
-                                true,
-                                prepared.ass_written.then_some(ass_path.as_path()),
-                                None,
-                                gc_opts,
-                            )
-                            .await;
-                            let _ = tokio::fs::remove_file(&gc_base_tmp).await;
-                            overlay_res?;
-                            gc_out_tmp
-                        } else {
-                            gc_base_tmp
-                        };
-
-                        // Hook depan (footage / cold open) lalu close footage di akhir.
-                        self.prepend_hook_if_any(
+                        self.render_gme_with_overlays(
                             clip_id,
+                            &source_path,
                             &gc_final_tmp,
-                            &raw_edit_spec,
-                            Some(source_path.as_path()),
-                            (qw, qh),
+                            &ass_path,
+                            &plan,
+                            quality,
                             start_s,
-                        )
-                        .await;
-                        self.append_close_footage_if_any(
-                            clip_id,
-                            &gc_final_tmp,
+                            end_s,
+                            preview_start,
+                            preview_end,
+                            &crop_mode,
+                            &motion_spec,
                             &raw_edit_spec,
-                            (qw, qh),
+                            with_captions,
+                            true,
                         )
-                        .await;
+                        .await?;
 
                         validate_rendered_video(&gc_final_tmp).await?;
                         replace_file(&gc_final_tmp, &output_path).await?;
@@ -4305,6 +4399,64 @@ impl PipelineOrchestrator {
         );
 
         let ass_path = renders_dir.join(format!("{}_{}.ass", clip_id, variant.as_str()));
+        if matches!(variant, RenderVariant::Motion)
+            && clipforge_core::feature_flags().gaming_motion_engine
+            && is_gaming_composition_active(&raw_edit_spec)
+        {
+            if let Some(gc_val) = raw_edit_spec.get("gaming_composition") {
+                if let Ok(plan) =
+                    clipforge_media::gaming_composition::GamingCompositionPlan::parse_and_migrate(
+                        gc_val,
+                    )
+                {
+                    if !plan.segments.is_empty() && plan.validate().is_ok() {
+                        info!(
+                            %clip_id,
+                            renderer_selected = "gaming_composition_render",
+                            "Exporting clip using Gaming Motion Engine"
+                        );
+                        report(PreviewStage::Render, 0.2);
+                        self.render_gme_with_overlays(
+                            clip_id,
+                            &source_path,
+                            &output_tmp,
+                            &ass_path,
+                            &plan,
+                            clipforge_media::gaming_composition_render::CompositionRenderQuality::ExportFull,
+                            start_s,
+                            end_s,
+                            start_s,
+                            end_s,
+                            background_mode,
+                            &motion_spec,
+                            &raw_edit_spec,
+                            !is_caption_disabled,
+                            false,
+                        )
+                        .await?;
+                        if let Err(e) = ensure_export_not_cancelled(&cancel, cancel_epoch, clip_id) {
+                            let _ = tokio::fs::remove_file(&output_tmp).await;
+                            return Err(e);
+                        }
+                        report(PreviewStage::Finalizing, 0.5);
+                        if let Err(e) = validate_rendered_video_with_audio(&output_tmp, source_has_audio).await {
+                            let _ = tokio::fs::remove_file(&output_tmp).await;
+                            return Err(e);
+                        }
+                        replace_file(&output_tmp, &output_clip_path).await?;
+                        sqlx::query(
+                            r#"UPDATE clips SET render_path = $1, state = 'rendered' WHERE id = $2"#,
+                        )
+                        .bind(output_clip_path.to_string_lossy().to_string())
+                        .bind(clip_id)
+                        .execute(&self.pool)
+                        .await
+                        .map_err(|e| CoreError::ExternalService(format!("Failed to update clip render state: {}", e)))?;
+                        return Ok(output_clip_path);
+                    }
+                }
+            }
+        }
         report(PreviewStage::Prepare, 0.0);
         let prepare_started = std::time::Instant::now();
         let prepared = self

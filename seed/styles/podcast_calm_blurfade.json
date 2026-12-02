@@ -13,8 +13,8 @@
   "camera": {
     "mode": "jump_cut",
     "punch_zoom": 1.1,
-    "cut_min_ms": 3600,
-    "cut_max_ms": 5600,
+    "cut_min_ms": 2400,
+    "cut_max_ms": 4200,
     "framing": "crop",
     "split_screen": false,
     "split_every": 4,
@@ -57,9 +57,9 @@
     "grain": 0.0,
     "right_shadow": 0.0,
     "side_vignette": 0.10,
-    "top_shadow": 0.35,
-    "top_shadow_fade_ms": 900,
-    "text_side_shadow": 0.36
+    "top_shadow": 0.42,
+    "top_shadow_fade_ms": 500,
+    "text_side_shadow": 0.56
   },
   "effects": {
     "hit_frames": 0,

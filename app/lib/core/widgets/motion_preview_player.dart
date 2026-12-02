@@ -393,7 +393,15 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: _togglePlay,
-                child: VideoPlayer(c),
+                child: FittedBox(
+                  fit: BoxFit.cover,
+                  clipBehavior: Clip.hardEdge,
+                  child: SizedBox(
+                    width: c.value.size.width > 0 ? c.value.size.width : 9,
+                    height: c.value.size.height > 0 ? c.value.size.height : 16,
+                    child: VideoPlayer(c),
+                  ),
+                ),
               ),
               ValueListenableBuilder<VideoPlayerValue>(
                 valueListenable: c,

@@ -18,7 +18,7 @@ use thiserror::Error;
 use crate::hw_profile::{acquire_prioritized_permit, MediaPriority};
 
 const MIN_RELIABLE_FACECAM_CONFIDENCE: f32 = 0.35;
-pub const GAMING_RENDERER_VERSION: &str = "gme-render-v3";
+pub const GAMING_RENDERER_VERSION: &str = "gme-render-v4";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompositionRenderQuality {
@@ -426,6 +426,28 @@ fn safe_transition_duration_ms(
     tr.duration_ms.min(max_allowed).min(1000)
 }
 
+fn piecewise_ramp_expr(pts: &[(f64, f64)]) -> String {
+    if pts.is_empty() {
+        return "0".to_string();
+    }
+    if pts.len() == 1 {
+        return format!("{:.4}", pts[0].1);
+    }
+    let mut expr = format!("{:.4}", pts.last().unwrap().1);
+    for w in pts.windows(2).rev() {
+        let ((t0, v0), (t1, v1)) = (w[0], w[1]);
+        let span = (t1 - t0).max(0.02);
+        let seg = if (v1 - v0).abs() < 1e-4 {
+            format!("{v0:.4}")
+        } else {
+            let u = format!("clip((t-{t0:.3})/{span:.3}\\,0\\,1)");
+            format!("({v0:.4}+({:.4})*({u}*(2-{u})))", v1 - v0)
+        };
+        expr = format!("if(lt(t\\,{t1:.3})\\,{seg}\\,{expr})");
+    }
+    expr
+}
+
 fn overlay_pos_expr(
     base_px: u32,
     keyframes: &[LayerKeyframe],
@@ -444,17 +466,28 @@ fn overlay_pos_expr(
         return base_px.to_string();
     }
     let max_pos = out_dim.saturating_sub(layer_dim) as f32;
-    let first = kfs[0];
-    let target_norm = if axis_is_x { first.x.unwrap() } else { first.y.unwrap() };
-    let target_px = (target_norm * out_dim as f32).clamp(0.0, max_pos).round() as i64;
-    let dur_s = (first.time_ms as f64 / 1000.0).max(0.05);
-    let delta = target_px - base_px as i64;
-    if delta == 0 {
+    let pts: Vec<(f64, f64)> = kfs
+        .iter()
+        .map(|k| {
+            let norm = if axis_is_x { k.x.unwrap() } else { k.y.unwrap() };
+            let px = (norm * out_dim as f32).clamp(0.0, max_pos).round() as f64;
+            (k.time_ms as f64 / 1000.0, px)
+        })
+        .collect();
+    if pts.len() == 1 {
+        let target_px = pts[0].1.round() as i64;
+        let dur_s = pts[0].0.max(0.05);
+        let delta = target_px - base_px as i64;
+        if delta == 0 {
+            return base_px.to_string();
+        }
+        return format!("'{base_px}+{delta}*min(1,max(0,t/{dur_s:.3}))'");
+    }
+    let first_px = pts[0].1;
+    if pts.iter().all(|(_, p)| (p - first_px).abs() < 0.5) && (first_px - base_px as f64).abs() < 0.5 {
         return base_px.to_string();
     }
-    format!(
-        "'{base_px}+{delta}*min(1,max(0,t/{dur_s:.3}))'"
-    )
+    format!("'{}'", piecewise_ramp_expr(&pts))
 }
 
 fn build_xfade_name(kind: TransitionKind) -> Option<&'static str> {
@@ -463,11 +496,23 @@ fn build_xfade_name(kind: TransitionKind) -> Option<&'static str> {
         TransitionKind::SmoothScale => Some("dissolve"),
         TransitionKind::Slide => Some("slideleft"),
         TransitionKind::MaskReveal => Some("wipeleft"),
-        TransitionKind::ImpactCut => Some("fade"),
+        TransitionKind::ImpactCut => Some("fadewhite"),
     }
 }
 
-use clipforge_motion::gaming_motion_template::{MotionEffectKind, MotionKeyframe};
+fn build_xfade_name_for(kind: TransitionKind, to_layout: CompositionLayout) -> Option<&'static str> {
+    match (kind, to_layout) {
+        (TransitionKind::Slide, CompositionLayout::ClassicGrid | CompositionLayout::AsymmetricSplit) => {
+            Some("slideup")
+        }
+        (TransitionKind::MaskReveal, CompositionLayout::ClassicGrid | CompositionLayout::AsymmetricSplit) => {
+            Some("wipeup")
+        }
+        _ => build_xfade_name(kind),
+    }
+}
+
+use clipforge_motion::gaming_motion_template::{MotionEffect, MotionEffectKind, MotionKeyframe};
 
 fn animated_scale_and_crop_step(
     lw: u32,
@@ -475,36 +520,96 @@ fn animated_scale_and_crop_step(
     dur_s: f64,
     keyframes: &[MotionKeyframe],
     blur_bg: bool,
+    center_crop_only: bool,
 ) -> String {
+    let blur = if blur_bg { ",boxblur=14:3,eq=brightness=-0.18" } else { "" };
     if keyframes.len() >= 2 {
         let mut sorted: Vec<&MotionKeyframe> = keyframes.iter().collect();
         sorted.sort_by_key(|k| k.timestamp_ms);
-        let first = sorted[0];
-        let last = sorted[sorted.len() - 1];
-        let s0 = first.scale_x.clamp(1.0, 1.35);
-        let s1 = last.scale_x.clamp(1.0, 1.35);
-        let px0 = first.position_x.clamp(0.0, 1.0);
-        let px1 = last.position_x.clamp(0.0, 1.0);
-        let py0 = first.position_y.clamp(0.0, 1.0);
-        let py1 = last.position_y.clamp(0.0, 1.0);
-        let t_span = ((last.timestamp_ms.saturating_sub(first.timestamp_ms)) as f64 / 1000.0)
-            .max(0.1)
-            .min(dur_s.max(0.1));
-        let blur = if blur_bg { ",boxblur=14:3,eq=brightness=-0.18" } else { "" };
-        if (s1 - s0).abs() > 0.005 || (px1 - px0).abs() > 0.005 || (py1 - py0).abs() > 0.005 {
-            // Pre-scale to cover target panel, then apply animated zoom & pan over t.
-            let ds = s1 - s0;
-            let dpx = px1 - px0;
-            let dpy = py1 - py0;
+        let s_pts: Vec<(f64, f64)> = sorted
+            .iter()
+            .map(|k| ((k.timestamp_ms as f64 / 1000.0).min(dur_s), k.scale_x.clamp(1.0, 1.35) as f64))
+            .collect();
+        let px_pts: Vec<(f64, f64)> = sorted
+            .iter()
+            .map(|k| ((k.timestamp_ms as f64 / 1000.0).min(dur_s), k.position_x.clamp(0.0, 1.0) as f64))
+            .collect();
+        let py_pts: Vec<(f64, f64)> = sorted
+            .iter()
+            .map(|k| ((k.timestamp_ms as f64 / 1000.0).min(dur_s), k.position_y.clamp(0.0, 1.0) as f64))
+            .collect();
+
+        let varies = |pts: &[(f64, f64)]| {
+            let min = pts.iter().map(|p| p.1).fold(f64::INFINITY, f64::min);
+            let max = pts.iter().map(|p| p.1).fold(f64::NEG_INFINITY, f64::max);
+            (max - min) > 0.005
+        };
+
+        if varies(&s_pts) || (!center_crop_only && (varies(&px_pts) || varies(&py_pts))) {
+            let s_expr = piecewise_ramp_expr(&s_pts);
+            let px_expr = if center_crop_only {
+                "0.5".to_string()
+            } else {
+                piecewise_ramp_expr(&px_pts)
+            };
+            let py_expr = if center_crop_only {
+                "0.5".to_string()
+            } else {
+                piecewise_ramp_expr(&py_pts)
+            };
             return format!(
                 "scale={lw}:{lh}:force_original_aspect_ratio=increase,\
-                 scale=w='trunc(iw*({s0:.3}+({ds:.3})*min(1,t/{t_span:.3}))/2)*2':h='trunc(ih*({s0:.3}+({ds:.3})*min(1,t/{t_span:.3}))/2)*2':eval=frame,\
-                 crop={lw}:{lh}:'(iw-{lw})*({px0:.3}+({dpx:.3})*min(1,t/{t_span:.3}))':'(ih-{lh})*({py0:.3}+({dpy:.3})*min(1,t/{t_span:.3}))'{blur}"
+                 scale=w='trunc(iw*({s_expr})/2)*2':h='trunc(ih*({s_expr})/2)*2':eval=frame,\
+                 crop={lw}:{lh}:'(iw-{lw})*({px_expr})':'(ih-{lh})*({py_expr})'{blur}"
             );
         }
     }
-    let blur = if blur_bg { ",boxblur=14:3,eq=brightness=-0.18" } else { "" };
     format!("scale={lw}:{lh}:force_original_aspect_ratio=increase,crop={lw}:{lh}{blur}")
+}
+
+fn build_creative_effects_chain(effects: &[MotionEffect], out_w: u32) -> String {
+    let mut chain = String::new();
+    let k = out_w as f64 / 1080.0;
+    for e in effects {
+        if e.end_ms <= e.start_ms || e.intensity <= 0.01 {
+            continue;
+        }
+        let s = e.start_ms as f64 / 1000.0;
+        let end = e.end_ms as f64 / 1000.0;
+        let inten = e.intensity.clamp(0.0, 1.0) as f64;
+        match e.kind {
+            MotionEffectKind::Shake => {
+                let amp = (inten * 14.0 * k).max(2.0);
+                let pad = (amp.ceil() as u32 + 4) * 2;
+                let half = pad / 2;
+                chain.push_str(&format!(
+                    ",pad=iw+{pad}:ih+{pad}:{half}:{half}:color=black,\
+                     crop=iw-{pad}:ih-{pad}:\
+                     '{half}+{amp:.1}*exp(-(t-{s:.3})/0.18)*sin(2*PI*18*(t-{s:.3}))*between(t\\,{s:.3}\\,{end:.3})':\
+                     '{half}+{amp:.1}*exp(-(t-{s:.3})/0.18)*cos(2*PI*15*(t-{s:.3}))*between(t\\,{s:.3}\\,{end:.3})'"
+                ));
+            }
+            MotionEffectKind::Flash => {
+                let b = (0.24 * inten).clamp(0.08, 0.32);
+                let shift = (inten * 9.0 * k).round().max(3.0) as i32;
+                let rgb_end = (s + 0.12).min(end);
+                chain.push_str(&format!(
+                    ",eq=brightness={b:.3}:contrast={:.3}:enable='between(t\\,{s:.3}\\,{end:.3})',\
+                     rgbashift=rh=-{shift}:bh={shift}:enable='between(t\\,{s:.3}\\,{rgb_end:.3})'",
+                    1.0 + 0.16 * inten
+                ));
+            }
+            MotionEffectKind::FreezeFrame => {
+                chain.push_str(&format!(
+                    ",hue=s={:.2}:enable='between(t\\,{s:.3}\\,{end:.3})',\
+                     vignette=angle=0.85:enable='between(t\\,{s:.3}\\,{end:.3})'",
+                    (1.0 - 0.65 * inten).max(0.15)
+                ));
+            }
+            _ => {}
+        }
+    }
+    chain
 }
 
 /// Build a single-decode multi-branch FFmpeg `filter_complex` graph for a validated
@@ -712,21 +817,53 @@ pub fn build_static_composition_filtergraph(
                         layer.source_region == LayerSourceRegion::Gameplay
                             && ms.effects.iter().any(|e| e.kind == MotionEffectKind::BlurBackground)
                     });
-                    animated_scale_and_crop_step(lw, lh, dur_s, seq_kfs, blur_bg)
+                    let center_crop_only = layer.source_region == LayerSourceRegion::Facecam;
+                    animated_scale_and_crop_step(lw, lh, dur_s, seq_kfs, blur_bg, center_crop_only)
                 };
 
-                let border_step = if layer.border_width > 0.0 {
-                    let bw = ((layer.border_width * out_w as f32).round() as u32).clamp(1, 16);
+                let has_glow = plan.motion_sequences.get(s_idx).is_some_and(|ms| {
+                    layer.source_region == LayerSourceRegion::Facecam
+                        && ms.effects.iter().any(|e| e.kind == MotionEffectKind::Glow)
+                });
+                let border_step = if layer.border_width > 0.0 || has_glow {
+                    let bw = ((layer.border_width.max(0.004) * out_w as f32).round() as u32).clamp(2, 16);
                     let bcol = format_ffmpeg_color(layer.border_color.as_deref());
-                    format!(",drawbox=x=0:y=0:w=iw:h=ih:color={bcol}@0.9:t={bw}")
+                    if has_glow {
+                        let outer_bw = (bw + 4).min(20);
+                        format!(",drawbox=x=0:y=0:w=iw:h=ih:color={bcol}@0.38:t={outer_bw},drawbox=x=0:y=0:w=iw:h=ih:color={bcol}@0.95:t={bw}")
+                    } else {
+                        format!(",drawbox=x=0:y=0:w=iw:h=ih:color={bcol}@0.9:t={bw}")
+                    }
                 } else {
                     String::new()
                 };
 
-                chains.push(format!(
-                    "[b{b}]trim=start={start_s:.4}:end={end_s:.4},setpts=PTS-STARTPTS,\
-                     crop={cw}:{ch}:{cx}:{cy},{scale_step},setsar=1{border_step}[{layer_label}]"
-                ));
+                let use_rounded = layer.source_region == LayerSourceRegion::Facecam
+                    && layer.corner_radius > 0.005
+                    && lw < out_w;
+                if use_rounded {
+                    let r = ((layer.corner_radius * lw.min(lh) as f32).round() as u32)
+                        .clamp(4, lw.min(lh) / 3);
+                    let pre_label = format!("{layer_label}_pre");
+                    let mask_label = format!("{layer_label}_mask");
+                    chains.push(format!(
+                        "[b{b}]trim=start={start_s:.4}:end={end_s:.4},setpts=PTS-STARTPTS,\
+                         crop={cw}:{ch}:{cx}:{cy},{scale_step},setsar=1{border_step},format=yuva420p[{pre_label}]"
+                    ));
+                    chains.push(format!(
+                        "color=c=white:s={lw}x{lh}:d=0.04:r=30,format=gray,\
+                         geq='clip(255*({r}+0.5-sqrt(pow(max(0\\,{r}-X)+max(0\\,X-({lw}-1-{r}))\\,2)+pow(max(0\\,{r}-Y)+max(0\\,Y-({lh}-1-{r}))\\,2)))\\,0\\,255)',\
+                         loop=-1:size=1:start=0[{mask_label}]"
+                    ));
+                    chains.push(format!(
+                        "[{pre_label}][{mask_label}]alphamerge[{layer_label}]"
+                    ));
+                } else {
+                    chains.push(format!(
+                        "[b{b}]trim=start={start_s:.4}:end={end_s:.4},setpts=PTS-STARTPTS,\
+                         crop={cw}:{ch}:{cx}:{cy},{scale_step},setsar=1{border_step}[{layer_label}]"
+                    ));
+                }
             }
 
             let x_expr = overlay_pos_expr(lx, &spec.keyframes, &layer.id, true, out_w, lw);
@@ -738,21 +875,29 @@ pub fn build_static_composition_filtergraph(
             base_label = next_base;
         }
 
+        let creative_effects = plan
+            .motion_sequences
+            .get(s_idx)
+            .map(|ms| build_creative_effects_chain(&ms.effects, out_w))
+            .unwrap_or_default();
+        let has_explicit_flash = plan
+            .motion_sequences
+            .get(s_idx)
+            .is_some_and(|ms| ms.effects.iter().any(|e| e.kind == MotionEffectKind::Flash));
         let impact_step = if spec.transition_in.kind == TransitionKind::ImpactCut
             && spec.transition_in.duration_ms > 0
+            && !has_explicit_flash
         {
             let d = (spec.transition_in.duration_ms.min(250) as f64) / 1000.0;
             format!(",eq=brightness=0.16:enable='between(t,0,{d:.3})'")
-        } else if plan.motion_sequences.get(s_idx).is_some_and(|ms| {
-            ms.effects.iter().any(|e| e.kind == MotionEffectKind::Flash)
-        }) {
-            ",eq=brightness=0.18:enable='between(t,0,0.22)'".to_string()
         } else {
             String::new()
         };
 
         let seg_out = format!("seg{s_idx}_out");
-        chains.push(format!("[{base_label}]setsar=1,settb=1/30{impact_step}[{seg_out}]"));
+        chains.push(format!(
+            "[{base_label}]setsar=1,settb=1/30{impact_step}{creative_effects}[{seg_out}]"
+        ));
         seg_outs.push(seg_out);
     }
 
@@ -774,7 +919,13 @@ pub fn build_static_composition_filtergraph(
                 let tr_ms = xfade_overlap_ms[i];
                 let eff_start_ms = seg_specs[i].start_ms.saturating_sub(tr_ms);
                 let next_eff_dur_ms = seg_specs[i].end_ms.saturating_sub(eff_start_ms);
-                let xf_name = build_xfade_name(seg_specs[i].transition_in.kind).unwrap_or("fade");
+                let to_layout = plan
+                    .segments
+                    .get(i)
+                    .map(|s| s.layout)
+                    .unwrap_or(CompositionLayout::GameplayFocus);
+                let xf_name = build_xfade_name_for(seg_specs[i].transition_in.kind, to_layout)
+                    .unwrap_or("fade");
                 let out_lbl = if i + 1 == seg_outs.len() {
                     "xf_final".to_string()
                 } else {
@@ -949,29 +1100,62 @@ pub async fn render_gaming_composition_to_file(
     let tmp_path = dest_path.with_extension("tmp.mp4");
     let _ = tokio::fs::remove_file(&tmp_path).await;
 
+    let freeze_ranges: Vec<(f64, f64)> = plan
+        .motion_sequences
+        .iter()
+        .flat_map(|ms| {
+            ms.effects
+                .iter()
+                .filter(|e| e.kind == MotionEffectKind::FreezeFrame && e.end_ms > e.start_ms)
+                .map(move |e| {
+                    (
+                        (ms.start_ms + e.start_ms) as f64 / 1000.0,
+                        (ms.start_ms + e.end_ms).min(ms.end_ms) as f64 / 1000.0,
+                    )
+                })
+        })
+        .filter(|(a, b)| b > a)
+        .collect();
+    let muffle_filter = if freeze_ranges.is_empty() {
+        String::new()
+    } else {
+        let en: Vec<String> = freeze_ranges
+            .iter()
+            .map(|(a, b)| format!("between(t\\,{a:.3}\\,{b:.3})"))
+            .collect();
+        format!(",lowpass=f=450:enable='{}',volume=0.85:enable='{}'", en.join("+"), en.join("+"))
+    };
+
     let (has_audio, v_start_s, a_start_s) = probe_av_start_times(source_path);
     let mut filter_complex = graph.filter_complex.clone();
     let audio_map = if has_audio && clip_range_s.is_none() {
         let delta_ms = ((a_start_s - v_start_s) * 1000.0).round() as i64;
         if delta_ms > 1 {
             filter_complex.push_str(&format!(
-                ";\n[0:a]asetpts=PTS-STARTPTS,adelay={delta_ms}:all=1[aout]"
+                ";\n[0:a]asetpts=PTS-STARTPTS,adelay={delta_ms}:all=1{muffle_filter}[aout]"
             ));
         } else if delta_ms < -1 {
             let trim_s = (-delta_ms) as f64 / 1000.0;
             filter_complex.push_str(&format!(
-                ";\n[0:a]asetpts=PTS-STARTPTS,atrim=start={trim_s:.4},asetpts=PTS-STARTPTS[aout]"
+                ";\n[0:a]asetpts=PTS-STARTPTS,atrim=start={trim_s:.4},asetpts=PTS-STARTPTS{muffle_filter}[aout]"
             ));
         } else {
-            filter_complex.push_str(";\n[0:a]asetpts=PTS-STARTPTS[aout]");
+            filter_complex.push_str(&format!(
+                ";\n[0:a]asetpts=PTS-STARTPTS{muffle_filter}[aout]"
+            ));
         }
+        "[aout]"
+    } else if has_audio && !muffle_filter.is_empty() {
+        filter_complex.push_str(&format!(
+            ";\n[0:a]asetpts=PTS-STARTPTS{muffle_filter}[aout]"
+        ));
         "[aout]"
     } else {
         "0:a?"
     };
 
     let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.arg("-y");
+    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
     if let Some((ss, ee)) = clip_range_s {
         let dur = (ee - ss).max(0.1);
         cmd.args(["-ss", &format!("{ss:.3}"), "-t", &format!("{dur:.3}")]);
@@ -992,9 +1176,14 @@ pub async fn render_gaming_composition_to_file(
     }
     if !out.status.success() {
         let _ = tokio::fs::remove_file(&tmp_path).await;
-        return Err(CompositionRenderError::RenderFailed(
-            String::from_utf8_lossy(&out.stderr).to_string(),
-        ));
+        let raw = String::from_utf8_lossy(&out.stderr);
+        let tail: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
+        let msg = if tail.len() > 15 {
+            tail[tail.len() - 15..].join("\n")
+        } else {
+            tail.join("\n")
+        };
+        return Err(CompositionRenderError::RenderFailed(msg));
     }
 
     if let Err(e) = validate_rendered_video(&tmp_path, out_w, out_h) {
@@ -1645,6 +1834,56 @@ mod tests {
             String::from_utf8_lossy(&status.stderr)
         );
         assert!(validate_rendered_video(&tmp, 1080, 1920).is_ok());
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn ffmpeg_renders_dynamic_hybrid_motion_template() {
+        let Ok(check) = std::process::Command::new("ffmpeg").arg("-version").output() else {
+            return;
+        };
+        if !check.status.success() {
+            return;
+        }
+        let analysis = analysis_with_facecam();
+        let plan = clipforge_motion::gaming_composition_planner::plan_gaming_motion_with_template(
+            14_000,
+            "dynamic_hybrid",
+            None,
+            &analysis,
+            0.2,
+            None,
+        );
+        let graph = build_static_composition_filtergraph(&plan, (1280, 720), Some((540, 960))).unwrap();
+        let tmp = std::env::temp_dir().join("clipforge_gme_dynamic_hybrid.mp4");
+        let _ = std::fs::remove_file(&tmp);
+        let status = std::process::Command::new("ffmpeg")
+            .args([
+                "-hide_banner",
+                "-loglevel",
+                "error",
+                "-y",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc=size=1280x720:rate=30:duration=14",
+                "-filter_complex",
+                &graph.filter_complex,
+                "-map",
+                "[vout]",
+                "-c:v",
+                "libx264",
+                "-preset",
+                "ultrafast",
+            ])
+            .arg(&tmp)
+            .output()
+            .expect("run ffmpeg dynamic_hybrid");
+        assert!(
+            status.status.success(),
+            "ffmpeg dynamic_hybrid failed: {}",
+            String::from_utf8_lossy(&status.stderr)
+        );
         let _ = std::fs::remove_file(&tmp);
     }
 

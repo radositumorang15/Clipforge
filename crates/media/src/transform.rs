@@ -532,8 +532,8 @@ pub fn build_camera_path(
             let to = cz(vt.scale_to);
             let dur = (vt.dur_ms as f64 / 1000.0).clamp(0.1, (be - bs).max(0.1));
             zoom.push(bs, bs + dur, from, to, vt.ease);
-            // Dorongan pelan (Ken Burns) hanya bila shot memang di-zoom — kamera terkunci (≈1.0) tetap diam.
-            if be - (bs + dur) > 0.6 && to > 1.02 {
+            // Dorongan pelan (Ken Burns) hanya bila shot memang di-zoom bergerak — flat hold tetap diam.
+            if be - (bs + dur) > 0.6 && to > 1.02 && (to - from).abs() > 0.015 {
                 zoom.push(bs + dur, be, to, (to * 1.035).min(2.5), Ease::Linear);
             }
             off_x.jump(bs, 0.0);
@@ -1117,10 +1117,11 @@ impl TimedEffect {
         for c in card_ranges(motion_spec) {
             out.push(Self { preset: "card_black".into(), intensity: 1.0, start_s: c.0, end_s: c.1.min(clip_dur_s) });
         }
-        // Flash-blur cuts (plan-level): blur + kilatan singkat di bake/export.
+        // Flash-blur cuts (plan-level): amplop 5-fase mulus (masuk → puncak → keluar).
         for fb in flash_blur_ranges(motion_spec) {
             let end = fb.end_s.min(clip_dur_s);
-            if end - fb.start_s < 0.05 {
+            let span = end - fb.start_s;
+            if span < 0.05 {
                 continue;
             }
             let preset = if fb.portrait {
@@ -1128,12 +1129,20 @@ impl TimedEffect {
             } else {
                 "flash_blur"
             };
-            out.push(Self {
-                preset: preset.into(),
-                intensity: fb.intensity,
-                start_s: fb.start_s,
-                end_s: end,
-            });
+            const ENV: [f64; 5] = [0.25, 0.70, 1.0, 0.65, 0.25];
+            let step = span / ENV.len() as f64;
+            for (k, &gain) in ENV.iter().enumerate() {
+                let a = fb.start_s + k as f64 * step;
+                let b = (a + step).min(end);
+                if b - a >= 0.015 {
+                    out.push(Self {
+                        preset: preset.into(),
+                        intensity: (fb.intensity * gain).clamp(0.05, 1.0),
+                        start_s: a,
+                        end_s: b,
+                    });
+                }
+            }
         }
         out.retain(|e| clip_dur_s > 0.05 && !e.filter_chain().is_empty());
         out
@@ -2438,6 +2447,7 @@ fn right_shadow_band_preset(preset: &str, top: u32, bot: u32) -> String {
 }
 
 /// `text_side_shadow_left` / `_right` → `…_band_TOP_BOT` (tinggi = pita video Blur BG).
+#[cfg_attr(not(test), allow(dead_code))]
 fn text_side_shadow_band_preset(preset: &str, top: u32, bot: u32) -> String {
     if preset.starts_with("text_side_shadow_right") {
         format!("text_side_shadow_right_band_{top}_{bot}")
@@ -2584,7 +2594,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     } else {
         z_raw
     };
-    let ss = if w <= 720 { 2.0 } else { 1.5 };
+    let ss = if w <= 720 { 1.5 } else { 1.15 };
     let (wms, hms) = (even(wm as f64 * ss), even(hm as f64 * ss));
     let zw = format!("(trunc({wms}*({z})/2)*2)");
     let zh = format!("(trunc({hms}*({z})/2)*2)");
@@ -2792,18 +2802,14 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             "[card_bg][card_rgba]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1".to_string()
         }
     };
-    let cam_scale_flags = if p.target_w < 1080 {
-        "bicubic"
-    } else {
-        "lanczos"
-    };
+    let cam_scale_flags = "bicubic";
     let pre_cam = if matches!(p.fill, BaseFill::Crop) {
         base
     } else {
         format!("{base},scale={wms}:{hms}:flags=bicubic")
     };
     let mut v = format!(
-        "{pre_cam},scale=w='{zw}':h='{zh}':eval=frame:flags={cam_scale_flags},crop={wms}:{hms}:x='{cx}':y='{cy}':exact=1,scale={wm}:{hm}:flags=lanczos"
+        "{pre_cam},scale=w='{zw}':h='{zh}':eval=frame:flags={cam_scale_flags},crop={wms}:{hms}:x='{cx}':y='{cy}':exact=1,scale={wm}:{hm}:flags=lanczos,setsar=1"
     );
     // Sumber beresolusi rendah yang diperbesar (mis. crop 9:16 dari 1080p = 608px -> 1080px) terlihat lembek.
     let upscale = p.src_size.map_or(1.0, |(sw, sh)| {
@@ -2858,7 +2864,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         }
         let mut prev = "vsingle".to_string();
         v = String::new();
-        for (k, ((face_p, game_p), ranges)) in split_groups.iter().enumerate() {
+        for (step, (k, ((face_p, game_p), ranges))) in split_groups.iter().enumerate().rev().enumerate() {
             chains.push(format!("[sg{k}]split[spa{k}][spb{k}]"));
             // spa = face, spb = game — ukuran sel mengikuti face_frac.
             if p.split_horizontal {
@@ -2888,11 +2894,11 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
                 "[{prev}][vsplit{k}]overlay=0:0:eof_action=pass:enable='{}'",
                 en.join("+")
             );
-            if k + 1 == n {
+            if step + 1 == n {
                 v = overlay;
             } else {
-                chains.push(format!("{overlay}[vsplitmix{k}]"));
-                prev = format!("vsplitmix{k}");
+                chains.push(format!("{overlay}[vsplitmix{step}]"));
+                prev = format!("vsplitmix{step}");
             }
         }
     }
@@ -2901,31 +2907,24 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let shadow_band = letterbox_content_y_band(p.fill, p.target_w, p.target_h);
     let cover_on_fit = matches!(p.fill, BaseFill::BlurFill);
     let mut vcam_effects: Vec<TimedEffect> = Vec::new();
+    let mut fast_shadows: Vec<TimedEffect> = Vec::new();
     for fx in p.effects {
         if cover_on_fit && is_letterbox_fit_cover(&fx.preset) {
+            continue;
+        }
+        let is_fast_shadow = fx.preset == "side_vignette"
+            || fx.preset == "top_shadow"
+            || fx.preset.starts_with("top_shadow_fade_")
+            || fx.preset.starts_with("text_side_shadow_left")
+            || fx.preset.starts_with("text_side_shadow_right");
+        if is_fast_shadow {
+            fast_shadows.push(fx.clone());
             continue;
         }
         let resolved = if let Some((top, bot)) = shadow_band {
             if fx.preset == "right_shadow" || fx.preset.starts_with("right_shadow_fade_") {
                 TimedEffect {
                     preset: right_shadow_band_preset(&fx.preset, top, bot),
-                    intensity: fx.intensity,
-                    start_s: fx.start_s,
-                    end_s: fx.end_s,
-                }
-            } else if fx.preset.starts_with("text_side_shadow_left")
-                || fx.preset.starts_with("text_side_shadow_right")
-            {
-                TimedEffect {
-                    preset: text_side_shadow_band_preset(&fx.preset, top, bot),
-                    intensity: fx.intensity,
-                    start_s: fx.start_s,
-                    end_s: fx.end_s,
-                }
-            } else if fx.preset == "side_vignette" {
-                // Pad/Square: side vignette juga hanya di pita konten.
-                TimedEffect {
-                    preset: format!("side_vignette_band_{top}_{bot}"),
                     intensity: fx.intensity,
                     start_s: fx.start_s,
                     end_s: fx.end_s,
@@ -2944,6 +2943,78 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
 
     // 4. Overlay gambar (ikon, stiker, anotasi) dengan animasi per frame
     let mut last = "vcam".to_string();
+    // Fast 1D gradient shadow overlays (256-pixel geq computed once + SIMD bilinear scale & overlay).
+    for (s_idx, fx) in fast_shadows.iter().enumerate() {
+        let i = fx.intensity.clamp(0.0, 1.0);
+        if i <= 0.001 {
+            continue;
+        }
+        let sh_lbl = format!("sh_f{s_idx}");
+        let out_lbl = format!("vsh{s_idx}");
+        let (band_top, band_h) = match shadow_band {
+            Some((top, bot)) if bot > top + 4 => (top, even((bot - top) as f64)),
+            _ => (0, h),
+        };
+        if fx.preset == "side_vignette" {
+            chains.push(format!(
+                "color=c=black:s=128x2:d=0.04:r=30,format=yuva420p,\
+                 geq=r=0:g=0:b=0:a='255*{i:.3}*pow(clip(abs(X/W-0.5)*2-0.48\\,0\\,0.52)/0.52\\,1.5)',\
+                 loop=-1:size=1:start=0,scale={w}:{band_h}:flags=bilinear[{sh_lbl}]"
+            ));
+            chains.push(format!(
+                "[{last}][{sh_lbl}]overlay=0:{band_top}:shortest=1[{out_lbl}]"
+            ));
+            last = out_lbl;
+        } else if fx.preset == "top_shadow" || fx.preset.starts_with("top_shadow_fade_") {
+            let fade_s = fx
+                .preset
+                .strip_prefix("top_shadow_fade_")
+                .and_then(|s| s.parse::<f64>().ok())
+                .filter(|ms| *ms >= 50.0)
+                .map(|ms| ms / 1000.0);
+            let fade_in = fade_s
+                .map(|s| format!(",fade=t=in:st=0:d={s:.3}:alpha=1"))
+                .unwrap_or_default();
+            chains.push(format!(
+                "color=c=black:s=2x128:d=0.04:r=30,format=yuva420p,\
+                 geq=r=0:g=0:b=0:a='255*{i:.3}*pow(clip((0.22-Y/H)/0.22\\,0\\,1)\\,1.15)',\
+                 loop=-1:size=1:start=0,scale={w}:{h}:flags=bilinear{fade_in}[{sh_lbl}]"
+            ));
+            chains.push(format!(
+                "[{last}][{sh_lbl}]overlay=0:0:shortest=1[{out_lbl}]"
+            ));
+            last = out_lbl;
+        } else if fx.preset.starts_with("text_side_shadow_left")
+            || fx.preset.starts_with("text_side_shadow_right")
+        {
+            use crate::caption_build::{
+                SHADOW_FADE_OUT_S, SHADOW_LEFT_WIPE_S, SHADOW_RIGHT_WIPE_S,
+            };
+            let left = fx.preset.contains("shadow_left");
+            let wipe = if left { SHADOW_LEFT_WIPE_S } else { SHADOW_RIGHT_WIPE_S };
+            let sw = even(w as f64 * 0.56).min(w);
+            let ox = if left { 0 } else { w.saturating_sub(sw) };
+            let grad = if left {
+                format!("255*{i:.3}*pow(clip(1-X/W\\,0\\,1)\\,1.10)")
+            } else {
+                format!("255*{i:.3}*pow(clip(X/W\\,0\\,1)\\,1.10)")
+            };
+            let s = fx.start_s.max(0.0);
+            let e = fx.end_s.max(s + 0.05);
+            let fo_st = (e - SHADOW_FADE_OUT_S).max(s);
+            chains.push(format!(
+                "color=c=black:s=128x2:d=0.04:r=30,format=yuva420p,\
+                 geq=r=0:g=0:b=0:a='{grad}',\
+                 loop=-1:size=1:start=0,scale={sw}:{band_h}:flags=bilinear,\
+                 fade=t=in:st={s:.3}:d={wipe:.3}:alpha=1,\
+                 fade=t=out:st={fo_st:.3}:d={SHADOW_FADE_OUT_S:.3}:alpha=1[{sh_lbl}]"
+            ));
+            chains.push(format!(
+                "[{last}][{sh_lbl}]overlay=x={ox}:y={band_top}:shortest=1:enable='between(t\\,{s:.3}\\,{e:.3})'[{out_lbl}]"
+            ));
+            last = out_lbl;
+        }
+    }
     let mut image_inputs: Vec<PathBuf> = Vec::new();
     if let Some(scene) = p.scene {
         let mut uses: Vec<Vec<&ImageEl>> = Vec::new();
@@ -3071,8 +3142,8 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         .unwrap_or_default();
 
     if !ass.is_empty() {
-        let (tw, th) = (w * 2, h * 2);
-        let (txt_fps, tmix_n) = if w <= 720 { (60, 2) } else { (120, 4) };
+        let (tw, th) = (w, h);
+        let (txt_fps, tmix_n) = (60, 2);
         chains.push(format!(
             "color=c=black@0:s={tw}x{th}:r={txt_fps}:d={:.3},setpts=PTS+{off:.4}/TB,format=gbrap,\
              {ass}:alpha=1:original_size={w}x{h},\
@@ -4489,12 +4560,14 @@ mod tests {
         let e = fx.iter().find(|e| e.preset.starts_with("text_side_shadow")).expect("shadow");
         assert_eq!(e.preset, "text_side_shadow_left");
         let chain = e.filter_chain();
-        // Wipe kiri 1.0s + smoothstep + panel ~0.48.
+        // Wipe kiri + smoothstep + panel ~0.48.
+        let wipe_s = format!("/{:.3}", crate::caption_build::SHADOW_LEFT_WIPE_S);
+        let fade_s = format!("/{:.3}", crate::caption_build::SHADOW_FADE_OUT_S);
         assert!(
-            chain.contains("0.48*") && chain.contains("T-0.000") && chain.contains("/1.000"),
+            chain.contains("0.48*") && chain.contains("T-0.000") && chain.contains(&wipe_s),
             "{chain}"
         );
-        assert!(chain.contains("/0.800"), "fade-out 800ms: {chain}");
+        assert!(chain.contains(&fade_s), "fade-out: {chain}");
         assert!(chain.contains("*(3-2*("), "smoothstep: {chain}");
 
         let right = serde_json::json!({

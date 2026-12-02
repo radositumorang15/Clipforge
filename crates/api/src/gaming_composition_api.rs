@@ -18,11 +18,12 @@ use clipforge_core::feature_flags;
 use clipforge_media::gaming_composition_render::{
     composition_cache_key, render_gaming_composition_to_file, CompositionRenderQuality,
 };
+use clipforge_media::FfmpegMedia;
 use clipforge_motion::gaming_composition::{
     CompositionLayout, DetectedRegion, GamingCompositionPlan, RegionSource, SourceAnalysis,
 };
 use clipforge_motion::gaming_composition_planner::{
-    gaming_motion_template, plan_gaming_composition, plan_gaming_motion_with_template,
+    gaming_motion_template, plan_gaming_composition, plan_gaming_motion_with_template_signals,
     GamingEventSignal,
 };
 use clipforge_motion::gaming_motion_template::motion_template_library;
@@ -56,6 +57,8 @@ pub struct PlanGamingCompositionBody {
 pub struct PreviewGamingCompositionBody {
     #[serde(default)]
     pub high_quality: bool,
+    #[serde(default)]
+    pub force: bool,
 }
 
 fn default_template_id() -> String {
@@ -72,7 +75,18 @@ fn source_analysis_from_live_edit_spec(
     let reframe = edit_spec.get("reframe")?.as_array()?;
     let split_seg = reframe
         .iter()
-        .find(|seg| seg.get("layout").and_then(|v| v.as_str()) == Some("split"))
+        .find(|seg| {
+            seg.get("layout").and_then(|v| v.as_str()) == Some("split")
+                && !seg
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|id| id.starts_with("gme_"))
+        })
+        .or_else(|| {
+            reframe
+                .iter()
+                .find(|seg| seg.get("layout").and_then(|v| v.as_str()) == Some("split"))
+        })
         .or_else(|| reframe.first())?;
 
     let is_split = split_seg.get("layout").and_then(|v| v.as_str()) == Some("split");
@@ -517,15 +531,36 @@ pub async fn plan_gaming_composition_handler(
     };
 
     let signals = if body.signals.is_empty() && dur_ms >= 8000 {
-        let mid = dur_ms / 2;
-        vec![GamingEventSignal {
-            start_ms: mid.saturating_sub(2000),
-            end_ms: (mid + 2500).min(dur_ms),
-            audio_energy: clip_score.clamp(0.5, 0.95),
-            visual_activity: clip_score.clamp(0.55, 0.90),
-            director_highlight_score: clip_score.clamp(0.5, 0.95),
-            ..Default::default()
-        }]
+        let video_path = proxy_path
+            .as_deref()
+            .filter(|p| !p.is_empty() && std::path::Path::new(p).exists())
+            .unwrap_or(src_path.as_str());
+        let audio_signals = if !video_path.is_empty() && std::path::Path::new(video_path).exists() {
+            extract_audio_peak_signals(
+                &state.config.work_dir,
+                &clip_id,
+                std::path::Path::new(video_path),
+                start_s,
+                end_s,
+                clip_score,
+            )
+            .await
+        } else {
+            Vec::new()
+        };
+        if !audio_signals.is_empty() {
+            audio_signals
+        } else {
+            let mid = dur_ms / 2;
+            vec![GamingEventSignal {
+                start_ms: mid.saturating_sub(2000),
+                end_ms: (mid + 2500).min(dur_ms),
+                audio_energy: clip_score.clamp(0.5, 0.95),
+                visual_activity: clip_score.clamp(0.55, 0.90),
+                director_highlight_score: clip_score.clamp(0.5, 0.95),
+                ..Default::default()
+            }]
+        }
     } else {
         body.signals
     };
@@ -537,12 +572,13 @@ pub async fn plan_gaming_composition_handler(
     let is_motion_lib_tpl = motion_template_library().iter().any(|t| t.id == motion_id);
 
     let plan = if is_motion_lib_tpl || body.motion_template_id.is_some() {
-        plan_gaming_motion_with_template(
+        plan_gaming_motion_with_template_signals(
             dur_ms,
             motion_id,
             body.layout_override,
             &analysis,
             body.hud_occlusion_risk.unwrap_or(detected_hud_risk),
+            &signals,
             existing_plan.as_ref(),
         )
     } else {
@@ -587,6 +623,92 @@ pub async fn plan_gaming_composition_handler(
         "edit_rev": new_rev,
         "plan": plan_val,
     })))
+}
+
+async fn extract_audio_peak_signals(
+    work_dir: &std::path::Path,
+    clip_id: &str,
+    video_path: &std::path::Path,
+    start_s: f64,
+    end_s: f64,
+    clip_score: f32,
+) -> Vec<GamingEventSignal> {
+    let dur_s = (end_s - start_s).max(1.0);
+    let wav_path = work_dir.join("tmp").join(format!("gme_rms_{clip_id}.wav"));
+    if let Some(parent) = wav_path.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    let out = tokio::process::Command::new("ffmpeg")
+        .args([
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            &format!("{start_s:.3}"),
+            "-t",
+            &format!("{dur_s:.3}"),
+            "-i",
+        ])
+        .arg(video_path)
+        .args(["-vn", "-ac", "1", "-ar", "16000", "-f", "wav"])
+        .arg(&wav_path)
+        .output()
+        .await;
+    let Ok(out) = out else {
+        return Vec::new();
+    };
+    if !out.status.success() {
+        let _ = tokio::fs::remove_file(&wav_path).await;
+        return Vec::new();
+    }
+    let rms = FfmpegMedia::extract_audio_rms_profile(&wav_path, 0.25)
+        .await
+        .unwrap_or_default();
+    let _ = tokio::fs::remove_file(&wav_path).await;
+    if rms.len() < 8 {
+        return Vec::new();
+    }
+    let mean = rms.iter().copied().sum::<f32>() / rms.len() as f32;
+    let var = rms.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / rms.len() as f32;
+    let std_dev = var.sqrt();
+    let thresh = mean + 0.65 * std_dev;
+    let max_rms = rms.iter().copied().fold(0.001_f32, f32::max);
+
+    let mut peaks: Vec<(usize, f32)> = rms
+        .iter()
+        .enumerate()
+        .filter(|&(i, &v)| {
+            let prev = i.checked_sub(1).and_then(|j| rms.get(j)).copied().unwrap_or(0.0);
+            let next = rms.get(i + 1).copied().unwrap_or(0.0);
+            v >= thresh && v >= prev && v >= next
+        })
+        .map(|(i, &v)| (i, (v / max_rms).clamp(0.55, 0.98)))
+        .collect();
+    peaks.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+    let dur_ms = (dur_s * 1000.0).round() as u32;
+    let mut chosen: Vec<GamingEventSignal> = Vec::new();
+    for (idx, energy) in peaks {
+        let t_ms = (idx as u32) * 250;
+        let s_ms = t_ms.saturating_sub(400);
+        if chosen.iter().any(|c| c.start_ms.abs_diff(s_ms) < 5500) {
+            continue;
+        }
+        chosen.push(GamingEventSignal {
+            start_ms: s_ms,
+            end_ms: (s_ms + 2600).min(dur_ms),
+            audio_energy: energy,
+            visual_activity: clip_score.clamp(0.55, 0.90),
+            director_highlight_score: energy.max(clip_score.clamp(0.55, 0.90)),
+            ..Default::default()
+        });
+        if chosen.len() >= 6 {
+            break;
+        }
+    }
+    chosen.sort_by_key(|c| c.start_ms);
+    chosen
 }
 
 pub async fn preview_gaming_composition_handler(
@@ -637,7 +759,7 @@ pub async fn preview_gaming_composition_handler(
         .work_dir
         .join("previews")
         .join(format!("{cache_key}.mp4"));
-    let mut cached = cache_path.exists();
+    let mut cached = !body.force && cache_path.exists();
 
     if !cached {
         let video_input: PathBuf = proxy_path

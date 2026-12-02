@@ -249,8 +249,19 @@ fn build_event_peak_windows(
             out.push((start, end));
         }
     }
-    if out.is_empty() {
-        return build_sliding_windows(facts, target, false);
+    if out.len() < 80 {
+        let sliding = build_sliding_windows(facts, target, false);
+        for (ss, se) in sliding {
+            let overlaps = out.iter().any(|&(os, oe)| {
+                let inter = (oe.min(se) - os.max(ss)).max(0.0);
+                let min_len = (oe - os).min(se - ss).max(1.0);
+                inter / min_len > 0.45
+            });
+            if !overlaps {
+                out.push((ss, se));
+            }
+        }
+        out.sort_by(|a, b| a.0.total_cmp(&b.0));
     }
     out
 }

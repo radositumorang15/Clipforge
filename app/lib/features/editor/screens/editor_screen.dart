@@ -2714,6 +2714,17 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     }
     if (!live) {
       _pushEditUndo('angle');
+      final manual = angles
+          .where((a) => !a.id.startsWith('gme_'))
+          .toList(growable: false);
+      if (manual.isNotEmpty) {
+        angles = [
+          for (final a in angles)
+            if (!a.id.startsWith('gme_') ||
+                !manual.any((m) => m.startMs < a.endMs && m.endMs > a.startMs))
+              a,
+        ];
+      }
     }
     final spec = {
       ...?clip.editSpec,

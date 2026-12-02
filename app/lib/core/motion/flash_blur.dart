@@ -170,34 +170,29 @@ class FlashBlurSampler {
 
     final m = best;
     final t = clipRelativeMs;
-    final lead0 = m.atMs - (m.leadMs ~/ 2);
+    final leadHalf = (m.leadMs ~/ 2).clamp(1, 500);
+    final lead0 = m.atMs - leadHalf;
     final hold0 = m.atMs;
     final hold1 = m.atMs + m.holdMs;
     final tail1 = hold1 + m.tailMs;
+    final peakFlash =
+        m.template == FlashBlurTemplate.portraitFlash ? 0.72 : 0.88;
 
-    double flash;
-    double blur;
-    double zoom;
+    double k;
     if (t < hold0) {
-      final u = ((t - lead0) / m.leadMs.clamp(1, 500)).clamp(0.0, 1.0);
-      flash = u * 0.55;
-      blur = u * m.blur;
-      zoom = u * m.zoom;
+      final u = ((t - lead0) / leadHalf).clamp(0.0, 1.0);
+      k = u * u;
     } else if (t <= hold1) {
-      flash = m.template == FlashBlurTemplate.portraitFlash ? 0.72 : 0.9;
-      blur = m.blur;
-      zoom = m.zoom;
+      k = 1.0;
     } else {
       final u = ((tail1 - t) / m.tailMs.clamp(1, 500)).clamp(0.0, 1.0);
-      flash = u * 0.45;
-      blur = u * m.blur * 0.7;
-      zoom = u * m.zoom * 0.5;
+      k = u * u * (3.0 - 2.0 * u);
     }
 
     return FlashBlurSample(
-      flash: flash.clamp(0.0, 1.0),
-      blurSigma: blur.clamp(0.0, 24.0),
-      zoomDelta: zoom.clamp(0.0, 0.18),
+      flash: (peakFlash * k).clamp(0.0, 1.0),
+      blurSigma: (m.blur * k).clamp(0.0, 24.0),
+      zoomDelta: (m.zoom * k).clamp(0.0, 0.18),
       portrait: m.template == FlashBlurTemplate.portraitFlash,
       active: m,
     );

@@ -328,6 +328,10 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
   late int _editRev = widget.initialEditRev;
   bool _busy = false;
   bool _dirty = false;
+  bool _regionDirty = false;
+  int _editRegionIdx = 0; // 0 = Facecam, 1 = Gameplay
+  Rect _facecamRect = const Rect.fromLTWH(0.72, 0.62, 0.25, 0.32);
+  Rect _gameplayRect = const Rect.fromLTWH(0.15, 0.10, 0.70, 0.80);
   String? _statusNote;
   VideoPlayerController? _previewCtl;
   bool _previewReady = false;
@@ -338,6 +342,7 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
   @override
   void initState() {
     super.initState();
+    _syncRegionsFromPlan(_plan);
     // Langsung render preview saat dialog dibuka agar user langsung lihat hasilnya.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) {
@@ -350,13 +355,115 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
     });
   }
 
+  void _syncRegionsFromPlan(GamingCompositionPlan? plan) {
+    final sa = plan?.raw['source_analysis'];
+    if (sa is! Map) return;
+    Rect? parseRect(dynamic raw) {
+      if (raw is! Map) return null;
+      final x = (raw['x'] as num?)?.toDouble();
+      final y = (raw['y'] as num?)?.toDouble();
+      final w = (raw['width'] as num?)?.toDouble();
+      final h = (raw['height'] as num?)?.toDouble();
+      if (x == null || y == null || w == null || h == null) return null;
+      final cw = w.clamp(0.08, 1.0);
+      final ch = h.clamp(0.08, 1.0);
+      return Rect.fromLTWH(
+        x.clamp(0.0, 1.0 - cw),
+        y.clamp(0.0, 1.0 - ch),
+        cw,
+        ch,
+      );
+    }
+
+    final fc = parseRect(sa['facecam_region']);
+    final gp = parseRect(sa['gameplay_region']);
+    if (fc != null) _facecamRect = fc;
+    if (gp != null) _gameplayRect = gp;
+  }
+
+  Map<String, dynamic> _buildSourceAnalysisPayload() {
+    final prevSa = _plan?.raw['source_analysis'];
+    final sourceId =
+        (prevSa is Map ? prevSa['source_id'] as String? : null) ?? widget.clipId;
+    return {
+      if (prevSa is Map) ...Map<String, dynamic>.from(prevSa),
+      'source_id': sourceId,
+      'facecam_region': {
+        'x': double.parse(_facecamRect.left.toStringAsFixed(4)),
+        'y': double.parse(_facecamRect.top.toStringAsFixed(4)),
+        'width': double.parse(_facecamRect.width.toStringAsFixed(4)),
+        'height': double.parse(_facecamRect.height.toStringAsFixed(4)),
+        'confidence': 1.0,
+        'source': 'manual',
+      },
+      'gameplay_region': {
+        'x': double.parse(_gameplayRect.left.toStringAsFixed(4)),
+        'y': double.parse(_gameplayRect.top.toStringAsFixed(4)),
+        'width': double.parse(_gameplayRect.width.toStringAsFixed(4)),
+        'height': double.parse(_gameplayRect.height.toStringAsFixed(4)),
+        'confidence': 1.0,
+        'source': 'manual',
+      },
+    };
+  }
+
+  GamingCompositionPlan _applyRegionsToPlan(GamingCompositionPlan plan) {
+    final sa = _buildSourceAnalysisPayload();
+    final updatedRaw = Map<String, dynamic>.from(plan.raw)
+      ..['source_analysis'] = sa;
+    final updatedSegs = [
+      for (final seg in plan.segments)
+        CompositionSegment(
+          id: seg.id,
+          startMs: seg.startMs,
+          endMs: seg.endMs,
+          layout: seg.layout,
+          origin: seg.origin,
+          confidence: seg.confidence,
+          locked: seg.locked,
+          enabled: seg.enabled,
+          revision: seg.revision + 1,
+          evidence: seg.evidence,
+          warnings: seg.warnings,
+          raw: Map<String, dynamic>.from(seg.raw)
+            ..['layers'] = [
+              for (final layer in (seg.raw['layers'] as List? ?? const []))
+                if (layer is Map)
+                  Map<String, dynamic>.from(layer)
+                    ..['crop_rect'] = layer['source_region'] == 'facecam'
+                        ? sa['facecam_region']
+                        : (layer['source_region'] == 'gameplay'
+                              ? sa['gameplay_region']
+                              : layer['crop_rect']),
+            ],
+        ),
+    ];
+    return GamingCompositionPlan(
+      schemaVersion: plan.schemaVersion,
+      templateId: plan.templateId,
+      segments: updatedSegs,
+      raw: updatedRaw,
+    );
+  }
+
   @override
   void dispose() {
     _previewCtl?.dispose();
     super.dispose();
   }
 
-  Future<void> _selectPresetAndPreview(String presetId) async {
+  void _selectPresetOnly(String presetId) {
+    setState(() {
+      _templateId = presetId;
+      _statusNote =
+          'Preset "$presetId" dipilih. Klik "Apply & Preview" untuk menerapkan & merender preview 9:16.';
+    });
+  }
+
+  Future<void> _selectPresetAndPreview(
+    String presetId, {
+    bool force = false,
+  }) async {
     setState(() {
       _templateId = presetId;
       _busy = true;
@@ -364,17 +471,18 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
     });
 
     try {
-      // Jika sudah pernah dirender di sesi dialog ini & tidak kotor, langsung putar dari cache.
-      final cachedUrl = _previewUrlCache[presetId];
-      final cachedPlan = _planCache[presetId];
-      if (cachedUrl != null && cachedPlan != null) {
-        setState(() {
-          _plan = cachedPlan;
-          _dirty = true;
-          _statusNote = 'Memuat preview "$presetId" dari cache sesi...';
-        });
-        await _playPreviewUrl(cachedUrl);
-        return;
+      if (!force) {
+        final cachedUrl = _previewUrlCache[presetId];
+        final cachedPlan = _planCache[presetId];
+        if (cachedUrl != null && cachedPlan != null) {
+          setState(() {
+            _plan = cachedPlan;
+            _dirty = true;
+            _statusNote = 'Memuat preview "$presetId" dari cache sesi...';
+          });
+          await _playPreviewUrl(cachedUrl);
+          return;
+        }
       }
 
       final res = await widget.api.post<Map<String, dynamic>>(
@@ -382,6 +490,8 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
         data: {
           'template_id': presetId,
           'motion_template_id': presetId,
+          if (_regionDirty || _plan?.raw['source_analysis'] != null)
+            'source_analysis': _buildSourceAnalysisPayload(),
         },
       );
       final data = res.data;
@@ -391,15 +501,17 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
         final parsed =
             GamingCompositionPlan.fromJson(Map<String, dynamic>.from(rawPlan));
         _planCache[presetId] = parsed;
+        if (!_regionDirty) _syncRegionsFromPlan(parsed);
         setState(() {
           _editRev = (data['edit_rev'] as num?)?.toInt() ?? _editRev;
           _plan = parsed;
           _dirty = false;
+          _regionDirty = false;
           _statusNote =
               'Plan "$presetId" (${parsed.segments.length} segmen). Merender preview 9:16...';
         });
       }
-      await _renderDialogPreview(cacheForTemplate: presetId);
+      await _renderDialogPreview(cacheForTemplate: presetId, force: force);
     } catch (e) {
       if (mounted) setState(() => _statusNote = 'Gagal memuat "$presetId": $e');
     } finally {
@@ -454,14 +566,23 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
   }
 
   Future<void> _applyAndPreview() async {
-    if (_plan == null) return;
+    final activeTpl = _plan?.templateId;
+    if (_plan == null || activeTpl != _templateId) {
+      await _selectPresetAndPreview(_templateId, force: true);
+      return;
+    }
+    if (_regionDirty && _plan != null) {
+      _plan = _applyRegionsToPlan(_plan!);
+      _dirty = true;
+    }
     setState(() {
       _busy = true;
-      _statusNote = 'Menyimpan perubahan & merender preview 9:16...';
+      _statusNote = 'Menyimpan perubahan & merender ulang preview 9:16...';
     });
     try {
       await _persistDraftToBackend();
-      await _renderDialogPreview(cacheForTemplate: _templateId);
+      _regionDirty = false;
+      await _renderDialogPreview(cacheForTemplate: _templateId, force: true);
     } catch (e) {
       if (mounted) setState(() => _statusNote = 'Apply & Preview gagal: $e');
     } finally {
@@ -469,10 +590,13 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
     }
   }
 
-  Future<void> _renderDialogPreview({String? cacheForTemplate}) async {
+  Future<void> _renderDialogPreview({
+    String? cacheForTemplate,
+    bool force = false,
+  }) async {
     final res = await widget.api.post<Map<String, dynamic>>(
       '/clips/${widget.clipId}/gaming-composition/preview',
-      data: {'high_quality': false},
+      data: {'high_quality': false, 'force': force},
     );
     final data = res.data;
     if (!mounted || data == null) return;
@@ -513,8 +637,34 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
       _statusNote = 'Menyimpan & memulai Bake ke preview utama...';
     });
     try {
-      if (_dirty && _plan != null) {
+      final activeTpl = _plan?.templateId;
+      if (_plan == null || activeTpl != _templateId) {
+        final res = await widget.api.post<Map<String, dynamic>>(
+          '/clips/${widget.clipId}/gaming-composition/plan',
+          data: {
+            'template_id': _templateId,
+            'motion_template_id': _templateId,
+            if (_regionDirty || _plan?.raw['source_analysis'] != null)
+              'source_analysis': _buildSourceAnalysisPayload(),
+          },
+        );
+        final data = res.data;
+        if (data != null) {
+          final rawPlan = data['plan'];
+          if (rawPlan is Map) {
+            _plan = GamingCompositionPlan.fromJson(
+                Map<String, dynamic>.from(rawPlan));
+          }
+          _editRev = (data['edit_rev'] as num?)?.toInt() ?? _editRev;
+          _dirty = false;
+          _regionDirty = false;
+        }
+      } else if (_regionDirty || _dirty) {
+        if (_regionDirty && _plan != null) {
+          _plan = _applyRegionsToPlan(_plan!);
+        }
         await _persistDraftToBackend();
+        _regionDirty = false;
       }
       if (!mounted) return;
       widget.onSavedAndBake(_plan, _templateId, _editRev);
@@ -527,6 +677,214 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
         });
       }
     }
+  }
+
+  Widget _buildMiniAngleEditor() {
+    final activeRect = _editRegionIdx == 0 ? _facecamRect : _gameplayRect;
+    final baseW = _editRegionIdx == 0 ? 0.55 : 1.0;
+    final zoom = (baseW / activeRect.width).clamp(1.0, 3.5);
+    final thumbUrl =
+        '${widget.api.dio.options.baseUrl}/clips/${widget.clipId}/thumbnail';
+
+    void moveActive(Offset delta, Size boxSize) {
+      if (boxSize.width <= 0 || boxSize.height <= 0) return;
+      final r = _editRegionIdx == 0 ? _facecamRect : _gameplayRect;
+      final nx = (r.left + delta.dx / boxSize.width).clamp(0.0, 1.0 - r.width);
+      final ny = (r.top + delta.dy / boxSize.height).clamp(0.0, 1.0 - r.height);
+      setState(() {
+        final next = Rect.fromLTWH(nx, ny, r.width, r.height);
+        if (_editRegionIdx == 0) {
+          _facecamRect = next;
+        } else {
+          _gameplayRect = next;
+        }
+        _regionDirty = true;
+        _dirty = true;
+      });
+    }
+
+    void zoomActive(double nextZoom) {
+      final r = _editRegionIdx == 0 ? _facecamRect : _gameplayRect;
+      final aspect = r.width / r.height.clamp(0.08, 1.0);
+      final nw = (baseW / nextZoom).clamp(0.10, 1.0);
+      final nh = (nw / aspect).clamp(0.10, 1.0);
+      final cx = r.center.dx;
+      final cy = r.center.dy;
+      setState(() {
+        final next = Rect.fromLTWH(
+          (cx - nw / 2).clamp(0.0, 1.0 - nw),
+          (cy - nh / 2).clamp(0.0, 1.0 - nh),
+          nw,
+          nh,
+        );
+        if (_editRegionIdx == 0) {
+          _facecamRect = next;
+        } else {
+          _gameplayRect = next;
+        }
+        _regionDirty = true;
+        _dirty = true;
+      });
+    }
+
+    Widget regionBox(Rect r, String label, Color color, bool selected) {
+      return Positioned.fill(
+        child: LayoutBuilder(
+          builder: (_, box) => Stack(
+            children: [
+              Positioned(
+                left: r.left * box.maxWidth,
+                top: r.top * box.maxHeight,
+                width: r.width * box.maxWidth,
+                height: r.height * box.maxHeight,
+                child: IgnorePointer(
+                  child: Container(
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: color,
+                        width: selected ? 2 : 1.2,
+                      ),
+                      color: color.withValues(alpha: selected ? 0.14 : 0.05),
+                    ),
+                    alignment: Alignment.topLeft,
+                    child: Container(
+                      color: color,
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 4, vertical: 1),
+                      child: Text(
+                        label,
+                        style: const TextStyle(
+                          color: Colors.black,
+                          fontSize: 8.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.03),
+        borderRadius: BorderRadius.circular(10),
+        border: Border.all(color: Colors.white12),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          SizedBox(
+            width: 200,
+            child: AspectRatio(
+              aspectRatio: 16 / 9,
+              child: LayoutBuilder(
+                builder: (_, box) => GestureDetector(
+                  onTapDown: (d) {
+                    final nx = d.localPosition.dx / box.maxWidth;
+                    final ny = d.localPosition.dy / box.maxHeight;
+                    final pt = Offset(nx, ny);
+                    if (_facecamRect.contains(pt)) {
+                      setState(() => _editRegionIdx = 0);
+                    } else if (_gameplayRect.contains(pt)) {
+                      setState(() => _editRegionIdx = 1);
+                    }
+                  },
+                  onPanUpdate: (d) =>
+                      moveActive(d.delta, Size(box.maxWidth, box.maxHeight)),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: Stack(
+                      fit: StackFit.expand,
+                      children: [
+                        Image.network(
+                          thumbUrl,
+                          fit: BoxFit.cover,
+                          errorBuilder: (_, _, _) =>
+                              const ColoredBox(color: Colors.black54),
+                        ),
+                        regionBox(
+                          _gameplayRect,
+                          'gameplay',
+                          Colors.amberAccent,
+                          _editRegionIdx == 1,
+                        ),
+                        regionBox(
+                          _facecamRect,
+                          'facecam',
+                          Colors.tealAccent,
+                          _editRegionIdx == 0,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'Editor Mini Angle (seret kotak di thumbnail):',
+                  style: TextStyle(
+                    color: CfColors.textPrimary,
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                const SizedBox(height: 6),
+                Wrap(
+                  spacing: 6,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Facecam', style: TextStyle(fontSize: 11)),
+                      selected: _editRegionIdx == 0,
+                      onSelected: (_) => setState(() => _editRegionIdx = 0),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                    ChoiceChip(
+                      label: const Text('Gameplay', style: TextStyle(fontSize: 11)),
+                      selected: _editRegionIdx == 1,
+                      onSelected: (_) => setState(() => _editRegionIdx = 1),
+                      visualDensity: VisualDensity.compact,
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Row(
+                  children: [
+                    Text(
+                      'Zoom ${zoom.toStringAsFixed(2)}×',
+                      style: const TextStyle(
+                        color: CfColors.textSecondary,
+                        fontSize: 11,
+                      ),
+                    ),
+                    Expanded(
+                      child: Slider(
+                        value: zoom,
+                        min: 1.0,
+                        max: 3.5,
+                        onChanged: _busy ? null : zoomActive,
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -584,7 +942,7 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             const Text(
-                              'Pilih Motion Preset (klik untuk langsung preview):',
+                              'Pilih Motion Preset (klik lalu tekan Apply):',
                               style: TextStyle(
                                 color: CfColors.textSecondary,
                                 fontSize: 11.5,
@@ -600,7 +958,7 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
                                   InkWell(
                                     onTap: _busy
                                         ? null
-                                        : () => _selectPresetAndPreview(p.id),
+                                        : () => _selectPresetOnly(p.id),
                                     borderRadius: BorderRadius.circular(10),
                                     child: Container(
                                       width: 212,
@@ -632,7 +990,7 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
                                                   ),
                                                 ),
                                               ),
-                                              if (_previewUrlCache.containsKey(p.id))
+                                              if (p.id == _templateId)
                                                 const Icon(Icons.check_circle,
                                                     size: 13, color: Colors.tealAccent),
                                             ],
@@ -672,7 +1030,9 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
                               ),
                             ],
                             const SizedBox(height: 10),
-                            if (_plan != null) ...[
+                            _buildMiniAngleEditor(),
+                            const SizedBox(height: 10),
+                            if (_plan != null)
                               GamingCompositionTrack(
                                 plan: _plan!,
                                 playheadMs: widget.playheadMs,
@@ -685,13 +1045,12 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
                                   });
                                 },
                               ),
-                              const SizedBox(height: 8),
-                              OutlinedButton.icon(
-                                onPressed: _busy ? null : _applyAndPreview,
-                                icon: const Icon(Icons.play_arrow, size: 16),
-                                label: const Text('Apply & Preview Perubahan Segmen'),
-                              ),
-                            ],
+                            const SizedBox(height: 8),
+                            FilledButton.tonalIcon(
+                              onPressed: _busy ? null : _applyAndPreview,
+                              icon: const Icon(Icons.play_arrow, size: 16),
+                              label: const Text('Apply & Preview'),
+                            ),
                           ],
                         ),
                       ),

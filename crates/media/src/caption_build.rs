@@ -553,14 +553,14 @@ pub use crate::camera_director::{camera_pan_keyframes, face_bias_schedule};
 /// - **Kiri:** teks dulu, shadow menyusul (~0,4–0,7 s lag), wipe ~1,0 s.
 /// - **Kanan:** shadow dulu (~220 ms lead), wipe ~0,95 s.
 /// - **Tail:** bertahan setelah stanza; fade-out geq = `SHADOW_FADE_OUT_S`.
-pub const SHADOW_LEFT_LAG_S: f64 = 0.50;
-pub const SHADOW_RIGHT_LEAD_S: f64 = 0.22;
-pub const SHADOW_LEFT_WIPE_S: f64 = 1.00;
-pub const SHADOW_RIGHT_WIPE_S: f64 = 0.95;
+pub const SHADOW_LEFT_LAG_S: f64 = 0.22;
+pub const SHADOW_RIGHT_LEAD_S: f64 = 0.16;
+pub const SHADOW_LEFT_WIPE_S: f64 = 0.34;
+pub const SHADOW_RIGHT_WIPE_S: f64 = 0.34;
 /// Tahan shadow setelah teks selesai.
-pub const SHADOW_TAIL_S: f64 = 0.70;
-/// Fade-out panel shadow (harus sinkron dengan geq di `transform.rs`).
-pub const SHADOW_FADE_OUT_S: f64 = 0.80;
+pub const SHADOW_TAIL_S: f64 = 0.40;
+/// Fade-out panel shadow (harus sinkron dengan shadow overlay/geq di `transform.rs`).
+pub const SHADOW_FADE_OUT_S: f64 = 0.30;
 
 /// Jendela shadow per stanza. `(start_s, end_s, is_right)`.
 pub fn shadow_windows(stanzas: &[Stanza], align: &str, face_cx: Option<f64>) -> Vec<(f64, f64, bool)> {
