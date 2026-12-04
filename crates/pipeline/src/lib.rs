@@ -1283,6 +1283,94 @@ impl PipelineOrchestrator {
                 text: c.text.clone(),
             });
         }
+
+        // Backfill jika jumlah klip V2 belum memenuhi target (mis. 50 klip pada video panjang)
+        // dengan tetap menjaga batas overlap <= max_output_overlap_ratio dan menandai sebagai Reserve.
+        if out.len() < needed_count && duration_s >= min_duration {
+            let max_rms = rms_profile.iter().copied().fold(0.0001f32, f32::max);
+            let target_dur = ((min_duration + max_duration) * 0.5).clamp(min_duration, max_duration);
+            let step = (target_dur * (1.0 - cfg.max_output_overlap_ratio) + 0.5)
+                .max(12.0)
+                .min(target_dur);
+            let mut pool: Vec<(f64, f64, f32, f32, f32, String)> = Vec::new();
+            let mut t = 0.0;
+            while t + min_duration <= duration_s + 1e-6 {
+                let ws = t;
+                let we = (t + target_dur).min(duration_s);
+                if we - ws >= min_duration - 1e-6 {
+                    let (ae, spike) = if !rms_profile.is_empty() {
+                        let i0 = (ws as usize).min(rms_profile.len().saturating_sub(1));
+                        let i1 = (we.ceil() as usize).min(rms_profile.len()).max(i0 + 1);
+                        let ae = (rms_profile[i0..i1].iter().sum::<f32>() / (i1 - i0) as f32 / max_rms)
+                            .clamp(0.0, 1.0);
+                        let l0 = i0.saturating_sub(20);
+                        let l1 = (i1 + 20).min(rms_profile.len()).max(l0 + 1);
+                        let lavg = rms_profile[l0..l1].iter().sum::<f32>() / (l1 - l0) as f32;
+                        let spike = ((ae - (lavg / max_rms)).max(0.0) * 2.0).clamp(0.0, 1.0);
+                        (ae, spike)
+                    } else {
+                        (0.4, 0.0)
+                    };
+                    let mut text = window_text(all_words, ws, we);
+                    if text.trim().is_empty() {
+                        text = nearest_window_text(all_words, ws, we, 12.0);
+                    }
+                    let raw = (0.55 * ae + 0.45 * spike).clamp(0.0, 1.0);
+                    pool.push((ws, we, ae, spike, raw, text));
+                }
+                t += step;
+            }
+            pool.sort_by(|a, b| b.4.total_cmp(&a.4).then_with(|| a.0.total_cmp(&b.0)));
+
+            for (ws, we, ae, spike, raw, text) in pool {
+                if out.len() >= needed_count {
+                    break;
+                }
+                let overlaps = out.iter().any(|existing| {
+                    clipforge_scoring::event_selector::overlap_ratio(
+                        existing.start_s,
+                        existing.end_s,
+                        ws,
+                        we,
+                    ) > cfg.max_output_overlap_ratio + 1e-9
+                });
+                if overlaps {
+                    continue;
+                }
+                let promo = clipforge_scoring::event_selector::detect_suspected_non_gameplay(&text);
+                let eff = clipforge_scoring::event_selector::effective_tier_score(
+                    raw,
+                    clipforge_scoring::event_selector::ClipTier::Reserve,
+                );
+                provenance_out.push((
+                    (ws, we),
+                    serde_json::json!({
+                        "selector_version": "v2_phase2a_exp",
+                        "backfill": true,
+                        "tier": "reserve",
+                        "suspected_non_gameplay": promo.suspected_non_gameplay,
+                        "promo_score": promo.promo_score,
+                        "promo_matches": promo.matched_phrases,
+                    }),
+                ));
+                out.push(CandidateWindow {
+                    start_s: ws,
+                    end_s: we,
+                    signals: ClipSignals {
+                        audio_energy: Some(ae),
+                        scene_motion: None,
+                        audio_event: None,
+                        visual_epic: None,
+                        text_hook: None,
+                        speech_density: None,
+                        energy_spike: Some(spike),
+                    },
+                    score: eff,
+                    reason: "v2_backfill_reserve".to_string(),
+                    text,
+                });
+            }
+        }
         Some(out)
     }
 
@@ -1941,10 +2029,9 @@ impl PipelineOrchestrator {
         let is_best_highlights = brief.video_goal == Goal::BestHighlights;
         let llm = OllamaLlm::new(&self.config.ollama_url, &self.config.ollama_model);
         let requested_v2 = brief.selection_engine.eq_ignore_ascii_case("v2");
-        let v2_eligible = brief.niche == clipforge_core::Niche::Gaming
-            && brief.duration_preset == clipforge_core::DurationPreset::S90_180;
+        let v2_eligible = brief.niche == clipforge_core::Niche::Gaming;
         if requested_v2 && !v2_eligible {
-            warn!("V2 dipilih tapi tidak berlaku (niche/durasi), memakai V1");
+            warn!("V2 dipilih tapi tidak berlaku (khusus Gaming), memakai V1");
         }
         let use_v2_gaming =
             (requested_v2 || clipforge_core::feature_flags().ai_director_v2) && v2_eligible;
@@ -1959,7 +2046,7 @@ impl PipelineOrchestrator {
                 duration_s,
                 min_duration,
                 max_duration,
-                brief.clip_count as usize,
+                needed_count,
                 &mut v2_provenance,
             )
             .await

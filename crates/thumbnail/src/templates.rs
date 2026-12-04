@@ -355,6 +355,68 @@ pub fn builtin_templates() -> Vec<ThumbnailTemplate> {
         None,
     ));
 
+    // Pack F — Editorial Cover Presets (6)
+    list.push(make_clean_tpl(
+        "editorial_berita_putih",
+        "Berita Putih",
+        "clean_pro",
+        "clean_pro",
+        "Gradient scrim gelap di bawah + garis aksen merah tipis & headline putih tegas tanpa outline.",
+        "#EF4444",
+        "{HOOK}",
+        Some("BERITA"),
+    ));
+    list.push(make_clean_tpl(
+        "editorial_kartu_pop",
+        "Kartu Pop",
+        "clean_pro",
+        "clean_pro",
+        "Kartu bersih dengan highlight aksen biru elektrik yang kontras & rapi.",
+        "#3B82F6",
+        "{HOOK}",
+        Some("POP"),
+    ));
+    list.push(make_clean_tpl(
+        "editorial_social_feed",
+        "Social Feed",
+        "clean_pro",
+        "clean_pro",
+        "Tata letak gaya postingan sosial modern dengan badge ringkas.",
+        "#22D3EE",
+        "{HOOK}",
+        Some("THREAD"),
+    ));
+    list.push(make_clean_tpl(
+        "editorial_studio_viu",
+        "Studio Viu",
+        "clean_pro",
+        "clean_pro",
+        "Bingkai editorial gelap dengan aksen amber hangat.",
+        "#F59E0B",
+        "{HOOK}",
+        Some("SOROTAN"),
+    ));
+    list.push(make_clean_tpl(
+        "editorial_clean",
+        "Editorial",
+        "clean_pro",
+        "clean_pro",
+        "Tipografi editorial kontras tinggi dengan scrim halus.",
+        "#C81E28",
+        "{HOOK}",
+        None,
+    ));
+    list.push(make_split_tpl(
+        "editorial_split_2_foto",
+        "Split 2 Foto",
+        "podcast",
+        "podcast",
+        "Dua panel foto sejajar dengan judul pembanding yang bersih.",
+        "#3B82F6",
+        "SEBELUM",
+        "SESUDAH",
+    ));
+
     list
 }
 

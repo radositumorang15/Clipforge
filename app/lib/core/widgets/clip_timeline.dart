@@ -2,17 +2,20 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:video_player/video_player.dart';
 
 import '../models/clip.dart';
 import '../models/clip_angle.dart';
 import '../models/timeline_effects.dart';
 import '../motion/flash_blur.dart';
+import '../network/api_client.dart';
 import '../theme/cf_colors.dart';
 import '../theme/cf_radius.dart';
 import '../theme/cf_track_colors.dart';
@@ -199,6 +202,26 @@ class _Drag {
 // Widget
 // =============================================================================
 
+class TimelineFilmstrip {
+  const TimelineFilmstrip({
+    required this.image,
+    required this.originMs,
+    required this.intervalMs,
+    required this.frameW,
+    required this.frameH,
+    required this.cols,
+    required this.count,
+  });
+
+  final ui.Image image;
+  final int originMs;
+  final int intervalMs;
+  final int frameW;
+  final int frameH;
+  final int cols;
+  final int count;
+}
+
 class ClipTimeline extends StatefulWidget {
   const ClipTimeline({
     super.key,
@@ -220,9 +243,11 @@ class ClipTimeline extends StatefulWidget {
     this.sourceDurationMs,
     this.controller,
     this.fitHeight = false,
+    this.filmstrip,
   });
 
   final ClipTimelineController? controller;
+  final TimelineFilmstrip? filmstrip;
 
   /// Tinggi track mengikuti tinggi yang tersedia (butuh parent dengan tinggi terbatas).
   final bool fitHeight;
@@ -497,6 +522,56 @@ class _ClipTimelineState extends State<ClipTimeline>
   // Lifecycle
   // ---------------------------------------------------------------------------
 
+  final ValueNotifier<int> _dragTick = ValueNotifier<int>(0);
+  TimelineFilmstrip? _ownedFilmstrip;
+  String? _filmstripClipId;
+
+  TimelineFilmstrip? get _activeFilmstrip => widget.filmstrip ?? _ownedFilmstrip;
+
+  Future<void> _loadFilmstripForClip(String clipId) async {
+    if (widget.filmstrip != null) return;
+    if (_filmstripClipId == clipId && _ownedFilmstrip != null) return;
+    _filmstripClipId = clipId;
+    try {
+      final dio = ProviderScope.containerOf(context, listen: false).read(dioProvider);
+      final resp = await dio.get<Map<String, dynamic>>('/clips/$clipId/filmstrip');
+      final data = resp.data;
+      if (!mounted || data == null || _filmstripClipId != clipId) return;
+      final relUrl = data['url'] as String?;
+      if (relUrl == null || relUrl.isEmpty) return;
+      final mediaHost = dio.options.baseUrl.replaceAll(RegExp(r'/api/v1/?$'), '');
+      final fullUrl = relUrl.startsWith('http') ? relUrl : '$mediaHost$relUrl';
+      final imgResp = await dio.get<List<int>>(
+        fullUrl,
+        options: Options(responseType: ResponseType.bytes),
+      );
+      final bytes = imgResp.data;
+      if (!mounted || bytes == null || _filmstripClipId != clipId) return;
+      final codec = await ui.instantiateImageCodec(Uint8List.fromList(bytes));
+      final frame = await codec.getNextFrame();
+      codec.dispose();
+      if (!mounted || _filmstripClipId != clipId) {
+        frame.image.dispose();
+        return;
+      }
+      final prev = _ownedFilmstrip;
+      setState(() {
+        _ownedFilmstrip = TimelineFilmstrip(
+          image: frame.image,
+          originMs: (data['origin_ms'] as num?)?.toInt() ?? 0,
+          intervalMs: math.max(1, (data['interval_ms'] as num?)?.toInt() ?? 1000),
+          frameW: math.max(1, (data['frame_w'] as num?)?.toInt() ?? 128),
+          frameH: math.max(1, (data['frame_h'] as num?)?.toInt() ?? 72),
+          cols: math.max(1, (data['cols'] as num?)?.toInt() ?? 10),
+          count: math.max(0, (data['count'] as num?)?.toInt() ?? 0),
+        );
+      });
+      prev?.image.dispose();
+    } catch (_) {
+      // Fallback ke garis tipis jika filmstrip belum tersedia.
+    }
+  }
+
   @override
   void initState() {
     super.initState();
@@ -508,7 +583,10 @@ class _ClipTimelineState extends State<ClipTimeline>
     widget.videoController?.addListener(_onTick);
     widget.playbackListenable?.addListener(_onExternalPlayback);
     WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (mounted) _jumpTo(_xOf(_playhead.value) - _viewportW * 0.25);
+      if (mounted) {
+        _jumpTo(_xOf(_playhead.value) - _viewportW * 0.25);
+        _loadFilmstripForClip(widget.clip.id);
+      }
     });
   }
 
@@ -546,6 +624,9 @@ class _ClipTimelineState extends State<ClipTimeline>
     _focus.dispose();
     _playhead.dispose();
     _snapGuide.dispose();
+    _dragTick.dispose();
+    _ownedFilmstrip?.image.dispose();
+    _ownedFilmstrip = null;
     super.dispose();
   }
 
@@ -570,6 +651,13 @@ class _ClipTimelineState extends State<ClipTimeline>
     if (old.clip.id != widget.clip.id) {
       _undoStack.clear();
       _redoStack.clear();
+      final prev = _ownedFilmstrip;
+      _ownedFilmstrip = null;
+      _filmstripClipId = null;
+      prev?.image.dispose();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _loadFilmstripForClip(widget.clip.id);
+      });
       _commitTimer?.cancel();
       _anglePreview = null;
       _angleDragId = null;
@@ -1746,32 +1834,32 @@ class _ClipTimelineState extends State<ClipTimeline>
     final deltaMs = (d.accum / _pps * 1000).round();
     final seg = d.seg;
 
-    setState(() {
-      switch (mode) {
-        case _DragMode.move when d.group.isNotEmpty:
-          final dur = d.origEnd - d.origStart;
-          final s = _snapMove(d.origStart + deltaMs, dur, d.points);
-          final delta = _ci(s - d.origStart, d.minDelta, d.maxDelta);
-          for (final (_, g, gs, ge) in d.group) {
-            g.start = gs + delta;
-            g.end = ge + delta;
-          }
-        case _DragMode.move:
-          final dur = d.origEnd - d.origStart;
-          var s = _snapMove(d.origStart + deltaMs, dur, d.points);
-          s = _ci(s, d.lo, math.max(d.lo, d.hi - dur)); // clamp SETELAH snap
-          seg.start = s;
-          seg.end = s + dur;
-        case _DragMode.left:
-          var s = _snapEdge(d.origStart + deltaMs, d.points);
-          s = _ci(s, d.lo, d.origEnd - _minDur); // clamp SETELAH snap
-          seg.start = s;
-        case _DragMode.right:
-          var e = _snapEdge(d.origEnd + deltaMs, d.points);
-          e = _ci(e, d.origStart + _minDur, d.hi); // clamp SETELAH snap
-          seg.end = e;
-      }
-    });
+    // Mutate segment directly and notify only the track layer (zero outer rebuild).
+    switch (mode) {
+      case _DragMode.move when d.group.isNotEmpty:
+        final dur = d.origEnd - d.origStart;
+        final s = _snapMove(d.origStart + deltaMs, dur, d.points);
+        final delta = _ci(s - d.origStart, d.minDelta, d.maxDelta);
+        for (final (_, g, gs, ge) in d.group) {
+          g.start = gs + delta;
+          g.end = ge + delta;
+        }
+      case _DragMode.move:
+        final dur = d.origEnd - d.origStart;
+        var s = _snapMove(d.origStart + deltaMs, dur, d.points);
+        s = _ci(s, d.lo, math.max(d.lo, d.hi - dur)); // clamp SETELAH snap
+        seg.start = s;
+        seg.end = s + dur;
+      case _DragMode.left:
+        var s = _snapEdge(d.origStart + deltaMs, d.points);
+        s = _ci(s, d.lo, d.origEnd - _minDur); // clamp SETELAH snap
+        seg.start = s;
+      case _DragMode.right:
+        var e = _snapEdge(d.origEnd + deltaMs, d.points);
+        e = _ci(e, d.origStart + _minDur, d.hi); // clamp SETELAH snap
+        seg.end = e;
+    }
+    _dragTick.value++;
 
     if (t == _Track.video) {
       _seek(mode == _DragMode.right ? seg.end : seg.start);
@@ -3427,13 +3515,22 @@ class _ClipTimelineState extends State<ClipTimeline>
                       ),
                     ),
 
-                    // Track
-                    for (final t in _visibleTracks) ...[
-                      if (_segs[t]!.isEmpty)
-                        _emptySlot(t)
-                      else
-                        ..._orderedSegs(t).map((s) => _segWidget(t, s)),
-                    ],
+                    // Track (wrapped in ValueListenableBuilder so drag mutates without outer setState)
+                    Positioned.fill(
+                      child: ValueListenableBuilder<int>(
+                        valueListenable: _dragTick,
+                        builder: (context, _, _) => Stack(
+                          children: [
+                            for (final t in _visibleTracks) ...[
+                              if (_segs[t]!.isEmpty)
+                                _emptySlot(t)
+                              else
+                                ..._orderedSegs(t).map((s) => _segWidget(t, s)),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
                     // Hook di depan (selalu digambar di atas track Media) + Grid di bawahnya.
                     ..._hookFrontBlocks(),
                     ..._angleMarkers(),
@@ -3546,6 +3643,19 @@ class _ClipTimelineState extends State<ClipTimeline>
     // __hook_* sebagai blok Media biasa (itu yang bikin pink palsu).
     if (t == _Track.media) {
       l = l.where((s) => !_isHookFootageSeg(s)).toList();
+    }
+    // Viewport culling: hanya build segmen yang terlihat di viewport (+ margin 2 detik).
+    if (_scroll.hasClients && _viewportW > 0 && _pps > 0) {
+      final off = _scroll.offset;
+      final viewStartMs = ((off - _pad) / _pps * 1000).floor() - 2000;
+      final viewEndMs = ((off + _viewportW - _pad) / _pps * 1000).ceil() + 2000;
+      final dragId = _drag?.seg.id;
+      l = l
+          .where((s) =>
+              s.id == dragId ||
+              s.id == _selectedId ||
+              (s.end >= viewStartMs && s.start <= viewEndMs))
+          .toList();
     }
     // Audio Master di belakang, SFX (punya file/sfx_id) di atas; selected paling atas.
     int rank(_Seg s) {
@@ -4608,9 +4718,37 @@ class _ClipTimelineState extends State<ClipTimeline>
                   child: Stack(
                     children: [
                       if (isVideo)
-                        const Positioned.fill(
+                        Positioned.fill(
                           child: IgnorePointer(
-                            child: CustomPaint(painter: _FilmPainter()),
+                            child: RepaintBoundary(
+                              child: AnimatedBuilder(
+                                animation: _scroll,
+                                builder: (context, _) {
+                                  final off = _scroll.hasClients ? _scroll.offset : 0.0;
+                                  return CustomPaint(
+                                    painter: _FilmstripPainter(
+                                      strip: _activeFilmstrip,
+                                      segStartMs: seg.start,
+                                      pps: _pps,
+                                      segLeftPx: _xOf(seg.start),
+                                      viewStartPx: off,
+                                      viewEndPx: off + _viewportW,
+                                    ),
+                                  );
+                                },
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (t == _Track.audio && !isSfx)
+                        Positioned.fill(
+                          child: IgnorePointer(
+                            child: CustomPaint(
+                              painter: _WaveformPainter(
+                                seed: seg.id.hashCode,
+                                color: Colors.white.withValues(alpha: 0.24),
+                              ),
+                            ),
                           ),
                         ),
                       if (thumb != null && thumb.isNotEmpty)
@@ -4627,7 +4765,7 @@ class _ClipTimelineState extends State<ClipTimeline>
                             ),
                           ),
                         ),
-                      if (w >= 44)
+                      if (!isVideo && w >= 44)
                         Padding(
                           padding: EdgeInsets.symmetric(
                             horizontal: sel ? hw + 4 : 8,
@@ -4942,17 +5080,7 @@ class _RulerPainter extends CustomPainter {
         canvas.drawLine(Offset(mx, rulerH - 4), Offset(mx, rulerH), minor);
       }
 
-      final tp = TextPainter(
-        text: TextSpan(
-          text: _fmt(i * step * 1000),
-          style: const TextStyle(
-            color: CfColors.textTertiary,
-            fontSize: 10,
-            fontFamily: 'GeistMono',
-          ),
-        ),
-        textDirection: TextDirection.ltr,
-      )..layout();
+      final tp = _RulerTextCache.of(i * step);
       tp.paint(canvas, Offset(x + 3, 3));
     }
   }
@@ -4963,6 +5091,29 @@ class _RulerPainter extends CustomPainter {
       pps != o.pps ||
       viewStart != o.viewStart ||
       viewEnd != o.viewEnd;
+}
+
+class _RulerTextCache {
+  static final Map<int, TextPainter> _cache = {};
+
+  static TextPainter of(int sec) {
+    final existing = _cache[sec];
+    if (existing != null) return existing;
+    if (_cache.length >= 1000) _cache.clear();
+    final tp = TextPainter(
+      text: TextSpan(
+        text: _fmt(sec * 1000),
+        style: const TextStyle(
+          color: CfColors.textTertiary,
+          fontSize: 10,
+          fontFamily: 'GeistMono',
+        ),
+      ),
+      textDirection: TextDirection.ltr,
+    )..layout();
+    _cache[sec] = tp;
+    return tp;
+  }
 }
 
 class _ShadePainter extends CustomPainter {
@@ -5019,19 +5170,119 @@ class _ShadePainter extends CustomPainter {
       !listEquals(others, o.others);
 }
 
-class _FilmPainter extends CustomPainter {
-  const _FilmPainter();
+class _FilmstripPainter extends CustomPainter {
+  const _FilmstripPainter({
+    required this.strip,
+    required this.segStartMs,
+    required this.pps,
+    required this.segLeftPx,
+    required this.viewStartPx,
+    required this.viewEndPx,
+  });
+
+  final TimelineFilmstrip? strip;
+  final int segStartMs;
+  final double pps;
+  final double segLeftPx;
+  final double viewStartPx;
+  final double viewEndPx;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final s = strip;
+    if (s == null || s.count <= 0 || size.height <= 0) {
+      final p = Paint()
+        ..color = Colors.white.withValues(alpha: 0.08)
+        ..strokeWidth = 1.0;
+      final sprocket = Paint()..color = Colors.white.withValues(alpha: 0.10);
+      for (double x = 0; x < size.width; x += 48) {
+        if (x > 0) canvas.drawLine(Offset(x, 0), Offset(x, size.height), p);
+        canvas.drawRect(Rect.fromLTWH(x + 8, 2, 6, 2), sprocket);
+        canvas.drawRect(Rect.fromLTWH(x + 28, 2, 6, 2), sprocket);
+        canvas.drawRect(Rect.fromLTWH(x + 8, size.height - 4, 6, 2), sprocket);
+        canvas.drawRect(Rect.fromLTWH(x + 28, size.height - 4, 6, 2), sprocket);
+      }
+      return;
+    }
+
+    final slotW = size.height * (s.frameW / s.frameH);
+    if (slotW <= 1) return;
+
+    final localVisStart = (viewStartPx - segLeftPx).clamp(0.0, size.width);
+    final localVisEnd = (viewEndPx - segLeftPx).clamp(0.0, size.width);
+    if (localVisEnd <= localVisStart) return;
+
+    final firstSlot = (localVisStart / slotW).floor();
+    final lastSlot = (localVisEnd / slotW).ceil();
+
+    final paint = Paint()..filterQuality = FilterQuality.low;
+    final divider = Paint()
+      ..color = Colors.black.withValues(alpha: 0.35)
+      ..strokeWidth = 1.0;
+
+    for (var k = firstSlot; k < lastSlot; k++) {
+      final x = k * slotW;
+      if (x >= size.width) break;
+
+      final centerMs = segStartMs + (((x + slotW * 0.5) / pps) * 1000.0).round();
+      final idx = ((centerMs - s.originMs) / s.intervalMs)
+          .floor()
+          .clamp(0, s.count - 1);
+
+      final col = idx % s.cols;
+      final row = idx ~/ s.cols;
+      final src = Rect.fromLTWH(
+        (col * s.frameW).toDouble(),
+        (row * s.frameH).toDouble(),
+        s.frameW.toDouble(),
+        s.frameH.toDouble(),
+      );
+      final dst = Rect.fromLTWH(x, 0, slotW + 0.5, size.height);
+
+      canvas.drawImageRect(s.image, src, dst, paint);
+      canvas.drawLine(Offset(x, 0), Offset(x, size.height), divider);
+    }
+
+    canvas.drawRect(
+      Offset.zero & size,
+      Paint()..color = Colors.black.withValues(alpha: 0.20),
+    );
+  }
+
+  @override
+  bool shouldRepaint(covariant _FilmstripPainter old) =>
+      strip != old.strip ||
+      segStartMs != old.segStartMs ||
+      pps != old.pps ||
+      segLeftPx != old.segLeftPx ||
+      viewStartPx != old.viewStartPx ||
+      viewEndPx != old.viewEndPx;
+}
+
+class _WaveformPainter extends CustomPainter {
+  const _WaveformPainter({required this.seed, required this.color});
+
+  final int seed;
+  final Color color;
 
   @override
   void paint(Canvas canvas, Size size) {
     final p = Paint()
-      ..color = Colors.white.withValues(alpha: 0.07)
-      ..strokeWidth = 1.5;
-    for (double x = 40; x < size.width; x += 40) {
-      canvas.drawLine(Offset(x, 0), Offset(x, size.height), p);
+      ..color = color
+      ..strokeCap = StrokeCap.round
+      ..strokeWidth = 2.0;
+    final midY = size.height * 0.5;
+    final maxAmp = (size.height * 0.36).clamp(4.0, 18.0);
+    var i = 0;
+    for (double x = 4; x < size.width - 4; x += 4.5) {
+      final v = (((seed ^ (i * 2654435761)) & 0xFF) / 255.0);
+      final amp = (0.22 + 0.78 * (v * 0.65 + 0.35 * math.sin(i * 0.45).abs())) * maxAmp;
+      canvas.drawLine(Offset(x, midY - amp), Offset(x, midY + amp), p);
+      i++;
     }
   }
 
   @override
-  bool shouldRepaint(covariant _FilmPainter old) => false;
+  bool shouldRepaint(covariant _WaveformPainter old) =>
+      old.seed != seed || old.color != color;
 }

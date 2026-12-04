@@ -1,0 +1,71 @@
+{
+  "id": "seamless_crimson_grid",
+  "name": "Seamless Crimson Grid",
+  "description": "Podcast moody kontras + grid view dinamis dengan tipografi lowercase kontras (Poppins ExtraBold + Playfair Italic), animasi merah-blur ke putih dan tracking collapse.",
+  "source": "builtin",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": false,
+    "asset_slots": true
+  },
+  "camera": {
+    "mode": "smooth",
+    "punch_zoom": 1.05,
+    "cut_min_ms": 2400,
+    "cut_max_ms": 4200,
+    "framing": "crop",
+    "split_screen": true,
+    "split_every": 3,
+    "opening_zoom": 1.08,
+    "opening_ms": 1200
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Poppins ExtraBold",
+    "support_font": "Playfair Display",
+    "emphasis_size": 98.0,
+    "support_size": 44.0,
+    "color": "#FFFFFF",
+    "emphasis_color": "#FFFFFF",
+    "uppercase": false,
+    "emphasis_uppercase": false,
+    "position_y": 0.64,
+    "shadow": 0.45,
+    "outline": 0.0,
+    "apply_to_karaoke": false,
+    "layout": "seamless_crimson",
+    "accent_color": "#C81E28",
+    "accent_style": "serif",
+    "accent_font": "Playfair Display",
+    "accent_every": 4,
+    "glow": 0.0,
+    "hook_title": false,
+    "hook_behind": false,
+    "caption_behind": false,
+    "align": "center",
+    "reveal_scale": 0.0,
+    "text_anim": "crimson_blur"
+  },
+  "grade": {
+    "preset": "dark_moody",
+    "intensity": 0.55,
+    "vignette": 0.22,
+    "grain": 0.0,
+    "right_shadow": 0.0,
+    "side_vignette": 0.0,
+    "top_shadow": 0.0,
+    "text_side_shadow": 0.0
+  },
+  "effects": {
+    "hit_frames": 0,
+    "hit_style": "none",
+    "text_card_every_s": 0,
+    "cut_flash_every": 0,
+    "end_fade_ms": 250,
+    "black_tail_ms": 300
+  },
+  "director_notes": "Moody podcast editorial dipadukan grid view: semua teks huruf kecil, padukan Poppins ExtraBold (rapat) untuk kata kunci dengan Playfair Display Italic kecil yang menempel rapat di atas/bawahnya. Kata kunci masuk dengan efek merah-blur ke putih atau tracking-collapse dari tengah. Selingi tiap 3 potongan dengan split/grid view dan tempatkan teks tepat di garis sambungan tengah grid."
+}

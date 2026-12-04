@@ -538,14 +538,16 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
                 Expanded(
                   child: Padding(
                     padding: const EdgeInsets.all(24),
-                    child: ThumbnailCanvasViewport(
-                      document: doc,
-                      sourceImageUrl: sourceUrl,
-                      selectedLayerId: st.selectedLayerId,
-                      showSafeGuides: _showSafeGuides,
-                      onSelectLayer: ctl.selectLayer,
-                      onLiveUpdateLayer: ctl.updateLayerLive,
-                      onCommitDocument: ctl.commitDocumentChange,
+                    child: RepaintBoundary(
+                      child: ThumbnailCanvasViewport(
+                        document: doc,
+                        sourceImageUrl: sourceUrl,
+                        selectedLayerId: st.selectedLayerId,
+                        showSafeGuides: _showSafeGuides,
+                        onSelectLayer: ctl.selectLayer,
+                        onLiveUpdateLayer: ctl.updateLayerLive,
+                        onCommitDocument: ctl.commitDocumentChange,
+                      ),
                     ),
                   ),
                 ),
@@ -797,7 +799,8 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
             value: (sel.fontSize ?? 0.09).clamp(0.03, 0.25),
             min: 0.03,
             max: 0.25,
-            onChanged: (v) =>
+            onChanged: (v) => ctl.updateLayerLive(sel.copyWith(fontSize: v)),
+            onChangeEnd: (v) =>
                 ctl.updateSelectedLayerAndCommit((l) => l.copyWith(fontSize: v)),
           ),
           Wrap(
@@ -884,83 +887,121 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
           }).toList(),
         ),
 
-        const SizedBox(height: 14),
-        Text('Opacity (${(sel.opacity * 100).round()}%)',
-            style: const TextStyle(fontSize: 12)),
-        Slider(
-          value: sel.opacity.clamp(0.0, 1.0),
-          onChanged: (v) =>
-              ctl.updateSelectedLayerAndCommit((l) => l.copyWith(opacity: v)),
-        ),
-
-        Text('Rotasi (${sel.rotation.round()}°)',
-            style: const TextStyle(fontSize: 12)),
-        Slider(
-          value: sel.rotation.clamp(-45.0, 45.0),
-          min: -45,
-          max: 45,
-          onChanged: (v) =>
-              ctl.updateSelectedLayerAndCommit((l) => l.copyWith(rotation: v)),
-        ),
-
-        Row(
-          children: [
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: () => ctl.updateSelectedLayerAndCommit(
-                    (l) => l.copyWith(flipH: !l.flipH)),
-                icon: const Icon(LucideIcons.flipHorizontal2, size: 14),
-                label: const Text('Flip H', style: TextStyle(fontSize: 12)),
-              ),
-            ),
-            const SizedBox(width: 8),
-            Expanded(
-              child: OutlinedButton.icon(
-                onPressed: () => ctl.updateSelectedLayerAndCommit(
-                    (l) => l.copyWith(flipV: !l.flipV)),
-                icon: const Icon(LucideIcons.flipVertical2, size: 14),
-                label: const Text('Flip V', style: TextStyle(fontSize: 12)),
-              ),
-            ),
-          ],
-        ),
-
         const SizedBox(height: 12),
-        Text('Blur (${sel.blur.toStringAsFixed(1)})',
-            style: const TextStyle(fontSize: 12)),
-        Slider(
-          value: sel.blur.clamp(0.0, 12.0),
-          min: 0,
-          max: 12,
-          onChanged: (v) =>
-              ctl.updateSelectedLayerAndCommit((l) => l.copyWith(blur: v)),
-        ),
-        Text('Brightness (${sel.brightness.toStringAsFixed(2)})',
-            style: const TextStyle(fontSize: 12)),
-        Slider(
-          value: sel.brightness.clamp(-0.5, 0.5),
-          min: -0.5,
-          max: 0.5,
-          onChanged: (v) =>
-              ctl.updateSelectedLayerAndCommit((l) => l.copyWith(brightness: v)),
-        ),
-        Text('Contrast (${sel.contrast.toStringAsFixed(2)})',
-            style: const TextStyle(fontSize: 12)),
-        Slider(
-          value: sel.contrast.clamp(0.5, 1.8),
-          min: 0.5,
-          max: 1.8,
-          onChanged: (v) =>
-              ctl.updateSelectedLayerAndCommit((l) => l.copyWith(contrast: v)),
-        ),
-        Text('Saturation (${sel.saturation.toStringAsFixed(2)})',
-            style: const TextStyle(fontSize: 12)),
-        Slider(
-          value: sel.saturation.clamp(0.0, 2.0),
-          min: 0.0,
-          max: 2.0,
-          onChanged: (v) =>
-              ctl.updateSelectedLayerAndCommit((l) => l.copyWith(saturation: v)),
+        Theme(
+          data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            tilePadding: EdgeInsets.zero,
+            childrenPadding: const EdgeInsets.only(bottom: 8),
+            title: const Text(
+              'Penyesuaian Lanjutan',
+              style: TextStyle(
+                fontSize: 12,
+                fontWeight: FontWeight.w600,
+                color: CfColors.textSecondary,
+              ),
+            ),
+            children: [
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Opacity (${(sel.opacity * 100).round()}%)',
+                    style: const TextStyle(fontSize: 12)),
+              ),
+              Slider(
+                value: sel.opacity.clamp(0.0, 1.0),
+                onChanged: (v) => ctl.updateLayerLive(sel.copyWith(opacity: v)),
+                onChangeEnd: (v) =>
+                    ctl.updateSelectedLayerAndCommit((l) => l.copyWith(opacity: v)),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Rotasi (${sel.rotation.round()}°)',
+                    style: const TextStyle(fontSize: 12)),
+              ),
+              Slider(
+                value: sel.rotation.clamp(-45.0, 45.0),
+                min: -45,
+                max: 45,
+                onChanged: (v) => ctl.updateLayerLive(sel.copyWith(rotation: v)),
+                onChangeEnd: (v) =>
+                    ctl.updateSelectedLayerAndCommit((l) => l.copyWith(rotation: v)),
+              ),
+              Row(
+                children: [
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => ctl.updateSelectedLayerAndCommit(
+                          (l) => l.copyWith(flipH: !l.flipH)),
+                      icon: const Icon(LucideIcons.flipHorizontal2, size: 14),
+                      label: const Text('Flip H', style: TextStyle(fontSize: 12)),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: OutlinedButton.icon(
+                      onPressed: () => ctl.updateSelectedLayerAndCommit(
+                          (l) => l.copyWith(flipV: !l.flipV)),
+                      icon: const Icon(LucideIcons.flipVertical2, size: 14),
+                      label: const Text('Flip V', style: TextStyle(fontSize: 12)),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Blur (${sel.blur.toStringAsFixed(1)})',
+                    style: const TextStyle(fontSize: 12)),
+              ),
+              Slider(
+                value: sel.blur.clamp(0.0, 12.0),
+                min: 0,
+                max: 12,
+                onChanged: (v) => ctl.updateLayerLive(sel.copyWith(blur: v)),
+                onChangeEnd: (v) =>
+                    ctl.updateSelectedLayerAndCommit((l) => l.copyWith(blur: v)),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Brightness (${sel.brightness.toStringAsFixed(2)})',
+                    style: const TextStyle(fontSize: 12)),
+              ),
+              Slider(
+                value: sel.brightness.clamp(-0.5, 0.5),
+                min: -0.5,
+                max: 0.5,
+                onChanged: (v) => ctl.updateLayerLive(sel.copyWith(brightness: v)),
+                onChangeEnd: (v) =>
+                    ctl.updateSelectedLayerAndCommit((l) => l.copyWith(brightness: v)),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Contrast (${sel.contrast.toStringAsFixed(2)})',
+                    style: const TextStyle(fontSize: 12)),
+              ),
+              Slider(
+                value: sel.contrast.clamp(0.5, 1.8),
+                min: 0.5,
+                max: 1.8,
+                onChanged: (v) => ctl.updateLayerLive(sel.copyWith(contrast: v)),
+                onChangeEnd: (v) =>
+                    ctl.updateSelectedLayerAndCommit((l) => l.copyWith(contrast: v)),
+              ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: Text('Saturation (${sel.saturation.toStringAsFixed(2)})',
+                    style: const TextStyle(fontSize: 12)),
+              ),
+              Slider(
+                value: sel.saturation.clamp(0.0, 2.0),
+                min: 0.0,
+                max: 2.0,
+                onChanged: (v) => ctl.updateLayerLive(sel.copyWith(saturation: v)),
+                onChangeEnd: (v) =>
+                    ctl.updateSelectedLayerAndCommit((l) => l.copyWith(saturation: v)),
+              ),
+            ],
+          ),
         ),
       ],
     );
@@ -970,42 +1011,88 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
     ThumbnailStudioState st,
     ThumbnailStudioController ctl,
   ) {
-    return ListView.separated(
+    return GridView.builder(
       padding: const EdgeInsets.all(12),
+      gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: 2,
+        crossAxisSpacing: 8,
+        mainAxisSpacing: 8,
+        childAspectRatio: 1.25,
+      ),
       itemCount: st.templates.length,
-      separatorBuilder: (_, _) => const SizedBox(height: 8),
       itemBuilder: (_, i) {
         final tpl = st.templates[i];
-        return Container(
-          padding: const EdgeInsets.all(10),
-          decoration: BoxDecoration(
-            color: CfColors.surfaceRaised,
-            borderRadius: CfRadius.bMd,
-            border: Border.all(color: CfColors.border),
-          ),
-          child: Row(
-            children: [
-              Expanded(
-                child: Column(
+        return InkWell(
+          onTap: () => ctl.applyTemplateToDraft(tpl),
+          borderRadius: CfRadius.bMd,
+          child: Container(
+            padding: const EdgeInsets.all(10),
+            decoration: BoxDecoration(
+              color: CfColors.surfaceRaised,
+              borderRadius: CfRadius.bMd,
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.08),
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Container(
+                  height: 34,
+                  width: double.infinity,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(6),
+                    gradient: LinearGradient(
+                      colors: [
+                        const Color(0xFF2563EB).withValues(alpha: 0.25),
+                        const Color(0xFF06B6D4).withValues(alpha: 0.14),
+                      ],
+                    ),
+                    border: Border.all(
+                      color: Colors.white.withValues(alpha: 0.06),
+                    ),
+                  ),
+                  alignment: Alignment.centerLeft,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Text(
+                    tpl.pack.toUpperCase(),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 9,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 0.8,
+                      color: Color(0xFF38BDF8),
+                    ),
+                  ),
+                ),
+                Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text(tpl.name,
-                        style: const TextStyle(
-                            fontSize: 12, fontWeight: FontWeight.w700)),
+                    Text(
+                      tpl.name,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
                     const SizedBox(height: 2),
-                    Text('${tpl.pack} • ${tpl.category}',
-                        style: const TextStyle(
-                            fontSize: 10, color: CfColors.textSecondary)),
+                    Text(
+                      tpl.category,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 10,
+                        color: CfColors.textSecondary,
+                      ),
+                    ),
                   ],
                 ),
-              ),
-              FilledButton(
-                onPressed: () => ctl.applyTemplateToDraft(tpl),
-                style: FilledButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 10)),
-                child: const Text('Apply', style: TextStyle(fontSize: 11)),
-              ),
-            ],
+              ],
+            ),
           ),
         );
       },

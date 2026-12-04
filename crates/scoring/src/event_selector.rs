@@ -44,14 +44,17 @@ impl Default for EventSelectorConfig {
 impl EventSelectorConfig {
     /// Build configuration for a given duration preset while preserving strict guards.
     pub fn for_preset(min_duration_s: f64, max_duration_s: f64) -> Self {
+        let min_d = min_duration_s.max(5.0);
+        let max_d = max_duration_s.max(min_d);
+        let half_span = ((max_d * 0.4).floor() as usize).clamp(4, 15);
         Self {
-            min_duration_s: min_duration_s.max(5.0),
-            max_duration_s: max_duration_s.max(min_duration_s.max(5.0)),
+            min_duration_s: min_d,
+            max_duration_s: max_d,
             pre_context_s: 12.0,
             post_context_s: 12.0,
             spike_threshold: 0.12,
             core_expand_fraction: 0.08,
-            core_max_half_span_s: 15,
+            core_max_half_span_s: half_span,
             core_overlap_threshold: 0.35,
             core_proximity_s: 6.0,
             max_output_overlap_ratio: 0.30,

@@ -81,6 +81,95 @@ impl FaceTrack {
         }
         Some((face_median(left)?, face_median(right)?))
     }
+
+    /// Kembalikan sub-rentang kontinu di dalam `[a, b]` di mana dua pembicara
+    /// benar-benar terlihat bersamaan pada timestamp yang sama (bukan lintas cut).
+    pub fn wide_two_speaker_spans(
+        &self,
+        a: f64,
+        b: f64,
+    ) -> Vec<((f64, f64), ((f64, f64, f64), (f64, f64, f64)))> {
+        use std::collections::BTreeMap;
+
+        let mut by_ts: BTreeMap<i64, Vec<FaceSample>> = BTreeMap::new();
+        for s in self.samples.iter().chain(self.second.iter()) {
+            if s.t >= a && s.t <= b && s.w >= 0.045 {
+                let bucket = (s.t * 20.0).round() as i64;
+                by_ts.entry(bucket).or_default().push(*s);
+            }
+        }
+        let total_buckets = by_ts.len();
+        if total_buckets < 3 {
+            return Vec::new();
+        }
+
+        let mut all_ts: Vec<f64> = Vec::with_capacity(total_buckets);
+        let mut valid_frames: Vec<(f64, FaceSample, FaceSample)> = Vec::new();
+        for (_, mut faces) in by_ts {
+            all_ts.push(faces[0].t);
+            faces.sort_by(|x, y| x.cx.partial_cmp(&y.cx).unwrap_or(std::cmp::Ordering::Equal));
+            if faces.len() != 2 {
+                continue;
+            }
+            let (l, r) = (faces[0], faces[1]);
+            let dx = r.cx - l.cx;
+            let dy = (r.cy - l.cy).abs();
+            let size_ratio = l.w.min(r.w) / l.w.max(r.w).max(1e-4);
+            // Toleran terhadap pembicara miring/profil (mis. 0.06 vs 0.10 = 0.60), tapi tolak poster/tablet kecil.
+            if dx >= 0.22 && dy <= 0.18 && size_ratio >= 0.45 {
+                valid_frames.push((l.t, l, r));
+            }
+        }
+
+        if valid_frames.len() * 100 >= total_buckets * 85 {
+            let lefts: Vec<FaceSample> = valid_frames.iter().map(|x| x.1).collect();
+            let rights: Vec<FaceSample> = valid_frames.iter().map(|x| x.2).collect();
+            if let (Some(ml), Some(mr)) = (face_median(&lefts), face_median(&rights)) {
+                return vec![((a, b), (ml, mr))];
+            }
+        }
+
+        let mut dts: Vec<f64> = valid_frames
+            .windows(2)
+            .map(|w| (w[1].0 - w[0].0).max(0.01))
+            .collect();
+        dts.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+        let median_dt = dts.get(dts.len() / 2).copied().unwrap_or(0.36);
+        let max_gap = (median_dt * 1.8).clamp(0.45, 1.15);
+
+        let mut out = Vec::new();
+        let mut run: Vec<(f64, FaceSample, FaceSample)> = Vec::new();
+        let flush = |run: &mut Vec<(f64, FaceSample, FaceSample)>,
+                     out: &mut Vec<((f64, f64), ((f64, f64, f64), (f64, f64, f64)))>| {
+            if run.len() >= 3 {
+                let t0 = run.first().unwrap().0;
+                let t1 = run.last().unwrap().0;
+                let prev_non = all_ts.iter().rev().find(|&&t| t < t0 - 1e-3).copied();
+                let next_non = all_ts.iter().find(|&&t| t > t1 + 1e-3).copied();
+                let s = prev_non.map_or(a, |p| (p + t0) * 0.5).max(a);
+                let e = next_non.map_or(b, |n| (t1 + n) * 0.5).min(b);
+                if e - s >= 1.0 {
+                    let lefts: Vec<FaceSample> = run.iter().map(|x| x.1).collect();
+                    let rights: Vec<FaceSample> = run.iter().map(|x| x.2).collect();
+                    if let (Some(ml), Some(mr)) = (face_median(&lefts), face_median(&rights)) {
+                        out.push(((s, e), (ml, mr)));
+                    }
+                }
+            }
+            run.clear();
+        };
+
+        for item in valid_frames {
+            if let Some(last) = run.last() {
+                if item.0 - last.0 > max_gap {
+                    flush(&mut run, &mut out);
+                }
+            }
+            run.push(item);
+        }
+        flush(&mut run, &mut out);
+        out
+    }
 }
 
 fn ease_of(ease: Ease, u: &str) -> String {
@@ -314,7 +403,7 @@ fn face_keyframes(track: &FaceTrack, axis_x: bool, deadzone: f64) -> Vec<(f64, f
     let mut chunks: Vec<&[(f64, f64)]> = Vec::new();
     let mut chunk_start = 0usize;
     for i in 1..samples.len() {
-        if (samples[i].1 - samples[i - 1].1).abs() >= 0.16 {
+        if (samples[i].1 - samples[i - 1].1).abs() >= 0.14 {
             chunks.push(&samples[chunk_start..i]);
             chunk_start = i;
         }
@@ -540,6 +629,7 @@ pub fn build_camera_path_with_crop_aspect(
         .unwrap_or(2.4);
     let co = |o: f32| (o as f64).clamp(-0.5, 0.5);
 
+    let mut prev_zoom_end = 1.0_f64;
     for beat in &beats {
         // Hit zoom_text sengaja memotong wajah (close-up ke mulut), jadi tidak ikut batas wajah
         let cap = if beat.beat_id.starts_with("hit_") { zoom_cap.max(2.4) } else { zoom_cap };
@@ -577,15 +667,33 @@ pub fn build_camera_path_with_crop_aspect(
                 zoom.push(ts, be, pz, rest, Ease::InOutSine);
                 off_x.push(ts, be, px, 0.0, Ease::InOutSine);
                 off_y.push(ts, be, py, 0.0, Ease::InOutSine);
+                prev_zoom_end = rest;
+            } else {
+                prev_zoom_end = pz;
             }
         } else {
-            let from = cz(vt.scale_from);
+            let raw_from = cz(vt.scale_from);
             let to = cz(vt.scale_to);
+            // Pada mode halus (dur >= 500ms, rentang zoom kecil), lanjutkan dari zoom akhir beat sebelumnya
+            // agar tidak mental balik ke 1.0 di tengah kalimat.
+            let from = if vt.dur_ms >= 500
+                && (raw_from - 1.0).abs() < 0.01
+                && (prev_zoom_end - 1.0).abs() > 0.005
+                && (to - raw_from).abs() <= 0.12
+            {
+                prev_zoom_end
+            } else {
+                raw_from
+            };
             let dur = (vt.dur_ms as f64 / 1000.0).clamp(0.1, (be - bs).max(0.1));
             zoom.push(bs, bs + dur, from, to, vt.ease);
             // Dorongan pelan (Ken Burns) hanya bila shot memang di-zoom bergerak — flat hold tetap diam.
             if be - (bs + dur) > 0.6 && to > 1.02 && (to - from).abs() > 0.015 {
-                zoom.push(bs + dur, be, to, (to * 1.035).min(2.5), Ease::Linear);
+                let end_z = (to * 1.035).min(2.5);
+                zoom.push(bs + dur, be, to, end_z, Ease::Linear);
+                prev_zoom_end = end_z;
+            } else {
+                prev_zoom_end = to;
             }
             off_x.jump(bs, 0.0);
             off_y.jump(bs, 0.0);
@@ -2780,8 +2888,9 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
                 if p.angles.iter().any(|m| m.start_s < b && m.end_s > a) {
                     continue;
                 }
-                let Some((top, bottom)) = face.two_speakers_in(a, b) else { continue };
-                push((face_panel(top), face_panel(bottom)), (a, b));
+                for ((sa, sb), (top, bottom)) in face.wide_two_speaker_spans(a, b) {
+                    push((face_panel(top), face_panel(bottom)), (sa, sb));
+                }
             }
         }
         for m in p.angles {
@@ -3859,6 +3968,30 @@ mod tests {
         assert!(g.filter_complex.contains("enable='between(t\\,2.000\\,4.500)'"));
         let single = FaceTrack { samples: s(0.5), second: Vec::new() };
         assert!(single.two_speakers_in(0.0, 10.0).is_none());
+    }
+
+    #[test]
+    fn mixed_closeup_and_wide_shot_splits_only_the_wide_subrange() {
+        // Pola aktual Klip 2: 6.13..7.93 close-up 1 orang, 8.29..9.73 wide shot 2 orang (w=0.10 & 0.06),
+        // 10.09..10.81 close-up 1 orang.
+        let mut samples = Vec::new();
+        let mut second = Vec::new();
+        for t in [6.13, 6.49, 7.21, 7.57, 7.93] {
+            samples.push(FaceSample { t, cx: 0.51, cy: 0.28, w: 0.15 });
+        }
+        for t in [8.29, 8.65, 9.01, 9.37, 9.73] {
+            samples.push(FaceSample { t, cx: 0.77, cy: 0.26, w: 0.10 });
+            second.push(FaceSample { t, cx: 0.30, cy: 0.32, w: 0.06 });
+        }
+        for t in [10.09, 10.45, 10.81] {
+            samples.push(FaceSample { t, cx: 0.47, cy: 0.25, w: 0.12 });
+        }
+        let face = FaceTrack { samples, second };
+        let spans = face.wide_two_speaker_spans(6.0, 10.8);
+        assert_eq!(spans.len(), 1);
+        let ((sa, sb), (left, right)) = spans[0];
+        assert!(sa >= 8.0 && sb <= 10.0, "hanya wide shot 8.29..9.73 yg di-split: {sa:.2}..{sb:.2}");
+        assert!((left.0 - 0.30).abs() < 0.02 && (right.0 - 0.77).abs() < 0.02);
     }
 
     #[test]

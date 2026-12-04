@@ -239,6 +239,7 @@ pub fn create_router(state: AppState) -> Router {
         .route("/api/v1/sources/{id}/batches", get(list_source_batches))
         .route("/api/v1/sources/{id}/thumbnail", get(get_source_thumbnail_handler))
         .route("/api/v1/clips/{id}/thumbnail", get(get_clip_thumbnail_handler))
+        .route("/api/v1/clips/{id}/filmstrip", get(get_clip_filmstrip_handler))
         .route("/api/v1/sources/{id}/options", put(update_source_options))
         .route("/api/v1/sources/{id}", axum::routing::delete(delete_source))
         .route("/api/v1/sources/{id}/pack", get(pack::export_source_pack_handler))
@@ -3239,6 +3240,118 @@ async fn get_clip_thumbnail_handler(
         .map_err(|e| CoreError::ExternalService(format!("Failed to read thumbnail: {}", e)))?;
 
     Ok(([(axum::http::header::CONTENT_TYPE, "image/jpeg")], bytes))
+}
+
+async fn get_clip_filmstrip_handler(
+    State(state): State<Arc<AppState>>,
+    Path(clip_id): Path<Uuid>,
+) -> Result<impl IntoResponse, ApiError> {
+    let previews_dir = state.config.work_dir.join("previews");
+    tokio::fs::create_dir_all(&previews_dir).await.ok();
+
+    let clip_row = sqlx::query(
+        "SELECT source_id, start_s::float8 as start_s, end_s::float8 as end_s FROM clips WHERE id = $1",
+    )
+    .bind(clip_id)
+    .fetch_optional(&state.pool)
+    .await
+    .map_err(|e| CoreError::ExternalService(format!("Failed to query clip: {}", e)))?;
+
+    let Some(clip) = clip_row else {
+        return Err(CoreError::NotFound(format!("Clip not found: {}", clip_id)).into());
+    };
+
+    let source_id: Uuid = clip.get("source_id");
+    let start_s: f64 = clip.get("start_s");
+    let end_s: f64 = clip.get("end_s");
+    // Pad ±10s around [start_s, end_s] so trimming outward reveals frames immediately.
+    let pad_start_s = (start_s - 10.0).max(0.0);
+    let pad_dur_s = ((end_s + 10.0) - pad_start_s).max(2.0);
+    let q_start = (start_s * 1000.0).round() as i64;
+    let q_end = (end_s * 1000.0).round() as i64;
+
+    let strip_name = format!("{}_{}_{}_strip.jpg", clip_id, q_start, q_end);
+    let meta_name = format!("{}_{}_{}_strip.json", clip_id, q_start, q_end);
+    let strip_path = previews_dir.join(&strip_name);
+    let meta_path = previews_dir.join(&meta_name);
+
+    if strip_path.exists() && meta_path.exists() {
+        if let Ok(raw) = tokio::fs::read_to_string(&meta_path).await
+            && let Ok(meta) = serde_json::from_str::<clipforge_media::FilmstripMeta>(&raw)
+        {
+            return Ok(Json(serde_json::json!({
+                "url": format!("/media/previews/{}", strip_name),
+                "origin_ms": meta.origin_ms,
+                "interval_ms": meta.interval_ms,
+                "frame_w": meta.frame_w,
+                "frame_h": meta.frame_h,
+                "cols": meta.cols,
+                "count": meta.count,
+            })));
+        }
+    }
+
+    let proxy_path = state
+        .config
+        .work_dir
+        .join("proxies")
+        .join(format!("{}_preview.mp4", source_id));
+    let video_input = if proxy_path.exists() {
+        proxy_path
+    } else {
+        let src_row = sqlx::query("SELECT path, proxy_video_path FROM sources WHERE id = $1")
+            .bind(source_id)
+            .fetch_optional(&state.pool)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("Failed to query source: {}", e)))?;
+        let Some(s) = src_row else {
+            return Err(CoreError::NotFound(format!("Source not found: {}", source_id)).into());
+        };
+        let proxy_col: Option<String> = s.try_get("proxy_video_path").ok().flatten();
+        if let Some(pp) = proxy_col.filter(|v| !v.is_empty()) {
+            let resolved = resolve_media_path(&state.config.work_dir, &pp);
+            if resolved.exists() {
+                resolved
+            } else {
+                let p: String = s.get("path");
+                resolve_media_path(&state.config.work_dir, &p)
+            }
+        } else {
+            let p: String = s.get("path");
+            resolve_media_path(&state.config.work_dir, &p)
+        }
+    };
+
+    if !video_input.exists() {
+        return Err(CoreError::NotFound(format!(
+            "Video file not found: {:?}",
+            video_input
+        ))
+        .into());
+    }
+
+    let meta = FfmpegMedia::generate_filmstrip_sprite(
+        &video_input,
+        &strip_path,
+        pad_start_s,
+        pad_dur_s,
+    )
+    .await
+    .map_err(ApiError)?;
+
+    if let Ok(json_str) = serde_json::to_string(&meta) {
+        let _ = tokio::fs::write(&meta_path, json_str).await;
+    }
+
+    Ok(Json(serde_json::json!({
+        "url": format!("/media/previews/{}", strip_name),
+        "origin_ms": meta.origin_ms,
+        "interval_ms": meta.interval_ms,
+        "frame_w": meta.frame_w,
+        "frame_h": meta.frame_h,
+        "cols": meta.cols,
+        "count": meta.count,
+    })))
 }
 
 async fn get_source_thumbnail_handler(

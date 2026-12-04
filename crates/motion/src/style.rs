@@ -19,6 +19,7 @@ const BUILTIN_JSON: &[&str] = &[
     include_str!("../styles/cinematic_letterbox.json"),
     include_str!("../styles/quote_serif_kinetic_card.json"),
     include_str!("../styles/jude_editorial_red.json"),
+    include_str!("../styles/seamless_crimson_grid.json"),
     include_str!("../styles/bold_hype.json"),
     include_str!("../styles/gaming.json"),
     include_str!("../styles/gaming_neon_pulse.json"),
@@ -507,7 +508,7 @@ pub const FONTS: &[&str] = &[
     "Gelasio Bold",
 ];
 pub const ACCENT_STYLES: &[&str] = &["color", "box", "serif"];
-pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked", "build", "kinetic_lockups", "editorial_red"];
+pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked", "build", "kinetic_lockups", "editorial_red", "seamless_crimson"];
 pub const ALIGNS: &[&str] = &["auto", "left", "center", "right"];
 pub const FRAMINGS: &[&str] = &["crop", "blur_fill", "letterbox", "frame_3x4", "card_inset"];
 
@@ -650,7 +651,7 @@ impl ClipStyle {
             t.align = auto();
         }
         t.reveal_scale = finite_or(t.reveal_scale, 0.0).clamp(0.0, 0.6);
-        const TEXT_ANIM_OK: &[&str] = &["", "calm_rise", "blurfade", "word_blur", "pop", "kinetic", "quote_card", "jude_red"];
+        const TEXT_ANIM_OK: &[&str] = &["", "calm_rise", "blurfade", "word_blur", "pop", "kinetic", "quote_card", "jude_red", "crimson_blur"];
         if !TEXT_ANIM_OK.contains(&t.text_anim.as_str()) {
             t.text_anim.clear();
         }

@@ -875,6 +875,9 @@ pub fn generate_caption_behind_ass(
         crate::caption_quote_card::events(pages, &style, &chosen, res_x, res_y, layout.face_cx, muted)
     } else if style.typography.layout == "editorial_red" || style.typography.text_anim == "jude_red" {
         crate::caption_editorial_red::events(pages, &style, &chosen, res_x, res_y, layout.face_cx, muted)
+    } else if style.typography.layout == "seamless_crimson" || style.typography.text_anim == "crimson_blur" {
+        let grid_ranges = layout.grid_ranges();
+        crate::caption_seamless_crimson::events(pages, &style, &chosen, &grid_ranges, res_x, res_y, muted)
     } else if style.typography.layout == "build" {
         let cards = motion_spec.map(crate::transform::card_ranges).unwrap_or_default();
         let crossfade = if style.uses_calm_text_motion() {
@@ -1079,6 +1082,17 @@ pub fn generate_ass_full(
                     res_x,
                     res_y,
                     layout.face_cx,
+                    muted,
+                ));
+            } else if style.typography.layout == "seamless_crimson" || style.typography.text_anim == "crimson_blur" {
+                let grid_ranges = layout.grid_ranges();
+                ass.push_str(&crate::caption_seamless_crimson::events(
+                    pages,
+                    style,
+                    &chosen,
+                    &grid_ranges,
+                    res_x,
+                    res_y,
                     muted,
                 ));
             } else if style.typography.layout == "build" {

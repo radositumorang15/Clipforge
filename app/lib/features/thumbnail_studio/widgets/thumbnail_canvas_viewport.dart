@@ -81,8 +81,11 @@ class _ThumbnailCanvasViewportState extends State<ThumbnailCanvasViewport> {
                   children: [
                     // Base source image fallback
                     if (widget.sourceImageUrl.isNotEmpty)
-                      Image.network(
-                        widget.sourceImageUrl,
+                      Image(
+                        image: ResizeImage(
+                          NetworkImage(widget.sourceImageUrl),
+                          width: 720,
+                        ),
                         fit: BoxFit.cover,
                         errorBuilder: (_, _, _) => const ColoredBox(
                           color: Color(0xFF141418),

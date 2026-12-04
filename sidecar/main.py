@@ -101,6 +101,12 @@ class FacesRequest(BaseModel):
     end: float
     fps: Optional[float] = 2.0
 
+class BestCoverFrameRequest(BaseModel):
+    video_path: str
+    start: float = 0.0
+    end: float = 0.0
+    samples: int = 12
+
 class GamingRegionsRequest(BaseModel):
     video_path: str
     start: float = 0.0
@@ -612,6 +618,76 @@ def faces(req: FacesRequest):
     finally:
         cap.release()
     return {"boxes": boxes, "second": second, "shot_cuts": shot_cuts}
+
+
+@app.post("/v1/best_cover_frame", dependencies=[Depends(verify_token)])
+def best_cover_frame(req: BestCoverFrameRequest):
+    """Pilih timestamp frame terbaik (tajam + mimik/ukuran wajah dominan) untuk cover/thumbnail."""
+    validate_safe_path(req.video_path)
+    if not os.path.exists(req.video_path):
+        raise HTTPException(status_code=404, detail="Video tidak ditemukan")
+    cap = cv2.VideoCapture(req.video_path)
+    if not cap.isOpened():
+        raise HTTPException(status_code=400, detail="Gagal membuka video")
+    try:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        total_frames = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0
+        vid_dur = (total_frames / fps) if total_frames > 0 else 0.0
+        start_s = max(0.0, float(req.start))
+        end_s = float(req.end) if req.end > start_s else max(start_s + 1.0, vid_dur)
+        if vid_dur > 0:
+            end_s = min(end_s, vid_dur)
+        n = max(3, min(int(req.samples), 24))
+        span = max(0.2, end_s - start_s)
+        frontal, profile = _face_cascades()
+        best_t = start_s
+        best_score = -1.0
+        best_sharp = 0.0
+        best_face = None
+        candidates = []
+        for idx in range(n):
+            t = start_s + span * ((idx + 0.5) / n)
+            cap.set(cv2.CAP_PROP_POS_MSEC, t * 1000.0)
+            ok, frame = cap.read()
+            if not ok or frame is None:
+                continue
+            gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+            mean_luma = float(np.mean(gray))
+            sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())
+            if mean_luma < 16.0:
+                continue
+            sh, sw = gray.shape[:2]
+            faces = _detect_faces(gray, frontal, profile)
+            face_area = 0.0
+            top_face = None
+            if faces:
+                fx, fy, fw, fh, fscore = max(faces, key=lambda b: b[2] * b[3])
+                face_area = (fw * fh) / max(1.0, float(sw * sh))
+                top_face = {
+                    "x": round(fx / sw, 4),
+                    "y": round(fy / sh, 4),
+                    "w": round(fw / sw, 4),
+                    "h": round(fh / sh, 4),
+                    "score": round(float(fscore), 3),
+                }
+            sharp_norm = min(1.0, sharpness / 180.0)
+            face_norm = min(1.0, face_area / 0.08)
+            score = 0.45 * sharp_norm + 0.55 * face_norm
+            candidates.append({"t": round(t, 3), "sharpness": round(sharpness, 2), "score": round(score, 4)})
+            if score > best_score:
+                best_score = score
+                best_t = t
+                best_sharp = sharpness
+                best_face = top_face
+    finally:
+        cap.release()
+    return {
+        "best_t": round(best_t, 3),
+        "sharpness": round(best_sharp, 2),
+        "score": round(max(0.0, best_score), 4),
+        "face_box": best_face,
+        "candidates": candidates,
+    }
 
 
 @app.post("/v1/gaming/regions", dependencies=[Depends(verify_token)])

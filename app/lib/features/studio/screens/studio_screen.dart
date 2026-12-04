@@ -31,12 +31,8 @@ enum _InputMode { url, localFile }
 class _StudioScreenState extends ConsumerState<StudioScreen> {
   _InputMode _inputMode = _InputMode.url;
 
-  final TextEditingController _urlController = TextEditingController(
-    text: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-  );
-  final TextEditingController _localPathController = TextEditingController(
-    text: r'D:\flutterproject\Clipforge\workspace\sample_video.mp4',
-  );
+  final TextEditingController _urlController = TextEditingController();
+  final TextEditingController _localPathController = TextEditingController();
 
   // --- State Konfirmasi & Parameter Dasar ---
   bool _confirmRights = true;
@@ -54,11 +50,10 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
     (
       id: 'v2',
       label: 'Director V2 (eksperimental)',
-      hint: 'Khusus Gaming · 90-180s. Momen audio kuat lebih terjaga; hasil dibagi Rekomendasi & Cadangan',
+      hint: 'Khusus Gaming. Momen audio kuat lebih terjaga; hasil dibagi Rekomendasi & Cadangan',
     ),
   ];
-  bool get _v2Applicable =>
-      _selectedNiche == 'Gaming & Stream' && _targetClipDuration == '90-180s';
+  bool get _v2Applicable => _selectedNiche == 'Gaming & Stream';
   String _selectedVideoGoal = 'Viral / FYP';
   final TextEditingController _audienceController = TextEditingController();
   final TextEditingController _customPromptController = TextEditingController();
@@ -101,7 +96,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   String? _statusMessage;
   String? _activeJobId;
   List<Map<String, dynamic>> _jobLogs = [];
-  bool _showTerminalLogs = true;
+  bool _showTerminalLogs = false;
   final ScrollController _logScrollController = ScrollController();
 
   bool _isCancelling = false;
@@ -1049,7 +1044,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
         const SizedBox(height: 4),
         Text(
           _selectedEngine == 'v2' && !_v2Applicable
-              ? 'V2 hanya aktif untuk Gaming & Stream dengan durasi 90-180s. Selain itu otomatis memakai V1.'
+              ? 'V2 hanya aktif untuk Gaming & Stream. Kategori lain otomatis memakai V1.'
               : _engineOptions.firstWhere((e) => e.id == _selectedEngine).hint,
           style: TextStyle(
             color: enabled ? CfColors.textSecondary : CfColors.textTertiary,
@@ -1695,12 +1690,105 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                         enabled: !_isProcessing,
                       ),
                       const SizedBox(height: CfSpace.s3),
-                      _buildDropdownRow(
-                        'Mode Crop',
-                        _selectedCropMode,
-                        ['Blur Fill', 'Center Crop', 'Face Tracking'],
-                        (v) => setState(() => _selectedCropMode = v!),
-                        enabled: !_isProcessing,
+                      const Text(
+                        'MODE LAYOUT DEFAULT',
+                        style: TextStyle(
+                          color: CfColors.textTertiary,
+                          fontSize: 11,
+                          fontWeight: FontWeight.bold,
+                          letterSpacing: 0.8,
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Row(
+                        children: [
+                          for (final item in const [
+                            (
+                              id: 'Blur Fill',
+                              title: 'Blur Fill',
+                              sub: 'Video utuh + latar blur',
+                              icon: Icons.blur_on_rounded,
+                            ),
+                            (
+                              id: 'Center Crop',
+                              title: 'Center Crop',
+                              sub: 'Penuh 9:16 di tengah',
+                              icon: Icons.crop_portrait_rounded,
+                            ),
+                            (
+                              id: 'Face Tracking',
+                              title: 'Ikuti Pembicara',
+                              sub: 'Auto-frame ke wajah aktif',
+                              icon: Icons.face_retouching_natural_rounded,
+                            ),
+                          ])
+                            Expanded(
+                              child: Padding(
+                                padding: EdgeInsets.only(
+                                  right: item.id == 'Face Tracking' ? 0 : 8,
+                                ),
+                                child: InkWell(
+                                  onTap: _isProcessing
+                                      ? null
+                                      : () {
+                                          setState(() => _selectedCropMode = item.id);
+                                          _persistFormToSession();
+                                        },
+                                  borderRadius: CfRadius.bMd,
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 140),
+                                    padding: const EdgeInsets.all(10),
+                                    decoration: BoxDecoration(
+                                      color: _selectedCropMode == item.id
+                                          ? const Color(0xFF2563EB).withValues(alpha: 0.14)
+                                          : CfColors.surfaceRaised,
+                                      borderRadius: CfRadius.bMd,
+                                      border: Border.all(
+                                        color: _selectedCropMode == item.id
+                                            ? const Color(0xFF3B82F6)
+                                            : Colors.white.withValues(alpha: 0.07),
+                                      ),
+                                    ),
+                                    child: Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Icon(
+                                          item.icon,
+                                          size: 16,
+                                          color: _selectedCropMode == item.id
+                                              ? const Color(0xFF60A5FA)
+                                              : CfColors.textSecondary,
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Text(
+                                          item.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            fontWeight: FontWeight.w700,
+                                            color: _selectedCropMode == item.id
+                                                ? Colors.white
+                                                : CfColors.textPrimary,
+                                          ),
+                                        ),
+                                        const SizedBox(height: 2),
+                                        Text(
+                                          item.sub,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: const TextStyle(
+                                            fontSize: 10,
+                                            color: CfColors.textTertiary,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                        ],
                       ),
                       const Padding(
                         padding: EdgeInsets.symmetric(vertical: 14),

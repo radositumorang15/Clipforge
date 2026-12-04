@@ -13,6 +13,7 @@ pub mod caption_build;
 pub mod caption_editorial_red;
 pub mod caption_lockup;
 pub mod caption_quote_card;
+pub mod caption_seamless_crimson;
 mod font_widths;
 pub mod gaming_composition_render;
 pub mod hw_profile;
@@ -42,6 +43,16 @@ pub use transform::{
     hook_footage_head, merge_spans, FaceSample, FaceTrack, ManualAngle, MediaOverlay, TimedEffect,
     TimelineSfx,
 };
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct FilmstripMeta {
+    pub origin_ms: u64,
+    pub interval_ms: u32,
+    pub frame_w: u32,
+    pub frame_h: u32,
+    pub cols: u32,
+    pub count: u32,
+}
 
 /// Data motion yang sudah disiapkan pipeline untuk satu render.
 #[derive(Clone, Copy)]
@@ -428,6 +439,65 @@ impl FfmpegMedia {
         }
 
         Ok(())
+    }
+
+    /// Generate a 2D sprite sheet grid (`cols × rows`) for timeline filmstrip rendering.
+    /// Uses fast keyframe seek (`-ss` before `-i`) and caps width to `10 × 128 = 1280 px`
+    /// so it stays well within desktop GPU texture limits.
+    pub async fn generate_filmstrip_sprite(
+        input_path: &Path,
+        output_jpg: &Path,
+        start_s: f64,
+        duration_s: f64,
+    ) -> Result<FilmstripMeta, CoreError> {
+        let dur = duration_s.max(1.0);
+        let target_frames = (dur / 1.0).round().clamp(16.0, 60.0) as u32;
+        let interval_s = (dur / target_frames as f64).max(0.25);
+        let fps = 1.0 / interval_s;
+
+        let (fw, fh) = (128u32, 72u32);
+        let cols = 10u32;
+        let rows = target_frames.div_ceil(cols).max(1);
+
+        let vf = format!(
+            "fps={fps:.4},scale={fw}:{fh}:force_original_aspect_ratio=increase,\
+             crop={fw}:{fh},tile={cols}x{rows}"
+        );
+
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args([
+            "-nostdin",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            "-y",
+            "-ss",
+            &format!("{:.3}", start_s.max(0.0)),
+            "-t",
+            &format!("{:.3}", dur),
+            "-i",
+        ])
+        .arg(input_path.as_os_str())
+        .args(["-vf", &vf, "-frames:v", "1", "-q:v", "5"])
+        .arg(output_jpg.as_os_str());
+
+        let (ok, err) = run_ffmpeg(cmd, 0.0, None)
+            .await
+            .map_err(|e| CoreError::ExternalService(format!("ffmpeg filmstrip error: {e}")))?;
+        if !ok {
+            return Err(CoreError::ExternalService(format!(
+                "Filmstrip gagal: {err}"
+            )));
+        }
+
+        Ok(FilmstripMeta {
+            origin_ms: (start_s.max(0.0) * 1000.0).round() as u64,
+            interval_ms: (interval_s * 1000.0).round() as u32,
+            frame_w: fw,
+            frame_h: fh,
+            cols,
+            count: target_frames,
+        })
     }
 
     /// FR-03: Buat proxy audio mono 16 kHz untuk transkripsi Whisper
@@ -1550,6 +1620,75 @@ impl FfmpegMedia {
             "FFmpeg {} hook/close footage failed: {last_err}",
             if prepend { "prepend" } else { "append" }
         )))
+    }
+
+    /// Selipkan gambar cover (9:16 PNG/JPG) di depan video selama `cover_dur_s` detik
+    /// dengan audio hening sinkron untuk fitur "Pasang di Depan Video".
+    pub async fn prepend_cover_image(
+        main_video: &Path,
+        cover_png: &Path,
+        cover_dur_s: f64,
+        size: (u32, u32),
+        try_nvenc: bool,
+    ) -> Result<(), CoreError> {
+        let dur = cover_dur_s.clamp(0.15, 2.0);
+        let (w, h) = size;
+        let main_has_a = Self::probe_has_audio(main_video).await;
+        let tmp = main_video.with_extension("cover.tmp.mp4");
+
+        let graph = if main_has_a {
+            format!(
+                "[0:v]scale={w}:{h}:flags=lanczos,setsar=1,fps=30,format=yuv420p[vc];\
+                 [1:v]scale={w}:{h}:flags=lanczos,setsar=1,fps=30,format=yuv420p[vm];\
+                 [2:a]atrim=0:{dur:.3},asetpts=PTS-STARTPTS,aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo[ac];\
+                 [1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,asetpts=PTS-STARTPTS[am];\
+                 [vc][ac][vm][am]concat=n=2:v=1:a=1[vout][aout]"
+            )
+        } else {
+            format!(
+                "[0:v]scale={w}:{h}:flags=lanczos,setsar=1,fps=30,format=yuv420p[vc];\
+                 [1:v]scale={w}:{h}:flags=lanczos,setsar=1,fps=30,format=yuv420p[vm];\
+                 [vc][vm]concat=n=2:v=1:a=0[vout]"
+            )
+        };
+
+        let mut cmd = Command::new("ffmpeg");
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
+            .args(["-loop", "1", "-t", &format!("{dur:.3}"), "-framerate", "30", "-i"])
+            .arg(cover_png.as_os_str())
+            .arg("-i")
+            .arg(main_video.as_os_str());
+        if main_has_a {
+            cmd.args([
+                "-f",
+                "lavfi",
+                "-t",
+                &format!("{dur:.3}"),
+                "-i",
+                "anullsrc=r=48000:cl=stereo",
+            ]);
+        }
+        cmd.args(["-filter_complex", &graph, "-map", "[vout]"]);
+        if main_has_a {
+            cmd.args(["-map", "[aout]"]).args(audio_quality_args());
+        }
+        let vcodec = if try_nvenc { "h264_nvenc" } else { "libx264" };
+        cmd.args(["-c:v", vcodec])
+            .args(video_quality_args(vcodec))
+            .args(["-pix_fmt", "yuv420p", "-movflags", "+faststart"])
+            .arg(tmp.as_os_str());
+
+        let (ok, err) = run_ffmpeg(cmd, 0.0, None)
+            .await
+            .map_err(|e| CoreError::ExternalService(e.to_string()))?;
+        if !ok {
+            let _ = tokio::fs::remove_file(&tmp).await;
+            return Err(CoreError::ExternalService(format!(
+                "Prepend cover gagal: {err}"
+            )));
+        }
+        tokio::fs::rename(&tmp, main_video).await?;
+        Ok(())
     }
 }
 

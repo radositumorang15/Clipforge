@@ -39,6 +39,8 @@ pub struct TextLayout {
     pub split: Vec<(f64, f64)>,
     /// Rentang B-roll sepenuh frame dari track Media (detik relatif klip).
     pub broll: Vec<(f64, f64)>,
+    /// Rentang grid tambahan dari Media mode `grid` dan ManualAngle split (detik relatif klip).
+    pub grid_extra: Vec<(f64, f64)>,
 }
 
 pub fn scene_key(i: usize) -> String {
@@ -77,7 +79,11 @@ impl TextLayout {
             .map(crate::transform::split_ranges)
             .unwrap_or_default()
             .into_iter()
-            .filter(|&(a, b)| face.two_speakers_in(a, b).is_some())
+            .flat_map(|(a, b)| {
+                face.wide_two_speaker_spans(a, b)
+                    .into_iter()
+                    .map(|(span, _)| span)
+            })
             .collect();
         let solo = FaceTrack {
             samples: face.samples.iter().filter(|s| !self.in_split(s.t)).copied().collect(),
@@ -88,14 +94,39 @@ impl TextLayout {
         self
     }
 
-    /// Catat rentang B-roll sepenuh frame (segmen media mode `full` yang punya file).
+    /// Catat rentang B-roll sepenuh frame (segmen media mode `full` yang punya file)
+    /// serta rentang grid tambahan (Media mode `grid` + ManualAngle split).
     pub fn with_broll(mut self, spec: &Value, clip_start_s: f64, clip_dur_s: f64) -> Self {
-        self.broll = crate::transform::MediaOverlay::from_edit_spec(spec, std::path::Path::new(""), clip_start_s, clip_dur_s)
-            .into_iter()
+        let overlays = crate::transform::MediaOverlay::from_edit_spec(
+            spec,
+            std::path::Path::new(""),
+            clip_start_s,
+            clip_dur_s,
+        );
+        self.broll = overlays
+            .iter()
             .filter(|m| m.mode == "full")
             .map(|m| (m.start_s, m.end_s))
             .collect();
+        self.grid_extra = overlays
+            .into_iter()
+            .filter(|m| m.mode == "grid")
+            .map(|m| (m.start_s, m.end_s))
+            .collect();
+        for m in crate::transform::ManualAngle::from_edit_spec(spec, clip_start_s, clip_dur_s) {
+            if m.split.is_some() {
+                self.grid_extra.push((m.start_s, m.end_s));
+            }
+        }
         self
+    }
+
+    /// Gabungan seluruh rentang split-screen & grid view yang aktif dirender.
+    pub fn grid_ranges(&self) -> Vec<(f64, f64)> {
+        let mut out = self.split.clone();
+        out.extend_from_slice(&self.broll);
+        out.extend_from_slice(&self.grid_extra);
+        out
     }
 
     /// Posisi caption yang diatur pengguna, bila ada.
