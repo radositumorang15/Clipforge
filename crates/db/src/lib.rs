@@ -6,8 +6,13 @@ use tracing::info;
 pub type DbPool = PgPool;
 
 pub async fn create_pool(database_url: &str) -> Result<DbPool, CoreError> {
+    let max_conns = std::env::var("CLIPFORGE_DB_MAX_CONNECTIONS")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .map(|v| v.clamp(4, 64))
+        .unwrap_or(24);
     PgPoolOptions::new()
-        .max_connections(10)
+        .max_connections(max_conns)
         .acquire_timeout(Duration::from_secs(5))
         .connect(database_url)
         .await

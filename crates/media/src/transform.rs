@@ -48,6 +48,29 @@ const SPLIT_MIN_GAP: f64 = 0.18;
 const SPLIT_MIN_PRESENCE: f64 = 0.5;
 
 impl FaceTrack {
+    /// Timestamp (detik) pergantian sudut kamera berdasarkan lonjakan posisi/ukuran wajah.
+    pub fn camera_cut_times(&self) -> Vec<f64> {
+        let mut sorted: Vec<&FaceSample> = self
+            .samples
+            .iter()
+            .filter(|s| s.t.is_finite() && s.w >= 0.045)
+            .collect();
+        sorted.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+        let mut cuts = Vec::new();
+        for w in sorted.windows(2) {
+            let dx = (w[1].cx - w[0].cx).abs();
+            let dw = (w[1].w - w[0].w).abs();
+            let dt = w[1].t - w[0].t;
+            if dt <= 1.2 && (dx >= 0.14 || dw >= 0.045) {
+                let cut_t = (w[0].t + w[1].t) * 0.5;
+                if cuts.last().is_none_or(|&prev| cut_t - prev >= 1.2) {
+                    cuts.push(cut_t);
+                }
+            }
+        }
+        cuts
+    }
+
     /// Dua wajah (kiri = atas, kanan = bawah) yang sama-sama terlihat sepanjang rentang `[a, b]` detik.
     /// Dihitung per rentang karena klip bisa berganti kamera; urutan `samples`/`second` tidak stabil
     /// (identitas bisa bertukar), jadi semua deteksi dikelompokkan menurut posisi horizontal.
@@ -615,7 +638,7 @@ pub fn build_camera_path_with_crop_aspect(
         Some(a) if a > target_aspect => target_aspect / a,
         _ => 1.0,
     };
-    // Batasi zoom agar wajah yang sudah besar setelah reframe tidak terpotong
+    // Batasi zoom agar wajah yang sudah besar pada close-up tidak terpotong tepi atas/samping
     let zoom_cap = face
         .and_then(|f| {
             let mut ws: Vec<f64> = f.samples.iter().map(|s| s.w).filter(|w| w.is_finite() && *w > 0.0).collect();
@@ -624,7 +647,7 @@ pub fn build_camera_path_with_crop_aspect(
             }
             ws.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             let rel = ws[ws.len() / 2] / crop_win_w;
-            Some((0.65 / rel).clamp(1.0, 2.4))
+            Some((0.48 / rel).clamp(1.0, 1.12))
         })
         .unwrap_or(2.4);
     let co = |o: f32| (o as f64).clamp(-0.5, 0.5);
@@ -835,7 +858,7 @@ pub fn build_camera_path_with_crop_aspect(
                 .collect();
             let fy: Vec<(f64, f64)> = face_keyframes(face, false, 0.04 * ch)
                 .into_iter()
-                .map(|(t, c)| (t, to_focus(t, (c + 0.04).min(0.85), ch, &base_y)))
+                .map(|(t, c)| (t, to_focus(t, (c + 0.08).min(0.85), ch, &base_y)))
                 .collect();
             face_fx = track_from_keyframes(&fx, fx.first().map(|k| k.1).unwrap_or(init_b), 0.5);
             face_fy = track_from_keyframes(&fy, fy.first().map(|k| k.1).unwrap_or(0.42), 0.5);
@@ -1038,6 +1061,7 @@ struct FlashBlurRange {
     end_s: f64,
     intensity: f64,
     portrait: bool,
+    smooth_v2: bool,
 }
 
 /// Momen `flash_blur_moments` (at_ms + lead/hold/tail) → rentang efek relatif klip.
@@ -1064,6 +1088,7 @@ fn flash_blur_ranges(motion_spec: &serde_json::Value) -> Vec<FlashBlurRange> {
                 end_s,
                 intensity: (blur / 14.0).clamp(0.4, 1.2),
                 portrait: kind.eq_ignore_ascii_case("portrait_flash"),
+                smooth_v2: kind.eq_ignore_ascii_case("flash_blur_v2"),
             })
         })
         .collect()
@@ -1303,6 +1328,25 @@ impl TimedEffect {
         for c in card_ranges(motion_spec) {
             out.push(Self { preset: "card_black".into(), intensity: 1.0, start_s: c.0, end_s: c.1.min(clip_dur_s) });
         }
+        // Opening lens-blur (focus-pull 0.00-0.48s) untuk style calm_rise / Flash Blur V2.
+        let is_calm = motion_spec
+            .pointer("/clip_style/typography/text_anim")
+            .and_then(|v| v.as_str())
+            .is_some_and(|a| a.eq_ignore_ascii_case("calm_rise"));
+        if is_calm && clip_dur_s >= 0.6 {
+            for (a, b, intensity) in [
+                (0.000_f64, 0.160_f64, 1.0_f64),
+                (0.160_f64, 0.320_f64, 0.5_f64),
+                (0.320_f64, 0.480_f64, 0.1875_f64),
+            ] {
+                out.push(Self {
+                    preset: "opening_lens_blur".into(),
+                    intensity,
+                    start_s: a,
+                    end_s: b.min(clip_dur_s),
+                });
+            }
+        }
         // Flash-blur cuts (plan-level): amplop 5-fase mulus (masuk → puncak → keluar).
         for fb in flash_blur_ranges(motion_spec) {
             let end = fb.end_s.min(clip_dur_s);
@@ -1310,7 +1354,9 @@ impl TimedEffect {
             if span < 0.05 {
                 continue;
             }
-            let preset = if fb.portrait {
+            let preset = if fb.smooth_v2 {
+                "flash_blur_v2"
+            } else if fb.portrait {
                 "flash_blur_portrait"
             } else {
                 "flash_blur"
@@ -1332,6 +1378,54 @@ impl TimedEffect {
         }
         out.retain(|e| clip_dur_s > 0.05 && !e.filter_chain().is_empty());
         out
+    }
+
+    /// Pasang defocus lensa (`flash_blur_v2`, 240ms) di setiap pergantian kamera sumber yang
+    /// terdeteksi dari `FaceTrack::camera_cut_times`, plus kilatan hangat (`hit_flash_orange`,
+    /// 180ms) setiap cut ke-`warm_every` (mis. ke-3).
+    pub fn with_camera_cut_flash_blurs(
+        mut base: Vec<Self>,
+        cuts: &[f64],
+        clip_dur_s: f64,
+        warm_every: usize,
+    ) -> Vec<Self> {
+        const ENV: [f64; 5] = [0.25, 0.70, 1.0, 0.65, 0.25];
+        for (idx, &cut_t) in cuts.iter().enumerate() {
+            if cut_t < 0.6 || cut_t > clip_dur_s - 0.3 {
+                continue;
+            }
+            let a0 = (cut_t - 0.10).max(0.0);
+            let b0 = (cut_t + 0.14).min(clip_dur_s);
+            let span = b0 - a0;
+            if span >= 0.08 {
+                let step = span / ENV.len() as f64;
+                for (k, &gain) in ENV.iter().enumerate() {
+                    let a = a0 + k as f64 * step;
+                    let b = (a + step).min(b0);
+                    if b - a >= 0.015 {
+                        base.push(Self {
+                            preset: "flash_blur_v2".into(),
+                            intensity: (0.78 * gain).clamp(0.05, 1.0),
+                            start_s: a,
+                            end_s: b,
+                        });
+                    }
+                }
+            }
+            if warm_every > 0 && (idx + 1) % warm_every == 0 {
+                let wa = (cut_t - 0.06).max(0.0);
+                let wb = (cut_t + 0.12).min(clip_dur_s);
+                if wb - wa >= 0.05 {
+                    base.push(Self {
+                        preset: "hit_flash_orange".into(),
+                        intensity: 0.35,
+                        start_s: wa,
+                        end_s: wb,
+                    });
+                }
+            }
+        }
+        base
     }
 
     /// Flash putih di hard cut: envelope kurva 5 frame (bukan kotak strobo).
@@ -1652,10 +1746,17 @@ impl TimedEffect {
                 format!("gblur=sigma={:.1}", 1.0 + 7.0 * i),
             ],
             "card_black" => vec!["drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill".into()],
-            // Flash-blur cut: blur singkat + kilatan putih.
+            // Opening lens-blur (focus-pull 0.00-0.48s: sigma 16 -> 8 -> 3 -> 0).
+            "opening_lens_blur" => vec![format!("gblur=sigma={:.1}", (i * 16.0).clamp(1.0, 20.0))],
+            // Flash-blur cut: blur singkat + kilatan lembut (tidak membakar frame).
             "flash_blur" => vec![
-                format!("gblur=sigma={:.1}", 4.0 + 12.0 * i),
-                format!("eq=brightness={:.3}:contrast={:.3}", 0.35 * i, 1.0 + 0.08 * i),
+                format!("gblur=sigma={:.1}", 3.5 + 10.5 * i),
+                format!("eq=brightness={:.3}:contrast={:.3}", 0.18 * i, 1.0 + 0.06 * i),
+            ],
+            // Flash-blur V2 (Smooth): defocus lensa halus + sedikit angkat exposure ala sinematik.
+            "flash_blur_v2" => vec![
+                format!("gblur=sigma={:.1}", 2.5 + 10.5 * i),
+                format!("eq=brightness={:.3}:contrast={:.3}", 0.15 * i, 1.0 + 0.05 * i),
             ],
             // Kilatan potret: blur lebih ringan + warmth.
             "flash_blur_portrait" => vec![
@@ -2781,7 +2882,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     } else {
         z_raw
     };
-    let ss = if w <= 720 { 1.5 } else { 1.15 };
+    let ss = if w <= 720 { 1.0 } else { 1.15 };
     let (wms, hms) = (even(wm as f64 * ss), even(hm as f64 * ss));
     let zw = format!("(trunc({wms}*({z})/2)*2)");
     let zh = format!("(trunc({hms}*({z})/2)*2)");
@@ -2928,8 +3029,9 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
                  x='(iw-ow)*({pan_x})':y='(ih-oh)*({pan_y})',\
                  scale={wm}:{hm}:force_original_aspect_ratio=decrease:flags=lanczos,{even_fit},split[bfit][bforblur]"
             ));
+            let (bw, bh) = (even(wm as f64 * 0.25).max(32), even(hm as f64 * 0.25).max(32));
             chains.push(format!(
-                "[bforblur]scale={wm}:{hm}:force_original_aspect_ratio=increase,crop={wm}:{hm},boxblur=32:5[bblur]"
+                "[bforblur]scale={bw}:{bh}:force_original_aspect_ratio=increase:flags=bilinear,crop={bw}:{bh},boxblur=8:2,scale={wm}:{hm}:flags=bilinear[bblur]"
             ));
             // Cover shadow di `[bfit]` (tinggi = frame video aktif), baru di-overlay ke blur.
             // Ini menjamin shadow menutupi full strip video dan TIDAK merembes ke band blur.
@@ -3178,7 +3280,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             chains.push(format!(
                 "color=c=black:s=2x128:d=0.04:r=30,format=yuva420p,\
                  geq=r=0:g=0:b=0:a='255*{i:.3}*pow(clip((0.22-Y/H)/0.22\\,0\\,1)\\,1.15)',\
-                 loop=-1:size=1:start=0,scale={w}:{h}:flags=bilinear{fade_in}[{sh_lbl}]"
+                 loop=-1:size=1:start=0,setpts=N/30/TB,scale={w}:{h}:flags=bilinear{fade_in}[{sh_lbl}]"
             ));
             chains.push(format!(
                 "[{last}][{sh_lbl}]overlay=0:0:shortest=1[{out_lbl}]"
@@ -3205,7 +3307,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             chains.push(format!(
                 "color=c=black:s=128x2:d=0.04:r=30,format=yuva420p,\
                  geq=r=0:g=0:b=0:a='{grad}',\
-                 loop=-1:size=1:start=0,scale={sw}:{band_h}:flags=bilinear,\
+                 loop=-1:size=1:start=0,setpts=N/30/TB,scale={sw}:{band_h}:flags=bilinear,\
                  fade=t=in:st={s:.3}:d={wipe:.3}:alpha=1,\
                  fade=t=out:st={fo_st:.3}:d={SHADOW_FADE_OUT_S:.3}:alpha=1[{sh_lbl}]"
             ));
@@ -3343,14 +3445,23 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
 
     if !ass.is_empty() {
         let (tw, th) = (w, h);
-        let (txt_fps, tmix_n) = (60, 2);
-        chains.push(format!(
-            "color=c=black@0:s={tw}x{th}:r={txt_fps}:d={:.3},setpts=PTS+{off:.4}/TB,format=gbrap,\
-             {ass}:alpha=1:original_size={w}x{h},\
-             premultiply=inplace=1,tmix=frames={tmix_n},unpremultiply=inplace=1,\
-             fps=30,scale={w}:{h}:flags=lanczos,format=rgba[vtxt]",
-            p.duration_s + 0.1
-        ));
+        if w <= 720 {
+            // Fast 30fps preview path: skip 60fps gbrap + tmix=2 overhead on draft previews.
+            chains.push(format!(
+                "color=c=black@0:s={tw}x{th}:r=30:d={:.3},setpts=PTS+{off:.4}/TB,format=rgba,\
+                 {ass}:alpha=1:original_size={w}x{h}[vtxt]",
+                p.duration_s + 0.1
+            ));
+        } else {
+            let (txt_fps, tmix_n) = (60, 2);
+            chains.push(format!(
+                "color=c=black@0:s={tw}x{th}:r={txt_fps}:d={:.3},setpts=PTS+{off:.4}/TB,format=gbrap,\
+                 {ass}:alpha=1:original_size={w}x{h},\
+                 premultiply=inplace=1,tmix=frames={tmix_n},unpremultiply=inplace=1,\
+                 fps=30,format=rgba[vtxt]",
+                p.duration_s + 0.1
+            ));
+        }
         chains.push(format!("[{last}][vtxt]overlay=format=auto:shortest=1[vtx]"));
         last = "vtx".into();
     }

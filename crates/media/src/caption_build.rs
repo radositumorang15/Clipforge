@@ -27,42 +27,43 @@ const MAX_BIG_ROWS: usize = 4;
 const MAX_WORDS: usize = 10;
 const CARD_MAX_WORDS: usize = 14;
 const MAX_STANZA_S: f64 = 4.5;
+/// Batas lebih ringkas khusus mode calm/flash-blur agar blok tidak sesak 4 baris/10 kata.
+const CALM_MAX_BIG_ROWS: usize = 3;
+const CALM_MAX_WORDS: usize = 6;
+const CALM_MAX_STANZA_S: f64 = 3.2;
 const PAUSE_S: f64 = 0.6;
 const HOLD_S: f64 = 1.2;
 const FADE_MS: u32 = 260;
 /// Durasi pop-in skala kata besar (judul "JAGO NGECLIP" ≈ 0.4 s).
 const POP_MS: u32 = 400;
-/// Naik posisi (dy) — terpisah dari blur/fade.
-const RISE_MS: u32 = 500;
-/// Blur → tajam (ukur ssstik ≈ 0,33–0,40 s, mulus tanpa snap di ujung).
-const BLUR_MS: u32 = 380;
-/// Opacity 0 → 1: selesai bersamaan dengan blur (ukur ssstik tajam+opaque di frame sama).
-const FADE_IN_MS: u32 = 380;
+/// Naik posisi (dy) — halus & cepat agar tidak menabrak baris atas.
+#[cfg(test)]
+const RISE_MS: u32 = 280;
+/// Blur → tajam (serempak dengan fade-in via 1 event native libass).
+const BLUR_MS: u32 = 260;
+/// Opacity 0 → 1: selesai bersamaan dengan blur.
+#[cfg(test)]
+const FADE_IN_MS: u32 = 260;
 /// Jendela enter total = max(rise, blur, fade).
-const ENTER_MS: u32 = 500;
-/// Lead sebelum waktu ucap — blur-in mulai lebih awal, tajam mendekati saat kata diucapkan.
-const BIG_LEAD_S: f64 = 0.25;
-/// Skala terhadap tinggi baris kata kunci (9:16).
-const RISE_LINES: f64 = 1.6;
-/// Blur awal cukup kuat agar terasa (0.11 terlalu tipis → blur “hilang” di mata).
-const BLUR_LINES: f64 = 0.16;
+const ENTER_MS: u32 = 280;
+/// Lead singkat sebelum waktu ucap.
+const BIG_LEAD_S: f64 = 0.08;
+/// Naik 0.45× tinggi baris (cukup terasa tanpa menabrak baris atas).
+const RISE_LINES: f64 = 0.45;
+/// Blur awal halus (di-clamp 4..14 px saat render).
+const BLUR_LINES: f64 = 0.14;
 const DX_RATIO: f64 = 9.0 / 74.0;
-/// Keluar calm: blur naik → geser (ukur ssstik ≈ 1,1–1,3 s).
-const EXIT_BLUR_MS: u32 = 733;
-/// Durasi jendela geser setelah blur (ukur ssstik ≈ 540 ms).
-const EXIT_SLIDE_MS: u32 = 540;
-const EXIT_FADE_MS: u32 = 130;
-/// Durasi exit minimum — jangan kompres blur/slide pada stanza pendek.
-const EXIT_MIN_MS: u32 = 1300;
-/// Mulai exit sebelum teks baru agar push sudah jalan saat teks baru terbaca.
-const EXIT_LEAD_S: f64 = 1.0;
-/// Overlap setelah teks baru masuk — cukup agar exit lama ≥50% jalan sebelum teks baru tajam.
-pub const CALM_CROSSFADE_S: f64 = 0.90;
+/// Keluar calm: blur, geser, dan fade-out selesai bersih dalam 180 ms sebelum blok baru masuk.
+const EXIT_MIN_MS: u32 = 180;
+/// Mulai exit 180 ms sebelum teks baru agar blok lama hilang bersih tepat sebelum blok baru.
+const EXIT_LEAD_S: f64 = 0.18;
+/// 0.0 = bersih tanpa tumpukan 2 blok sekaligus.
+pub const CALM_CROSSFADE_S: f64 = 0.0;
 /// Lebar huruf kata besar (persen `fscx`): grotesk tebal tampil rapat seperti Helvetica Heavy.
 const BIG_SCALE_X: f64 = 0.86;
-/// Lebar target satu baris terhadap lebar kanvas (ukur ssstik ≈ 25% lebar / baris lebih sempit).
-const ROW_W: f64 = 0.42;
-const CARD_ROW_W: f64 = 0.50;
+/// Lebar target satu baris terhadap lebar kanvas (0.54 agar kata kecil tidak gepeng).
+const ROW_W: f64 = 0.54;
+const CARD_ROW_W: f64 = 0.54;
 
 /// Satu kalimat/frasa yang disusun sebagai satu blok.
 #[derive(Debug)]
@@ -80,9 +81,7 @@ fn in_ranges(t: f64, ranges: &[(f64, f64)]) -> Option<usize> {
     ranges.iter().position(|&(a, b)| t >= a && t < b)
 }
 
-/// Kelompokkan kata caption menjadi blok: batas kalimat, jeda bicara, pergantian kartu/B-roll,
-/// atau blok sudah penuh. Kata di dalam hit frame / rentang yang dibisukan dilewati.
-/// `crossfade_s` > 0 → blok lama bertahan overlapping ke blok baru (blur-out + masking di depan).
+/// Kelompokkan kata caption menjadi blok (batas standar word-stack).
 pub fn plan_stanzas<'a>(
     pages: &'a [CaptionPage],
     hits: &[(f64, f64)],
@@ -90,6 +89,30 @@ pub fn plan_stanzas<'a>(
     broll: &[(f64, f64)],
     muted: impl Fn(f64) -> bool,
     crossfade_s: f64,
+) -> Vec<Stanza<'a>> {
+    plan_stanzas_inner(pages, hits, cards, broll, muted, crossfade_s, crossfade_s > 0.0)
+}
+
+/// Kelompokkan kata caption untuk mode calm/flash-blur (maks 3 baris besar, 6 kata, 3,2 detik).
+pub fn plan_stanzas_calm<'a>(
+    pages: &'a [CaptionPage],
+    hits: &[(f64, f64)],
+    cards: &[(f64, f64)],
+    broll: &[(f64, f64)],
+    muted: impl Fn(f64) -> bool,
+    crossfade_s: f64,
+) -> Vec<Stanza<'a>> {
+    plan_stanzas_inner(pages, hits, cards, broll, muted, crossfade_s, true)
+}
+
+fn plan_stanzas_inner<'a>(
+    pages: &'a [CaptionPage],
+    hits: &[(f64, f64)],
+    cards: &[(f64, f64)],
+    broll: &[(f64, f64)],
+    muted: impl Fn(f64) -> bool,
+    crossfade_s: f64,
+    compact_calm: bool,
 ) -> Vec<Stanza<'a>> {
     let words: Vec<&CaptionWord> = pages
         .iter()
@@ -113,11 +136,16 @@ pub fn plan_stanzas<'a>(
                     g.len() >= CARD_MAX_WORDS
                 } else {
                     let bigs = g.iter().filter(|x| !is_small(&x.text)).count();
+                    let (max_w, max_rows, max_dur) = if compact_calm {
+                        (CALM_MAX_WORDS, CALM_MAX_BIG_ROWS, CALM_MAX_STANZA_S)
+                    } else {
+                        (MAX_WORDS, MAX_BIG_ROWS, MAX_STANZA_S)
+                    };
                     prev.text.trim_end().ends_with(['.', '?', '!'])
                         || w.start_s - prev.end_s >= PAUSE_S
-                        || g.len() >= MAX_WORDS
-                        || (bigs >= MAX_BIG_ROWS && !is_small(&w.text))
-                        || w.end_s - g[0].start_s > MAX_STANZA_S
+                        || g.len() >= max_w
+                        || (bigs >= max_rows && !is_small(&w.text))
+                        || w.end_s - g[0].start_s > max_dur
                 }
             }
             _ => true,
@@ -264,9 +292,10 @@ fn rows<'a>(words: &[&'a CaptionWord], big: &[bool]) -> Vec<Row<'a>> {
 /// lapisan terpisah yang di-blur, jadi gaya sendiri tanpa bayangan.
 pub fn styles(t: &TypographyRules, res_x: u32, res_y: u32) -> String {
     let k = res_x.min(res_y) as f64 / 1080.0;
+    let outline = (1.6 * k).max(1.0);
     let line = |name: &str, font: &str, size: f64, italic: i8, scale_x: f64, spacing: f64| {
         format!(
-            "Style: {name},{font},{:.0},{c},{c},&H00000000&,&H00000000&,0,{italic},0,0,{:.0},100,{spacing:.1},0,1,0,0,5,0,0,0,1\n",
+            "Style: {name},{font},{:.0},{c},{c},&H99000000&,&H00000000&,0,{italic},0,0,{:.0},100,{spacing:.1},0,1,{outline:.1},0,5,0,0,0,1\n",
             size * k * font_scale(font),
             scale_x * 100.0,
             c = rgb_to_ass_color(&t.color),
@@ -311,16 +340,17 @@ struct Block {
     colors_used: usize,
 }
 
-/// Dua baris seimbang untuk tumpukan kata kecil (satu kata = satu baris).
+/// Dua baris seimbang untuk tumpukan kata kecil; 2 kata pendek (≤10 huruf) tetap sebaris.
 fn stack_lines<'a>(ws: &[&'a CaptionWord]) -> Vec<Vec<&'a CaptionWord>> {
-    match ws.len() {
-        0 => Vec::new(),
-        1 => vec![ws.to_vec()],
-        n => {
-            let m = n.div_ceil(2);
-            vec![ws[..m].to_vec(), ws[m..].to_vec()]
-        }
+    let total_chars: usize = ws.iter().map(|w| w.text.chars().count()).sum();
+    if ws.is_empty() {
+        return Vec::new();
     }
+    if ws.len() <= 1 || (ws.len() == 2 && total_chars <= 10) {
+        return vec![ws.to_vec()];
+    }
+    let m = ws.len().div_ceil(2);
+    vec![ws[..m].to_vec(), ws[m..].to_vec()]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -526,17 +556,45 @@ pub fn stanza_side(
     }
 }
 
-/// Sisi tiap stanza (selang-seling untuk `auto`).
-pub fn assign_stanza_sides(
+/// Median `cx` wajah pada rentang `[a, b]` dari sampel `(t, cx)`.
+pub fn face_cx_in_range(samples: &[(f64, f64)], a: f64, b: f64) -> Option<f64> {
+    let mut xs: Vec<f64> = samples
+        .iter()
+        .filter(|&&(t, cx)| t >= a - 0.20 && t <= b + 0.20 && cx.is_finite())
+        .map(|&(_, cx)| cx)
+        .collect();
+    if xs.is_empty() {
+        return None;
+    }
+    xs.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+    Some(xs[xs.len() / 2])
+}
+
+/// Sisi tiap stanza: bila `face_samples` tersedia dan `align == "auto"`, pilih sisi berlawanan
+/// posisi wajah aktual pada rentang stanza (`<0.45` → kanan, `>0.55` → kiri, tengah → `center`
+/// di area dada bawah) agar teks tidak pernah menimpa wajah/dagu pembicara.
+pub fn assign_stanza_sides_with_face(
     stanzas: &[Stanza],
     align: &str,
     custom: bool,
     face_cx: Option<f64>,
+    face_samples: &[(f64, f64)],
 ) -> Vec<&'static str> {
     let mut alt = 0usize;
     stanzas
         .iter()
         .map(|s| {
+            if !custom && !s.card && align.eq_ignore_ascii_case("auto") && !face_samples.is_empty() {
+                if let Some(cx) = face_cx_in_range(face_samples, s.start_s, s.end_s) {
+                    return if cx < 0.45 {
+                        "right"
+                    } else if cx > 0.55 {
+                        "left"
+                    } else {
+                        "center"
+                    };
+                }
+            }
             let side = stanza_side(s, align, custom, face_cx, Some(alt));
             if side == "left" || side == "right" {
                 alt += 1;
@@ -546,31 +604,43 @@ pub fn assign_stanza_sides(
         .collect()
 }
 
+/// Sisi tiap stanza (selang-seling untuk `auto` bila tanpa sampel wajah per-stanza).
+pub fn assign_stanza_sides(
+    stanzas: &[Stanza],
+    align: &str,
+    custom: bool,
+    face_cx: Option<f64>,
+) -> Vec<&'static str> {
+    assign_stanza_sides_with_face(stanzas, align, custom, face_cx, &[])
+}
+
 /// Jadwal pan kamera (eased ±4.6%) — lihat `camera_director`.
 pub use crate::camera_director::{camera_pan_keyframes, face_bias_schedule};
 
-/// Timing shadow vs teks (ukur ssstik):
-/// - **Kiri:** teks dulu, shadow menyusul (~0,4–0,7 s lag), wipe ~1,0 s.
-/// - **Kanan:** shadow dulu (~220 ms lead), wipe ~0,95 s.
-/// - **Tail:** bertahan setelah stanza; fade-out geq = `SHADOW_FADE_OUT_S`.
-pub const SHADOW_LEFT_LAG_S: f64 = 0.22;
-pub const SHADOW_RIGHT_LEAD_S: f64 = 0.16;
-pub const SHADOW_LEFT_WIPE_S: f64 = 0.34;
-pub const SHADOW_RIGHT_WIPE_S: f64 = 0.34;
-/// Tahan shadow setelah teks selesai.
-pub const SHADOW_TAIL_S: f64 = 0.40;
+/// Timing shadow vs teks: menempel ketat ke beat bicara & pergantian kamera.
+pub const SHADOW_LEFT_LAG_S: f64 = 0.0;
+pub const SHADOW_RIGHT_LEAD_S: f64 = 0.06;
+pub const SHADOW_LEFT_WIPE_S: f64 = 0.22;
+pub const SHADOW_RIGHT_WIPE_S: f64 = 0.22;
+/// Tahan shadow singkat setelah teks selesai.
+pub const SHADOW_TAIL_S: f64 = 0.08;
 /// Fade-out panel shadow (harus sinkron dengan shadow overlay/geq di `transform.rs`).
-pub const SHADOW_FADE_OUT_S: f64 = 0.30;
+pub const SHADOW_FADE_OUT_S: f64 = 0.18;
 
-/// Jendela shadow per stanza. `(start_s, end_s, is_right)`.
-pub fn shadow_windows(stanzas: &[Stanza], align: &str, face_cx: Option<f64>) -> Vec<(f64, f64, bool)> {
-    let sides = assign_stanza_sides(stanzas, align, false, face_cx);
+/// Jendela shadow per stanza dengan posisi wajah aktual per stanza. `(start_s, end_s, is_right)`.
+pub fn shadow_windows_with_face(
+    stanzas: &[Stanza],
+    align: &str,
+    face_cx: Option<f64>,
+    face_samples: &[(f64, f64)],
+) -> Vec<(f64, f64, bool)> {
+    let sides = assign_stanza_sides_with_face(stanzas, align, false, face_cx, face_samples);
     stanzas
         .iter()
         .zip(sides.iter())
         .filter_map(|(s, side)| {
             if *side == "center" {
-                return None; // opening pakai top_shadow
+                return None; // opening / close-up center tidak pakai side shadow
             }
             let right = *side == "right";
             let start = if right {
@@ -591,6 +661,11 @@ pub fn shadow_windows(stanzas: &[Stanza], align: &str, face_cx: Option<f64>) -> 
         .collect()
 }
 
+/// Jendela shadow per stanza. `(start_s, end_s, is_right)`.
+pub fn shadow_windows(stanzas: &[Stanza], align: &str, face_cx: Option<f64>) -> Vec<(f64, f64, bool)> {
+    shadow_windows_with_face(stanzas, align, face_cx, &[])
+}
+
 /// Teks polos (tanpa per-kata alpha) — opacity/blur diurus tag blok calm.
 fn plain_text(words: &[(f64, String)]) -> String {
     words.iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>().join(" ")
@@ -600,6 +675,7 @@ fn plain_text(words: &[(f64, String)]) -> String {
 /// - rise  `RISE_MS`: dy = rise*(1-p)²
 /// - fade  `FADE_IN_MS` (= BLUR_MS): opacity linear, selesai bersamaan tajam
 /// - blur  `BLUR_MS`: σ = b0·(1−p)^1.3 — turun cepat lalu melandai (ukur ssstik)
+#[cfg(test)]
 fn calm_enter_sample(t_ms: f64, rise_px: f64, blur0: f64) -> (f64, f64, f64, u32) {
     let p_rise = (t_ms / RISE_MS as f64).clamp(0.0, 1.0);
     let p_fade = (t_ms / FADE_IN_MS as f64).clamp(0.0, 1.0);
@@ -614,20 +690,14 @@ fn calm_enter_sample(t_ms: f64, rise_px: f64, blur0: f64) -> (f64, f64, f64, u32
     (dx, dy, blur, alpha)
 }
 
-/// Keluar: blur keyframe + geser (skala lebar frame / 1024), fade di ujung.
-/// `dur_ms` sudah dijamin ≥ `EXIT_MIN_MS` oleh pemanggil — jangan kompres blur/slide.
+/// Keluar calm: blur-out, geser, dan fade-out berjalan serempak dalam 120-220 ms (accel 1.5).
 fn calm_exit_tags(x: f64, y: f64, slide_sign: f64, frame_w: f64, dur_ms: u32) -> String {
     let s = frame_w / 1024.0;
-    let dur_ms = dur_ms.max(EXIT_MIN_MS);
-    // Blur dulu, lalu jendela geser tetap ≈ EXIT_SLIDE_MS (bukan sisa setelah fade).
-    let blur_end = EXIT_BLUR_MS.min(dur_ms.saturating_sub(EXIT_SLIDE_MS));
-    let slide_end = (blur_end + EXIT_SLIDE_MS).min(dur_ms.saturating_sub(20));
-    let fade_a = dur_ms.saturating_sub(EXIT_FADE_MS);
-    // −82 px @1024 → ×sign (kiri bila teks di kanan, dll.)
-    let x2 = x + slide_sign * 82.0 * s;
-    let blur_peak = (10.0 * s).clamp(4.0, 18.0);
+    let d = dur_ms.clamp(120, 220);
+    let x2 = x + slide_sign * 32.0 * s;
+    let blur_peak = (8.0 * s).clamp(4.0, 12.0);
     format!(
-        "\\move({x:.0},{y:.0},{x2:.0},{y:.0},{blur_end},{slide_end})\\blur0\\t(0,{blur_end},\\blur{blur_peak:.0})\\t({fade_a},{dur_ms},\\alpha&HFF&)"
+        "\\move({x:.0},{y:.0},{x2:.0},{y:.0},0,{d})\\blur0\\alpha&H00&\\t(0,{d},1.5,\\blur{blur_peak:.1}\\alpha&HFF&)"
     )
 }
 
@@ -643,6 +713,22 @@ pub fn events(
     custom: Option<Placement>,
     face_cx: Option<f64>,
 ) -> String {
+    events_with_face(stanzas, style, chosen, res_x, res_y, custom, face_cx, &[])
+}
+
+/// Sama dengan `events()`, tetapi memakai sampel `(t, cx)` wajah per-stanza agar teks tidak
+/// menimpa wajah/dagu pembicara saat kamera berpindah sisi atau close-up di tengah.
+#[allow(clippy::too_many_arguments)]
+pub fn events_with_face(
+    stanzas: &[Stanza],
+    style: &ClipStyle,
+    chosen: &[String],
+    res_x: u32,
+    res_y: u32,
+    custom: Option<Placement>,
+    face_cx: Option<f64>,
+    face_samples: &[(f64, f64)],
+) -> String {
     let t = &style.typography;
     let k = res_x.min(res_y) as f64 / 1080.0;
     let (w, h) = (res_x as f64, res_y as f64);
@@ -655,7 +741,7 @@ pub fn events(
     let calm = style.uses_calm_text_motion();
     let mut out = String::new();
     let mut next_color = 0usize;
-    let sides = assign_stanza_sides(stanzas, t.align.as_str(), custom.is_some(), face_cx);
+    let sides = assign_stanza_sides_with_face(stanzas, t.align.as_str(), custom.is_some(), face_cx, face_samples);
     for (si, s) in stanzas.iter().enumerate() {
         let colors: Vec<String> = if t.palette.is_empty() {
             vec![t.emphasis_color.clone(); 2]
@@ -677,6 +763,10 @@ pub fn events(
                 w - margin - bw,
                 (t.position_y as f64 * h - bh / 2.0)
                     .clamp(frame_top + 0.04 * h, frame_top + frame_h - bh - 0.04 * h),
+            ),
+            (None, _) if !s.card && !face_samples.is_empty() => (
+                (w - bw) / 2.0,
+                (0.72 * h - bh / 2.0).clamp(frame_top + 0.04 * h, frame_top + frame_h - bh - 0.04 * h),
             ),
             _ => ((w - bw) / 2.0, (h - bh) / 2.0),
         };
@@ -738,109 +828,55 @@ pub fn events(
             let color = p.color.as_deref().map(|c| format!("\\1c{}", rgb_to_ass_color(c))).unwrap_or_default();
             if calm {
                 let rise_px = RISE_LINES * fs;
-                let blur0 = BLUR_LINES * fs;
+                let blur0 = (BLUR_LINES * fs).clamp(4.0, 14.0);
                 let plain = plain_text(&p.words);
+                let word_t = p.words.first().map(|w| w.0).unwrap_or(s.start_s);
+                // Stagger halus antar baris (maks 350ms dari awal stanza) agar urut dari atas ke bawah
+                let anim_start = (word_t - BIG_LEAD_S).clamp(s.start_s, s.start_s + 0.35);
                 let a_end = if has_next && exit_at_s < dur - 0.05 {
                     hold_end.as_str()
                 } else {
                     end.as_str()
                 };
-                if big {
-                    // Animasi dari waktu ucap kata (bukan awal stanza) → kata besar muncul bergiliran.
-                    let word_t = p.words.first().map(|w| w.0).unwrap_or(s.start_s);
-                    let anim_start = (word_t - BIG_LEAD_S).max(s.start_s);
-                    // Segmen padat di jendela ENTER_MS penuh — jangan kompres ke exit (itu yang
-                    // memotong blur-in jadi ~0,13 s). Exit boleh overlap singkat setelah enter.
-                    const STEPS: usize = 8;
-                    let enter_end = anim_start + ENTER_MS as f64 / 1000.0;
-                    for i in 0..STEPS {
-                        let t0_ms = i as f64 / STEPS as f64 * ENTER_MS as f64;
-                        let t1_ms = (i + 1) as f64 / STEPS as f64 * ENTER_MS as f64;
-                        let (dx0, dy0, b0, a0) = calm_enter_sample(t0_ms, rise_px, blur0);
-                        let (dx1, dy1, b1, a1) = calm_enter_sample(t1_ms, rise_px, blur0);
-                        let t0 = anim_start + t0_ms / 1000.0;
-                        let t1 = anim_start + t1_ms / 1000.0;
-                        if t1 <= t0 + 0.01 {
-                            continue;
-                        }
-                        let seg0 = format_ass_time(t0);
-                        let seg1 = format_ass_time(t1);
-                        let dur_ms = ((t1 - t0) * 1000.0).round().max(40.0) as u32;
-                        let tags = format!(
-                            "\\move({:.0},{:.0},{:.0},{:.0},0,{dur_ms})\\blur{b0:.1}\\alpha&H{a0:02X}&\\t(0,{dur_ms},\\blur{b1:.1}\\alpha&H{a1:02X}&)",
-                            x + dx0,
-                            y + dy0,
-                            x + dx1,
-                            y + dy1,
-                        );
-                        out.push_str(&format!(
-                            "Dialogue: {layer_main},{seg0},{seg1},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}{tags}}}{plain}\n",
-                            p.style
-                        ));
-                        if t.shadow > 0.0 {
-                            let sx = x + sh * 0.6;
-                            let sy = y + sh;
-                            let tags_sh = format!(
-                                "\\move({:.0},{:.0},{:.0},{:.0},0,{dur_ms})\\blur{b0:.1}\\alpha&H{a0:02X}&\\t(0,{dur_ms},\\blur{b1:.1}\\alpha&H{a1:02X}&)",
-                                sx + dx0,
-                                sy + dy0,
-                                sx + dx1,
-                                sy + dy1,
-                            );
-                            out.push_str(&format!(
-                                "Dialogue: {layer_sh},{seg0},{seg1},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\blur{:.1}{tags_sh}}}{plain}\n",
-                                p.style,
-                                sh * 1.6
-                            ));
-                        }
-                    }
-                    // Tahan tajam sampai exit (tanpa move) — mulai setelah ENTER selesai.
-                    if s.start_s + exit_at_s > enter_end + 0.05 {
-                        let hold0 = format_ass_time(enter_end);
-                        out.push_str(&format!(
-                            "Dialogue: {layer_main},{hold0},{a_end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}}}{plain}\n",
-                            p.style
-                        ));
-                        if t.shadow > 0.0 {
-                            out.push_str(&format!(
-                                "Dialogue: {layer_sh},{hold0},{a_end},{},,0,0,0,,{{\\an4\\pos({:.0},{:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\blur{:.1}}}{plain}\n",
-                                p.style,
-                                x + sh * 0.6,
-                                y + sh,
-                                sh * 1.6
-                            ));
-                        }
-                    }
-                } else {
-                    // Support: blur-fade singkat (~150 ms) + stagger kata sesuai ucapan.
-                    let enter = "\\blur3\\alpha&HAA&\\t(0,150,\\blur0\\alpha&H00&)";
-                    let body = reveal(&p.words, s.start_s, false, None, false);
-                    if t.shadow > 0.0 {
-                        out.push_str(&format!(
-                            "Dialogue: {layer_sh},{start},{a_end},{},,0,0,0,,{{\\an4\\pos({:.0},{:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\blur{:.1}{enter}}}{}\n",
-                            p.style,
-                            x + sh * 0.6,
-                            y + sh,
-                            sh * 1.6,
-                            reveal(&p.words, s.start_s, true, None, false)
-                        ));
-                    }
+                let s0 = format_ass_time(anim_start);
+                let dy0 = y + rise_px;
+                let dx0 = x - rise_px * DX_RATIO;
+
+                // 1 event tunggal: libass menginterpolasi subpixel mulus tanpa patah antar segmen
+                let enter_tag = format!(
+                    "\\move({dx0:.1},{dy0:.1},{x:.1},{y:.1},0,{ENTER_MS})\\blur{blur0:.1}\\alpha&HFF&\\t(0,{BLUR_MS},0.42,\\blur0\\alpha&H00&)"
+                );
+
+                if t.shadow > 0.0 {
+                    let sx = x + sh * 0.55;
+                    let sy = y + sh * 0.9;
+                    let s_enter = format!(
+                        "\\move({:.1},{:.1},{sx:.1},{sy:.1},0,{ENTER_MS})\\blur{:.1}\\alpha&HFF&\\t(0,{BLUR_MS},0.42,\\blur{:.1}\\alpha&H45&)",
+                        sx - rise_px * DX_RATIO,
+                        sy + rise_px,
+                        blur0 + sh * 1.4,
+                        sh * 1.4,
+                    );
                     out.push_str(&format!(
-                        "Dialogue: {layer_main},{start},{a_end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}{enter}}}{body}\n",
+                        "Dialogue: {layer_sh},{s0},{a_end},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&{s_enter}}}{plain}\n",
                         p.style
                     ));
                 }
-                // Event B: blur-push keluar — durasi ≥ EXIT_MIN_MS, boleh melewati end stanza.
+                out.push_str(&format!(
+                    "Dialogue: {layer_main},{s0},{a_end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}{enter_tag}}}{plain}\n",
+                    p.style
+                ));
+
+                // Event keluar singkat (380ms) — blur, geser, dan fade-out serempak
                 if has_next && exit_at_s < dur - 0.05 && exit_dur_ms >= EXIT_MIN_MS {
                     let exit_start = hold_end.as_str();
                     let exit_tag = calm_exit_tags(x, y, slide_sign, w, exit_dur_ms);
                     if t.shadow > 0.0 {
-                        let sx = x + sh * 0.6;
-                        let sy = y + sh;
+                        let sx = x + sh * 0.55;
+                        let sy = y + sh * 0.9;
                         out.push_str(&format!(
-                            "Dialogue: {layer_sh},{exit_start},{exit_end},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\blur{:.1}{}}}{plain}\n",
+                            "Dialogue: {layer_sh},{exit_start},{exit_end},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\alpha&H45&{}}}{plain}\n",
                             p.style,
-                            sh * 1.6,
                             calm_exit_tags(sx, sy, slide_sign, w, exit_dur_ms),
                         ));
                     }
@@ -1029,11 +1065,11 @@ mod tests {
             page("karena lu udah pasti rugi", 5.0),
             page("tapi tetap maju terus saja", 8.0),
         ];
-        let st = plan_stanzas(&p, &[], &[], &[], |_| false, CALM_CROSSFADE_S);
+        let st = plan_stanzas_calm(&p, &[], &[], &[], |_| false, CALM_CROSSFADE_S);
         assert_eq!(st.len(), 2);
         assert!(
-            st[0].end_s > st[1].start_s,
-            "crossfade: blok lama overlapping blok baru {} vs {}",
+            st[0].end_s <= st[1].start_s,
+            "bersih tanpa tumpukan 2 blok sekaligus: {} vs {}",
             st[0].end_s,
             st[1].start_s
         );
@@ -1042,33 +1078,17 @@ mod tests {
         assert!(ev.contains("\\blur"), "blur enter/exit: {ev}");
         assert!(ev.contains("\\alpha&HFF&") || ev.contains("\\alpha&H"), "alpha enter: {ev}");
         assert!(ev.contains("Dialogue: 12,") || ev.contains("Dialogue: 13,"), "layer stacking: {ev}");
-        // Enter kata besar pertama: 8 segmen berurutan = ENTER_MS penuh (bukan terpotong ~0,13 s).
-        let parse_ass = |t: &str| -> Option<f64> {
-            let mut p = t.split(':');
-            let h: f64 = p.next()?.parse().ok()?;
-            let m: f64 = p.next()?.parse().ok()?;
-            let s: f64 = p.next()?.parse().ok()?;
-            Some(h * 3600.0 + m * 60.0 + s)
-        };
-        let mut segs: Vec<(f64, f64)> = Vec::new();
-        for line in ev.lines().filter(|l| {
-            l.starts_with("Dialogue: 11,") && l.contains("\\move(") && l.contains("BdB")
-        }) {
-            let parts: Vec<&str> = line.splitn(4, ',').collect();
-            if parts.len() < 3 {
-                continue;
-            }
-            if let (Some(a), Some(b)) = (parse_ass(parts[1]), parse_ass(parts[2])) {
-                segs.push((a, b));
-            }
-        }
-        assert!(segs.len() >= 8, "butuh ≥8 segmen enter, dapat {}", segs.len());
-        let enter_span = segs[7].1 - segs[0].0;
+        // Enter kata besar memakai 1 event native libass (\move + \t accel 0.42), tanpa loop terpecah.
+        let enter_pat = format!(",0,{ENTER_MS})");
+        let blur_pat = format!("\\t(0,{BLUR_MS},0.42,\\blur0\\alpha&H00&)");
         assert!(
-            (enter_span - ENTER_MS as f64 / 1000.0).abs() < 0.05,
-            "enter ASS span {enter_span:.3}s ≠ {}ms",
-            ENTER_MS
+            ev.lines().any(|l| l.starts_with("Dialogue: 11,") && l.contains(&enter_pat) && l.contains(&blur_pat) && l.contains("BdB")),
+            "enter BdB harus 1 event native libass: {ev}"
         );
+        // Per-stanza face placement: wajah kiri -> kanan, wajah kanan -> kiri, wajah tengah -> center.
+        let per_stanza_samples = vec![(5.5, 0.30), (8.5, 0.50)];
+        let face_sides = assign_stanza_sides_with_face(&st, "auto", false, Some(0.62), &per_stanza_samples);
+        assert_eq!(face_sides, vec!["right", "center"]);
 
         // Selang-seling: mulai kiri (wajah kanan), lalu kanan.
         let sides = assign_stanza_sides(&st, "auto", false, Some(0.62));

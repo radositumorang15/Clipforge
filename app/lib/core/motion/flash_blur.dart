@@ -5,22 +5,27 @@ library;
 enum FlashBlurTemplate {
   flashBlur,
   portraitFlash,
+  flashBlurV2,
 }
 
 extension FlashBlurTemplateX on FlashBlurTemplate {
   String get id => switch (this) {
         FlashBlurTemplate.flashBlur => 'flash_blur',
         FlashBlurTemplate.portraitFlash => 'portrait_flash',
+        FlashBlurTemplate.flashBlurV2 => 'flash_blur_v2',
       };
 
   String get label => switch (this) {
         FlashBlurTemplate.flashBlur => 'Flash Blur',
         FlashBlurTemplate.portraitFlash => 'Kilatan Potret',
+        FlashBlurTemplate.flashBlurV2 => 'Flash Blur V2 (Smooth)',
       };
 
   String get hint => switch (this) {
         FlashBlurTemplate.flashBlur => 'Kilatan putih + blur singkat di cut',
         FlashBlurTemplate.portraitFlash => 'Kilatan hangat lembut (potret)',
+        FlashBlurTemplate.flashBlurV2 =>
+          'Defocus lensa halus + kilatan lembut ala sinematik',
       };
 
   Map<String, dynamic> momentAt(int atMs, {bool enabled = true}) {
@@ -47,11 +52,25 @@ extension FlashBlurTemplateX on FlashBlurTemplate {
           'kind': id,
           'enabled': enabled,
         };
+      case FlashBlurTemplate.flashBlurV2:
+        return {
+          'at_ms': atMs,
+          'lead_ms': 80,
+          'hold_ms': 40,
+          'tail_ms': 100,
+          'zoom': 0.05,
+          'blur': 10.0,
+          'kind': id,
+          'enabled': enabled,
+        };
     }
   }
 
   static FlashBlurTemplate? tryParse(String? raw) {
     final s = (raw ?? '').toLowerCase();
+    if (s == 'flash_blur_v2' || s.contains('v2')) {
+      return FlashBlurTemplate.flashBlurV2;
+    }
     if (s == 'portrait_flash' || s.contains('portrait')) {
       return FlashBlurTemplate.portraitFlash;
     }
@@ -175,8 +194,11 @@ class FlashBlurSampler {
     final hold0 = m.atMs;
     final hold1 = m.atMs + m.holdMs;
     final tail1 = hold1 + m.tailMs;
-    final peakFlash =
-        m.template == FlashBlurTemplate.portraitFlash ? 0.72 : 0.88;
+    final peakFlash = switch (m.template) {
+      FlashBlurTemplate.flashBlurV2 => 0.42,
+      FlashBlurTemplate.portraitFlash => 0.72,
+      FlashBlurTemplate.flashBlur => 0.65,
+    };
 
     double k;
     if (t < hold0) {

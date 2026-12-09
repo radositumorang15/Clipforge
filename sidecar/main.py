@@ -4,6 +4,8 @@ Mengikuti PRD Bagian 18.1, 18.2, 18.4 dan aturan 30-python-sidecar.md.
 """
 
 import os
+import threading
+import time
 import uuid
 from typing import Dict, List, Optional
 from fastapi import FastAPI, Header, HTTPException, Depends, BackgroundTasks
@@ -50,6 +52,32 @@ WORK_DIR = os.path.abspath(os.getenv("CLIPFORGE_WORK_DIR", "./workspace"))
 # In-memory job store for long-running operations
 jobs_db: Dict[str, dict] = {}
 loaded_models: Dict[str, object] = {}
+_models_lock = threading.Lock()
+_jobs_lock = threading.Lock()
+_JOB_TTL_SECONDS = 900.0
+_MAX_JOBS_IN_MEMORY = 64
+
+def _prune_jobs_db() -> None:
+    now = time.time()
+    with _jobs_lock:
+        expired = [
+            jid for jid, info in jobs_db.items()
+            if info.get("status") in ("done", "completed", "failed", "cancelled")
+            and (now - float(info.get("_updated_at", now))) > _JOB_TTL_SECONDS
+        ]
+        for jid in expired:
+            jobs_db.pop(jid, None)
+        if len(jobs_db) > _MAX_JOBS_IN_MEMORY:
+            finished = sorted(
+                (
+                    (float(info.get("_updated_at", 0.0)), jid)
+                    for jid, info in jobs_db.items()
+                    if info.get("status") in ("done", "completed", "failed", "cancelled")
+                ),
+                key=lambda x: x[0],
+            )
+            for _, jid in finished[: max(0, len(jobs_db) - _MAX_JOBS_IN_MEMORY)]:
+                jobs_db.pop(jid, None)
 
 def verify_token(authorization: Optional[str] = Header(None), x_sidecar_token: Optional[str] = Header(None)):
     token = None
@@ -149,16 +177,18 @@ def health_check():
 def unload_models(req: Optional[UnloadRequest] = None):
     """PRD Bagian 18.2: Membongkar model dan mengosongkan cache CUDA"""
     global loaded_models
-    if req and req.model:
-        if req.model in loaded_models:
-            del loaded_models[req.model]
-    else:
-        loaded_models.clear()
+    with _models_lock:
+        if req and req.model:
+            if req.model in loaded_models:
+                del loaded_models[req.model]
+        else:
+            loaded_models.clear()
+        remaining = list(loaded_models.keys())
 
     if TORCH_AVAILABLE and torch.cuda.is_available():
         torch.cuda.empty_cache()
 
-    return {"status": "unloaded", "remaining_models": list(loaded_models.keys())}
+    return {"status": "unloaded", "remaining_models": remaining}
 
 @app.get("/v1/jobs/{job_id}", dependencies=[Depends(verify_token)])
 def get_job_status(job_id: str):
@@ -180,11 +210,13 @@ def cancel_job(job_id: str):
 
 @app.post("/v1/transcribe", dependencies=[Depends(verify_token)])
 def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
+    _prune_jobs_db()
     safe_path = validate_safe_path(req.audio_path)
     job_id = str(uuid.uuid4())
 
     jobs_db[job_id] = {
         "job_id": job_id,
+        "_updated_at": time.time(),
         "status": "queued",
         "pct": 0,
         "result": None,
@@ -203,12 +235,13 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
             jobs_db[jid]["device"] = device
             model_key = f"whisper_{model_id}_{device}"
             
-            if model_key not in loaded_models:
-                # PRD §18.2: Bongkar model lama bila ada sebelum memuat model baru
-                loaded_models.clear()
-                loaded_models[model_key] = WhisperModel(model_id, device=device, compute_type="int8")
-            
-            model = loaded_models[model_key]
+            with _models_lock:
+                if model_key not in loaded_models:
+                    # Bongkar model whisper lama saja agar tidak menimpa rvm/rembg yang sedang aktif
+                    for k in [k for k in list(loaded_models.keys()) if k.startswith("whisper_")]:
+                        loaded_models.pop(k, None)
+                    loaded_models[model_key] = WhisperModel(model_id, device=device, compute_type="int8")
+                model = loaded_models[model_key]
 
             # PRD P3: None memicu auto-detect bawaan faster-whisper
             whisper_lang = None if (not lang or str(lang).lower() in ('auto', 'none', 'null')) else str(lang)
@@ -217,30 +250,46 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
             info_dur = 0.0
 
             if start_s is not None and end_s is not None and end_s > start_s:
-                # Transkripsi range tertentu (misal: klip 30s-60s) secara langsung & cepat
-                container = av.open(path)
-                resampler = av.AudioResampler(format='s16', layout='mono', rate=16000)
-                start_sample = int(start_s * 16000)
-                end_sample = int(end_s * 16000)
-                frames = []
-                current_sample = 0
+                # Transkripsi range tertentu dengan fast seek agar tidak decode dari t=0 pada video panjang
+                with av.open(path) as container:
+                    audio_stream = container.streams.audio[0]
+                    seek_s = max(0.0, float(start_s) - 0.5)
+                    if seek_s > 0.5:
+                        try:
+                            container.seek(int(seek_s * av.time_base), any_frame=False)
+                        except Exception:
+                            pass
+                    resampler = av.AudioResampler(format='s16', layout='mono', rate=16000)
+                    start_sample = int(start_s * 16000)
+                    end_sample = int(end_s * 16000)
+                    frames = []
+                    current_sample = None
 
-                for frame in container.decode(audio=0):
-                    for r_frame in resampler.resample(frame):
-                        frame_len = r_frame.samples
-                        frame_start = current_sample
-                        frame_end = current_sample + frame_len
-                        if frame_start >= end_sample:
+                    for frame in container.decode(audio_stream):
+                        if frame.pts is not None and frame.time_base is not None:
+                            frame_t = float(frame.pts * frame.time_base)
+                            if frame_t > end_s + 0.5:
+                                break
+                            if current_sample is None:
+                                current_sample = int(round(frame_t * 16000))
+                        elif current_sample is None:
+                            current_sample = 0
+
+                        for r_frame in resampler.resample(frame):
+                            frame_len = r_frame.samples
+                            frame_start = current_sample
+                            frame_end = current_sample + frame_len
+                            if frame_start >= end_sample:
+                                break
+                            if frame_end > start_sample:
+                                arr = r_frame.to_ndarray()
+                                s_idx = max(0, start_sample - frame_start)
+                                e_idx = min(frame_len, end_sample - frame_start)
+                                if e_idx > s_idx:
+                                    frames.append(arr[:, s_idx:e_idx])
+                            current_sample += frame_len
+                        if current_sample is not None and current_sample >= end_sample:
                             break
-                        if frame_end > start_sample:
-                            arr = r_frame.to_ndarray()
-                            s_idx = max(0, start_sample - frame_start)
-                            e_idx = min(frame_len, end_sample - frame_start)
-                            if e_idx > s_idx:
-                                frames.append(arr[:, s_idx:e_idx])
-                        current_sample += frame_len
-                    if current_sample >= end_sample:
-                        break
 
                 if frames:
                     audio_arr = np.concatenate(frames, axis=1).flatten().astype(np.float32) / 32768.0
@@ -374,6 +423,7 @@ def transcribe(req: TranscribeRequest, background_tasks: BackgroundTasks):
 
             jobs_db[jid]["status"] = "done"
             jobs_db[jid]["pct"] = 100
+            jobs_db[jid]["_updated_at"] = time.time()
             jobs_db[jid]["result"] = {
                 "device": device,
                 "language": info_lang,
@@ -651,6 +701,10 @@ def best_cover_frame(req: BestCoverFrameRequest):
             ok, frame = cap.read()
             if not ok or frame is None:
                 continue
+            fh0, fw0 = frame.shape[:2]
+            if fw0 > 480:
+                scale = 480.0 / float(fw0)
+                frame = cv2.resize(frame, (480, max(1, int(round(fh0 * scale)))), interpolation=cv2.INTER_AREA)
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             mean_luma = float(np.mean(gray))
             sharpness = float(cv2.Laplacian(gray, cv2.CV_64F).var())

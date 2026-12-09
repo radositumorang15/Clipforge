@@ -805,6 +805,8 @@ class _GamingCompositionDialogState extends State<_GamingCompositionDialog> {
                         Image.network(
                           thumbUrl,
                           fit: BoxFit.cover,
+                          cacheWidth: 480,
+                          gaplessPlayback: true,
                           errorBuilder: (_, _, _) =>
                               const ColoredBox(color: Colors.black54),
                         ),

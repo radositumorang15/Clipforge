@@ -1454,7 +1454,14 @@ impl PipelineOrchestrator {
 
 
 
-        let client = reqwest::Client::new();
+        static SIDECAR_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = SIDECAR_CLIENT.get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .timeout(std::time::Duration::from_secs(30))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        });
 
         let sidecar_url = format!("{}/v1/transcribe", self.config.sidecar_url.trim_end_matches('/'));
 
@@ -1568,7 +1575,7 @@ impl PipelineOrchestrator {
                                             let dev_str = data.get("result").and_then(|r| r.get("device")).and_then(|v| v.as_str()).unwrap_or("cuda").to_uppercase();
                                             info!("Transcription job {} finished on device: {} in {:.2}s", job_id, dev_str, transcribe_started_at.elapsed().as_secs_f64());
 
-                                            let mut w_idx = 0;
+                                            let mut rows_to_save: Vec<(i32, f64, f64, String)> = Vec::new();
                                             if let Some(segments) = data
                                                 .get("result")
                                                 .and_then(|r| r.get("segments"))
@@ -1581,27 +1588,48 @@ impl PipelineOrchestrator {
                                                             let w_start = w.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0);
                                                             let w_end = w.get("end").and_then(|v| v.as_f64()).unwrap_or(w_start + 0.25);
                                                             if !word_text.is_empty() {
-                                                                sqlx::query(
-                                                                    r#"
-                                                                    INSERT INTO transcript_words (source_id, idx, start_s, end_s, word)
-                                                                    VALUES ($1, $2, $3::numeric, $4::numeric, $5)
-                                                                    ON CONFLICT (source_id, idx) DO UPDATE
-                                                                    SET start_s = EXCLUDED.start_s, end_s = EXCLUDED.end_s, word = EXCLUDED.word
-                                                                    "#
-                                                                )
-                                                                .bind(source_id)
-                                                                .bind(w_idx)
-                                                                .bind(w_start)
-                                                                .bind(w_end)
-                                                                .bind(word_text)
-                                                                .execute(&self.pool)
-                                                                .await
-                                                                .map_err(|e| CoreError::ExternalService(format!("Failed to save word: {}", e)))?;
-                                                                w_idx += 1;
+                                                                let idx = rows_to_save.len() as i32;
+                                                                rows_to_save.push((idx, w_start, w_end, word_text.to_string()));
                                                             }
                                                         }
                                                     }
                                                 }
+                                            }
+
+                                            let w_idx = rows_to_save.len() as i32;
+                                            if !rows_to_save.is_empty() {
+                                                let mut tx = self
+                                                    .pool
+                                                    .begin()
+                                                    .await
+                                                    .map_err(|e| CoreError::ExternalService(format!("Failed to start transcript tx: {}", e)))?;
+                                                for chunk in rows_to_save.chunks(1000) {
+                                                    let idxs: Vec<i32> = chunk.iter().map(|r| r.0).collect();
+                                                    let starts: Vec<f64> = chunk.iter().map(|r| r.1).collect();
+                                                    let ends: Vec<f64> = chunk.iter().map(|r| r.2).collect();
+                                                    let words: Vec<String> = chunk.iter().map(|r| r.3.clone()).collect();
+                                                    sqlx::query(
+                                                        r#"
+                                                        INSERT INTO transcript_words (source_id, idx, start_s, end_s, word)
+                                                        SELECT $1, idx, start_s::numeric, end_s::numeric, word
+                                                        FROM UNNEST($2::int4[], $3::float8[], $4::float8[], $5::text[])
+                                                            AS t(idx, start_s, end_s, word)
+                                                        ON CONFLICT (source_id, idx) DO UPDATE
+                                                        SET start_s = EXCLUDED.start_s, end_s = EXCLUDED.end_s, word = EXCLUDED.word
+                                                        "#
+                                                    )
+                                                    .bind(source_id)
+                                                    .bind(&idxs)
+                                                    .bind(&starts)
+                                                    .bind(&ends)
+                                                    .bind(&words)
+                                                    .execute(&mut *tx)
+                                                    .await
+                                                    .map_err(|e| CoreError::ExternalService(format!("Failed to batch-save words: {}", e)))?;
+                                                }
+                                                tx.commit()
+                                                    .await
+                                                    .map_err(|e| CoreError::ExternalService(format!("Failed to commit transcript tx: {}", e)))?;
                                             }
 
                                             info!("Saved {} transcript words to database in {:.2}s", w_idx, transcribe_started_at.elapsed().as_secs_f64());
@@ -3136,7 +3164,14 @@ impl PipelineOrchestrator {
         draft: bool,
     ) -> Option<(f64, f64, Option<f64>)> {
         let url = format!("{}/v1/person-matte", self.config.sidecar_url.trim_end_matches('/'));
-        let res = reqwest::Client::new()
+        static MATTE_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = MATTE_CLIENT.get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        });
+        let res = client
             .post(&url)
             .header("X-Sidecar-Token", &self.config.sidecar_token)
             .timeout(std::time::Duration::from_secs(if draft { 120 } else { 900 }))
@@ -3207,7 +3242,14 @@ impl PipelineOrchestrator {
         }
 
         let url = format!("{}/v1/faces", self.config.sidecar_url.trim_end_matches('/'));
-        let res = reqwest::Client::new()
+        static FACES_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+        let client = FACES_CLIENT.get_or_init(|| {
+            reqwest::Client::builder()
+                .connect_timeout(std::time::Duration::from_secs(5))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+        });
+        let res = client
             .post(&url)
             .header("X-Sidecar-Token", &self.config.sidecar_token)
             .timeout(std::time::Duration::from_secs(120))
@@ -3587,21 +3629,33 @@ impl PipelineOrchestrator {
                 } else {
                     0.0
                 };
-                let stanzas = clipforge_media::caption_build::plan_stanzas(
-                    caption_pages,
-                    &hits,
-                    &cards,
-                    &layout.broll,
-                    muted,
-                    crossfade,
-                );
+                let stanzas = if calm {
+                    clipforge_media::caption_build::plan_stanzas_calm(
+                        caption_pages,
+                        &hits,
+                        &cards,
+                        &layout.broll,
+                        muted,
+                        crossfade,
+                    )
+                } else {
+                    clipforge_media::caption_build::plan_stanzas(
+                        caption_pages,
+                        &hits,
+                        &cards,
+                        &layout.broll,
+                        muted,
+                        crossfade,
+                    )
+                };
                 let face_cx = face.as_ref().and_then(clipforge_media::transform::face_cx_median)
                     .or(layout.face_cx);
-                let sides = clipforge_media::caption_build::assign_stanza_sides(
+                let sides = clipforge_media::caption_build::assign_stanza_sides_with_face(
                     &stanzas,
                     style.typography.align.as_str(),
                     false,
                     face_cx,
+                    &layout.face_samples,
                 );
                 let cut_times: Vec<f64> = plan
                     .as_ref()
@@ -3629,6 +3683,22 @@ impl PipelineOrchestrator {
                             end_s - start_s,
                         );
                     }
+                    if let Some(f) = face.as_ref() {
+                        let cam_cuts = f.camera_cut_times();
+                        if !cam_cuts.is_empty() {
+                            let warm_every = if cut_flash_every > 0 {
+                                cut_flash_every as usize
+                            } else {
+                                3
+                            };
+                            effects = TimedEffect::with_camera_cut_flash_blurs(
+                                effects,
+                                &cam_cuts,
+                                end_s - start_s,
+                                warm_every,
+                            );
+                        }
+                    }
                 } else if cut_flash_every > 0 && !cut_times.is_empty() {
                     // Grid 2+: flash jarang (cut_flash_every) + gain 0.55 — Grid 1 klasik = 0 (off).
                     effects = TimedEffect::with_cut_flashes_thinned(
@@ -3640,10 +3710,11 @@ impl PipelineOrchestrator {
                     );
                 }
                 if strength > 0.01 {
-                    let windows = clipforge_media::caption_build::shadow_windows(
+                    let windows = clipforge_media::caption_build::shadow_windows_with_face(
                         &stanzas,
                         style.typography.align.as_str(),
                         face_cx,
+                        &layout.face_samples,
                     );
                     effects = TimedEffect::with_text_side_shadow_pulses(effects, &windows, strength);
                 }

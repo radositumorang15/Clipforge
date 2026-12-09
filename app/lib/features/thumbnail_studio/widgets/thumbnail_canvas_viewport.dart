@@ -296,6 +296,8 @@ class _ThumbnailCanvasViewportState extends State<ThumbnailCanvasViewport> {
               ? Image.network(
                   widget.sourceImageUrl,
                   fit: BoxFit.cover,
+                  cacheWidth: 720,
+                  gaplessPlayback: true,
                   errorBuilder: (_, _, _) =>
                       const ColoredBox(color: Colors.black26),
                 )
@@ -348,6 +350,8 @@ class _ThumbnailCanvasViewportState extends State<ThumbnailCanvasViewport> {
                             width: fullW,
                             height: fullH,
                             fit: BoxFit.fill,
+                            cacheWidth: 720,
+                            gaplessPlayback: true,
                             errorBuilder: (_, _, _) =>
                                 const ColoredBox(color: Colors.black38),
                           ),

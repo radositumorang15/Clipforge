@@ -1070,25 +1070,31 @@ async fn purge_source_workspace(
     // Unduhan: `{source_id}.ext` atau nama lain yang diawali id.
     remove_prefixed_in_dir(&work_dir.join("downloads"), &sid).await;
 
-    for clip_id in clip_ids {
-        let cid = clip_id.to_string();
-        // Folder media B-roll / watermark / hook / close per klip.
-        if purge_if_under_work(work_dir, &work_dir.join("media").join(&cid)).await {
+    // Scan each artifact directory once instead of O(N_clips × N_files)
+    let clip_prefixes: std::collections::HashSet<String> =
+        clip_ids.iter().map(|id| id.to_string()).collect();
+    for cid in &clip_prefixes {
+        if purge_if_under_work(work_dir, &work_dir.join("media").join(cid)).await {
             removed += 1;
         }
-        remove_prefixed_in_dir(&work_dir.join("previews"), &cid).await;
-        remove_prefixed_in_dir(&work_dir.join("renders"), &cid).await;
-        remove_prefixed_in_dir(&work_dir.join("clip_cuts"), &cid).await;
-        remove_prefixed_in_dir(&work_dir.join("faces"), &cid).await;
-        if purge_if_under_work(
-            work_dir,
-            &work_dir.join("thumbnails").join(format!("{cid}.jpg")),
-        )
-        .await
-        {
-            removed += 1;
+    }
+    if !clip_prefixes.is_empty() {
+        for sub in ["previews", "renders", "clip_cuts", "faces", "thumbnails"] {
+            let dir = work_dir.join(sub);
+            if let Ok(mut rd) = tokio::fs::read_dir(&dir).await {
+                while let Ok(Some(entry)) = rd.next_entry().await {
+                    if let Some(name) = entry.file_name().to_str() {
+                        let prefix = name
+                            .split(['_', '.'])
+                            .next()
+                            .unwrap_or("");
+                        if clip_prefixes.contains(prefix) && purge_if_under_work(work_dir, &entry.path()).await {
+                            removed += 1;
+                        }
+                    }
+                }
+            }
         }
-        removed += 1; // hitungan kasar untuk prefix sweeps per klip
     }
 
     for rp in render_paths.iter().flatten() {
@@ -1210,25 +1216,27 @@ async fn list_all_clips(State(state): State<Arc<AppState>>) -> Result<impl IntoR
 }
 
 async fn get_analytics(State(state): State<Arc<AppState>>) -> Result<impl IntoResponse, ApiError> {
-    let total_clips: i64 = sqlx::query_scalar("SELECT count(*) FROM clips")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap_or(0);
+    let row = sqlx::query(
+        r#"
+        SELECT
+            (SELECT count(*) FROM clips) AS total_clips,
+            (SELECT count(*) FROM clips WHERE state = 'approved') AS approved_clips,
+            (SELECT count(*) FROM sources) AS total_sources,
+            (SELECT count(*) FROM uploads) AS total_uploads
+        "#,
+    )
+    .fetch_one(&state.pool)
+    .await;
 
-    let approved_clips: i64 = sqlx::query_scalar("SELECT count(*) FROM clips WHERE state = 'approved'")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap_or(0);
-
-    let total_sources: i64 = sqlx::query_scalar("SELECT count(*) FROM sources")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap_or(0);
-
-    let total_uploads: i64 = sqlx::query_scalar("SELECT count(*) FROM uploads")
-        .fetch_one(&state.pool)
-        .await
-        .unwrap_or(0);
+    let (total_clips, approved_clips, total_sources, total_uploads) = match row {
+        Ok(r) => (
+            r.try_get::<i64, _>("total_clips").unwrap_or(0),
+            r.try_get::<i64, _>("approved_clips").unwrap_or(0),
+            r.try_get::<i64, _>("total_sources").unwrap_or(0),
+            r.try_get::<i64, _>("total_uploads").unwrap_or(0),
+        ),
+        Err(_) => (0, 0, 0, 0),
+    };
 
     Ok(Json(serde_json::json!({
         "total_clips": total_clips,
@@ -1354,22 +1362,7 @@ async fn fetch_source_options_json(
 async fn get_active_job(
     State(state): State<Arc<AppState>>,
 ) -> Result<impl IntoResponse, ApiError> {
-    // Sinkronkan job ingest orphan: jika source sudah ready atau klip sudah ada di DB, ubah status job ingest yang tertinggal menjadi done.
-    // Jangan tutup job 'analyze' inkremental karena source memang sudah 'ready' dan sudah memiliki klip.
-    let _ = sqlx::query(
-        r#"
-        UPDATE jobs j
-        SET state = 'done', stage = 'done', progress = 1.0, stage_label = 'Selesai'
-        FROM sources s
-        WHERE (j.payload->>'source_id')::uuid = s.id
-          AND j.kind = 'ingest'
-          AND j.state IN ('queued', 'running')
-          AND (s.status = 'ready' OR EXISTS (SELECT 1 FROM clips WHERE clips.source_id = s.id))
-        "#,
-    )
-    .execute(&state.pool)
-    .await;
-
+    // Read-only: hindari write UPDATE dengan unindexed JSONB cast di setiap poll GET /api/jobs/active.
     let row = sqlx::query(
         r#"
         SELECT id, kind, state, stage, progress, stage_label, logs, attempts, last_error, payload, created_at
@@ -1991,7 +1984,14 @@ async fn ensure_clip_transcribed(
         return;
     };
 
-    let client = reqwest::Client::new();
+    static SIDECAR_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let client = SIDECAR_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(30))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    });
     let body = serde_json::json!({
         "audio_path": abs_audio_path.to_string_lossy().to_string(),
         "language": "id",
@@ -2050,6 +2050,7 @@ async fn ensure_clip_transcribed(
             .unwrap_or(0);
 
             let mut cur_idx = base_idx;
+            let mut batch: Vec<(i32, f64, f64, String)> = Vec::new();
             for seg in segments {
                 if let Some(words) = seg.get("words").and_then(|w| w.as_array()) {
                     for w in words {
@@ -2057,24 +2058,33 @@ async fn ensure_clip_transcribed(
                         let w_start = w.get("start").and_then(|v| v.as_f64()).unwrap_or(start_s);
                         let w_end = w.get("end").and_then(|v| v.as_f64()).unwrap_or(w_start + 0.25);
                         if !w_text.is_empty() {
-                            let _ = sqlx::query(
-                                r#"
-                                INSERT INTO transcript_words (source_id, idx, start_s, end_s, word)
-                                VALUES ($1, $2, $3::numeric, $4::numeric, $5)
-                                ON CONFLICT DO NOTHING
-                                "#,
-                            )
-                            .bind(source_id)
-                            .bind(cur_idx)
-                            .bind(w_start)
-                            .bind(w_end)
-                            .bind(w_text)
-                            .execute(pool)
-                            .await;
+                            batch.push((cur_idx, w_start, w_end, w_text.to_string()));
                             cur_idx += 1;
                         }
                     }
                 }
+            }
+            for chunk in batch.chunks(1000) {
+                let idxs: Vec<i32> = chunk.iter().map(|r| r.0).collect();
+                let starts: Vec<f64> = chunk.iter().map(|r| r.1).collect();
+                let ends: Vec<f64> = chunk.iter().map(|r| r.2).collect();
+                let words: Vec<String> = chunk.iter().map(|r| r.3.clone()).collect();
+                let _ = sqlx::query(
+                    r#"
+                    INSERT INTO transcript_words (source_id, idx, start_s, end_s, word)
+                    SELECT $1, idx, start_s::numeric, end_s::numeric, word
+                    FROM UNNEST($2::int4[], $3::float8[], $4::float8[], $5::text[])
+                        AS t(idx, start_s, end_s, word)
+                    ON CONFLICT DO NOTHING
+                    "#,
+                )
+                .bind(source_id)
+                .bind(&idxs)
+                .bind(&starts)
+                .bind(&ends)
+                .bind(&words)
+                .execute(pool)
+                .await;
             }
         }
         break;

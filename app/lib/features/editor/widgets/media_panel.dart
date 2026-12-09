@@ -510,7 +510,7 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
       // Fallback thumb bila video gagal load / belum siap (umum di web saat CORS/range).
       final thumb = _abs(media.thumbUrl);
       if (thumb != null && thumb.isNotEmpty && _error == null) {
-        return _look(Image.network(thumb, fit: fit, gaplessPlayback: true));
+        return _look(Image.network(thumb, fit: fit, cacheWidth: 540, gaplessPlayback: true));
       }
       if (_error == 'missing_url') {
         return const SizedBox.shrink();
@@ -535,6 +535,7 @@ class _MediaLiveLayerState extends State<MediaLiveLayer> {
       Image.network(
         src,
         fit: fit,
+        cacheWidth: 720,
         gaplessPlayback: true,
         errorBuilder: (_, _, _) => ColoredBox(
           color: const Color(0xFF1A1A1A),
@@ -1715,6 +1716,9 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
 
   Widget _libraryGrid(List<MediaItem> items, TimelineMedia? selected) {
     final accent = CfTrackColors.standard.overlay;
+    final usedFiles = TimelineMedia.fromEditSpec(widget.clip.editSpec)
+        .map((m) => m.file)
+        .toSet();
     return GridView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
@@ -1727,7 +1731,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
       ),
       itemBuilder: (context, i) {
         final it = items[i];
-        final used = TimelineMedia.fromEditSpec(widget.clip.editSpec).any((m) => m.file == it.name);
+        final used = usedFiles.contains(it.name);
         return Tooltip(
           message: selected?.isSlot == true ? 'Isi slot "${selected!.visual}"' : 'Taruh di playhead',
           child: InkWell(
@@ -1746,6 +1750,8 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                 Image.network(
                   '${widget.mediaHost}${it.thumbUrl}',
                   fit: it.alpha ? BoxFit.contain : BoxFit.cover,
+                  cacheWidth: 240,
+                  gaplessPlayback: true,
                   errorBuilder: (_, _, _) =>
                       const Icon(Icons.broken_image_outlined, color: CfColors.textTertiary),
                 ),

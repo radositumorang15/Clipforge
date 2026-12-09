@@ -171,163 +171,207 @@ async fn run_serve(config: AppConfig) -> Result<()> {
 }
 
 async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestrator) {
-    info!("Background job worker started.");
+    let max_concurrent = std::env::var("CLIPFORGE_MAX_CONCURRENT_JOBS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .map(|v| v.clamp(1, 4))
+        .unwrap_or(2);
+    let orchestrator = std::sync::Arc::new(orchestrator);
+    let sem = std::sync::Arc::new(tokio::sync::Semaphore::new(max_concurrent));
+    info!(
+        "Background job worker started (max_concurrent_jobs={}).",
+        max_concurrent
+    );
     let mut interval = tokio::time::interval(Duration::from_secs(2));
+    let mut last_reap = std::time::Instant::now() - Duration::from_secs(60);
+    let mut listener = match sqlx::postgres::PgListener::connect_with(&pool).await {
+        Ok(mut l) => {
+            if l.listen("clipforge_jobs").await.is_ok() {
+                Some(l)
+            } else {
+                None
+            }
+        }
+        Err(_) => None,
+    };
 
     loop {
-        interval.tick().await;
+        // Tunggu slot konkurensi sebelum mengklaim job baru agar tidak menahan job tanpa worker.
+        let Ok(permit) = sem.clone().acquire_owned().await else {
+            break;
+        };
 
-        // 1. Jalankan reaper untuk job running yang kadaluarsa (> 10 menit)
-        let _ = JobQueue::reap_stale_jobs(&pool, Duration::from_secs(600)).await;
+        // 1. Jalankan reaper tiap 30 detik (bukan tiap 2 detik) untuk job running yang kadaluarsa (> 10 menit)
+        if last_reap.elapsed() >= Duration::from_secs(30) {
+            let _ = JobQueue::reap_stale_jobs(&pool, Duration::from_secs(600)).await;
+            last_reap = std::time::Instant::now();
+        }
 
         // 2. Ambil satu job dengan FOR UPDATE SKIP LOCKED (PRD Bagian 8)
         match JobQueue::claim_job(&pool).await {
             Ok(Some(job)) => {
                 info!("Claimed job {} (kind: {:?})", job.id, job.kind);
                 let job_id = job.id;
+                let pool = pool.clone();
+                let orchestrator = std::sync::Arc::clone(&orchestrator);
 
-                let work = async { match job.kind {
-                    JobKind::Ingest => {
-                        if let Some(src_id_str) =
-                            job.payload.get("source_id").and_then(|v| v.as_str())
-                        {
-                            if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
-                                orchestrator.process_ingest(src_id, Some(job_id)).await
+                tokio::spawn(async move {
+                    let _permit = permit;
+                    let work = async { match job.kind {
+                        JobKind::Ingest => {
+                            if let Some(src_id_str) =
+                                job.payload.get("source_id").and_then(|v| v.as_str())
+                            {
+                                if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
+                                    orchestrator.process_ingest(src_id, Some(job_id)).await
+                                } else {
+                                    Err(clipforge_core::CoreError::Validation(
+                                        "Invalid source_id in payload".into(),
+                                    ))
+                                }
                             } else {
                                 Err(clipforge_core::CoreError::Validation(
-                                    "Invalid source_id in payload".into(),
+                                    "Missing source_id in payload".into(),
                                 ))
                             }
-                        } else {
-                            Err(clipforge_core::CoreError::Validation(
-                                "Missing source_id in payload".into(),
-                            ))
                         }
-                    }
-                    JobKind::Analyze => {
-                        if let Some(src_id_str) =
-                            job.payload.get("source_id").and_then(|v| v.as_str())
-                        {
-                            if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
-                                let target_count = job
-                                    .payload
-                                    .get("target_count")
-                                    .and_then(|v| v.as_u64())
-                                    .unwrap_or(10) as usize;
-                                let mode = job
-                                    .payload
-                                    .get("mode")
-                                    .and_then(|v| v.as_str())
-                                    .unwrap_or("append");
-                                let batch_id = job
-                                    .payload
-                                    .get("batch_id")
-                                    .and_then(|v| v.as_str())
-                                    .and_then(|s| uuid::Uuid::parse_str(s).ok());
-                                orchestrator
-                                    .process_incremental_analyze(
-                                        src_id,
-                                        target_count,
-                                        mode,
-                                        batch_id,
-                                        Some(job_id),
-                                    )
-                                    .await
+                        JobKind::Analyze => {
+                            if let Some(src_id_str) =
+                                job.payload.get("source_id").and_then(|v| v.as_str())
+                            {
+                                if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
+                                    let target_count = job
+                                        .payload
+                                        .get("target_count")
+                                        .and_then(|v| v.as_u64())
+                                        .unwrap_or(10) as usize;
+                                    let mode = job
+                                        .payload
+                                        .get("mode")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("append");
+                                    let batch_id = job
+                                        .payload
+                                        .get("batch_id")
+                                        .and_then(|v| v.as_str())
+                                        .and_then(|s| uuid::Uuid::parse_str(s).ok());
+                                    orchestrator
+                                        .process_incremental_analyze(
+                                            src_id,
+                                            target_count,
+                                            mode,
+                                            batch_id,
+                                            Some(job_id),
+                                        )
+                                        .await
+                                } else {
+                                    Err(clipforge_core::CoreError::Validation(
+                                        "Invalid source_id in payload".into(),
+                                    ))
+                                }
                             } else {
                                 Err(clipforge_core::CoreError::Validation(
-                                    "Invalid source_id in payload".into(),
+                                    "Missing source_id in payload".into(),
                                 ))
                             }
-                        } else {
-                            Err(clipforge_core::CoreError::Validation(
-                                "Missing source_id in payload".into(),
-                            ))
                         }
-                    }
-                    JobKind::Render => {
-                        if let Some(clip_id_str) =
-                            job.payload.get("clip_id").and_then(|v| v.as_str())
-                        {
-                            if let Ok(clip_id) = uuid::Uuid::parse_str(clip_id_str) {
-                                orchestrator.process_render(clip_id).await.map(|_| ())
+                        JobKind::Render => {
+                            if let Some(clip_id_str) =
+                                job.payload.get("clip_id").and_then(|v| v.as_str())
+                            {
+                                if let Ok(clip_id) = uuid::Uuid::parse_str(clip_id_str) {
+                                    orchestrator.process_render(clip_id).await.map(|_| ())
+                                } else {
+                                    Err(clipforge_core::CoreError::Validation(
+                                        "Invalid clip_id in payload".into(),
+                                    ))
+                                }
                             } else {
                                 Err(clipforge_core::CoreError::Validation(
-                                    "Invalid clip_id in payload".into(),
+                                    "Missing clip_id in payload".into(),
                                 ))
                             }
-                        } else {
-                            Err(clipforge_core::CoreError::Validation(
-                                "Missing clip_id in payload".into(),
-                            ))
                         }
-                    }
-                    _ => {
-                        warn!("Job kind {:?} handler not yet implemented", job.kind);
-                        Ok(())
-                    }
-                } };
-
-                // Future job di-drop saat dibatalkan; proses anak (yt-dlp/FFmpeg) ikut mati via kill_on_drop.
-                let res = tokio::select! {
-                    r = work => r,
-                    _ = wait_until_cancelled(&pool, job_id) => {
-                        warn!("Job {} dibatalkan oleh pengguna; pekerjaan dihentikan.", job_id);
-                        if let Some(batch_id) = job.payload.get("batch_id").and_then(|v| v.as_str()).and_then(|s| uuid::Uuid::parse_str(s).ok()) {
-                            let _ = sqlx::query(
-                                "UPDATE clip_generation_batches SET status = 'cancelled', completed_at = now() WHERE id = $1 AND status = 'running'",
-                            )
-                            .bind(batch_id)
-                            .execute(&pool)
-                            .await;
+                        _ => {
+                            warn!("Job kind {:?} handler not yet implemented", job.kind);
+                            Ok(())
                         }
-                        continue;
-                    }
-                };
-                if JobQueue::is_cancelled(&pool, job_id).await {
-                    continue;
-                }
+                    } };
 
-                match res {
-                    Ok(_) => {
-                        info!("Job {} completed successfully.", job_id);
-                        let _ = JobQueue::finish_job(&pool, job_id).await;
-                    }
-                    Err(e) => {
-                        error!("Job {} failed: {}", job_id, e);
-                        let retryable = job.attempts < 3;
-                        let _ = JobQueue::fail_job(&pool, job_id, &e.to_string(), retryable)
-                            .await;
-                        if !retryable {
+                    // Future job di-drop saat dibatalkan; proses anak (yt-dlp/FFmpeg) ikut mati via kill_on_drop.
+                    let res = tokio::select! {
+                        r = work => r,
+                        _ = wait_until_cancelled(&pool, job_id) => {
+                            warn!("Job {} dibatalkan oleh pengguna; pekerjaan dihentikan.", job_id);
                             if let Some(batch_id) = job.payload.get("batch_id").and_then(|v| v.as_str()).and_then(|s| uuid::Uuid::parse_str(s).ok()) {
                                 let _ = sqlx::query(
-                                    "UPDATE clip_generation_batches SET status = 'failed', reason = $2, completed_at = now() WHERE id = $1 AND status = 'running'",
+                                    "UPDATE clip_generation_batches SET status = 'cancelled', completed_at = now() WHERE id = $1 AND status = 'running'",
                                 )
                                 .bind(batch_id)
-                                .bind(e.to_string())
                                 .execute(&pool)
                                 .await;
                             }
+                            return;
                         }
-                        // PRD P8: Bila job gagal & belum punya klip, tandai status sources sebagai failed.
-                        // Jika sudah punya klip (mis. batch inkremental), proyek dan klip lama tetap 'ready'.
-                        if let Some(src_id_str) = job.payload.get("source_id").and_then(|v| v.as_str()) {
-                            if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
-                                let _ = sqlx::query(
-                                    "UPDATE sources SET status = 'failed' WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM clips WHERE source_id = $1)",
-                                )
-                                .bind(src_id)
-                                .execute(&pool)
+                    };
+                    if JobQueue::is_cancelled(&pool, job_id).await {
+                        return;
+                    }
+
+                    match res {
+                        Ok(_) => {
+                            info!("Job {} completed successfully.", job_id);
+                            let _ = JobQueue::finish_job(&pool, job_id).await;
+                        }
+                        Err(e) => {
+                            error!("Job {} failed: {}", job_id, e);
+                            let retryable = job.attempts < 3;
+                            let _ = JobQueue::fail_job(&pool, job_id, &e.to_string(), retryable)
                                 .await;
+                            if !retryable {
+                                if let Some(batch_id) = job.payload.get("batch_id").and_then(|v| v.as_str()).and_then(|s| uuid::Uuid::parse_str(s).ok()) {
+                                    let _ = sqlx::query(
+                                        "UPDATE clip_generation_batches SET status = 'failed', reason = $2, completed_at = now() WHERE id = $1 AND status = 'running'",
+                                    )
+                                    .bind(batch_id)
+                                    .bind(e.to_string())
+                                    .execute(&pool)
+                                    .await;
+                                }
+                                // PRD P8: Hanya tandai sources = 'failed' bila semua retry habis (!retryable),
+                                // agar reaper tidak membunuh job yang masih antre retry.
+                                if let Some(src_id_str) = job.payload.get("source_id").and_then(|v| v.as_str()) {
+                                    if let Ok(src_id) = uuid::Uuid::parse_str(src_id_str) {
+                                        let _ = sqlx::query(
+                                            "UPDATE sources SET status = 'failed' WHERE id = $1 AND NOT EXISTS (SELECT 1 FROM clips WHERE source_id = $1)",
+                                        )
+                                        .bind(src_id)
+                                        .execute(&pool)
+                                        .await;
+                                    }
+                                }
                             }
                         }
                     }
-                }
+                });
             }
             Ok(None) => {
-                // Tidak ada job antre, lanjut tidur
+                drop(permit);
+                if let Some(ref mut l) = listener {
+                    tokio::select! {
+                        _ = interval.tick() => {}
+                        res = l.recv() => {
+                            if res.is_err() {
+                                listener = None;
+                            }
+                        }
+                    }
+                } else {
+                    interval.tick().await;
+                }
             }
             Err(_e) => {
-                // Log peringatan jika DB tidak responsif
+                drop(permit);
                 tokio::time::sleep(Duration::from_secs(3)).await;
             }
         }
@@ -336,7 +380,7 @@ async fn worker_loop(pool: clipforge_db::DbPool, orchestrator: PipelineOrchestra
 
 async fn wait_until_cancelled(pool: &clipforge_db::DbPool, job_id: uuid::Uuid) {
     loop {
-        tokio::time::sleep(Duration::from_millis(800)).await;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
         if JobQueue::is_cancelled(pool, job_id).await {
             return;
         }

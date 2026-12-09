@@ -222,12 +222,6 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
         : (_showSuccessChip ? 100.0 : null);
 
     final activeBake = ref.watch(activeBakeTaskProvider);
-    final inEditor = appRouter.routeInformationProvider.value.uri.path
-        .startsWith('/editor');
-    final showGlobalBake =
-        activeBake != null &&
-        !inEditor &&
-        (activeBake.isActive || activeBake.failed || activeBake.cancelled);
 
     return Stack(
       fit: StackFit.expand,
@@ -261,39 +255,48 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
             }
           },
         ),
-        if (showGlobalBake)
-          FloatingProgressChip(
-            visible: true,
-            title: activeBake.title,
-            detail: activeBake.detail ?? activeBake.phase ?? activeBake.stage,
-            percent: activeBake.percent?.clamp(0, 99),
-            phase: activeBake.failed
-                ? FloatingProgressPhase.error
-                : (activeBake.cancelled
+        if (activeBake != null &&
+            (activeBake.isActive || activeBake.failed || activeBake.cancelled))
+          AnimatedBuilder(
+            animation: appRouter.routeInformationProvider,
+            builder: (context, _) {
+              final inEditor = appRouter.routeInformationProvider.value.uri.path
+                  .startsWith('/editor');
+              if (inEditor) return const SizedBox.shrink();
+              return FloatingProgressChip(
+                visible: true,
+                title: activeBake.title,
+                detail: activeBake.detail ?? activeBake.phase ?? activeBake.stage,
+                percent: activeBake.percent?.clamp(0, 99),
+                phase: activeBake.failed
                     ? FloatingProgressPhase.error
-                    : (activeBake.done
-                        ? FloatingProgressPhase.success
-                        : FloatingProgressPhase.running)),
-            waitReason: activeBake.waitReason,
-            queuePosition: activeBake.queuePosition,
-            etaSeconds: activeBake.etaSeconds,
-            elapsedMs: activeBake.elapsedMs,
-            stalled: activeBake.stalled,
-            initialOffset: const Offset(16, 152),
-            openTooltip: 'Buka Editor',
-            onOpen: () => appRouter.go('/editor?clipId=${activeBake.clipId}'),
-            onCancel: activeBake.isActive && activeBake.canCancel
-                ? () {
-                    unawaited(cancelMotionPreview(ref, activeBake.clipId));
-                    ref.read(activeBakeTaskProvider.notifier).finish(
-                          success: false,
-                          cancelled: true,
-                          detail: 'Dibatalkan oleh pengguna',
-                        );
-                  }
-                : null,
-            onDismiss: () =>
-                ref.read(activeBakeTaskProvider.notifier).clear(),
+                    : (activeBake.cancelled
+                        ? FloatingProgressPhase.error
+                        : (activeBake.done
+                            ? FloatingProgressPhase.success
+                            : FloatingProgressPhase.running)),
+                waitReason: activeBake.waitReason,
+                queuePosition: activeBake.queuePosition,
+                etaSeconds: activeBake.etaSeconds,
+                elapsedMs: activeBake.elapsedMs,
+                stalled: activeBake.stalled,
+                initialOffset: const Offset(16, 152),
+                openTooltip: 'Buka Editor',
+                onOpen: () => appRouter.go('/editor?clipId=${activeBake.clipId}'),
+                onCancel: activeBake.isActive && activeBake.canCancel
+                    ? () {
+                        unawaited(cancelMotionPreview(ref, activeBake.clipId));
+                        ref.read(activeBakeTaskProvider.notifier).finish(
+                              success: false,
+                              cancelled: true,
+                              detail: 'Dibatalkan oleh pengguna',
+                            );
+                      }
+                    : null,
+                onDismiss: () =>
+                    ref.read(activeBakeTaskProvider.notifier).clear(),
+              );
+            },
           ),
       ],
     );

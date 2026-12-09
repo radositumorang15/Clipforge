@@ -53,6 +53,7 @@ import '../../../core/motion/editor_scene_source.dart';
 import '../../../core/motion/flash_blur.dart';
 import '../../../core/motion/motion_camera_sampler.dart';
 import '../../../core/motion/motion_edit_commands.dart';
+import '../../thumbnail_studio/widgets/editor_cover_workspace.dart';
 import '../../../core/widgets/angle_framed_video.dart';
 import '../../../core/widgets/mirror_video.dart';
 import '../widgets/angle_panel.dart';
@@ -87,7 +88,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   int _activeTabIndex = 0;
 
   /// File sedang ditarik dari Explorer di atas editor.
-  bool _dragOver = false;
+  final ValueNotifier<bool> _dragOverNotifier = ValueNotifier<bool>(false);
+  bool _coverMode = false;
   bool _showToolPanel = true;
 
   // --- State Top Bar & Export ---
@@ -3623,7 +3625,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       _workChipPhase = FloatingProgressPhase.running;
     });
     if (!pollServer) return;
-    _workChipPoll = Timer.periodic(const Duration(milliseconds: 450), (_) {
+    _workChipPoll = Timer.periodic(const Duration(milliseconds: 1200), (_) {
       unawaited(_pollWorkChip());
     });
   }
@@ -4836,6 +4838,59 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ),
           ),
           const SizedBox(width: 8),
+          if (_currentClip != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 10),
+              child: Container(
+                padding: const EdgeInsets.all(2),
+                decoration: BoxDecoration(
+                  color: CfColors.surfaceRaised,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.08),
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    for (final item in const [
+                      (cover: false, label: 'Pratinjau'),
+                      (cover: true, label: 'Cover'),
+                    ])
+                      InkWell(
+                        onTap: () => setState(() => _coverMode = item.cover),
+                        borderRadius: BorderRadius.circular(16),
+                        child: AnimatedContainer(
+                          duration: const Duration(milliseconds: 140),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 11,
+                            vertical: 4,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _coverMode == item.cover
+                                ? Colors.white.withValues(alpha: 0.14)
+                                : Colors.transparent,
+                            borderRadius: BorderRadius.circular(16),
+                          ),
+                          child: Text(
+                            item.label,
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: _coverMode == item.cover
+                                  ? FontWeight.w700
+                                  : FontWeight.w500,
+                              color: _coverMode == item.cover
+                                  ? Colors.white
+                                  : CfColors.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          const SizedBox(width: 6),
           GenerateThumbnailAction(clip: _currentClip),
           Padding(
             padding: const EdgeInsets.only(top: 10, bottom: 10, right: 12),
@@ -4860,10 +4915,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       ),
       body: SafeArea(
         child: DropTarget(
-          onDragEntered: (_) => setState(() => _dragOver = true),
-          onDragExited: (_) => setState(() => _dragOver = false),
+          onDragEntered: (_) => _dragOverNotifier.value = true,
+          onDragExited: (_) => _dragOverNotifier.value = false,
           onDragDone: (d) {
-            setState(() => _dragOver = false);
+            _dragOverNotifier.value = false;
             final a = _mediaActions;
             if (a == null || d.files.isEmpty) return;
             _addMediaFrom(
@@ -4875,45 +4930,56 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           child: Stack(
             children: [
               Positioned.fill(
-                child: AdaptiveLayout(
-                  compact: (ctx) => _buildCompactLayout(liveClip, clips),
-                  expanded: (ctx) => _buildDesktopLayout(liveClip, clips),
-                ),
-              ),
-              if (_dragOver)
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: Container(
-                      margin: const EdgeInsets.all(8),
-                      decoration: BoxDecoration(
-                        color: Colors.black.withValues(alpha: 0.55),
-                        borderRadius: CfRadius.bMd,
-                        border: Border.all(color: CfColors.brand, width: 2),
+                child: _coverMode && liveClip != null
+                    ? EditorCoverWorkspace(
+                        clip: liveClip,
+                        apiBaseUrl: ref.read(dioProvider).options.baseUrl,
+                        onClose: () => setState(() => _coverMode = false),
+                      )
+                    : AdaptiveLayout(
+                        compact: (ctx) => _buildCompactLayout(liveClip, clips),
+                        expanded: (ctx) => _buildDesktopLayout(liveClip, clips),
                       ),
-                      child: const Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              LucideIcons.imagePlus,
-                              size: 40,
-                              color: CfColors.brand,
-                            ),
-                            SizedBox(height: 10),
-                            Text(
-                              'Lepas untuk menaruh video / foto di playhead',
-                              style: TextStyle(
-                                color: Colors.white,
-                                fontSize: 15,
-                                fontWeight: FontWeight.w600,
+              ),
+              Positioned.fill(
+                child: ValueListenableBuilder<bool>(
+                  valueListenable: _dragOverNotifier,
+                  builder: (_, isDragOver, _) {
+                    if (!isDragOver) return const SizedBox.shrink();
+                    return IgnorePointer(
+                      child: Container(
+                        margin: const EdgeInsets.all(8),
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.55),
+                          borderRadius: CfRadius.bMd,
+                          border: Border.all(color: CfColors.brand, width: 2),
+                        ),
+                        child: const Center(
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                LucideIcons.imagePlus,
+                                size: 40,
+                                color: CfColors.brand,
                               ),
-                            ),
-                          ],
+                              SizedBox(height: 10),
+                              Text(
+                                'Lepas untuk menaruh video / foto di playhead',
+                                style: TextStyle(
+                                  color: Colors.white,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ),
-                    ),
-                  ),
+                    );
+                  },
                 ),
+              ),
               if (_workChipVisible)
                 FloatingProgressChip(
                   visible: true,
@@ -4979,6 +5045,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   }
 
   Widget _buildDesktopLayout(Clip? clip, List<Clip> allClips) {
+    final panelW = (MediaQuery.sizeOf(context).width * 0.28).clamp(280.0, 360.0);
     return Row(
       children: [
         Container(
@@ -5007,13 +5074,13 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         ),
         AnimatedContainer(
           duration: const Duration(milliseconds: 180),
-          width: _showToolPanel ? 360 : 0,
+          width: _showToolPanel ? panelW : 0,
           color: CfColors.surface,
           child: _showToolPanel
               ? OverflowBox(
                   alignment: Alignment.centerLeft,
-                  minWidth: 360,
-                  maxWidth: 360,
+                  minWidth: panelW,
+                  maxWidth: panelW,
                   child: _buildActiveToolPanel(isDesktop: true),
                 )
               : null,
@@ -10734,17 +10801,38 @@ class _EditorToolTabs extends StatelessWidget {
         color: CfColors.surface,
         border: Border(top: BorderSide(color: CfColors.border)),
       ),
-      child: Row(
-        children: List.generate(items.length, (i) {
-          return Expanded(
-            child: _TabItem(
-              icon: items[i]['icon'] as IconData,
-              label: items[i]['label'] as String,
-              isSelected: activeTabIndex == i,
-              onTap: () => onTabSelected(i),
-            ),
+      child: LayoutBuilder(
+        builder: (context, constraints) {
+          if (constraints.maxWidth < items.length * 64) {
+            return ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: const EdgeInsets.symmetric(horizontal: 6),
+              itemCount: items.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 2),
+              itemBuilder: (_, i) => SizedBox(
+                width: 64,
+                child: _TabItem(
+                  icon: items[i]['icon'] as IconData,
+                  label: items[i]['label'] as String,
+                  isSelected: activeTabIndex == i,
+                  onTap: () => onTabSelected(i),
+                ),
+              ),
+            );
+          }
+          return Row(
+            children: List.generate(items.length, (i) {
+              return Expanded(
+                child: _TabItem(
+                  icon: items[i]['icon'] as IconData,
+                  label: items[i]['label'] as String,
+                  isSelected: activeTabIndex == i,
+                  onTap: () => onTabSelected(i),
+                ),
+              );
+            }),
           );
-        }),
+        },
       ),
     );
   }

@@ -370,6 +370,7 @@ class _ClipTimelineState extends State<ClipTimeline>
   int _idSeq = 0;
   Timer? _commitTimer;
   /// Throttle sync ke parent saat geser slider media (hindari rebuild Live Edit tiap tick).
+  Timer? _effectEditTimer;
   Timer? _mediaSyncTimer;
   _Drag? _drag;
 
@@ -615,6 +616,7 @@ class _ClipTimelineState extends State<ClipTimeline>
   void dispose() {
     _commitTimer?.cancel();
     _mediaSyncTimer?.cancel();
+    _effectEditTimer?.cancel();
     _edgeTimer?.cancel();
     _ticker.dispose();
     if (widget.controller?._state == this) widget.controller?._state = null;
@@ -2518,7 +2520,9 @@ class _ClipTimelineState extends State<ClipTimeline>
     if (!_effectEditing) {
       _push();
       _effectEditing = true;
-      Timer(const Duration(milliseconds: 600), () {
+      _effectEditTimer?.cancel();
+      _effectEditTimer = Timer(const Duration(milliseconds: 600), () {
+        if (!mounted) return;
         _effectEditing = false;
         // Pastikan nilai terakhir slider tersinkron ke Live Edit / parent.
         _flushMediaSync();
@@ -2782,6 +2786,7 @@ class _ClipTimelineState extends State<ClipTimeline>
         ),
       ),
     );
+    ctrl.dispose();
   }
 
   Future<void> _showEditDialog(_Track t, _Seg seg) async {
@@ -2843,6 +2848,7 @@ class _ClipTimelineState extends State<ClipTimeline>
         ],
       ),
     );
+    ctrl.dispose();
   }
 
   // ---------------------------------------------------------------------------
@@ -4754,14 +4760,14 @@ class _ClipTimelineState extends State<ClipTimeline>
                       if (thumb != null && thumb.isNotEmpty)
                         Positioned.fill(
                           child: IgnorePointer(
-                            child: Opacity(
-                              opacity: 0.5,
-                              child: Image.network(
-                                thumb,
-                                fit: BoxFit.cover,
-                                repeat: ImageRepeat.repeatX,
-                                errorBuilder: (_, _, _) => const SizedBox.shrink(),
-                              ),
+                            child: Image.network(
+                              thumb,
+                              fit: BoxFit.cover,
+                              repeat: ImageRepeat.repeatX,
+                              opacity: const AlwaysStoppedAnimation(0.5),
+                              cacheHeight: 96,
+                              gaplessPlayback: true,
+                              errorBuilder: (_, _, _) => const SizedBox.shrink(),
                             ),
                           ),
                         ),

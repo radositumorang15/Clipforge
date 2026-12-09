@@ -484,6 +484,8 @@ class _ThumbnailCandidateCard extends StatelessWidget {
                 Image.network(
                   imageUrl,
                   fit: BoxFit.cover,
+                  cacheWidth: 480,
+                  gaplessPlayback: true,
                   errorBuilder: (_, _, _) => const Center(
                     child: Icon(LucideIcons.imageOff, color: CfColors.textSecondary),
                   ),

@@ -34,6 +34,8 @@ pub struct TextLayout {
     pub face_floor: Option<f64>,
     /// Median `cx` wajah sumber (0..1); dipakai untuk sisi caption berlawanan muka.
     pub face_cx: Option<f64>,
+    /// Sampel `(t, cx)` wajah di luar split-screen untuk menentukan sisi teks per stanza.
+    pub face_samples: Vec<(f64, f64)>,
     /// Rentang split-screen yang benar-benar dirender (detik relatif klip): caption otomatis
     /// ditaruh di garis sambungan agar tidak menutupi wajah atas maupun bawah.
     pub split: Vec<(f64, f64)>,
@@ -91,6 +93,12 @@ impl TextLayout {
         };
         self.face_floor = src.and_then(|src| face_floor(&solo, src, punch_zoom(motion_spec)));
         self.face_cx = crate::transform::face_cx_median(&solo);
+        self.face_samples = solo
+            .samples
+            .iter()
+            .filter(|s| s.cx.is_finite() && s.w >= 0.045)
+            .map(|s| (s.t, s.cx))
+            .collect();
         self
     }
 

@@ -20,6 +20,7 @@ const BUILTIN_JSON: &[&str] = &[
     include_str!("../styles/quote_serif_kinetic_card.json"),
     include_str!("../styles/jude_editorial_red.json"),
     include_str!("../styles/seamless_crimson_grid.json"),
+    include_str!("../styles/podcast_flash_blur_v2.json"),
     include_str!("../styles/bold_hype.json"),
     include_str!("../styles/gaming.json"),
     include_str!("../styles/gaming_neon_pulse.json"),
@@ -721,14 +722,19 @@ pub fn slug(s: &str) -> String {
 }
 
 pub fn builtin_styles() -> Vec<ClipStyle> {
-    BUILTIN_JSON
-        .iter()
-        .filter_map(|j| serde_json::from_str::<ClipStyle>(j).ok())
-        .map(|mut s| {
-            s.source = "builtin".into();
-            s
+    static CACHE: std::sync::OnceLock<Vec<ClipStyle>> = std::sync::OnceLock::new();
+    CACHE
+        .get_or_init(|| {
+            BUILTIN_JSON
+                .iter()
+                .filter_map(|j| serde_json::from_str::<ClipStyle>(j).ok())
+                .map(|mut s| {
+                    s.source = "builtin".into();
+                    s
+                })
+                .collect()
         })
-        .collect()
+        .clone()
 }
 
 /// Gaya bawaan + gaya tersimpan di `dir` (gaya tersimpan dengan id sama menimpa bawaan).

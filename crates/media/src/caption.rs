@@ -885,9 +885,22 @@ pub fn generate_caption_behind_ass(
         } else {
             0.0
         };
-        let stanzas = crate::caption_build::plan_stanzas(pages, &hits, &cards, &layout.broll, muted, crossfade);
+        let stanzas = if style.uses_calm_text_motion() {
+            crate::caption_build::plan_stanzas_calm(pages, &hits, &cards, &layout.broll, muted, crossfade)
+        } else {
+            crate::caption_build::plan_stanzas(pages, &hits, &cards, &layout.broll, muted, crossfade)
+        };
         let custom = layout.custom_caption(res_x, res_y);
-        crate::caption_build::events(&stanzas, &style, &chosen, res_x, res_y, custom, layout.face_cx)
+        crate::caption_build::events_with_face(
+            &stanzas,
+            &style,
+            &chosen,
+            res_x,
+            res_y,
+            custom,
+            layout.face_cx,
+            &layout.face_samples,
+        )
     } else {
         let place = |mid_s: f64| layout.caption_placement(&style, res_x, res_y, mid_s);
         crate::caption_lockup::events(pages, &style, &chosen, &hits, res_x, res_y, place, muted)
@@ -1102,9 +1115,13 @@ pub fn generate_ass_full(
                 } else {
                     0.0
                 };
-                let stanzas = crate::caption_build::plan_stanzas(pages, &hits, &cards, &layout.broll, muted, crossfade);
+                let stanzas = if style.uses_calm_text_motion() {
+                    crate::caption_build::plan_stanzas_calm(pages, &hits, &cards, &layout.broll, muted, crossfade)
+                } else {
+                    crate::caption_build::plan_stanzas(pages, &hits, &cards, &layout.broll, muted, crossfade)
+                };
                 let custom = layout.custom_caption(res_x, res_y);
-                ass.push_str(&crate::caption_build::events(
+                ass.push_str(&crate::caption_build::events_with_face(
                     &stanzas,
                     style,
                     &chosen,
@@ -1112,6 +1129,7 @@ pub fn generate_ass_full(
                     res_y,
                     custom,
                     layout.face_cx,
+                    &layout.face_samples,
                 ));
             } else {
                 let place = |mid_s: f64| layout.caption_placement(style, res_x, res_y, mid_s);

@@ -1157,11 +1157,10 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   Widget build(BuildContext context) {
     final activeId = ref.watch(activeSourceIdProvider);
     final sourcesAsync = ref.watch(sourcesProvider);
-    final allClipsAsync = ref.watch(allClipsProvider);
     final sources = sourcesAsync.value ?? [];
-    final allClips = allClipsAsync.value ?? [];
 
     if (_showProjectsOverview || (activeId == null && sources.isNotEmpty)) {
+      final allClips = ref.watch(allClipsProvider).value ?? [];
       return _buildProjectsOverviewScaffold(
         context,
         sources: sources,
@@ -6703,7 +6702,9 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
     final transcriptAsync = ref.watch(clipTranscriptProvider(clip.id));
     final rawWords = transcriptAsync.value ?? [];
 
-    final livePreview = ref.watch(activeCaptionPreviewProvider)[clip.id];
+    final livePreview = ref.watch(
+      activeCaptionPreviewProvider.select((m) => m[clip.id]),
+    );
     final captionsAsync = ref.watch(clipCaptionsProvider(clip.id));
     final captionsData = captionsAsync.value;
 

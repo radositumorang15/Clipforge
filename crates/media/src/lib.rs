@@ -709,99 +709,87 @@ impl FfmpegMedia {
     }
 
     /// Ekstraksi profil RMS audio per hop (detik) dari file WAV mono 16kHz PCM (PRD Bagian 6 & 16.1)
-
+    /// Streaming via `spawn_blocking` + `BufReader` 64 KB agar tidak memuat ratusan MB WAV ke RAM.
     pub async fn extract_audio_rms_profile(
-
         wav_path: &Path,
-
         hop_s: f64,
-
     ) -> Result<Vec<f32>, CoreError> {
-
-        let bytes = tokio::fs::read(wav_path)
-
-            .await
-
-            .map_err(|e| CoreError::ExternalService(format!("Failed to read wav file: {}", e)))?;
-
-        if bytes.len() < 44 {
-
-            return Ok(Vec::new());
-
-        }
-
-        // Cari chunk "data" di header WAV
-
-        let mut data_start = 44;
-
-        for i in 12..bytes.len().saturating_sub(4) {
-
-            if &bytes[i..i + 4] == b"data" {
-
-                data_start = i + 8;
-
-                break;
-
+        let path = wav_path.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            use std::io::{BufReader, Read, Seek, SeekFrom};
+            let file = std::fs::File::open(&path)
+                .map_err(|e| CoreError::ExternalService(format!("Failed to read wav file: {}", e)))?;
+            let file_len = file.metadata().map(|m| m.len()).unwrap_or(0);
+            if file_len < 44 {
+                return Ok(Vec::new());
             }
-
-        }
-
-        if data_start >= bytes.len() {
-
-            return Ok(Vec::new());
-
-        }
-
-        let pcm_data = &bytes[data_start..];
-
-        let num_samples = pcm_data.len() / 2;
-
-        let sample_rate = 16000.0f64;
-
-        let samples_per_hop = (sample_rate * hop_s).max(1.0) as usize;
-
-        let mut rms_profile = Vec::new();
-
-        let mut hop_sum_sq = 0.0f64;
-
-        let mut hop_count = 0usize;
-
-        for i in 0..num_samples {
-
-            let b0 = pcm_data[i * 2];
-
-            let b1 = pcm_data[i * 2 + 1];
-
-            let sample = i16::from_le_bytes([b0, b1]) as f64 / 32768.0;
-
-            hop_sum_sq += sample * sample;
-
-            hop_count += 1;
-
-            if hop_count >= samples_per_hop {
-
-                let rms = (hop_sum_sq / hop_count as f64).sqrt() as f32;
-
-                rms_profile.push(rms);
-
-                hop_sum_sq = 0.0;
-
-                hop_count = 0;
-
+            let mut reader = BufReader::with_capacity(64 * 1024, file);
+            let mut hdr = vec![0u8; file_len.min(4096) as usize];
+            reader
+                .read_exact(&mut hdr)
+                .map_err(|e| CoreError::ExternalService(format!("Failed to read wav header: {}", e)))?;
+            let mut data_start = 44u64;
+            for i in 12..hdr.len().saturating_sub(4) {
+                if &hdr[i..i + 4] == b"data" {
+                    data_start = (i + 8) as u64;
+                    break;
+                }
             }
+            if data_start >= file_len {
+                return Ok(Vec::new());
+            }
+            reader
+                .seek(SeekFrom::Start(data_start))
+                .map_err(|e| CoreError::ExternalService(format!("Failed to seek wav data: {}", e)))?;
 
-        }
+            let samples_per_hop = (16000.0f64 * hop_s).max(1.0) as usize;
+            let mut rms_profile = Vec::new();
+            let mut hop_sum_sq = 0.0f64;
+            let mut hop_count = 0usize;
+            let mut buf = [0u8; 64 * 1024];
+            let mut carry: Option<u8> = None;
 
-        if hop_count > 0 {
-
-            let rms = (hop_sum_sq / hop_count as f64).sqrt() as f32;
-
-            rms_profile.push(rms);
-
-        }
-
-        Ok(rms_profile)
-
+            loop {
+                let n = reader
+                    .read(&mut buf)
+                    .map_err(|e| CoreError::ExternalService(format!("Failed to stream wav: {}", e)))?;
+                if n == 0 {
+                    break;
+                }
+                let mut idx = 0usize;
+                if let Some(prev) = carry.take() {
+                    let sample = i16::from_le_bytes([prev, buf[0]]) as f64 / 32768.0;
+                    hop_sum_sq += sample * sample;
+                    hop_count += 1;
+                    if hop_count >= samples_per_hop {
+                        rms_profile.push((hop_sum_sq / hop_count as f64).sqrt() as f32);
+                        hop_sum_sq = 0.0;
+                        hop_count = 0;
+                    }
+                    idx = 1;
+                }
+                while idx + 1 < n {
+                    let sample = i16::from_le_bytes([buf[idx], buf[idx + 1]]) as f64 / 32768.0;
+                    hop_sum_sq += sample * sample;
+                    hop_count += 1;
+                    if hop_count >= samples_per_hop {
+                        rms_profile.push((hop_sum_sq / hop_count as f64).sqrt() as f32);
+                        hop_sum_sq = 0.0;
+                        hop_count = 0;
+                    }
+                    idx += 2;
+                }
+                if idx < n {
+                    carry = Some(buf[idx]);
+                }
+            }
+            if hop_count > 0 {
+                rms_profile.push((hop_sum_sq / hop_count as f64).sqrt() as f32);
+            }
+            Ok(rms_profile)
+        })
+        .await
+        .map_err(|e| CoreError::ExternalService(format!("WAV RMS task panicked: {}", e)))?
     }
 
     /// FR-12, FR-48: Render clip final dengan trim, opsi crop 9:16 (center / blur_fill), NVENC / CPU fallback

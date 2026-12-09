@@ -256,10 +256,12 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
         ],
       ),
     );
-    if (ok == true && nameCtl.text.trim().isNotEmpty) {
+    final savedName = nameCtl.text.trim();
+    nameCtl.dispose();
+    if (ok == true && savedName.isNotEmpty) {
       final saved = await ref
           .read(thumbnailStudioProvider.notifier)
-          .saveAsCustomTemplate(widget.projectId, nameCtl.text.trim(), category);
+          .saveAsCustomTemplate(widget.projectId, savedName, category);
       if (mounted && saved) {
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Template kustom disimpan.')),
@@ -373,11 +375,16 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
           ),
         ],
       ),
-      body: Row(
+      body: LayoutBuilder(
+        builder: (context, constraints) {
+          final showLeft = constraints.maxWidth >= 880;
+          final leftW = (constraints.maxWidth * 0.20).clamp(180.0, 240.0);
+          return Row(
         children: [
-          // Left Layer Panel
+          // Left Layer Panel (auto-hide below 880dp for narrow/split windows)
+          if (showLeft)
           Container(
-            width: 240,
+            width: leftW,
             color: CfColors.surface,
             child: Column(
               children: [
@@ -638,6 +645,8 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
             ),
           ),
         ],
+      );
+        },
       ),
     );
   }

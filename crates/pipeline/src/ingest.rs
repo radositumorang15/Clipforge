@@ -225,7 +225,7 @@ impl PipelineOrchestrator {
             if i > 0 {
                 self.log_step(job_id, "ingest", DL_START, "Mencoba Ulang Unduhan", &format!("Percobaan pertama gagal ({last_err}). Mencoba klien YouTube alternatif...")).await;
             }
-            match self.run_ytdlp(url, &template, *extractor, job_id).await {
+            match self.run_ytdlp(url, &template, *extractor, None, job_id).await {
                 Ok(()) => match find_completed_download(downloads_dir, source_id).await {
                     Some(f) => {
                         let short_side = FfmpegMedia::probe_dimensions(&f).await.map(|(w, h)| w.min(h)).unwrap_or(0);
@@ -257,10 +257,42 @@ impl PipelineOrchestrator {
                 return Ok(final_path);
             }
         }
+        // Fallback otomatis: bila YouTube meminta konfirmasi usia / login, coba cookies dari browser lokal.
+        let needs_auth = is_youtube
+            && (last_err.contains("confirm your age")
+                || last_err.contains("Sign in to confirm")
+                || last_err.contains("--cookies"));
+        if needs_auth {
+            for browser in ["firefox", "edge", "chrome", "brave"] {
+                self.log_step(
+                    job_id,
+                    "ingest",
+                    DL_START,
+                    "Otentikasi Cookies Browser",
+                    &format!("Video memerlukan login YouTube; mencoba otomatis cookies dari {browser}..."),
+                )
+                .await;
+                if self
+                    .run_ytdlp(url, &template, None, Some(browser), job_id)
+                    .await
+                    .is_ok()
+                    && let Some(f) = find_completed_download(downloads_dir, source_id).await
+                {
+                    return Ok(f);
+                }
+            }
+        }
         Err(CoreError::ExternalService(format!("Gagal mengunduh video: {last_err}")))
     }
 
-    async fn run_ytdlp(&self, url: &str, template: &Path, extractor: Option<&str>, job_id: Option<Uuid>) -> Result<(), String> {
+    async fn run_ytdlp(
+        &self,
+        url: &str,
+        template: &Path,
+        extractor: Option<&str>,
+        cookies_browser_override: Option<&str>,
+        job_id: Option<Uuid>,
+    ) -> Result<(), String> {
         let mut cmd = tokio::process::Command::new("python");
         cmd.args(["-m", "yt_dlp", "--no-playlist", "--newline", "--progress", "--no-simulate", "--no-colors"])
             .args(["--print", META_TEMPLATE, "--progress-template", PROGRESS_TEMPLATE])
@@ -271,6 +303,33 @@ impl PipelineOrchestrator {
             .arg(template);
         if let Some(x) = extractor {
             cmd.args(["--extractor-args", x]);
+        }
+        // Dukungan cookies untuk video YouTube age-restricted / butuh login:
+        // 1) env CLIPFORGE_YTDLP_COOKIES, 2) workspace/youtube_cookies.txt atau cookies.txt, 3) env CLIPFORGE_YTDLP_COOKIES_BROWSER
+        let cookie_file = std::env::var("CLIPFORGE_YTDLP_COOKIES")
+            .ok()
+            .map(std::path::PathBuf::from)
+            .filter(|p| p.is_file())
+            .or_else(|| {
+                let p = self.config.work_dir.join("youtube_cookies.txt");
+                p.is_file().then_some(p)
+            })
+            .or_else(|| {
+                let p = self.config.work_dir.join("cookies.txt");
+                p.is_file().then_some(p)
+            });
+        if let Some(browser) = cookies_browser_override {
+            info!("yt-dlp auto-fallback cookies dari browser: {}", browser);
+            cmd.args(["--cookies-from-browser", browser]);
+        } else if let Some(cf) = cookie_file {
+            info!("yt-dlp menggunakan file cookies: {:?}", cf);
+            cmd.arg("--cookies").arg(cf);
+        } else if let Ok(browser) = std::env::var("CLIPFORGE_YTDLP_COOKIES_BROWSER") {
+            let b = browser.trim();
+            if !b.is_empty() {
+                info!("yt-dlp menggunakan cookies dari browser: {}", b);
+                cmd.args(["--cookies-from-browser", b]);
+            }
         }
         cmd.arg("--")
             .arg(url)

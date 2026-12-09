@@ -1154,39 +1154,67 @@ pub async fn render_gaming_composition_to_file(
         "0:a?"
     };
 
-    let mut cmd = tokio::process::Command::new("ffmpeg");
-    cmd.args(["-hide_banner", "-loglevel", "error", "-y"]);
-    if let Some((ss, ee)) = clip_range_s {
-        let dur = (ee - ss).max(0.1);
-        cmd.args(["-ss", &format!("{ss:.3}"), "-t", &format!("{dur:.3}")]);
-    }
-    let out = cmd
-        .arg("-i")
-        .arg(source_path)
-        .args(["-filter_complex", &filter_complex, "-map", "[vout]"])
-        .args(["-map", audio_map, "-c:v", "libx264", "-preset", quality.preset(), "-c:a", "aac"])
-        .arg(&tmp_path)
-        .output()
-        .await
-        .map_err(|e| CompositionRenderError::RenderFailed(e.to_string()))?;
+    let _permit = crate::acquire_prioritized_permit(crate::MediaPriority::Interactive).await;
 
-    if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
-        return Err(CompositionRenderError::Cancelled);
-    }
-    if !out.status.success() {
-        let _ = tokio::fs::remove_file(&tmp_path).await;
+    let codecs = crate::hw_profile::active_codec_chain(true, crate::hardware_capabilities().await);
+    let mut last_err = String::new();
+    let mut succeeded = false;
+    for vcodec in codecs {
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(CompositionRenderError::Cancelled);
+        }
+        let mut cmd = tokio::process::Command::new("ffmpeg");
+        cmd.kill_on_drop(true);
+        cmd.args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"]);
+        if let Some((ss, ee)) = clip_range_s {
+            let dur = (ee - ss).max(0.1);
+            cmd.args(["-ss", &format!("{ss:.3}"), "-t", &format!("{dur:.3}")]);
+        }
+        cmd.arg("-i")
+            .arg(source_path)
+            .args(["-filter_complex", &filter_complex, "-map", "[vout]"])
+            .args(["-map", audio_map, "-c:v", vcodec]);
+        if vcodec == "libx264" {
+            cmd.args(["-preset", quality.preset()]);
+        } else {
+            cmd.args(crate::production_video_quality_args(vcodec));
+        }
+        cmd.args(["-c:a", "aac", "-pix_fmt", "yuv420p"]).arg(&tmp_path);
+
+        let out = cmd
+            .output()
+            .await
+            .map_err(|e| CompositionRenderError::RenderFailed(e.to_string()))?;
+
+        if cancel.is_some_and(|c| c.load(Ordering::Relaxed)) {
+            let _ = tokio::fs::remove_file(&tmp_path).await;
+            return Err(CompositionRenderError::Cancelled);
+        }
+        if out.status.success() {
+            succeeded = true;
+            break;
+        }
+        crate::hw_profile::mark_codec_runtime_failed(vcodec);
         let raw = String::from_utf8_lossy(&out.stderr);
         let tail: Vec<&str> = raw.lines().filter(|l| !l.trim().is_empty()).collect();
-        let msg = if tail.len() > 15 {
+        last_err = if tail.len() > 15 {
             tail[tail.len() - 15..].join("\n")
         } else {
             tail.join("\n")
         };
-        return Err(CompositionRenderError::RenderFailed(msg));
     }
 
-    if let Err(e) = validate_rendered_video(&tmp_path, out_w, out_h) {
+    if !succeeded {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        return Err(CompositionRenderError::RenderFailed(last_err));
+    }
+
+    let tmp_for_val = tmp_path.clone();
+    let val_res = tokio::task::spawn_blocking(move || validate_rendered_video(&tmp_for_val, out_w, out_h))
+        .await
+        .map_err(|e| CompositionRenderError::RenderFailed(format!("validate join error: {e}")))?;
+    if let Err(e) = val_res {
         let _ = tokio::fs::remove_file(&tmp_path).await;
         return Err(e);
     }
