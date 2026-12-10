@@ -281,14 +281,15 @@ pub fn select_diverse_shortlist(
         picked.push(c.clone());
     }
 
-    // Sisa kapasitas: isi lagi dari ranking skor dengan overlap sedikit lebih longgar
+    // Sisa kapasitas: isi lagi dari ranking skor dengan overlap lebih longgar
+    // (tetap hindari start hampir identik) agar kandidat bergeser tidak terbuang saat shortlist masih longgar.
     if picked.len() < capacity {
-        let loose = (overlap_threshold + 0.08).min(0.65);
+        let loose = (overlap_threshold + 0.25).min(0.75);
         for c in &candidates {
             if picked.len() >= capacity {
                 break;
             }
-            if picked.iter().any(|p| (p.start_s - c.start_s).abs() < 0.75) {
+            if picked.iter().any(|p| (p.start_s - c.start_s).abs() < 10.0) {
                 continue;
             }
             if !overlaps(&picked, c, loose) {
@@ -674,10 +675,19 @@ pub fn select_incremental_clips_with_dedup(
                 continue;
             }
             let far_from_existing = existing.iter().all(|e| {
-                c.start_s >= e.end_s + gap || c.end_s + gap <= e.start_s
+                if gap > 0.0 {
+                    c.start_s >= e.end_s + gap || c.end_s + gap <= e.start_s
+                } else {
+                    calculate_overlap(e.start_s, e.end_s, c.start_s, c.end_s) <= max_overlap
+                }
             });
             let far_from_picked = picked.iter().all(|p| {
-                c.start_s >= p.end_s + gap || c.end_s + gap <= p.start_s
+                if gap > 0.0 {
+                    c.start_s >= p.end_s + gap || c.end_s + gap <= p.start_s
+                } else {
+                    (p.start_s - c.start_s).abs() >= 10.0
+                        && calculate_overlap(p.start_s, p.end_s, c.start_s, c.end_s) <= max_overlap
+                }
             });
             let is_duplicate = !c.text.is_empty()
                 && picked.iter().any(|p| {
@@ -705,28 +715,45 @@ pub fn select_incremental_clips_with_dedup(
         );
     }
 
-    // Pass 3: longgarkan jarak (55% gap) agar video pendek/penambahan target bisa mendekati target
+    // Pass 3: longgarkan jarak agar target klip rapat tetap tercapai tanpa terhadang jeda kalimat singkat
     if picked.len() < target_count {
+        let pass3_gap = if min_gap_s < 25.0 {
+            0.0
+        } else {
+            (min_gap_s * 0.55).max(4.0)
+        };
         pick(
             &candidates,
             &mut picked,
-            (min_gap_s * 0.55).max(4.0),
-            0.25,
+            pass3_gap,
+            0.0,
             (score_threshold * 0.45).max(0.12),
             (max_jaccard + 0.1).min(0.55),
         );
     }
 
-    // Pass 4 (khusus inkremental saat sudah ada klip): isi celah tanpa tumpang tindih
-    if !existing.is_empty() && picked.len() < target_count {
+    // Pass 4: isi celah saat target masih kurang (mode padat atau penambahan klip inkremental)
+    if picked.len() < target_count && (!existing.is_empty() || min_gap_s < 25.0) {
+        // 4a: prioritaskan klip tanpa overlap terlebih dahulu
         pick(
             &candidates,
             &mut picked,
             0.0,
-            0.15,
+            0.0,
             0.05,
-            (max_jaccard + 0.15).min(0.60),
+            (max_jaccard + 0.12).min(0.58),
         );
+        // 4b: bila masih kurang (mis. 25 klip 60-90s pada video 27 menit), izinkan overlap tepi ringan
+        if picked.len() < target_count {
+            pick(
+                &candidates,
+                &mut picked,
+                0.0,
+                0.35,
+                0.05,
+                (max_jaccard + 0.12).min(0.55),
+            );
+        }
     }
 
     picked.sort_by(|a, b| a.start_s.total_cmp(&b.start_s));
@@ -1033,5 +1060,100 @@ mod tests {
         let picked = select_incremental_clips(cands, &existing, 5, 10.0, 0.30);
         assert_eq!(picked.len(), 1);
         assert_eq!(picked[0].start_s, 35.0);
+    }
+
+    #[test]
+    fn podcast_27min_60_90_reaches_25_clips_initial_and_append() {
+        let mut words = Vec::new();
+        let mut t = 0.0f64;
+        let mut s_idx = 0usize;
+        let mut w_idx = 0i32;
+        while t < 1616.0 {
+            for wi in 0..14usize {
+                let word = if wi == 13 {
+                    format!("ujung{}_{}.", s_idx, wi)
+                } else {
+                    format!("topik{}_k{}", s_idx, wi)
+                };
+                words.push(TranscriptWord {
+                    idx: w_idx,
+                    start_s: t,
+                    end_s: t + 0.45,
+                    word,
+                    interpolated: false,
+                });
+                w_idx += 1;
+                t += 0.50;
+            }
+            t += 0.60;
+            s_idx += 1;
+        }
+        let duration_s: f64 = 1622.4;
+        let min_duration: f64 = 60.0;
+        let max_duration: f64 = 90.0;
+        let slot_budget_s = duration_s / 25.0;
+        let window_max_duration = (slot_budget_s * 1.15).clamp(min_duration, max_duration);
+        let facts = MediaFacts {
+            duration_s,
+            words: &words,
+            rms_profile: &[],
+            min_duration,
+            max_duration: window_max_duration,
+            audiovisual: false,
+        };
+        let profile = NicheProfile::for_niche(Niche::PodcastTalk);
+        let ranges = build_windows(&profile, &facts);
+        let cands: Vec<CandidateWindow> = ranges
+            .into_iter()
+            .enumerate()
+            .map(|(i, (s, e))| CandidateWindow {
+                start_s: s,
+                end_s: e,
+                signals: ClipSignals::default(),
+                score: 0.95 - (i as f32 * 0.004),
+                reason: "ok".into(),
+                text: window_text(&words, s, e),
+            })
+            .collect();
+
+        // 1) Initial generation requesting 25 clips
+        let shortlist = select_diverse_shortlist(cands.clone(), 100, 0.45);
+        let min_gap = adaptive_min_gap_s(duration_s, 25, 75.0);
+        let initial_picked = select_incremental_clips(shortlist, &[], 25, min_gap, 0.32);
+        assert_eq!(
+            initial_picked.len(),
+            25,
+            "initial generation should reach 25 clips, got {}",
+            initial_picked.len()
+        );
+
+        // 2) Incremental append from 8 spread-out existing clips (mirroring DB state) -> +17 to reach 25
+        let existing_ranges = [
+            (75.6, 155.2),
+            (315.6, 393.5),
+            (469.3, 545.8),
+            (621.8, 699.6),
+            (850.3, 935.5),
+            (1013.8, 1079.2),
+            (1154.8, 1243.0),
+            (1393.8, 1470.8),
+        ];
+        let existing: Vec<ExistingClipRef> = existing_ranges
+            .iter()
+            .map(|&(s, e)| ExistingClipRef {
+                start_s: s,
+                end_s: e,
+                text: window_text(&words, s, e),
+                fingerprint: None,
+            })
+            .collect();
+        let fresh = filter_non_duplicate_candidates(cands, &existing, 0.35, 0.40);
+        let append_short = select_diverse_shortlist(fresh, 17 * 4, 0.45);
+        let appended = select_incremental_clips(append_short, &existing, 17, min_gap, 0.32);
+        assert!(
+            appended.len() >= 15,
+            "append generation should fill available holes/slots (>=15 -> >=23/25), got {}",
+            appended.len()
+        );
     }
 }

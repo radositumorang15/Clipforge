@@ -156,6 +156,7 @@ fn build_sentence_group_windows(facts: &MediaFacts<'_>, target: f64) -> Vec<(f64
         return build_sliding_windows(facts, target, false);
     }
     let ends = sentence_ends(words);
+    let stride_s = (target * 0.35).clamp(6.0, 22.0);
     let mut out = Vec::new();
     let mut i = 0usize;
     while i < ends.len() {
@@ -181,11 +182,21 @@ fn build_sentence_group_windows(facts: &MediaFacts<'_>, target: f64) -> Vec<(f64
         if end_s - start_s >= facts.min_duration {
             out.push((start_s, end_s));
         }
-        // Maju ±satu kalimat agar overlapping ringan
-        i = (i + 1).max(end_i);
-        if i == end_i {
-            i += 1;
+        // Maju ±stride_s di batas kalimat agar jendela saling tumpang tindih ringan
+        // dan kandidat tidak terpartisi kaku tanpa celah antar-klip.
+        let mut next_i = i + 1;
+        while next_i <= end_i && next_i < ends.len() {
+            let next_start_idx = ends[next_i - 1] + 1;
+            if next_start_idx >= words.len() {
+                next_i = ends.len();
+                break;
+            }
+            if words[next_start_idx].start_s - start_s >= stride_s {
+                break;
+            }
+            next_i += 1;
         }
+        i = next_i.max(i + 1);
     }
     if out.is_empty() {
         return build_sliding_windows(facts, target, true);
@@ -388,5 +399,51 @@ mod tests {
         assert!(!wins.is_empty());
         // Puncak 20 harus masuk jendela dengan pre_roll 8
         assert!(wins.iter().any(|(s, e)| *s <= 20.0 && *e >= 20.0));
+    }
+
+    #[test]
+    fn podcast_sentence_groups_produce_overlapping_windows() {
+        // 1622s (~27 min) continuous podcast speech with sentence pauses every ~8s
+        let mut pairs = Vec::new();
+        let mut t = 0.0f64;
+        let mut s_idx = 0usize;
+        while t < 1615.0 {
+            let sent_words = 14usize;
+            for wi in 0..sent_words {
+                let is_last = wi + 1 == sent_words;
+                let w = if is_last {
+                    format!("kalimat{}.", s_idx)
+                } else {
+                    format!("kata{}_{}", s_idx, wi)
+                };
+                pairs.push((w, t, t + 0.45));
+                t += 0.50;
+            }
+            t += 0.60; // 0.6s sentence pause
+            s_idx += 1;
+        }
+        let words: Vec<TranscriptWord> = pairs
+            .into_iter()
+            .enumerate()
+            .map(|(i, (word, start_s, end_s))| TranscriptWord {
+                idx: i as i32,
+                start_s,
+                end_s,
+                word,
+                interpolated: false,
+            })
+            .collect();
+        let facts = MediaFacts {
+            duration_s: 1622.4,
+            words: &words,
+            rms_profile: &[],
+            min_duration: 60.0,
+            max_duration: 90.0,
+            audiovisual: false,
+        };
+        let profile = NicheProfile::for_niche(Niche::PodcastTalk);
+        let wins = build_windows(&profile, &facts);
+        // Previously only ~20 rigid non-overlapping windows were generated; now should be >= 50.
+        assert!(wins.len() >= 50, "expected >= 50 overlapping windows, got {}", wins.len());
     }
 }

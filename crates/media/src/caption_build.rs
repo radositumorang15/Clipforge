@@ -114,7 +114,7 @@ fn plan_stanzas_inner<'a>(
     crossfade_s: f64,
     compact_calm: bool,
 ) -> Vec<Stanza<'a>> {
-    let words: Vec<&CaptionWord> = pages
+    let mut words: Vec<&CaptionWord> = pages
         .iter()
         .flat_map(|p| p.words.iter())
         .filter(|w| !w.text.trim().is_empty())
@@ -123,6 +123,21 @@ fn plan_stanzas_inner<'a>(
             in_ranges(mid, hits).is_none() && !muted(mid)
         })
         .collect();
+    if compact_calm {
+        // Saring duplikat berurutan yang terlalu dekat (mis. gagap/echo Whisper "pinter pinter")
+        // agar tidak menumpuk menjadi 2 baris besar identik.
+        let mut deduped: Vec<&CaptionWord> = Vec::with_capacity(words.len());
+        for w in words {
+            if let Some(prev) = deduped.last() {
+                let same_word = !norm(&w.text).is_empty() && norm(&w.text) == norm(&prev.text);
+                if same_word && (w.start_s - prev.end_s) < 1.2 {
+                    continue;
+                }
+            }
+            deduped.push(w);
+        }
+        words = deduped;
+    }
     let mut groups: Vec<Vec<&CaptionWord>> = Vec::new();
     for (i, w) in words.iter().enumerate() {
         let mid = (w.start_s + w.end_s) / 2.0;
@@ -827,12 +842,32 @@ pub fn events_with_face(
             };
             let color = p.color.as_deref().map(|c| format!("\\1c{}", rgb_to_ass_color(c))).unwrap_or_default();
             if calm {
-                let rise_px = RISE_LINES * fs;
+                let is_flash_v2 = style.id == "podcast_flash_blur_v2";
+                let is_accent = big
+                    && p.color
+                        .as_deref()
+                        .is_some_and(|c| !c.eq_ignore_ascii_case("#FFFFFF"));
+                let italic_tag = if is_flash_v2 && is_accent { "\\i1" } else { "" };
+                let glow_tag = if is_flash_v2 && is_accent && t.glow > 0.05 {
+                    let gc = rgb_to_ass_color(t.glow_color.as_deref().unwrap_or("#FACC15"));
+                    let gb = (3.0 * k * f).clamp(1.5, 4.5);
+                    format!("\\bord{gb:.1}\\3c{gc}\\3a&HA8&")
+                } else {
+                    String::new()
+                };
+                let rise_factor = if is_flash_v2 { 0.18 } else { RISE_LINES };
+                let rise_px = rise_factor * fs;
                 let blur0 = (BLUR_LINES * fs).clamp(4.0, 14.0);
                 let plain = plain_text(&p.words);
                 let word_t = p.words.first().map(|w| w.0).unwrap_or(s.start_s);
-                // Stagger halus antar baris (maks 350ms dari awal stanza) agar urut dari atas ke bawah
-                let anim_start = (word_t - BIG_LEAD_S).clamp(s.start_s, s.start_s + 0.35);
+                let is_opening_immediate = is_flash_v2 && si == 0 && s.start_s <= 0.65;
+                // Stagger halus antar baris (maks 350ms dari awal stanza) agar urut dari atas ke bawah.
+                // Untuk opening Flash Blur V2, tampil sejak 0.00s agar ikut focus-pull bersama video.
+                let anim_start = if is_opening_immediate {
+                    0.0
+                } else {
+                    (word_t - BIG_LEAD_S).clamp(s.start_s, s.start_s + 0.35)
+                };
                 let a_end = if has_next && exit_at_s < dur - 0.05 {
                     hold_end.as_str()
                 } else {
@@ -843,27 +878,35 @@ pub fn events_with_face(
                 let dx0 = x - rise_px * DX_RATIO;
 
                 // 1 event tunggal: libass menginterpolasi subpixel mulus tanpa patah antar segmen
-                let enter_tag = format!(
-                    "\\move({dx0:.1},{dy0:.1},{x:.1},{y:.1},0,{ENTER_MS})\\blur{blur0:.1}\\alpha&HFF&\\t(0,{BLUR_MS},0.42,\\blur0\\alpha&H00&)"
-                );
+                let enter_tag = if is_opening_immediate {
+                    "\\blur0\\alpha&H00&".to_string()
+                } else {
+                    format!(
+                        "\\move({dx0:.1},{dy0:.1},{x:.1},{y:.1},0,{ENTER_MS})\\blur{blur0:.1}\\alpha&HFF&\\t(0,{BLUR_MS},0.42,\\blur0\\alpha&H00&)"
+                    )
+                };
 
                 if t.shadow > 0.0 {
                     let sx = x + sh * 0.55;
                     let sy = y + sh * 0.9;
-                    let s_enter = format!(
-                        "\\move({:.1},{:.1},{sx:.1},{sy:.1},0,{ENTER_MS})\\blur{:.1}\\alpha&HFF&\\t(0,{BLUR_MS},0.42,\\blur{:.1}\\alpha&H45&)",
-                        sx - rise_px * DX_RATIO,
-                        sy + rise_px,
-                        blur0 + sh * 1.4,
-                        sh * 1.4,
-                    );
+                    let s_enter = if is_opening_immediate {
+                        format!("\\blur{:.1}\\alpha&H45&", sh * 1.4)
+                    } else {
+                        format!(
+                            "\\move({:.1},{:.1},{sx:.1},{sy:.1},0,{ENTER_MS})\\blur{:.1}\\alpha&HFF&\\t(0,{BLUR_MS},0.42,\\blur{:.1}\\alpha&H45&)",
+                            sx - rise_px * DX_RATIO,
+                            sy + rise_px,
+                            blur0 + sh * 1.4,
+                            sh * 1.4,
+                        )
+                    };
                     out.push_str(&format!(
-                        "Dialogue: {layer_sh},{s0},{a_end},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&{s_enter}}}{plain}\n",
+                        "Dialogue: {layer_sh},{s0},{a_end},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}{italic_tag}\\1c&H000000&{s_enter}}}{plain}\n",
                         p.style
                     ));
                 }
                 out.push_str(&format!(
-                    "Dialogue: {layer_main},{s0},{a_end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}{enter_tag}}}{plain}\n",
+                    "Dialogue: {layer_main},{s0},{a_end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{italic_tag}{color}{glow_tag}{enter_tag}}}{plain}\n",
                     p.style
                 ));
 
@@ -875,13 +918,13 @@ pub fn events_with_face(
                         let sx = x + sh * 0.55;
                         let sy = y + sh * 0.9;
                         out.push_str(&format!(
-                            "Dialogue: {layer_sh},{exit_start},{exit_end},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}\\1c&H000000&\\alpha&H45&{}}}{plain}\n",
+                            "Dialogue: {layer_sh},{exit_start},{exit_end},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}{italic_tag}\\1c&H000000&\\alpha&H45&{}}}{plain}\n",
                             p.style,
                             calm_exit_tags(sx, sy, slide_sign, w, exit_dur_ms),
                         ));
                     }
                     out.push_str(&format!(
-                        "Dialogue: {layer_main},{exit_start},{exit_end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{color}{exit_tag}}}{plain}\n",
+                        "Dialogue: {layer_main},{exit_start},{exit_end},{},,0,0,0,,{{\\an4\\pos({x:.0},{y:.0})\\fs{fs:.0}{fscx_tag}{italic_tag}{color}{glow_tag}{exit_tag}}}{plain}\n",
                         p.style
                     ));
                 }

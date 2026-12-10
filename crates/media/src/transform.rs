@@ -1328,16 +1328,18 @@ impl TimedEffect {
         for c in card_ranges(motion_spec) {
             out.push(Self { preset: "card_black".into(), intensity: 1.0, start_s: c.0, end_s: c.1.min(clip_dur_s) });
         }
-        // Opening lens-blur (focus-pull 0.00-0.48s) untuk style calm_rise / Flash Blur V2.
+        // Opening lens-blur (focus-pull 0.00-0.50s: kurva 5-langkah halus sigma 18 -> 0).
         let is_calm = motion_spec
             .pointer("/clip_style/typography/text_anim")
             .and_then(|v| v.as_str())
             .is_some_and(|a| a.eq_ignore_ascii_case("calm_rise"));
         if is_calm && clip_dur_s >= 0.6 {
             for (a, b, intensity) in [
-                (0.000_f64, 0.160_f64, 1.0_f64),
-                (0.160_f64, 0.320_f64, 0.5_f64),
-                (0.320_f64, 0.480_f64, 0.1875_f64),
+                (0.000_f64, 0.100_f64, 1.00_f64),
+                (0.100_f64, 0.200_f64, 0.72_f64),
+                (0.200_f64, 0.300_f64, 0.45_f64),
+                (0.300_f64, 0.400_f64, 0.22_f64),
+                (0.400_f64, 0.500_f64, 0.08_f64),
             ] {
                 out.push(Self {
                     preset: "opening_lens_blur".into(),
@@ -1381,47 +1383,58 @@ impl TimedEffect {
     }
 
     /// Pasang defocus lensa (`flash_blur_v2`, 240ms) di setiap pergantian kamera sumber yang
-    /// terdeteksi dari `FaceTrack::camera_cut_times`, plus kilatan hangat (`hit_flash_orange`,
-    /// 180ms) setiap cut ke-`warm_every` (mis. ke-3).
+    /// terdeteksi dari `FaceTrack::camera_cut_times`, plus transisi film-burn hangat 5-fase
+    /// (pre-peak amber -> 1-frame white blowout -> warm bloom tail) setiap cut ke-`warm_every`.
     pub fn with_camera_cut_flash_blurs(
         mut base: Vec<Self>,
         cuts: &[f64],
         clip_dur_s: f64,
         warm_every: usize,
     ) -> Vec<Self> {
-        const ENV: [f64; 5] = [0.25, 0.70, 1.0, 0.65, 0.25];
+        const ENV: [f64; 5] = [0.28, 0.72, 1.0, 0.68, 0.28];
         for (idx, &cut_t) in cuts.iter().enumerate() {
             if cut_t < 0.6 || cut_t > clip_dur_s - 0.3 {
                 continue;
             }
-            let a0 = (cut_t - 0.10).max(0.0);
-            let b0 = (cut_t + 0.14).min(clip_dur_s);
-            let span = b0 - a0;
-            if span >= 0.08 {
-                let step = span / ENV.len() as f64;
-                for (k, &gain) in ENV.iter().enumerate() {
-                    let a = a0 + k as f64 * step;
-                    let b = (a + step).min(b0);
+            let is_warm_burn = warm_every > 0 && (idx + 1) % warm_every == 0;
+            if is_warm_burn {
+                // Transisi film-burn ala ssstik (~220ms): amber pre-peak -> white blowout -> warm bloom tail
+                for (preset, dt0, dt1, intensity) in [
+                    ("film_burn_warm", -0.067_f64, -0.033_f64, 0.95_f64),
+                    ("film_burn_peak", -0.033_f64, 0.005_f64, 1.00_f64),
+                    ("film_burn_tail", 0.005_f64, 0.055_f64, 0.85_f64),
+                    ("film_burn_tail", 0.055_f64, 0.110_f64, 0.42_f64),
+                    ("film_burn_tail", 0.110_f64, 0.165_f64, 0.16_f64),
+                ] {
+                    let a = (cut_t + dt0).max(0.0);
+                    let b = (cut_t + dt1).min(clip_dur_s);
                     if b - a >= 0.015 {
                         base.push(Self {
-                            preset: "flash_blur_v2".into(),
-                            intensity: (0.78 * gain).clamp(0.05, 1.0),
+                            preset: preset.into(),
+                            intensity,
                             start_s: a,
                             end_s: b,
                         });
                     }
                 }
-            }
-            if warm_every > 0 && (idx + 1) % warm_every == 0 {
-                let wa = (cut_t - 0.06).max(0.0);
-                let wb = (cut_t + 0.12).min(clip_dur_s);
-                if wb - wa >= 0.05 {
-                    base.push(Self {
-                        preset: "hit_flash_orange".into(),
-                        intensity: 0.35,
-                        start_s: wa,
-                        end_s: wb,
-                    });
+            } else {
+                let a0 = (cut_t - 0.10).max(0.0);
+                let b0 = (cut_t + 0.14).min(clip_dur_s);
+                let span = b0 - a0;
+                if span >= 0.08 {
+                    let step = span / ENV.len() as f64;
+                    for (k, &gain) in ENV.iter().enumerate() {
+                        let a = a0 + k as f64 * step;
+                        let b = (a + step).min(b0);
+                        if b - a >= 0.015 {
+                            base.push(Self {
+                                preset: "flash_blur_v2".into(),
+                                intensity: (0.85 * gain).clamp(0.05, 1.0),
+                                start_s: a,
+                                end_s: b,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -1746,17 +1759,76 @@ impl TimedEffect {
                 format!("gblur=sigma={:.1}", 1.0 + 7.0 * i),
             ],
             "card_black" => vec!["drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill".into()],
-            // Opening lens-blur (focus-pull 0.00-0.48s: sigma 16 -> 8 -> 3 -> 0).
-            "opening_lens_blur" => vec![format!("gblur=sigma={:.1}", (i * 16.0).clamp(1.0, 20.0))],
+            // Opening lens-blur (focus-pull 0.00-0.50s: sigma 18 -> 0, diterapkan di atas teks+video).
+            "opening_lens_blur" => vec![format!("gblur=sigma={:.1}", (i * 18.0).clamp(1.0, 22.0))],
             // Flash-blur cut: blur singkat + kilatan lembut (tidak membakar frame).
             "flash_blur" => vec![
                 format!("gblur=sigma={:.1}", 3.5 + 10.5 * i),
                 format!("eq=brightness={:.3}:contrast={:.3}", 0.18 * i, 1.0 + 0.06 * i),
             ],
-            // Flash-blur V2 (Smooth): defocus lensa halus + sedikit angkat exposure ala sinematik.
+            // Flash-blur V2 (Smooth): defocus lensa halus + sedikit angkat exposure hangat ala sinematik.
             "flash_blur_v2" => vec![
-                format!("gblur=sigma={:.1}", 2.5 + 10.5 * i),
-                format!("eq=brightness={:.3}:contrast={:.3}", 0.15 * i, 1.0 + 0.05 * i),
+                format!("gblur=sigma={:.1}", 3.0 + 13.0 * i),
+                format!(
+                    "colorbalance=rs={:.3}:rm={:.3}:bs={:.3}:bm={:.3}",
+                    0.10 * i,
+                    0.07 * i,
+                    -0.06 * i,
+                    -0.04 * i
+                ),
+                format!("eq=brightness={:.3}:contrast={:.3}", 0.16 * i, 1.0 + 0.06 * i),
+            ],
+            // Film-burn pre-peak (1 frame ledakan amber-oranye hangat sebelum white blowout).
+            "film_burn_warm" => vec![
+                format!(
+                    "colorbalance=rs={:.3}:rm={:.3}:rh={:.3}:gs={:.3}:gm={:.3}:gh={:.3}:bs={:.3}:bm={:.3}:bh={:.3}",
+                    0.72 * i,
+                    0.58 * i,
+                    0.45 * i,
+                    0.22 * i,
+                    0.18 * i,
+                    0.12 * i,
+                    -0.55 * i,
+                    -0.45 * i,
+                    -0.35 * i
+                ),
+                format!(
+                    "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
+                    0.38 * i,
+                    1.0 + 0.22 * i,
+                    1.0 + 0.85 * i
+                ),
+                format!("gblur=sigma={:.1}", (3.5 * i).clamp(1.0, 6.0)),
+            ],
+            // Film-burn peak (1 frame white blowout + bloom lembut).
+            "film_burn_peak" => vec![
+                format!(
+                    "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
+                    0.85 * i,
+                    1.0 + 0.35 * i,
+                    (1.0 - 0.75 * i).clamp(0.15, 1.0)
+                ),
+                format!("gblur=sigma={:.1}", (8.0 * i).clamp(2.0, 12.0)),
+            ],
+            // Film-burn tail (sisa warm peach/amber bloom + lens blur yang surut cepat).
+            "film_burn_tail" => vec![
+                format!(
+                    "colorbalance=rs={:.3}:rm={:.3}:rh={:.3}:gs={:.3}:gm={:.3}:bs={:.3}:bm={:.3}",
+                    0.38 * i,
+                    0.28 * i,
+                    0.20 * i,
+                    0.12 * i,
+                    0.08 * i,
+                    -0.22 * i,
+                    -0.16 * i
+                ),
+                format!(
+                    "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
+                    0.36 * i,
+                    1.0 + 0.08 * i,
+                    1.0 + 0.35 * i
+                ),
+                format!("gblur=sigma={:.1}", (8.5 * i).clamp(1.0, 12.0)),
             ],
             // Kilatan potret: blur lebih ringan + warmth.
             "flash_blur_portrait" => vec![
@@ -3210,8 +3282,23 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let cover_on_fit = matches!(p.fill, BaseFill::BlurFill);
     let mut vcam_effects: Vec<TimedEffect> = Vec::new();
     let mut fast_shadows: Vec<TimedEffect> = Vec::new();
+    let mut post_text_effects: Vec<TimedEffect> = Vec::new();
     for fx in p.effects {
         if cover_on_fit && is_letterbox_fit_cover(&fx.preset) {
+            continue;
+        }
+        // Efek optik Adjustment Layer (opening lens blur, zoom/defocus cut, film-burn flash):
+        // diterapkan SETELAH overlay teks ASS agar teks & video ikut blur/bloom menyatu.
+        let is_post_text_optical = matches!(
+            fx.preset.as_str(),
+            "opening_lens_blur"
+                | "flash_blur_v2"
+                | "film_burn_warm"
+                | "film_burn_peak"
+                | "film_burn_tail"
+        );
+        if is_post_text_optical {
+            post_text_effects.push(fx.clone());
             continue;
         }
         let is_fast_shadow = fx.preset == "side_vignette"
@@ -3464,6 +3551,13 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         }
         chains.push(format!("[{last}][vtxt]overlay=format=auto:shortest=1[vtx]"));
         last = "vtx".into();
+    }
+    if !post_text_effects.is_empty() {
+        let mut adj = format!("[{last}]null");
+        append_effects_merged(&mut adj, &post_text_effects);
+        adj.push_str("[vadj]");
+        chains.push(adj);
+        last = "vadj".into();
     }
     if end_fade_suffix.is_empty() {
         chains.push(format!("[{last}]null{unshift}[vout]"));

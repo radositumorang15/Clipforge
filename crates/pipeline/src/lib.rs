@@ -2090,12 +2090,18 @@ impl PipelineOrchestrator {
         let selected_clips = if let Some(v2_clips) = v2_selected_clips {
             v2_clips
         } else {
+        let slot_budget_s = duration_s / (target_total.max(1) as f64);
+        let window_max_duration = if slot_budget_s < (min_duration + max_duration) * 0.55 {
+            (slot_budget_s * 1.15).clamp(min_duration, max_duration)
+        } else {
+            max_duration
+        };
         let facts = MediaFacts {
             duration_s,
             words: &all_words,
             rms_profile: &rms_profile,
             min_duration,
-            max_duration,
+            max_duration: window_max_duration,
             audiovisual: is_audiovisual_mode,
         };
         let ranges = build_windows(&niche_profile, &facts);
@@ -3676,21 +3682,41 @@ impl PipelineOrchestrator {
                         face.as_ref(),
                     );
                     face_bias_schedule = cam.pan;
-                    if !cam.flashes.is_empty() {
-                        effects = TimedEffect::with_cut_flashes(
-                            effects,
-                            &cam.flashes,
-                            end_s - start_s,
-                        );
-                    }
-                    if let Some(f) = face.as_ref() {
-                        let cam_cuts = f.camera_cut_times();
+                    let is_flash_blur_v2 = style.id == "podcast_flash_blur_v2";
+                    let warm_every = if cut_flash_every > 0 {
+                        cut_flash_every as usize
+                    } else {
+                        3
+                    };
+                    let cam_cuts = face
+                        .as_ref()
+                        .map(|f| f.camera_cut_times())
+                        .unwrap_or_default();
+                    if is_flash_blur_v2 {
+                        // Flash Blur V2: hindari blink putih datar (`cut_flash`); pakai defocus lensa
+                        // + film-burn hangat di pergantian kamera (atau fallback ke momen cut stanza).
+                        let cut_points = if !cam_cuts.is_empty() {
+                            &cam_cuts
+                        } else {
+                            &cam.flashes
+                        };
+                        if !cut_points.is_empty() {
+                            effects = TimedEffect::with_camera_cut_flash_blurs(
+                                effects,
+                                cut_points,
+                                end_s - start_s,
+                                warm_every,
+                            );
+                        }
+                    } else {
+                        if !cam.flashes.is_empty() {
+                            effects = TimedEffect::with_cut_flashes(
+                                effects,
+                                &cam.flashes,
+                                end_s - start_s,
+                            );
+                        }
                         if !cam_cuts.is_empty() {
-                            let warm_every = if cut_flash_every > 0 {
-                                cut_flash_every as usize
-                            } else {
-                                3
-                            };
                             effects = TimedEffect::with_camera_cut_flash_blurs(
                                 effects,
                                 &cam_cuts,
