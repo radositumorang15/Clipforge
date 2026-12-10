@@ -21,6 +21,7 @@ const BUILTIN_JSON: &[&str] = &[
     include_str!("../styles/jude_editorial_red.json"),
     include_str!("../styles/seamless_crimson_grid.json"),
     include_str!("../styles/podcast_flash_blur_v2.json"),
+    include_str!("../styles/malaka_editorial_card.json"),
     include_str!("../styles/bold_hype.json"),
     include_str!("../styles/gaming.json"),
     include_str!("../styles/gaming_neon_pulse.json"),
@@ -507,9 +508,10 @@ pub const FONTS: &[&str] = &[
     "Newsreader",
     "Newsreader Italic",
     "Gelasio Bold",
+    "Times New Roman",
 ];
 pub const ACCENT_STYLES: &[&str] = &["color", "box", "serif"];
-pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked", "build", "kinetic_lockups", "editorial_red", "seamless_crimson"];
+pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked", "build", "kinetic_lockups", "editorial_red", "seamless_crimson", "malaka_card"];
 pub const ALIGNS: &[&str] = &["auto", "left", "center", "right"];
 pub const FRAMINGS: &[&str] = &["crop", "blur_fill", "letterbox", "frame_3x4", "card_inset"];
 
@@ -652,7 +654,7 @@ impl ClipStyle {
             t.align = auto();
         }
         t.reveal_scale = finite_or(t.reveal_scale, 0.0).clamp(0.0, 0.6);
-        const TEXT_ANIM_OK: &[&str] = &["", "calm_rise", "blurfade", "word_blur", "pop", "kinetic", "quote_card", "jude_red", "crimson_blur"];
+        const TEXT_ANIM_OK: &[&str] = &["", "calm_rise", "blurfade", "word_blur", "pop", "kinetic", "quote_card", "jude_red", "crimson_blur", "malaka_editorial"];
         if !TEXT_ANIM_OK.contains(&t.text_anim.as_str()) {
             t.text_anim.clear();
         }
@@ -663,7 +665,7 @@ impl ClipStyle {
         fx.black_tail_ms = fx.black_tail_ms.min(2000);
         // "none" valid bila tanpa hit frame (Podcast Calm).
         // "flash_orange" = kilatan oranye ~270ms; "orange_glitch" = flash oranye lalu glitch RGB.
-        const HIT_OK: &[&str] = &["flash", "zoom_text", "none", "glitch_rec", "flash_orange", "orange_glitch"];
+        const HIT_OK: &[&str] = &["flash", "zoom_text", "none", "glitch_rec", "flash_orange", "orange_glitch", "flash_yellow"];
         if fx.hit_frames == 0 && (fx.hit_style == "none" || fx.hit_style.is_empty()) {
             fx.hit_style = "none".into();
         } else if !HIT_OK.contains(&fx.hit_style.as_str()) {

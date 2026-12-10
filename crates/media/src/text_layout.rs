@@ -90,6 +90,7 @@ impl TextLayout {
         let solo = FaceTrack {
             samples: face.samples.iter().filter(|s| !self.in_split(s.t)).copied().collect(),
             second: Vec::new(),
+            shot_cuts: face.shot_cuts.clone(),
         };
         self.face_floor = src.and_then(|src| face_floor(&solo, src, punch_zoom(motion_spec)));
         self.face_cx = crate::transform::face_cx_median(&solo);
@@ -489,7 +490,7 @@ mod tests {
     #[test]
     fn face_floor_uses_source_aspect_and_punch() {
         let samples = (0..8).map(|i| FaceSample { t: i as f64, cx: 0.43, cy: 0.375, w: 0.125 }).collect();
-        let face = FaceTrack { samples, second: Vec::new() };
+        let face = FaceTrack { samples, second: Vec::new(), shot_cuts: Vec::new() };
         let f = face_floor(&face, (1920, 1080), 1.15).unwrap();
         assert!((f - (0.375 + 0.62 * 0.125 * 1920.0 / 1080.0 * 1.15)).abs() < 1e-9);
         assert!(face_floor(&FaceTrack::default(), (1920, 1080), 1.0).is_none());
@@ -506,7 +507,7 @@ mod tests {
                 second.push(FaceSample { t, cx: 0.7, cy: 0.45, w: 0.1 });
             }
         }
-        let face = FaceTrack { samples, second };
+        let face = FaceTrack { samples, second, shot_cuts: Vec::new() };
         let spec = json!({ "split_moments": [{ "start_ms": 5500, "end_ms": 9000 }] });
         let l = TextLayout::default().with_face(Some(&face), Some((1920, 1080)), Some(&spec));
         assert_eq!(l.split, vec![(5.5, 9.0)]);

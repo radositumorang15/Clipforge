@@ -24,6 +24,9 @@ pub struct FaceTrack {
     /// Wajah kedua (pembicara lain) bila terdeteksi; dipakai untuk split-screen.
     #[serde(default)]
     pub second: Vec<FaceSample>,
+    /// Timestamp (detik relatif klip) pergantian kamera visual (HSV histogram cut dari sidecar).
+    #[serde(default)]
+    pub shot_cuts: Vec<f64>,
 }
 
 /// Median posisi wajah (cx, cy, w).
@@ -48,26 +51,259 @@ const SPLIT_MIN_GAP: f64 = 0.18;
 const SPLIT_MIN_PRESENCE: f64 = 0.5;
 
 impl FaceTrack {
-    /// Timestamp (detik) pergantian sudut kamera berdasarkan lonjakan posisi/ukuran wajah.
+    /// Timestamp (detik) pergantian pembicara / sudut kamera asli untuk flash-blur.
+    /// Memfilter false-cut pada 1 pembicara yang sama (tangan melambai / condong) dan
+    /// menjaga jarak minimum `>= 3.2s` antar flash agar ritme tenang seperti referensi ssstik.
     pub fn camera_cut_times(&self) -> Vec<f64> {
         let mut sorted: Vec<&FaceSample> = self
             .samples
             .iter()
-            .filter(|s| s.t.is_finite() && s.w >= 0.045)
+            .filter(|s| s.t.is_finite() && s.w >= 0.025)
             .collect();
         sorted.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+
+        let med_in = |a: f64, b: f64| -> Option<(f64, f64)> {
+            let mut xs: Vec<f64> = Vec::new();
+            let mut ws: Vec<f64> = Vec::new();
+            for s in &sorted {
+                if s.t >= a && s.t <= b {
+                    xs.push(s.cx);
+                    ws.push(s.w);
+                }
+            }
+            if xs.is_empty() {
+                return None;
+            }
+            xs.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+            ws.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+            Some((xs[xs.len() / 2], ws[ws.len() / 2]))
+        };
+
         let mut cuts = Vec::new();
-        for w in sorted.windows(2) {
+        if !self.shot_cuts.is_empty() {
+            let mut raw: Vec<f64> = self
+                .shot_cuts
+                .iter()
+                .copied()
+                .filter(|t| t.is_finite() && *t > 0.8)
+                .collect();
+            raw.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            for t in raw {
+                // Cek sebelum vs sesudah cut: bila wajah tetap di posisi & ukuran yang sama,
+                // itu 1 pembicara yang sama (bukan pergantian pembicara) -> jangan flash.
+                let mut same_speaker_angle = false;
+                let mut same_speaker_scale_only = false;
+                if let (Some((cx0, w0)), Some((cx1, w1))) = (med_in(t - 1.1, t - 0.1), med_in(t + 0.1, t + 1.1)) {
+                    let dcx = (cx1 - cx0).abs();
+                    let dw = (w1 - w0).abs();
+                    if dcx < 0.12 && dw < 0.05 {
+                        same_speaker_angle = true;
+                    } else if dcx < 0.08 {
+                        // Wide <-> close-up pembicara yang sama: jangan terlalu sering di-flash
+                        same_speaker_scale_only = true;
+                    }
+                }
+                if same_speaker_angle {
+                    continue;
+                }
+                let min_gap = if same_speaker_scale_only { 6.0 } else { 3.0 };
+                if cuts.last().is_none_or(|&prev| t - prev >= min_gap) {
+                    cuts.push(t);
+                }
+            }
+        }
+        // Sinyal kedua (universal untuk multi-cam maupun wide-shot 1 kamera):
+        // buang glitch 1-frame terisolasi, lalu tangkap pergantian pembicara aktif nyata
+        // (dx >= 0.22, jeda <= 4.5s) yang belum tercakup oleh visual `shot_cuts`.
+        let mut clean: Vec<&FaceSample> = Vec::with_capacity(sorted.len());
+        for i in 0..sorted.len() {
+            if i > 0 && i + 1 < sorted.len() {
+                let prev = sorted[i - 1];
+                let curr = sorted[i];
+                let next = sorted[i + 1];
+                let jump_in = (curr.cx - prev.cx).abs() >= 0.20;
+                let jump_back = (next.cx - curr.cx).abs() >= 0.20 && (next.cx - prev.cx).abs() < 0.14;
+                if jump_in && jump_back && (next.t - prev.t) <= 1.2 {
+                    continue;
+                }
+            }
+            clean.push(sorted[i]);
+        }
+        for w in clean.windows(2) {
             let dx = (w[1].cx - w[0].cx).abs();
-            let dw = (w[1].w - w[0].w).abs();
             let dt = w[1].t - w[0].t;
-            if dt <= 1.2 && (dx >= 0.14 || dw >= 0.045) {
-                let cut_t = (w[0].t + w[1].t) * 0.5;
-                if cuts.last().is_none_or(|&prev| cut_t - prev >= 1.2) {
+            if dt <= 4.5 && dx >= 0.22 {
+                let cut_t = if dt > 1.0 {
+                    (w[1].t - 0.15).max(w[0].t + 0.1)
+                } else {
+                    (w[0].t + w[1].t) * 0.5
+                };
+                if cut_t > 0.8 && cuts.iter().all(|&prev| (cut_t - prev).abs() >= 3.0) {
                     cuts.push(cut_t);
                 }
             }
         }
+        cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        cuts
+    }
+
+    /// Timestamp (detik) **pergantian pembicara aktif yang nyata** (bukan jitter 1–3 frame
+    /// saat co-host tersenyum/mengangguk di frame yang sama, dan bukan timer random).
+    ///
+    /// Dipakai oleh efek `flash_yellow` (Malaka Editorial Card):
+    /// 1. Visual `shot_cuts` yang benar-benar mengubah posisi pembicara (`|dcx| >= 0.14`) atau
+    ///    framing nyata (`|dw| >= 0.05`) dan bertahan `>= 1.4s` sesudah cut.
+    /// 2. Pergantian pembicara aktif berkelanjutan pada rolling median 7-sampel (~2.1s):
+    ///    setiap pembicara harus bertahan minimal `1.6s` sebelum dan sesudah transisi (`|dcx| >= 0.22`
+    ///    atau `|dw| >= 0.055`), lalu timestamp disnap tepat ke frame pergantian sampel mentah.
+    /// 3. Jarak minimum antar flash `>= 3.2s` agar ritme bersih & sinematik.
+    pub fn speaker_change_times(&self) -> Vec<f64> {
+        let mut sorted: Vec<&FaceSample> = self
+            .samples
+            .iter()
+            .filter(|s| s.t.is_finite() && s.w >= 0.025)
+            .collect();
+        sorted.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+        if sorted.len() < 4 {
+            return Vec::new();
+        }
+
+        let end_t = sorted.last().map(|s| s.t).unwrap_or(0.0);
+        let mut second_sorted: Vec<&FaceSample> = self
+            .second
+            .iter()
+            .filter(|s| s.t.is_finite() && s.w >= 0.025)
+            .collect();
+        second_sorted.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
+
+        let old_face_still_in_frame = |t: f64, cx0: f64| -> bool {
+            second_sorted
+                .iter()
+                .filter(|s| s.t >= t && s.t <= t + 2.0 && (s.cx - cx0).abs() < 0.16)
+                .count()
+                >= 2
+        };
+
+        let med_in = |a: f64, b: f64| -> Option<(f64, f64, usize)> {
+            let mut xs = Vec::new();
+            let mut ws = Vec::new();
+            for s in &sorted {
+                if s.t >= a && s.t <= b {
+                    xs.push(s.cx);
+                    ws.push(s.w);
+                }
+            }
+            let n = xs.len();
+            if n < 2 {
+                return None;
+            }
+            xs.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+            ws.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
+            Some((xs[n / 2], ws[n / 2], n))
+        };
+
+        let mut shot_cuts: Vec<f64> = self
+            .shot_cuts
+            .iter()
+            .copied()
+            .filter(|t| t.is_finite() && *t > 1.0 && end_t - *t >= 2.0)
+            .collect();
+        shot_cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+
+        let mut cuts: Vec<f64> = Vec::new();
+
+        // 1. Visual `shot_cuts` terverifikasi: posisi atau skala pembicara benar-benar berubah & bertahan.
+        for &t in &shot_cuts {
+            if let (Some((cx0, w0, _)), Some((cx1, w1, _))) =
+                (med_in(t - 1.8, t - 0.15), med_in(t + 0.15, t + 1.8))
+            {
+                let dcx = (cx1 - cx0).abs();
+                let dw = (w1 - w0).abs();
+                if (dcx >= 0.14 || dw >= 0.05) && cuts.last().is_none_or(|&prev| t - prev >= 3.2) {
+                    cuts.push(t);
+                }
+            }
+        }
+
+        // 2. Rolling median 7-sampel + cek simetris anti ping-pong co-host:
+        //    Bila kamera tidak cut (`!near_shot`) dan wajah pembicara lama masih ada di `second`
+        //    (same 2-person shot), transisi HANYA sah jika kedua sisi stabil penuh (`[t-4.0..t-2.2]`
+        //    dan `[t+2.2..t+4.0]` konsisten di dua pembicara berbeda).
+        let n = sorted.len();
+        let half = 3usize;
+        let mut sm_cx = Vec::with_capacity(n);
+        let mut sm_w = Vec::with_capacity(n);
+        for i in 0..n {
+            let lo = i.saturating_sub(half);
+            let hi = (i + half + 1).min(n);
+            let mut xs: Vec<f64> = sorted[lo..hi].iter().map(|s| s.cx).collect();
+            let mut ws: Vec<f64> = sorted[lo..hi].iter().map(|s| s.w).collect();
+            xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            ws.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            sm_cx.push(xs[xs.len() / 2]);
+            sm_w.push(ws[ws.len() / 2]);
+        }
+
+        let mut i = 1usize;
+        while i < n {
+            let dcx = (sm_cx[i] - sm_cx[i - 1]).abs();
+            let dw = (sm_w[i] - sm_w[i - 1]).abs();
+            if dcx >= 0.22 || dw >= 0.055 {
+                let raw_t = sorted[i].t;
+                if raw_t > 1.2 && end_t - raw_t >= 2.2 {
+                    if let (Some((cx0, w0, _)), Some((cx1, w1, _))) =
+                        (med_in(raw_t - 2.0, raw_t - 0.2), med_in(raw_t + 0.2, raw_t + 2.0))
+                    {
+                        let near_shot = shot_cuts.iter().any(|&sc| (raw_t - sc).abs() <= 1.2);
+                        let same_2shot = !near_shot && old_face_still_in_frame(raw_t, cx0);
+                        let ok = if same_2shot {
+                            match (med_in(raw_t - 4.0, raw_t - 2.2), med_in(raw_t + 2.2, raw_t + 4.0)) {
+                                (Some((ce, _, _)), Some((cl, _, _))) => {
+                                    (ce - cx0).abs() < 0.14
+                                        && (cl - cx1).abs() < 0.14
+                                        && (cx1 - cx0).abs() >= 0.18
+                                        && (cl - ce).abs() >= 0.18
+                                }
+                                _ => false,
+                            }
+                        } else {
+                            (cx1 - cx0).abs() >= 0.18 || (w1 - w0).abs() >= 0.05
+                        };
+                        if ok {
+                            let mid_cx = (cx0 + cx1) * 0.5;
+                            let mid_w = (w0 + w1) * 0.5;
+                            let use_cx = (cx1 - cx0).abs() >= 0.18;
+                            let mut cut_t = raw_t;
+                            let search_lo = i.saturating_sub(4);
+                            let search_hi = (i + 4).min(n);
+                            for j in (search_lo + 1)..search_hi {
+                                let crossed = if use_cx {
+                                    (sorted[j - 1].cx - mid_cx) * (sorted[j].cx - mid_cx) <= 0.0
+                                } else {
+                                    (sorted[j - 1].w - mid_w) * (sorted[j].w - mid_w) <= 0.0
+                                };
+                                if crossed {
+                                    cut_t = (sorted[j - 1].t + sorted[j].t) * 0.5;
+                                    break;
+                                }
+                            }
+                            if cut_t > 1.2
+                                && end_t - cut_t >= 2.2
+                                && cuts.iter().all(|&prev| (cut_t - prev).abs() >= 3.2)
+                            {
+                                cuts.push(cut_t);
+                            }
+                        }
+                    }
+                }
+                while i + 1 < n && sorted[i + 1].t - raw_t < 1.2 {
+                    i += 1;
+                }
+            }
+            i += 1;
+        }
+
+        cuts.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         cuts
     }
 
@@ -116,7 +352,7 @@ impl FaceTrack {
 
         let mut by_ts: BTreeMap<i64, Vec<FaceSample>> = BTreeMap::new();
         for s in self.samples.iter().chain(self.second.iter()) {
-            if s.t >= a && s.t <= b && s.w >= 0.045 {
+            if s.t >= a && s.t <= b && s.w >= 0.025 {
                 let bucket = (s.t * 20.0).round() as i64;
                 by_ts.entry(bucket).or_default().push(*s);
             }
@@ -169,8 +405,10 @@ impl FaceTrack {
                 let t1 = run.last().unwrap().0;
                 let prev_non = all_ts.iter().rev().find(|&&t| t < t0 - 1e-3).copied();
                 let next_non = all_ts.iter().find(|&&t| t > t1 + 1e-3).copied();
-                let s = prev_non.map_or(a, |p| (p + t0) * 0.5).max(a);
-                let e = next_non.map_or(b, |n| (t1 + n) * 0.5).min(b);
+                let lead = prev_non.map_or(0.3, |p| ((t0 - p) * 0.5).min(0.4));
+                let tail = next_non.map_or(0.3, |n| ((n - t1) * 0.5).min(0.4));
+                let s = (t0 - lead).max(a);
+                let e = (t1 + tail).min(b);
                 if e - s >= 1.0 {
                     let lefts: Vec<FaceSample> = run.iter().map(|x| x.1).collect();
                     let rights: Vec<FaceSample> = run.iter().map(|x| x.2).collect();
@@ -191,7 +429,39 @@ impl FaceTrack {
             run.push(item);
         }
         flush(&mut run, &mut out);
-        out
+        // Gabungkan span wide-shot yang terputus sesaat (<=0.9s) tanpa pergantian shot_cut
+        // agar grid tidak kedip mati-nyala saat 1 frame sempat terhalang tangan/mic.
+        let mut merged: Vec<((f64, f64), ((f64, f64, f64), (f64, f64, f64)))> =
+            Vec::with_capacity(out.len());
+        for item in out {
+            let can_merge = merged.last().is_some_and(|prev| {
+                let gap = item.0.0 - prev.0.1;
+                let same_pair = (item.1.0.0 - prev.1.0.0).abs() < 0.12
+                    && (item.1.1.0 - prev.1.1.0).abs() < 0.12;
+                let cut_between = self
+                    .shot_cuts
+                    .iter()
+                    .any(|&ct| ct > prev.0.1 && ct < item.0.0);
+                gap <= 0.9 && same_pair && !cut_between
+            });
+            if can_merge {
+                let prev = merged.last_mut().unwrap();
+                prev.0.1 = prev.0.1.max(item.0.1);
+                prev.1.0 = (
+                    (prev.1.0.0 + item.1.0.0) * 0.5,
+                    (prev.1.0.1 + item.1.0.1) * 0.5,
+                    (prev.1.0.2 + item.1.0.2) * 0.5,
+                );
+                prev.1.1 = (
+                    (prev.1.1.0 + item.1.1.0) * 0.5,
+                    (prev.1.1.1 + item.1.1.1) * 0.5,
+                    (prev.1.1.2 + item.1.1.2) * 0.5,
+                );
+            } else {
+                merged.push(item);
+            }
+        }
+        merged
     }
 }
 
@@ -406,7 +676,7 @@ fn face_keyframes(track: &FaceTrack, axis_x: bool, deadzone: f64) -> Vec<(f64, f
     let mut samples: Vec<(f64, f64)> = track
         .samples
         .iter()
-        .filter(|s| s.t.is_finite() && s.cx.is_finite() && s.cy.is_finite() && s.w >= 0.045)
+        .filter(|s| s.t.is_finite() && s.cx.is_finite() && s.cy.is_finite() && s.w >= 0.025)
         .map(|s| (s.t.max(0.0), if axis_x { s.cx } else { s.cy }.clamp(0.0, 1.0)))
         .collect();
     if samples.is_empty() {
@@ -421,20 +691,29 @@ fn face_keyframes(track: &FaceTrack, axis_x: bool, deadzone: f64) -> Vec<(f64, f
     if samples.is_empty() {
         return Vec::new();
     }
-    // Pecah per batas shot saat wajah melompat >= 0.16 agar median filter 5 sampel
-    // tidak melintasi pergantian kamera dan perpindahan terjadi tepat di frame cut.
-    let mut chunks: Vec<&[(f64, f64)]> = Vec::new();
+    // Pecah per batas shot (dari `shot_cuts` visual maupun lompatan wajah >= 0.14)
+    // agar median filter 5 sampel tidak melintasi pergantian kamera dan kamera berpindah tepat di frame cut.
+    let mut chunks: Vec<(&[(f64, f64)], Option<f64>)> = Vec::new();
     let mut chunk_start = 0usize;
+    let mut chunk_cut_t: Option<f64> = None;
     for i in 1..samples.len() {
-        if (samples[i].1 - samples[i - 1].1).abs() >= 0.14 {
-            chunks.push(&samples[chunk_start..i]);
+        let t_prev = samples[i - 1].0;
+        let t_curr = samples[i].0;
+        let shot_cut_t = track
+            .shot_cuts
+            .iter()
+            .copied()
+            .find(|&ct| ct > t_prev && ct <= t_curr + 0.05);
+        if shot_cut_t.is_some() || (samples[i].1 - samples[i - 1].1).abs() >= 0.14 {
+            chunks.push((&samples[chunk_start..i], chunk_cut_t));
             chunk_start = i;
+            chunk_cut_t = shot_cut_t;
         }
     }
-    chunks.push(&samples[chunk_start..]);
+    chunks.push((&samples[chunk_start..], chunk_cut_t));
 
     let mut out: Vec<(f64, f64)> = Vec::new();
-    for (c_idx, chunk) in chunks.iter().enumerate() {
+    for (c_idx, (chunk, exact_cut)) in chunks.iter().enumerate() {
         if chunk.len() == 1 && c_idx > 0 && c_idx + 1 < chunks.len() {
             // 1 sampel terisolasi di tengah klip = glitch detektor, abaikan.
             continue;
@@ -452,9 +731,17 @@ fn face_keyframes(track: &FaceTrack, axis_x: bool, deadzone: f64) -> Vec<(f64, f
             .collect();
         let start_t = if out.is_empty() {
             0.0
+        } else if let Some(ct) = *exact_cut {
+            // Snap tepat di frame `shot_cut` visual agar perpindahan kamera sinkron 100% dengan cut & flash.
+            ct
         } else {
-            let prev_t = chunks[c_idx - 1].last().map(|x| x.0).unwrap_or(smoothed[0].0);
-            (prev_t + smoothed[0].0) / 2.0
+            let prev_t = chunks[c_idx - 1].0.last().map(|x| x.0).unwrap_or(smoothed[0].0);
+            if smoothed[0].0 - prev_t > 0.9 {
+                // Jangan lompat terlalu cepat di tengah jeda deteksi; pindah dekat munculnya pembicara baru.
+                (smoothed[0].0 - 0.12).max(prev_t)
+            } else {
+                (prev_t + smoothed[0].0) / 2.0
+            }
         };
         let mut current = smoothed[0].1;
         out.push((start_t, current));
@@ -710,8 +997,9 @@ pub fn build_camera_path_with_crop_aspect(
             };
             let dur = (vt.dur_ms as f64 / 1000.0).clamp(0.1, (be - bs).max(0.1));
             zoom.push(bs, bs + dur, from, to, vt.ease);
-            // Dorongan pelan (Ken Burns) hanya bila shot memang di-zoom bergerak — flat hold tetap diam.
-            if be - (bs + dur) > 0.6 && to > 1.02 && (to - from).abs() > 0.015 {
+            // Dorongan pelan (Ken Burns) hanya untuk shot punch-in nyata (to > 1.07) —
+            // mode calm/smooth tetap tenang tanpa drift yang mental balik di beat berikutnya.
+            if be - (bs + dur) > 0.6 && to > 1.07 && (to - from).abs() > 0.015 {
                 let end_z = (to * 1.035).min(2.5);
                 zoom.push(bs + dur, be, to, end_z, Ease::Linear);
                 prev_zoom_end = end_z;
@@ -852,16 +1140,16 @@ pub fn build_camera_path_with_crop_aspect(
                     ((c - x0) / win).clamp(0.1, 0.9)
                 }
             };
-            let fx: Vec<(f64, f64)> = face_keyframes(face, true, 0.03 * cw)
+            let fx: Vec<(f64, f64)> = face_keyframes(face, true, 0.09 * cw)
                 .into_iter()
                 .map(|(t, c)| (t, to_focus(t, c, cw, &base_x)))
                 .collect();
-            let fy: Vec<(f64, f64)> = face_keyframes(face, false, 0.04 * ch)
+            let fy: Vec<(f64, f64)> = face_keyframes(face, false, 0.10 * ch)
                 .into_iter()
                 .map(|(t, c)| (t, to_focus(t, (c + 0.08).min(0.85), ch, &base_y)))
                 .collect();
-            face_fx = track_from_keyframes(&fx, fx.first().map(|k| k.1).unwrap_or(init_b), 0.5);
-            face_fy = track_from_keyframes(&fy, fy.first().map(|k| k.1).unwrap_or(0.42), 0.5);
+            face_fx = track_from_keyframes(&fx, fx.first().map(|k| k.1).unwrap_or(init_b), 0.85);
+            face_fy = track_from_keyframes(&fy, fy.first().map(|k| k.1).unwrap_or(0.42), 0.85);
         }
     }
 
@@ -1013,6 +1301,37 @@ fn ms_ranges(motion_spec: &serde_json::Value, key: &str) -> Vec<(f64, f64)> {
 
 pub fn hit_ranges(motion_spec: &serde_json::Value) -> Vec<(f64, f64)> {
     ms_ranges(motion_spec, "hit_moments")
+}
+
+/// Flash kuning modern (~260 ms): amber lead-in -> golden yellow peak -> warm decay.
+fn push_yellow_flash(out: &mut Vec<TimedEffect>, t0: f64, hard_end: f64) {
+    let end = (t0 + 0.260).min(hard_end).max(t0 + 0.08);
+    let span = end - t0;
+    let at = |f: f64| t0 + span * f;
+    out.push(TimedEffect {
+        preset: "hit_flash_yellow".into(),
+        intensity: 0.35,
+        start_s: at(0.0),
+        end_s: at(0.24),
+    });
+    out.push(TimedEffect {
+        preset: "hit_flash_yellow".into(),
+        intensity: 0.95,
+        start_s: at(0.24),
+        end_s: at(0.50),
+    });
+    out.push(TimedEffect {
+        preset: "hit_flash_yellow".into(),
+        intensity: 0.48,
+        start_s: at(0.50),
+        end_s: at(0.76),
+    });
+    out.push(TimedEffect {
+        preset: "hit_flash_yellow".into(),
+        intensity: 0.18,
+        start_s: at(0.76),
+        end_s: at(1.0),
+    });
 }
 
 /// Flash oranye Poins (~270ms / 9 frame @30fps): tint → kuning → puncak putih → wash oranye.
@@ -1305,6 +1624,10 @@ impl TimedEffect {
                 out.push(Self { preset: "hit_leak".into(), intensity: 0.28, start_s: a, end_s: b });
                 continue;
             }
+            if hit_style == Some("flash_yellow") {
+                push_yellow_flash(&mut out, h.0, end);
+                continue;
+            }
             // Poins: flash oranye ~270ms (tint→puncak putih→wash); orange_glitch hit ke-2+ = glitch RGB ~100ms.
             if hit_style == Some("flash_orange")
                 || (hit_style == Some("orange_glitch") && hi == 0)
@@ -1328,37 +1651,45 @@ impl TimedEffect {
         for c in card_ranges(motion_spec) {
             out.push(Self { preset: "card_black".into(), intensity: 1.0, start_s: c.0, end_s: c.1.min(clip_dur_s) });
         }
-        // Opening lens-blur (focus-pull 0.00-0.50s: kurva 5-langkah halus sigma 18 -> 0).
+        // Opening & closing lens-blur kontinu (focus-pull 0.00-0.52s di awal & soft defocus 0.85s di akhir).
         let is_calm = motion_spec
             .pointer("/clip_style/typography/text_anim")
             .and_then(|v| v.as_str())
             .is_some_and(|a| a.eq_ignore_ascii_case("calm_rise"));
         if is_calm && clip_dur_s >= 0.6 {
-            for (a, b, intensity) in [
-                (0.000_f64, 0.100_f64, 1.00_f64),
-                (0.100_f64, 0.200_f64, 0.72_f64),
-                (0.200_f64, 0.300_f64, 0.45_f64),
-                (0.300_f64, 0.400_f64, 0.22_f64),
-                (0.400_f64, 0.500_f64, 0.08_f64),
-            ] {
+            out.push(Self {
+                preset: "opening_lens_blur".into(),
+                intensity: 1.0,
+                start_s: 0.0,
+                end_s: 0.52_f64.min(clip_dur_s),
+            });
+            if clip_dur_s >= 1.8 {
+                let outro_d = 0.85_f64.min(clip_dur_s * 0.25);
                 out.push(Self {
-                    preset: "opening_lens_blur".into(),
-                    intensity,
-                    start_s: a,
-                    end_s: b.min(clip_dur_s),
+                    preset: "closing_lens_blur".into(),
+                    intensity: 1.0,
+                    start_s: (clip_dur_s - outro_d).max(0.6),
+                    end_s: clip_dur_s,
                 });
             }
         }
-        // Flash-blur cuts (plan-level): amplop 5-fase mulus (masuk → puncak → keluar).
+        // Flash-blur cuts (plan-level): flash_blur_v2 memakai alpha-blend kontinu per frame.
         for fb in flash_blur_ranges(motion_spec) {
             let end = fb.end_s.min(clip_dur_s);
             let span = end - fb.start_s;
             if span < 0.05 {
                 continue;
             }
-            let preset = if fb.smooth_v2 {
-                "flash_blur_v2"
-            } else if fb.portrait {
+            if fb.smooth_v2 {
+                out.push(Self {
+                    preset: "flash_blur_v2".into(),
+                    intensity: fb.intensity.clamp(0.2, 1.0),
+                    start_s: fb.start_s,
+                    end_s: end,
+                });
+                continue;
+            }
+            let preset = if fb.portrait {
                 "flash_blur_portrait"
             } else {
                 "flash_blur"
@@ -1382,63 +1713,86 @@ impl TimedEffect {
         out
     }
 
-    /// Pasang defocus lensa (`flash_blur_v2`, 240ms) di setiap pergantian kamera sumber yang
-    /// terdeteksi dari `FaceTrack::camera_cut_times`, plus transisi film-burn hangat 5-fase
-    /// (pre-peak amber -> 1-frame white blowout -> warm bloom tail) setiap cut ke-`warm_every`.
+    /// Pasang transisi sinematik ala ssstik di setiap pergantian pembicara/kamera asli:
+    /// - Cut normal: asymmetric dreamy lens focus-pull (`-70ms` snap-in blur -> `+520ms` silky resolve).
+    /// - Setiap cut ke-`warm_every`: golden-amber + creamy-white optical light-leak (`film_burn_v2`, ~240ms)
+    ///   berpadu soft lens blur, persis seperti `00:08.60` di video referensi ssstik.
     pub fn with_camera_cut_flash_blurs(
         mut base: Vec<Self>,
         cuts: &[f64],
         clip_dur_s: f64,
         warm_every: usize,
     ) -> Vec<Self> {
-        const ENV: [f64; 5] = [0.28, 0.72, 1.0, 0.68, 0.28];
         for (idx, &cut_t) in cuts.iter().enumerate() {
             if cut_t < 0.6 || cut_t > clip_dur_s - 0.3 {
                 continue;
             }
             let is_warm_burn = warm_every > 0 && (idx + 1) % warm_every == 0;
             if is_warm_burn {
-                // Transisi film-burn ala ssstik (~220ms): amber pre-peak -> white blowout -> warm bloom tail
-                for (preset, dt0, dt1, intensity) in [
-                    ("film_burn_warm", -0.067_f64, -0.033_f64, 0.95_f64),
-                    ("film_burn_peak", -0.033_f64, 0.005_f64, 1.00_f64),
-                    ("film_burn_tail", 0.005_f64, 0.055_f64, 0.85_f64),
-                    ("film_burn_tail", 0.055_f64, 0.110_f64, 0.42_f64),
-                    ("film_burn_tail", 0.110_f64, 0.165_f64, 0.16_f64),
-                ] {
-                    let a = (cut_t + dt0).max(0.0);
-                    let b = (cut_t + dt1).min(clip_dur_s);
-                    if b - a >= 0.015 {
-                        base.push(Self {
-                            preset: preset.into(),
-                            intensity,
-                            start_s: a,
-                            end_s: b,
-                        });
-                    }
+                let fa = (cut_t - 0.08).max(0.0);
+                let fb = (cut_t + 0.18).min(clip_dur_s);
+                if fb - fa >= 0.08 {
+                    base.push(Self {
+                        preset: "film_burn_v2".into(),
+                        intensity: 0.92,
+                        start_s: fa,
+                        end_s: fb,
+                    });
+                }
+                // Padukan dengan soft optical blur singkat agar flare terasa organik di lensa
+                let ba = (cut_t - 0.06).max(0.0);
+                let bb = (cut_t + 0.28).min(clip_dur_s);
+                if bb - ba >= 0.08 {
+                    base.push(Self {
+                        preset: "flash_blur_v2".into(),
+                        intensity: 0.75,
+                        start_s: ba,
+                        end_s: bb,
+                    });
                 }
             } else {
-                let a0 = (cut_t - 0.10).max(0.0);
-                let b0 = (cut_t + 0.14).min(clip_dur_s);
-                let span = b0 - a0;
-                if span >= 0.08 {
-                    let step = span / ENV.len() as f64;
-                    for (k, &gain) in ENV.iter().enumerate() {
-                        let a = a0 + k as f64 * step;
-                        let b = (a + step).min(b0);
-                        if b - a >= 0.015 {
-                            base.push(Self {
-                                preset: "flash_blur_v2".into(),
-                                intensity: (0.85 * gain).clamp(0.05, 1.0),
-                                start_s: a,
-                                end_s: b,
-                            });
-                        }
-                    }
+                // Asymmetric dreamy lens focus-pull ala ssstik (11.27s / 15.0s / 18.87s):
+                // -70ms cepat masuk blur -> +520ms pelan & halus kembali fokus tajam.
+                let a0 = (cut_t - 0.07).max(0.0);
+                let b0 = (cut_t + 0.52).min(clip_dur_s);
+                if b0 - a0 >= 0.12 {
+                    base.push(Self {
+                        preset: "flash_blur_v2".into(),
+                        intensity: 0.90,
+                        start_s: a0,
+                        end_s: b0,
+                    });
                 }
             }
         }
         base
+    }
+
+    /// Pasang flash kuning modern 1-sisi kontinu (~360ms asimetris: 75ms naik -> 285ms tail halus)
+    /// di setiap pergantian pembicara nyata (Malaka Editorial Card).
+    pub fn with_yellow_cut_flashes(
+        mut effects: Vec<Self>,
+        cuts: &[f64],
+        clip_dur_s: f64,
+        every: usize,
+    ) -> Vec<Self> {
+        let step = every.max(1);
+        for (idx, &cut_t) in cuts.iter().enumerate() {
+            if (idx + 1) % step != 0 || cut_t < 0.8 || cut_t > clip_dur_s - 0.35 {
+                continue;
+            }
+            let a = (cut_t - 0.075).max(0.0);
+            let b = (cut_t + 0.285).min(clip_dur_s);
+            if b - a >= 0.10 {
+                effects.push(Self {
+                    preset: "hit_flash_yellow".into(),
+                    intensity: 0.88,
+                    start_s: a,
+                    end_s: b,
+                });
+            }
+        }
+        effects
     }
 
     /// Flash putih di hard cut: envelope kurva 5 frame (bukan kotak strobo).
@@ -1511,6 +1865,26 @@ impl TimedEffect {
         effects
     }
 
+    /// Tambahkan gradient shadow bawah lembut untuk stanza yang tampil di tengah-bawah (`side == "center"`).
+    pub fn with_text_bottom_shadow_pulses(mut effects: Vec<Self>, windows: &[(f64, f64)], intensity: f64) -> Vec<Self> {
+        if intensity < 0.01 || windows.is_empty() {
+            return effects;
+        }
+        effects.retain(|e| e.preset != "text_bottom_shadow");
+        for &(a, b) in windows {
+            if b - a < 0.08 {
+                continue;
+            }
+            effects.push(Self {
+                preset: "text_bottom_shadow".into(),
+                intensity,
+                start_s: a.max(0.0),
+                end_s: b,
+            });
+        }
+        effects
+    }
+
     /// Rantai filter FFmpeg (diawali koma) yang hanya aktif di rentang efek.
     pub fn filter_chain(&self) -> String {
         let i = self.intensity;
@@ -1560,18 +1934,23 @@ impl TimedEffect {
                 ),
                 format!("colorbalance=bs={:.3}:rh={:.3}", 0.04 * i, 0.03 * i),
             ],
+            // Warm Low-Key Studio ala Malaka: mood studio hangat & filmic tanpa menghancurkan bayangan/warna kulit.
             "low_key_neutral_warm" => vec![
                 format!(
-                    "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
-                    -0.10 * i,
-                    1.0 + 0.12 * i,
-                    1.0 - 0.50 * i
+                    "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}:gamma={:.3}",
+                    -0.065 * i,
+                    1.0 + 0.06 * i,
+                    1.0 - 0.22 * i,
+                    1.0 - 0.08 * i
                 ),
                 format!(
-                    "colorbalance=rm={:.3}:rh={:.3}:bm={:.3}",
+                    "colorbalance=rs={:.3}:rm={:.3}:rh={:.3}:bs={:.3}:bm={:.3}:bh={:.3}",
                     0.025 * i,
-                    0.02 * i,
-                    -0.015 * i
+                    0.035 * i,
+                    0.04 * i,
+                    -0.018 * i,
+                    -0.028 * i,
+                    -0.035 * i
                 ),
             ],
             "end_fade_to_black" => vec![],
@@ -1731,6 +2110,28 @@ impl TimedEffect {
                     sat = 1.0 + 0.35 * mix
                 )]
             }
+            // Flash kuning modern (Malaka Editorial 4:3): amber -> golden yellow -> warm ivory bloom.
+            "hit_flash_yellow" => vec![
+                format!(
+                    "colorbalance=rs={:.3}:gs={:.3}:bs={:.3}:rm={:.3}:gm={:.3}:bm={:.3}:rh={:.3}:gh={:.3}:bh={:.3}",
+                    0.22 * i,
+                    0.18 * i,
+                    -0.30 * i,
+                    0.38 * i,
+                    0.32 * i,
+                    -0.42 * i,
+                    0.45 * i,
+                    0.38 * i,
+                    -0.48 * i
+                ),
+                format!(
+                    "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}",
+                    0.08 + 0.28 * i,
+                    1.0 + 0.06 * i,
+                    1.10 + 0.35 * i
+                ),
+                format!("gblur=sigma={:.1}", (0.4 + 1.8 * i).clamp(0.4, 2.4)),
+            ],
             // Kilatan wash oranye (Poins ~6.6s): tint → kuning → puncak → wash merah-oranye.
             "hit_flash_orange" => vec![
                 format!(
@@ -1759,25 +2160,29 @@ impl TimedEffect {
                 format!("gblur=sigma={:.1}", 1.0 + 7.0 * i),
             ],
             "card_black" => vec!["drawbox=x=0:y=0:w=iw:h=ih:color=black:t=fill".into()],
-            // Opening lens-blur (focus-pull 0.00-0.50s: sigma 18 -> 0, diterapkan di atas teks+video).
-            "opening_lens_blur" => vec![format!("gblur=sigma={:.1}", (i * 18.0).clamp(1.0, 22.0))],
+            // Opening & closing lens-blur kontinu (focus-pull di awal & soft defocus di akhir).
+            "opening_lens_blur" | "closing_lens_blur" => {
+                vec![format!("gblur=sigma={:.1}", (i * 18.0).clamp(1.0, 22.0))]
+            }
             // Flash-blur cut: blur singkat + kilatan lembut (tidak membakar frame).
             "flash_blur" => vec![
                 format!("gblur=sigma={:.1}", 3.5 + 10.5 * i),
                 format!("eq=brightness={:.3}:contrast={:.3}", 0.18 * i, 1.0 + 0.06 * i),
             ],
-            // Flash-blur V2 (Smooth): defocus lensa halus + sedikit angkat exposure hangat ala sinematik.
+            // Flash-blur V2 (Smooth ala ssstik): defocus lensa halus + exposure lift sangat lembut.
             "flash_blur_v2" => vec![
-                format!("gblur=sigma={:.1}", 3.0 + 13.0 * i),
+                format!("gblur=sigma={:.1}", 2.2 + 9.8 * i),
                 format!(
                     "colorbalance=rs={:.3}:rm={:.3}:bs={:.3}:bm={:.3}",
-                    0.10 * i,
                     0.07 * i,
-                    -0.06 * i,
-                    -0.04 * i
+                    0.05 * i,
+                    -0.04 * i,
+                    -0.03 * i
                 ),
-                format!("eq=brightness={:.3}:contrast={:.3}", 0.16 * i, 1.0 + 0.06 * i),
+                format!("eq=brightness={:.3}:contrast={:.3}", 0.10 * i, 1.0 + 0.04 * i),
             ],
+            // Film-burn V2 (dirender via continuous optical light-leak overlay di post_text_effects).
+            "film_burn_v2" => vec![format!("eq=brightness={:.3}", 0.12 * i)],
             // Film-burn pre-peak (1 frame ledakan amber-oranye hangat sebelum white blowout).
             "film_burn_warm" => vec![
                 format!(
@@ -2743,6 +3148,8 @@ pub struct GraphParams<'a> {
     pub duration_s: f64,
     /// Akhiran filter ASS (",ass='...'") atau string kosong.
     pub ass_suffix: &'a str,
+    /// Opsional akhiran filter ASS terpisah untuk teks hero liquid-glass (`blend=all_mode=exclusion`, Malaka).
+    pub glass_ass_suffix: &'a str,
     /// Posisi awal render relatif awal klip (detik). Waktu plan/scene/ASS tetap relatif awal klip.
     pub time_offset_s: f64,
     /// Rentang split-screen (detik relatif klip); hanya dipakai bila `face` berisi dua pembicara.
@@ -3057,12 +3464,60 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             }
         };
         if let Some(face) = p.face {
-            for &(a, b) in p.split {
-                if p.angles.iter().any(|m| m.start_s < b && m.end_s > a) {
-                    continue;
+            if !p.split.is_empty() {
+                // Deteksi otomatis universal di semua klip:
+                // 1) Pasang terlebih dahulu setiap jendela `p.split` yang memang beririsan dengan
+                //    momen 2 pembicara nyata (menjaga ritme klip wide-shot statis & kontrak jadwal).
+                // 2) Jika klip multi-kamera (wide-shot < 55% durasi) dan masih ada wide-shot nyata
+                //    yang meleset dari jadwal `p.split` sintetis, otomatis tambahkan grid di momen itu.
+                let mut used_ranges: Vec<(f64, f64)> = Vec::new();
+                for &(a, b) in p.split {
+                    if p.angles.iter().any(|m| m.start_s < b && m.end_s > a) {
+                        continue;
+                    }
+                    for ((sa, sb), (top, bottom)) in face.wide_two_speaker_spans(a, b) {
+                        push((face_panel(top), face_panel(bottom)), (sa, sb));
+                        used_ranges.push((sa, sb));
+                    }
                 }
-                for ((sa, sb), (top, bottom)) in face.wide_two_speaker_spans(a, b) {
-                    push((face_panel(top), face_panel(bottom)), (sa, sb));
+                let all_wide = face.wide_two_speaker_spans(0.0, p.duration_s);
+                let total_wide_s: f64 = all_wide
+                    .iter()
+                    .map(|((sa, sb), _)| (sb - sa).max(0.0))
+                    .sum();
+                let mostly_static_wide =
+                    p.duration_s > 0.0 && total_wide_s >= p.duration_s * 0.55;
+                let max_splits = p.split.len().clamp(2, 6);
+                if !mostly_static_wide && used_ranges.len() < max_splits {
+                    for ((sa, sb), (top, bottom)) in all_wide {
+                        if used_ranges.len() >= max_splits {
+                            break;
+                        }
+                        let start = sa.max(0.4);
+                        let end = sb.min(start + 4.8).min(p.duration_s);
+                        if end - start < 1.0 {
+                            continue;
+                        }
+                        // Jangan tumpang tindih atau terlalu rapat (<3.0s) dengan grid yang sudah ada.
+                        if used_ranges
+                            .iter()
+                            .any(|&(ua, ub)| start < ub + 3.0 && end > ua - 3.0)
+                        {
+                            continue;
+                        }
+                        if p.angles.iter().any(|m| m.start_s < end && m.end_s > start) {
+                            continue;
+                        }
+                        if p.effects.iter().any(|fx| {
+                            (fx.preset == "card_black" || fx.preset == "hit_leak")
+                                && fx.start_s < end
+                                && fx.end_s > start
+                        }) {
+                            continue;
+                        }
+                        push((face_panel(top), face_panel(bottom)), (start, end));
+                        used_ranges.push((start, end));
+                    }
                 }
             }
         }
@@ -3161,9 +3616,137 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             let cwm = even(cw as f64 * margin).min(wm);
             let chm = even(ch as f64 * margin).min(hm);
             let rm = ((r as f64 * margin).round() as u32).min(cwm / 2).min(chm / 2);
+            // Terapkan grade, vignette, soft bottom scrim, dan golden-yellow light-leak
+            // DI DALAM kartu 4:3 sebelum alphamerge agar kanvas luar tetap hitam murni #000000.
+            let card_inline_fx: Vec<TimedEffect> = p
+                .effects
+                .iter()
+                .filter(|fx| {
+                    fx.preset != "end_fade_to_black"
+                        && fx.preset != "hit_flash_yellow"
+                        && !matches!(
+                            fx.preset.as_str(),
+                            "opening_lens_blur"
+                                | "closing_lens_blur"
+                                | "flash_blur_v2"
+                                | "film_burn_v2"
+                                | "film_burn_warm"
+                                | "film_burn_peak"
+                                | "film_burn_tail"
+                        )
+                })
+                .cloned()
+                .collect();
+            let mut raw_chain = format!("{src}{shift}{base_crop},scale={cwm}:{chm}:flags=lanczos");
+            if !card_inline_fx.is_empty() {
+                append_effects_merged(&mut raw_chain, &card_inline_fx);
+            }
+            raw_chain.push_str("[card_raw]");
+            chains.push(raw_chain);
+            let mut card_cur = "card_raw".to_string();
+            // Scrim bawah lembut (40% bawah kartu, max alpha ~45%) + top scrim ultra-halus
+            // agar teks serif putih terbaca di baju terang tanpa menggelapkan wajah.
+            let scrim_h = even(chm as f64 * 0.40).max(2);
+            let scrim_y = chm.saturating_sub(scrim_h);
             chains.push(format!(
-                "{src}{shift}{base_crop},scale={cwm}:{chm}:flags=lanczos,format=yuva420p[card_src]"
+                "color=c=black:s=2x128:d=0.04:r=30,format=yuva420p,\
+                 geq=r=0:g=0:b=0:a='116*pow(clip(Y/H\\,0\\,1)\\,1.65)',\
+                 loop=-1:size=1:start=0,scale={cwm}:{scrim_h}:flags=bilinear[card_scrim]"
             ));
+            chains.push(format!(
+                "[{card_cur}][card_scrim]overlay=0:{scrim_y}:shortest=1[card_sc]"
+            ));
+            card_cur = "card_sc".to_string();
+
+            let top_scrim_h = even(chm as f64 * 0.24).max(2);
+            chains.push(format!(
+                "color=c=black:s=2x64:d=0.04:r=30,format=yuva420p,\
+                 geq=r=0:g=0:b=0:a='56*pow(clip(1-Y/H\\,0\\,1)\\,1.8)',\
+                 loop=-1:size=1:start=0,scale={cwm}:{top_scrim_h}:flags=bilinear[card_tscrim]"
+            ));
+            chains.push(format!(
+                "[{card_cur}][card_tscrim]overlay=0:0:shortest=1[card_tsc]"
+            ));
+            card_cur = "card_tsc".to_string();
+
+            // Modern Golden-Yellow Cinema Edge Light-Leak kontinu di dalam kartu 4:3:
+            // kurva pangkat mulus dari alpha=0 (tanpa seam/kabut khaki di tengah wajah) ke pilar emas-kuning
+            // bercahaya di tepi kanan/kiri kartu (meniru geometri edge leak Malaka `m_p5_outro.jpg`).
+            let mut card_yellow_fx: Vec<(f64, f64, f64, bool)> = p
+                .effects
+                .iter()
+                .filter(|fx| fx.preset == "hit_flash_yellow")
+                .enumerate()
+                .map(|(idx, fx)| (fx.start_s, fx.end_s, fx.intensity, idx % 2 == 0))
+                .collect();
+            if let Some(ef) = p.effects.iter().find(|fx| fx.preset == "end_fade_to_black") {
+                let leak_end = (ef.start_s + 0.15).min(ef.end_s);
+                let leak_start = (leak_end - 0.42).max(0.4);
+                if leak_end - leak_start >= 0.18 {
+                    card_yellow_fx.push((leak_start, leak_end, 0.88, true));
+                }
+            }
+            for (k, &(raw_a, raw_b, raw_i, right_edge)) in card_yellow_fx.iter().enumerate() {
+                let a = raw_a.max(0.0);
+                let b = raw_b.max(a + 0.10);
+                let dur = b - a;
+                // Kurva asimetris elegan: naik cepat di ~22% durasi tepat di titik cut, lalu meluruh mulus panjang
+                let cut_mid = a + dur * 0.22;
+                let intensity = raw_i.clamp(0.3, 1.0);
+
+                // Layer 1: Champagne-Gold Cinema Edge Light-Leak ramping di 1 sisi (36% tepi kanan/kiri,
+                // feather pangkat 2.6 + taper bokeh vertikal halus agar terasa organik bukan kotak datar).
+                let d1_in = (cut_mid - a).max(0.035);
+                let d1_out = (b - cut_mid).max(0.08);
+                let alpha_edge = (188.0 * intensity).round().clamp(75.0, 205.0);
+                let edge_u = if right_edge {
+                    "clip((X/W-0.64)/0.36\\,0\\,1)"
+                } else {
+                    "clip((0.36-X/W)/0.36\\,0\\,1)"
+                };
+                let core_u = if right_edge {
+                    "clip((X/W-0.82)/0.18\\,0\\,1)"
+                } else {
+                    "clip((0.18-X/W)/0.18\\,0\\,1)"
+                };
+                let v_taper = "(1-0.26*pow(2*Y/H-1\\,2))";
+                let yg = format!("cy_g{k}");
+                let ygm = format!("cy_gm{k}");
+                chains.push(format!(
+                    "color=c=black:s=64x64:d=0.04:r=30,format=rgba,\
+                     geq=r='255':g='192+50*{edge_u}':b='28+70*pow({edge_u}\\,2)':\
+                     a='{alpha_edge:.0}*pow({edge_u}\\,2.6)*{v_taper}',\
+                     loop=-1:size=1:start=0,setpts=N/30/TB,scale={cwm}:{chm}:flags=bilinear,\
+                     fade=t=in:st={a:.3}:d={d1_in:.3}:alpha=1,\
+                     fade=t=out:st={cut_mid:.3}:d={d1_out:.3}:alpha=1[{yg}]"
+                ));
+                chains.push(format!(
+                    "[{card_cur}][{yg}]overlay=0:0:format=auto:shortest=1:enable='between(t\\,{a:.3}\\,{b:.3})'[{ygm}]"
+                ));
+                card_cur = ygm;
+
+                // Layer 2: Delicate Champagne-Ivory Specular Rim (#FFF8CC) di 18% tepi terluar
+                let a2 = (cut_mid - 0.025).max(a);
+                let d2_in = 0.045_f64;
+                let mid2 = (a2 + d2_in).min(b - 0.04);
+                let d2_out = (b - mid2).max(0.06);
+                let alpha_iv = (142.0 * intensity).round().clamp(50.0, 160.0);
+                let yc = format!("cy_c{k}");
+                let ycm = format!("cy_cm{k}");
+                chains.push(format!(
+                    "color=c=black:s=64x64:d=0.04:r=30,format=rgba,\
+                     geq=r='255':g='248':b='204':\
+                     a='{alpha_iv:.0}*pow({core_u}\\,2.1)*{v_taper}',\
+                     loop=-1:size=1:start=0,setpts=N/30/TB,scale={cwm}:{chm}:flags=bilinear,\
+                     fade=t=in:st={a2:.3}:d={d2_in:.3}:alpha=1,\
+                     fade=t=out:st={mid2:.3}:d={d2_out:.3}:alpha=1[{yc}]"
+                ));
+                chains.push(format!(
+                    "[{card_cur}][{yc}]overlay=0:0:format=auto:shortest=1:enable='between(t\\,{a2:.3}\\,{b:.3})'[{ycm}]"
+                ));
+                card_cur = ycm;
+            }
+            chains.push(format!("[{card_cur}]format=yuva420p[card_src]"));
             chains.push(format!(
                 "color=c=white:s={cwm}x{chm}:d=0.04:r=30,format=gray,\
                  geq='clip(255*({rm}+0.5-sqrt(pow(max(0\\,{rm}-X)+max(0\\,X-({cwm}-1-{rm}))\\,2)+pow(max(0\\,{rm}-Y)+max(0\\,Y-({chm}-1-{rm}))\\,2)))\\,0\\,255)',\
@@ -3287,12 +3870,31 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         if cover_on_fit && is_letterbox_fit_cover(&fx.preset) {
             continue;
         }
+        // Pada CardInset, grade, vignette, dan hit_flash_yellow sudah diterapkan langsung pada [card_src]
+        // sebelum alphamerge (kecuali end_fade_to_black & optical adjustment layers pasca-teks).
+        if matches!(p.fill, BaseFill::CardInset)
+            && fx.preset != "end_fade_to_black"
+            && !matches!(
+                fx.preset.as_str(),
+                "opening_lens_blur"
+                    | "closing_lens_blur"
+                    | "flash_blur_v2"
+                    | "film_burn_v2"
+                    | "film_burn_warm"
+                    | "film_burn_peak"
+                    | "film_burn_tail"
+            )
+        {
+            continue;
+        }
         // Efek optik Adjustment Layer (opening lens blur, zoom/defocus cut, film-burn flash):
         // diterapkan SETELAH overlay teks ASS agar teks & video ikut blur/bloom menyatu.
         let is_post_text_optical = matches!(
             fx.preset.as_str(),
             "opening_lens_blur"
+                | "closing_lens_blur"
                 | "flash_blur_v2"
+                | "film_burn_v2"
                 | "film_burn_warm"
                 | "film_burn_peak"
                 | "film_burn_tail"
@@ -3305,7 +3907,8 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             || fx.preset == "top_shadow"
             || fx.preset.starts_with("top_shadow_fade_")
             || fx.preset.starts_with("text_side_shadow_left")
-            || fx.preset.starts_with("text_side_shadow_right");
+            || fx.preset.starts_with("text_side_shadow_right")
+            || fx.preset == "text_bottom_shadow";
         if is_fast_shadow {
             fast_shadows.push(fx.clone());
             continue;
@@ -3381,16 +3984,29 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             };
             let left = fx.preset.contains("shadow_left");
             let wipe = if left { SHADOW_LEFT_WIPE_S } else { SHADOW_RIGHT_WIPE_S };
-            let sw = even(w as f64 * 0.56).min(w);
+            // Strip lebar 68% + kurva pow 1.85 agar tepi dalam meluruh sangat mulus tanpa garis potong
+            let sw = even(w as f64 * 0.68).min(w);
             let ox = if left { 0 } else { w.saturating_sub(sw) };
             let grad = if left {
-                format!("255*{i:.3}*pow(clip(1-X/W\\,0\\,1)\\,1.10)")
+                format!("255*{i:.3}*pow(clip(1-X/W\\,0\\,1)\\,1.85)")
             } else {
-                format!("255*{i:.3}*pow(clip(X/W\\,0\\,1)\\,1.10)")
+                format!("255*{i:.3}*pow(clip(X/W\\,0\\,1)\\,1.85)")
             };
             let s = fx.start_s.max(0.0);
             let e = fx.end_s.max(s + 0.05);
             let fo_st = (e - SHADOW_FADE_OUT_S).max(s);
+            let slide_in = (w as f64 * 0.055).round();
+            let slide_out = (w as f64 * 0.035).round();
+            // Gerakan glide masuk & keluar yang sinkron dengan dinamika motion text
+            let x_expr = if left {
+                format!(
+                    "-{slide_in:.0}*pow(1-clip((t-{s:.3})/{wipe:.3}\\,0\\,1)\\,2)-{slide_out:.0}*pow(clip((t-{fo_st:.3})/{SHADOW_FADE_OUT_S:.3}\\,0\\,1)\\,2)"
+                )
+            } else {
+                format!(
+                    "{ox}+{slide_in:.0}*pow(1-clip((t-{s:.3})/{wipe:.3}\\,0\\,1)\\,2)+{slide_out:.0}*pow(clip((t-{fo_st:.3})/{SHADOW_FADE_OUT_S:.3}\\,0\\,1)\\,2)"
+                )
+            };
             chains.push(format!(
                 "color=c=black:s=128x2:d=0.04:r=30,format=yuva420p,\
                  geq=r=0:g=0:b=0:a='{grad}',\
@@ -3399,7 +4015,30 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
                  fade=t=out:st={fo_st:.3}:d={SHADOW_FADE_OUT_S:.3}:alpha=1[{sh_lbl}]"
             ));
             chains.push(format!(
-                "[{last}][{sh_lbl}]overlay=x={ox}:y={band_top}:shortest=1:enable='between(t\\,{s:.3}\\,{e:.3})'[{out_lbl}]"
+                "[{last}][{sh_lbl}]overlay=x='{x_expr}':y={band_top}:shortest=1:enable='between(t\\,{s:.3}\\,{e:.3})'[{out_lbl}]"
+            ));
+            last = out_lbl;
+        } else if fx.preset == "text_bottom_shadow" {
+            use crate::caption_build::{SHADOW_FADE_OUT_S, SHADOW_LEFT_WIPE_S};
+            let wipe = SHADOW_LEFT_WIPE_S;
+            let s = fx.start_s.max(0.0);
+            let e = fx.end_s.max(s + 0.05);
+            let fo_st = (e - SHADOW_FADE_OUT_S).max(s);
+            let sh_h = even(h as f64 * 0.46).min(h);
+            let oy = h.saturating_sub(sh_h);
+            let glide = (h as f64 * 0.02).round();
+            let y_expr = format!(
+                "{oy}+{glide:.0}*pow(1-clip((t-{s:.3})/{wipe:.3}\\,0\\,1)\\,2)+{glide:.0}*pow(clip((t-{fo_st:.3})/{SHADOW_FADE_OUT_S:.3}\\,0\\,1)\\,2)"
+            );
+            chains.push(format!(
+                "color=c=black:s=2x128:d=0.04:r=30,format=yuva420p,\
+                 geq=r=0:g=0:b=0:a='255*{i:.3}*pow(clip(Y/H\\,0\\,1)\\,1.65)',\
+                 loop=-1:size=1:start=0,setpts=N/30/TB,scale={w}:{sh_h}:flags=bilinear,\
+                 fade=t=in:st={s:.3}:d={wipe:.3}:alpha=1,\
+                 fade=t=out:st={fo_st:.3}:d={SHADOW_FADE_OUT_S:.3}:alpha=1[{sh_lbl}]"
+            ));
+            chains.push(format!(
+                "[{last}][{sh_lbl}]overlay=x=0:y='{y_expr}':shortest=1:enable='between(t\\,{s:.3}\\,{e:.3})'[{out_lbl}]"
             ));
             last = out_lbl;
         }
@@ -3530,6 +4169,25 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         })
         .unwrap_or_default();
 
+    let glass_ass = p.glass_ass_suffix.trim_start_matches(',');
+    if !glass_ass.is_empty() {
+        // Liquid-Glass Exclusion Blend Mode untuk teks hero besar Malaka (`MlSolo` & `MlBigStack`):
+        // - Kanvas hitam (0,0,0) = 100% tidak mengubah video asli di luar huruf
+        // - Putih di atas gelap -> putih gading hangat; di atas kulit/tangan -> gradien kaca biru-perak;
+        //   di atas baju putih -> abu gelap elegan sehingga tetap 100% terbaca.
+        chains.push(format!(
+            "color=c=black:s={w}x{h}:r=30:d={:.3},setpts=PTS+{off:.4}/TB,format=gbrp,\
+             {glass_ass}:original_size={w}x{h},format=gbrp[vgltxt]",
+            p.duration_s + 0.1
+        ));
+        chains.push(format!("[{last}]fps=30,format=gbrp[vglbase]"));
+        chains.push(
+            "[vglbase][vgltxt]blend=all_mode=exclusion:all_opacity=0.93:shortest=1,format=gbrp,format=yuv420p[vgl]"
+                .to_string(),
+        );
+        last = "vgl".into();
+    }
+
     if !ass.is_empty() {
         let (tw, th) = (w, h);
         if w <= 720 {
@@ -3553,11 +4211,132 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         last = "vtx".into();
     }
     if !post_text_effects.is_empty() {
-        let mut adj = format!("[{last}]null");
-        append_effects_merged(&mut adj, &post_text_effects);
-        adj.push_str("[vadj]");
-        chains.push(adj);
-        last = "vadj".into();
+        // Pisahkan opening_lens_blur, closing_lens_blur, flash_blur_v2 & film_burn_v2 untuk
+        // dirender via alpha-blended continuous optics (kurva fade=alpha=1 kontinu per frame).
+        // Mode blur: 0 = opening (out), 1 = closing (in), 2 = flash_blur_v2 (asymmetric snap-in -> slow resolve).
+        let mut cont_blurs: Vec<(u8, f64, f64)> = Vec::new();
+        let mut film_burns: Vec<(f64, f64, f64)> = Vec::new();
+        let mut other_post: Vec<TimedEffect> = Vec::new();
+        for fx in &post_text_effects {
+            if fx.preset == "film_burn_v2" {
+                let a = fx.start_s.max(0.0);
+                let b = fx.end_s.max(a + 0.08);
+                film_burns.push((a, b, fx.intensity.clamp(0.3, 1.0)));
+                continue;
+            }
+            let mode = match fx.preset.as_str() {
+                "opening_lens_blur" => Some(0u8),
+                "closing_lens_blur" => Some(1u8),
+                "flash_blur_v2" => Some(2u8),
+                _ => None,
+            };
+            if let Some(m) = mode {
+                let a = fx.start_s.max(0.0);
+                let b = fx.end_s.max(a + 0.04);
+                cont_blurs.push((m, a, b));
+            } else {
+                other_post.push(fx.clone());
+            }
+        }
+        if !cont_blurs.is_empty() {
+            let en_expr = cont_blurs
+                .iter()
+                .map(|&(_, a, b)| format!("between(t\\,{a:.3}\\,{b:.3})"))
+                .collect::<Vec<_>>()
+                .join("+");
+            chains.push(format!("[{last}]split[vbl_sharp][vbl_src]"));
+            chains.push(format!(
+                "[vbl_src]gblur=sigma=21.0:enable='{en_expr}',\
+                 eq=brightness=0.05:contrast=1.02:enable='{en_expr}',\
+                 format=yuva420p[vbl_raw]"
+            ));
+            let n = cont_blurs.len();
+            if n > 1 {
+                let outs = (0..n).map(|k| format!("[vbl_in{k}]")).collect::<String>();
+                chains.push(format!("[vbl_raw]split={n}{outs}"));
+            }
+            let mut cur = "vbl_sharp".to_string();
+            for (k, &(mode, a, b)) in cont_blurs.iter().enumerate() {
+                let src_lbl = if n == 1 { "vbl_raw".to_string() } else { format!("vbl_in{k}") };
+                let faded_lbl = format!("vbl_f{k}");
+                let out_lbl = format!("vbl_m{k}");
+                let dur = (b - a).max(0.04);
+                let fade_chain = match mode {
+                    0 => format!("fade=t=out:st={a:.3}:d={dur:.3}:alpha=1"),
+                    1 => format!("fade=t=in:st={a:.3}:d={dur:.3}:alpha=1"),
+                    _ => {
+                        // Asymmetric ala ssstik: cepat masuk blur (~70ms) lalu pelan fokus tajam (~500ms)
+                        let din = (dur * 0.14).clamp(0.04, 0.09);
+                        let dout = (dur - din).max(0.04);
+                        let mid = a + din;
+                        format!("fade=t=in:st={a:.3}:d={din:.3}:alpha=1,fade=t=out:st={mid:.3}:d={dout:.3}:alpha=1")
+                    }
+                };
+                chains.push(format!("[{src_lbl}]{fade_chain}[{faded_lbl}]"));
+                chains.push(format!(
+                    "[{cur}][{faded_lbl}]overlay=0:0:format=auto:eof_action=pass:enable='between(t\\,{a:.3}\\,{b:.3})'[{out_lbl}]"
+                ));
+                cur = out_lbl;
+            }
+            last = cur;
+        }
+        // Continuous golden-amber + creamy-white optical light-leak (persis ssstik 00:08.60)
+        if !film_burns.is_empty() {
+            let mut cur = last;
+            for (k, &(a, b, intensity)) in film_burns.iter().enumerate() {
+                let dur = (b - a).max(0.12);
+                let cut_mid = a + dur * 0.34;
+                // Layer 1: Golden-amber flare (kiri-tengah hangat, pre-cut -> puncak cut)
+                let a1 = a;
+                let d1_in = (cut_mid - a1).max(0.03);
+                let d1_out = (dur * 0.42).max(0.04);
+                let b1 = (cut_mid + d1_out).min(b);
+                let alpha_gold = (210.0 * intensity).round().clamp(80.0, 235.0);
+                let g_lbl = format!("fb_g{k}");
+                let gm_lbl = format!("fb_gm{k}");
+                chains.push(format!(
+                    "color=c=black:s=64x64:d=0.04:r=30,format=rgba,\
+                     geq=r='255':g='192+48*clip(1-hypot(X/W-0.38\\,Y/H-0.48)*1.3\\,0\\,1)':b='42+110*clip(1-hypot(X/W-0.38\\,Y/H-0.48)*1.6\\,0\\,1)':\
+                     a='{alpha_gold:.0}*(0.55+0.45*clip(1-hypot(X/W-0.38\\,Y/H-0.48)*1.2\\,0\\,1))',\
+                     loop=-1:size=1:start=0,setpts=N/30/TB,scale={w}:{h}:flags=bilinear,\
+                     fade=t=in:st={a1:.3}:d={d1_in:.3}:alpha=1,\
+                     fade=t=out:st={cut_mid:.3}:d={d1_out:.3}:alpha=1[{g_lbl}]"
+                ));
+                chains.push(format!(
+                    "[{cur}][{g_lbl}]overlay=0:0:format=auto:shortest=1:enable='between(t\\,{a1:.3}\\,{b1:.3})'[{gm_lbl}]"
+                ));
+                cur = gm_lbl;
+
+                // Layer 2: Creamy white-peach optical bloom (puncak cut -> ekor halus)
+                let a2 = (cut_mid - 0.025).max(a);
+                let d2_in = 0.045_f64;
+                let mid2 = a2 + d2_in;
+                let d2_out = (b - mid2).max(0.05);
+                let alpha_cream = (195.0 * intensity).round().clamp(70.0, 225.0);
+                let c_lbl = format!("fb_c{k}");
+                let cm_lbl = format!("fb_cm{k}");
+                chains.push(format!(
+                    "color=c=black:s=64x64:d=0.04:r=30,format=rgba,\
+                     geq=r='255':g='242':b='228':\
+                     a='{alpha_cream:.0}*(0.42+0.58*clip(abs(X/W-0.55)*1.7\\,0\\,1))',\
+                     loop=-1:size=1:start=0,setpts=N/30/TB,scale={w}:{h}:flags=bilinear,\
+                     fade=t=in:st={a2:.3}:d={d2_in:.3}:alpha=1,\
+                     fade=t=out:st={mid2:.3}:d={d2_out:.3}:alpha=1[{c_lbl}]"
+                ));
+                chains.push(format!(
+                    "[{cur}][{c_lbl}]overlay=0:0:format=auto:shortest=1:enable='between(t\\,{a2:.3}\\,{b:.3})'[{cm_lbl}]"
+                ));
+                cur = cm_lbl;
+            }
+            last = cur;
+        }
+        if !other_post.is_empty() {
+            let mut adj = format!("[{last}]null");
+            append_effects_merged(&mut adj, &other_post);
+            adj.push_str("[vadj]");
+            chains.push(adj);
+            last = "vadj".into();
+        }
     }
     if end_fade_suffix.is_empty() {
         chains.push(format!("[{last}]null{unshift}[vout]"));
@@ -3845,6 +4624,7 @@ pub fn build_ffmpeg_motion_filter(
         target_h,
         duration_s,
         ass_suffix,
+        glass_ass_suffix: "",
         time_offset_s: 0.0,
         split: &[],
         base_out: false,
@@ -4140,7 +4920,7 @@ mod tests {
     #[test]
     fn split_screen_stacks_two_speakers_only_in_range() {
         let s = |cx: f64| (0..10).map(|i| FaceSample { t: i as f64, cx, cy: 0.4, w: 0.12 }).collect::<Vec<_>>();
-        let face = FaceTrack { samples: s(0.7), second: s(0.25) };
+        let face = FaceTrack { samples: s(0.7), second: s(0.25), ..Default::default() };
         let (top, bottom) = face.two_speakers_in(2.0, 4.5).expect("dua wajah");
         assert!(top.0 < bottom.0);
         let split = [(2.0, 4.5)];
@@ -4158,6 +4938,7 @@ mod tests {
             target_h: 1920,
             duration_s: 10.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &split,
             base_out: false,
@@ -4171,7 +4952,7 @@ mod tests {
         assert!(g.filter_complex.contains("[0:v]split[src0][srcS]"));
         assert!(g.filter_complex.contains("vstack"));
         assert!(g.filter_complex.contains("enable='between(t\\,2.000\\,4.500)'"));
-        let single = FaceTrack { samples: s(0.5), second: Vec::new() };
+        let single = FaceTrack { samples: s(0.5), second: Vec::new(), ..Default::default() };
         assert!(single.two_speakers_in(0.0, 10.0).is_none());
     }
 
@@ -4191,7 +4972,7 @@ mod tests {
         for t in [10.09, 10.45, 10.81] {
             samples.push(FaceSample { t, cx: 0.47, cy: 0.25, w: 0.12 });
         }
-        let face = FaceTrack { samples, second };
+        let face = FaceTrack { samples, second, ..Default::default() };
         let spans = face.wide_two_speaker_spans(6.0, 10.8);
         assert_eq!(spans.len(), 1);
         let ((sa, sb), (left, right)) = spans[0];
@@ -4218,7 +4999,7 @@ mod tests {
                 second.push(FaceSample { t, cx: y, cy: 0.35, w: 0.06 });
             }
         }
-        let face = FaceTrack { samples, second };
+        let face = FaceTrack { samples, second, ..Default::default() };
         let (top, bottom) = face.two_speakers_in(5.0, 9.5).expect("wide shot punya dua wajah");
         assert!((top.0 - 0.17).abs() < 0.02 && (bottom.0 - 0.72).abs() < 0.02);
         assert!(face.two_speakers_in(0.0, 4.5).is_none(), "close-up tidak boleh di-split");
@@ -4238,6 +5019,7 @@ mod tests {
             target_h: 1920,
             duration_s: 10.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &split,
             base_out: false,
@@ -4250,6 +5032,68 @@ mod tests {
         });
         assert!(g.filter_complex.contains("enable='between(t\\,5.500\\,9.000)'"));
         assert!(!g.filter_complex.contains("between(t\\,0.500\\,4.000)"));
+    }
+
+    #[test]
+    fn speaker_change_times_rejects_cohost_pingpong_and_catches_real_speaker_turns() {
+        // Skenario 2-shot statis (pembicara A di cx=0.33, co-host B di cx=0.70 selalu terlihat di `second`):
+        // A bicara 0..16s dengan ping-pong sesaat 1.8s ke co-host di t=6.0..7.8s (harus DITOLAK),
+        // lalu B benar-benar mengambil alih pada t=16.0..24.0s (harus TERDETEKSI tepat 1 kali di ~16s).
+        let mut samples = Vec::new();
+        let mut second = Vec::new();
+        for i in 0..75 {
+            let t = i as f64 * 0.333;
+            let on_b = (6.0..7.8).contains(&t) || t >= 16.0;
+            if on_b {
+                samples.push(FaceSample { t, cx: 0.70, cy: 0.35, w: 0.125 });
+                second.push(FaceSample { t, cx: 0.33, cy: 0.35, w: 0.195 });
+            } else {
+                samples.push(FaceSample { t, cx: 0.33, cy: 0.35, w: 0.195 });
+                second.push(FaceSample { t, cx: 0.70, cy: 0.35, w: 0.125 });
+            }
+        }
+        let face = FaceTrack { samples, second, shot_cuts: Vec::new() };
+        let cuts = face.speaker_change_times();
+        assert_eq!(cuts.len(), 1, "harus tepat 1 pergantian pembicara nyata (bukan lirikan co-host 1.8s): {cuts:?}");
+        assert!(
+            (cuts[0] - 16.0).abs() < 0.6,
+            "timestamp harus tepat di perpindahan t≈16s, dapat {:?}",
+            cuts
+        );
+    }
+
+    #[test]
+    fn card_inset_builds_glass_exclusion_text_layer() {
+        let p = plan(vec![beat(0, 2000)]);
+        let g = build_motion_graph(&GraphParams {
+            plan: &p,
+            angles: &[],
+            media: &[],
+            effects: &[],
+            timeline_sfx: &[],
+            fill: BaseFill::CardInset,
+            scene: None,
+            face: None,
+            src_size: Some((1280, 720)),
+            target_w: 1080,
+            target_h: 1920,
+            duration_s: 2.0,
+            ass_suffix: ",ass='normal.ass'",
+            glass_ass_suffix: ",ass='glass.ass'",
+            time_offset_s: 0.0,
+            split: &[],
+            base_out: false,
+            clean_out: false,
+            split_face_frac: None,
+            split_horizontal: false,
+            split_face_first: true,
+            face_bias_x: 0.5,
+            face_bias_schedule: &[],
+        });
+        assert!(g.filter_complex.contains("blend=all_mode=exclusion:all_opacity=0.93"));
+        assert!(g.filter_complex.contains("[vglbase][vgltxt]blend=all_mode=exclusion"));
+        assert!(g.filter_complex.contains("ass='glass.ass'"));
+        assert!(g.filter_complex.contains("ass='normal.ass'"));
     }
 
     #[test]
@@ -4283,6 +5127,7 @@ mod tests {
             target_h: 1920,
             duration_s: 2.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -4356,6 +5201,7 @@ mod tests {
             target_h: 1920,
             duration_s: 10.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &split,
             base_out: false,
@@ -4400,6 +5246,7 @@ mod tests {
             target_h: 1920,
             duration_s: 10.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -4440,6 +5287,7 @@ mod tests {
             target_h: 1920,
             duration_s: 10.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -4507,6 +5355,7 @@ mod tests {
             target_h: 1920,
             duration_s: 3.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -4555,6 +5404,7 @@ mod tests {
             target_h: 1920,
             duration_s: 20.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -4602,6 +5452,7 @@ mod tests {
             target_h: 1920,
             duration_s: 20.0,
             ass_suffix: ",ass='x.ass'",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -4654,6 +5505,7 @@ mod tests {
             target_h: 1920,
             duration_s: 20.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -4700,6 +5552,7 @@ mod tests {
             target_h: 1920,
             duration_s: 20.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -4731,6 +5584,7 @@ mod tests {
             target_h: 1920,
             duration_s: 20.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -4755,6 +5609,7 @@ mod tests {
             target_h: 1920,
             duration_s: 20.0,
             ass_suffix: ",ass='x.ass'",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: true,
@@ -4795,6 +5650,7 @@ mod tests {
             target_h: 1920,
             duration_s: 20.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -4830,6 +5686,7 @@ mod tests {
             target_h: 1920,
             duration_s: 2.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 3.0,
             split: &[],
             base_out: false,
@@ -4861,6 +5718,7 @@ mod tests {
             target_h: 1920,
             duration_s: 3.0,
             ass_suffix: ",ass='x.ass'",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: true,
@@ -5033,7 +5891,36 @@ mod tests {
         assert!((face_bias_x_from_align(Some("left")) - 0.68).abs() < 1e-6);
         assert!((face_bias_x_from_align(Some("right")) - 0.32).abs() < 1e-6);
         assert!((face_bias_x_from_align(Some("center")) - 0.5).abs() < 1e-6);
+        assert!((face_bias_x_from_align(Some("auto")) - 0.5).abs() < 1e-6);
         assert!((face_bias_x_for_text_side("left") - 0.68).abs() < 1e-6);
+    }
+
+    #[test]
+    fn camera_cut_times_filters_single_frame_glitch_and_catches_gap_switch() {
+        let face = FaceTrack {
+            samples: vec![
+                // Pembicara A (kiri)
+                FaceSample { t: 1.0, cx: 0.30, cy: 0.4, w: 0.10 },
+                FaceSample { t: 2.0, cx: 0.31, cy: 0.4, w: 0.10 },
+                // Pindah ke pembicara B (kanan) setelah jeda deteksi 2.5s
+                FaceSample { t: 4.5, cx: 0.72, cy: 0.4, w: 0.12 },
+                FaceSample { t: 5.0, cx: 0.70, cy: 0.4, w: 0.12 },
+                // Glitch 1 frame ke kiri lalu balik lagi ke kanan — bukan ganti pembicara
+                FaceSample { t: 10.0, cx: 0.68, cy: 0.4, w: 0.12 },
+                FaceSample { t: 10.3, cx: 0.25, cy: 0.4, w: 0.11 },
+                FaceSample { t: 10.6, cx: 0.69, cy: 0.4, w: 0.12 },
+                // Ganti pembicara nyata kembali ke kiri
+                FaceSample { t: 15.0, cx: 0.68, cy: 0.4, w: 0.12 },
+                FaceSample { t: 15.4, cx: 0.28, cy: 0.4, w: 0.11 },
+                FaceSample { t: 15.8, cx: 0.29, cy: 0.4, w: 0.11 },
+            ],
+            second: Vec::new(),
+            shot_cuts: Vec::new(),
+        };
+        let cuts = face.camera_cut_times();
+        assert_eq!(cuts.len(), 2, "harus tepat 2 pergantian pembicara: {cuts:?}");
+        assert!((cuts[0] - 4.35).abs() < 0.2, "cut pertama dekat 4.35s: {cuts:?}");
+        assert!((cuts[1] - 15.2).abs() < 0.2, "cut kedua dekat 15.2s: {cuts:?}");
     }
 
     #[test]
@@ -5048,6 +5935,7 @@ mod tests {
                 })
                 .collect(),
             second: Vec::new(),
+            shot_cuts: Vec::new(),
         };
         let cx = face_cx_median(&face).unwrap();
         assert!((cx - 0.63).abs() < 0.02 || (cx - 0.62).abs() < 0.02);
@@ -5139,6 +6027,7 @@ mod tests {
             target_h: 1920,
             duration_s: 5.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,
@@ -5195,6 +6084,7 @@ mod tests {
             target_h: 1920,
             duration_s: 5.0,
             ass_suffix: "",
+            glass_ass_suffix: "",
             time_offset_s: 0.0,
             split: &[],
             base_out: false,

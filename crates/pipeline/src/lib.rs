@@ -172,8 +172,8 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
 
 /// Naikkan bila logika bake berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
 /// v13: Hook mandiri seperti Close — cold_open enabled selalu di-prepend.
-/// v16: Kinetik Grid 1 (klasik) vs Grid 2 (cut_flash_every=3).
-const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v30";
+/// v16: Kinetik Grid 1 (klasik) vs Grid 2 (flash pada pergantian pembicara).
+const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v35";
 
 /// Hash FNV-1a 128-bit deterministik lintas build/versi Rust (pengganti DefaultHasher).
 fn deterministic_hash_hex(chunks: &[&[u8]]) -> String {
@@ -3234,7 +3234,7 @@ impl PipelineOrchestrator {
             }
         }
         let cache_dir = self.config.work_dir.join("faces");
-        let cache_path = cache_dir.join(format!("{mem_key}_v4.json"));
+        let cache_path = cache_dir.join(format!("{mem_key}_v9.json"));
         if let Ok(bytes) = tokio::fs::read(&cache_path).await {
             if let Ok(track) = serde_json::from_slice::<FaceTrack>(&bytes) {
                 if let Ok(mut guard) = FACE_MEM.lock() {
@@ -3304,7 +3304,18 @@ impl PipelineOrchestrator {
         if samples.is_empty() {
             return None;
         }
-        let track = FaceTrack { samples, second: parse("second") };
+        let shot_cuts: Vec<f64> = body
+            .get("shot_cuts")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_f64())
+                    .map(|t| t - start_s)
+                    .filter(|&t| t.is_finite() && t > 0.05)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let track = FaceTrack { samples, second: parse("second"), shot_cuts };
         if tokio::fs::create_dir_all(&cache_dir).await.is_ok() {
             if let Ok(json) = serde_json::to_vec(&track) {
                 let _ = tokio::fs::write(&cache_path, json).await;
@@ -3684,7 +3695,7 @@ impl PipelineOrchestrator {
                     face_bias_schedule = cam.pan;
                     let is_flash_blur_v2 = style.id == "podcast_flash_blur_v2";
                     let warm_every = if cut_flash_every > 0 {
-                        cut_flash_every as usize
+                        (cut_flash_every as usize).max(2)
                     } else {
                         3
                     };
@@ -3725,15 +3736,22 @@ impl PipelineOrchestrator {
                             );
                         }
                     }
-                } else if cut_flash_every > 0 && !cut_times.is_empty() {
-                    // Grid 2+: flash jarang (cut_flash_every) + gain 0.55 — Grid 1 klasik = 0 (off).
-                    effects = TimedEffect::with_cut_flashes_thinned(
-                        effects,
-                        &cut_times,
-                        end_s - start_s,
-                        cut_flash_every as usize,
-                        0.55,
-                    );
+                } else if cut_flash_every > 0 {
+                    // Grid 2+: flash putih hanya saat pergantian pembicara/kamera nyata (`camera_cut_times`),
+                    // BUKAN pada beat timer sintetis (`cut_times`) yang terasa random di tengah kalimat.
+                    let cam_cuts = face
+                        .as_ref()
+                        .map(|f| f.camera_cut_times())
+                        .unwrap_or_default();
+                    if !cam_cuts.is_empty() {
+                        effects = TimedEffect::with_cut_flashes_thinned(
+                            effects,
+                            &cam_cuts,
+                            end_s - start_s,
+                            1,
+                            0.60,
+                        );
+                    }
                 }
                 if strength > 0.01 {
                     let windows = clipforge_media::caption_build::shadow_windows_with_face(
@@ -3743,6 +3761,34 @@ impl PipelineOrchestrator {
                         &layout.face_samples,
                     );
                     effects = TimedEffect::with_text_side_shadow_pulses(effects, &windows, strength);
+                    let bottom_windows = clipforge_media::caption_build::bottom_shadow_windows_with_face(
+                        &stanzas,
+                        style.typography.align.as_str(),
+                        face_cx,
+                        &layout.face_samples,
+                    );
+                    if !bottom_windows.is_empty() {
+                        effects = TimedEffect::with_text_bottom_shadow_pulses(
+                            effects,
+                            &bottom_windows,
+                            strength * 0.85,
+                        );
+                    }
+                }
+            } else if style.effects.hit_style == "flash_yellow" {
+                // Pasang yellow flash HANYA saat pembicara aktif benar-benar berganti
+                // (bukan fallback timer beat_cuts random & bukan ping-pong 1–3 frame co-host).
+                let speaker_cuts = face
+                    .as_ref()
+                    .map(|f| f.speaker_change_times())
+                    .unwrap_or_default();
+                if !speaker_cuts.is_empty() {
+                    effects = TimedEffect::with_yellow_cut_flashes(
+                        effects,
+                        &speaker_cuts,
+                        end_s - start_s,
+                        1,
+                    );
                 }
             }
         }

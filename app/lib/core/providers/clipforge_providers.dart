@@ -10,6 +10,7 @@ import '../models/source.dart';
 import '../models/transcript_word.dart';
 import '../network/api_client.dart';
 import '../platform/file_saver.dart';
+import '../platform/local_prefs.dart';
 import 'media_providers.dart';
 import 'motion_text_providers.dart';
 
@@ -692,6 +693,50 @@ class SelectedClipStyleNotifier extends Notifier<String> {
 final selectedClipStyleProvider =
     NotifierProvider<SelectedClipStyleNotifier, String>(
       SelectedClipStyleNotifier.new,
+    );
+
+const _kPinnedPodcastStylesKey = 'pinned_podcast_styles';
+
+/// Daftar ID gaya Podcast yang disematkan (pinned) agar selalu tampil paling atas.
+class PinnedPodcastStylesNotifier extends Notifier<List<String>> {
+  PinnedPodcastStylesNotifier({this.initial, this.persist = true});
+
+  final List<String>? initial;
+  final bool persist;
+
+  @override
+  List<String> build() {
+    if (initial != null) return List<String>.unmodifiable(initial!);
+    return List<String>.unmodifiable(
+      loadStringListPref(_kPinnedPodcastStylesKey),
+    );
+  }
+
+  bool isPinned(String id) => state.contains(id);
+
+  void toggle(String id) {
+    final next = List<String>.from(state);
+    if (next.contains(id)) {
+      next.remove(id);
+    } else {
+      next.add(id);
+    }
+    state = List<String>.unmodifiable(next);
+    if (persist) saveStringListPref(_kPinnedPodcastStylesKey, next);
+  }
+
+  void unpin(String id) {
+    if (!state.contains(id)) return;
+    final next = state.where((e) => e != id).toList();
+    state = List<String>.unmodifiable(next);
+    if (persist) saveStringListPref(_kPinnedPodcastStylesKey, next);
+  }
+}
+
+/// Provider daftar ID gaya Podcast yang disematkan (tersimpan lokal).
+final pinnedPodcastStylesProvider =
+    NotifierProvider<PinnedPodcastStylesNotifier, List<String>>(
+      PinnedPodcastStylesNotifier.new,
     );
 
 /// Mode transcript Gaming: suara gamer saja vs gamer + suara game.

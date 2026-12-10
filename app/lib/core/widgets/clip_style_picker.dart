@@ -42,6 +42,7 @@ class _ClipStylePickerState extends ConsumerState<ClipStylePicker> {
   Widget build(BuildContext context) {
     final stylesAsync = ref.watch(clipStylesProvider);
     final selected = ref.watch(selectedClipStyleProvider);
+    final pinnedIds = ref.watch(pinnedPodcastStylesProvider);
     final styles = stylesAsync.value ?? const <Map<String, dynamic>>[];
     final current = styles.where((s) => s['id'] == selected).firstOrNull;
     final enabled = widget.enabled;
@@ -56,6 +57,41 @@ class _ClipStylePickerState extends ConsumerState<ClipStylePicker> {
     final gamingStyles = styles.where(_isGamingEntry).toList();
     final podcastStyles = styles.where((s) => !_isGamingEntry(s)).toList();
     final visibleStyles = activeTab == 'gaming' ? gamingStyles : podcastStyles;
+
+    final pinnedIdSet = pinnedIds.toSet();
+    final podcastById = <String, Map<String, dynamic>>{
+      for (final s in podcastStyles)
+        if (s['id'] != null) s['id'].toString(): s,
+    };
+    final pinnedPodcastStyles = <Map<String, dynamic>>[
+      for (final id in pinnedIds)
+        if (podcastById.containsKey(id)) podcastById[id]!,
+    ];
+    final unpinnedPodcastStyles = <Map<String, dynamic>>[
+      for (final s in podcastStyles)
+        if (!pinnedIdSet.contains(s['id']?.toString())) s,
+    ];
+
+    Widget buildChip(Map<String, dynamic> s, {required bool allowPin}) {
+      final id = s['id']?.toString() ?? '';
+      final isPinned = allowPin && pinnedIdSet.contains(id);
+      return _StyleChip(
+        style: s,
+        selected: s['id'] == selected,
+        pinned: isPinned,
+        onTap: enabled
+            ? () => ref
+                .read(selectedClipStyleProvider.notifier)
+                .select(id)
+            : null,
+        onTogglePin: allowPin && enabled
+            ? () => ref.read(pinnedPodcastStylesProvider.notifier).toggle(id)
+            : null,
+        onDelete: enabled && s['source'] != 'builtin'
+            ? () => _confirmDelete(context, ref, s)
+            : null,
+      );
+    }
 
     Widget tabButton(String id, String label, IconData icon, int count) {
       final active = activeTab == id;
@@ -176,25 +212,65 @@ class _ClipStylePickerState extends ConsumerState<ClipStylePicker> {
                     'Belum ada template di kategori ini.',
                     style: TextStyle(color: CfColors.textTertiary, fontSize: 11),
                   )
-                : Wrap(
-                    spacing: 6,
-                    runSpacing: 6,
-                    children: [
-                      for (final s in visibleStyles)
-                        _StyleChip(
-                          style: s,
-                          selected: s['id'] == selected,
-                          onTap: enabled
-                              ? () => ref
-                                  .read(selectedClipStyleProvider.notifier)
-                                  .select(s['id'] as String)
-                              : null,
-                          onDelete: enabled && s['source'] != 'builtin'
-                              ? () => _confirmDelete(context, ref, s)
-                              : null,
-                        ),
-                    ],
-                  ),
+                : activeTab == 'podcast' && pinnedPodcastStyles.isNotEmpty
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Row(
+                            children: [
+                              const Icon(
+                                LucideIcons.pin,
+                                size: 10,
+                                color: CfColors.brand,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                'Disematkan (${pinnedPodcastStyles.length})',
+                                style: const TextStyle(
+                                  color: CfColors.brand,
+                                  fontSize: 10,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                            ],
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 6,
+                            children: [
+                              for (final s in pinnedPodcastStyles)
+                                buildChip(s, allowPin: true),
+                            ],
+                          ),
+                          if (unpinnedPodcastStyles.isNotEmpty) ...[
+                            Padding(
+                              padding: const EdgeInsets.symmetric(vertical: 8),
+                              child: Divider(
+                                height: 1,
+                                thickness: 1,
+                                color: CfColors.border.withValues(alpha: 0.55),
+                              ),
+                            ),
+                            Wrap(
+                              spacing: 6,
+                              runSpacing: 6,
+                              children: [
+                                for (final s in unpinnedPodcastStyles)
+                                  buildChip(s, allowPin: true),
+                              ],
+                            ),
+                          ],
+                        ],
+                      )
+                    : Wrap(
+                        spacing: 6,
+                        runSpacing: 6,
+                        children: [
+                          for (final s in visibleStyles)
+                            buildChip(s, allowPin: activeTab == 'podcast'),
+                        ],
+                      ),
           ),
         ],
         if (current != null &&
@@ -294,8 +370,10 @@ class _ClipStylePickerState extends ConsumerState<ClipStylePicker> {
       ),
     );
     if (ok != true) return;
-    await deleteClipStyle(ref, style['id'] as String);
-    if (ref.read(selectedClipStyleProvider) == style['id']) {
+    final deletedId = style['id'] as String;
+    await deleteClipStyle(ref, deletedId);
+    ref.read(pinnedPodcastStylesProvider.notifier).unpin(deletedId);
+    if (ref.read(selectedClipStyleProvider) == deletedId) {
       ref.read(selectedClipStyleProvider.notifier).select('explainer');
     }
   }
@@ -323,25 +401,33 @@ class _StyleChip extends StatelessWidget {
   const _StyleChip({
     required this.style,
     required this.selected,
+    this.pinned = false,
     this.onTap,
+    this.onTogglePin,
     this.onDelete,
   });
 
   final Map<String, dynamic> style;
   final bool selected;
+  final bool pinned;
   final VoidCallback? onTap;
+  final VoidCallback? onTogglePin;
   final VoidCallback? onDelete;
 
   @override
   Widget build(BuildContext context) {
     final learned = style['source'] == 'learned';
     final color = selected ? CfColors.brand : CfColors.textSecondary;
+    final pinColor = pinned
+        ? CfColors.brand
+        : CfColors.textTertiary.withValues(alpha: 0.7);
     return Tooltip(
       message: (style['description'] as String?) ?? '',
       waitDuration: const Duration(milliseconds: 500),
       child: InkWell(
         borderRadius: CfRadius.bMd,
         onTap: onTap,
+        onSecondaryTap: onTogglePin,
         child: Container(
           padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
           decoration: BoxDecoration(
@@ -350,7 +436,11 @@ class _StyleChip extends StatelessWidget {
                 : CfColors.surfaceRaised,
             borderRadius: CfRadius.bMd,
             border: Border.all(
-              color: selected ? CfColors.brand.withValues(alpha: 0.6) : CfColors.border,
+              color: selected
+                  ? CfColors.brand.withValues(alpha: 0.6)
+                  : pinned
+                      ? CfColors.brand.withValues(alpha: 0.28)
+                      : CfColors.border,
             ),
           ),
           child: Row(
@@ -360,14 +450,37 @@ class _StyleChip extends StatelessWidget {
                 Icon(LucideIcons.sparkles, size: 11, color: color),
                 const SizedBox(width: 4),
               ],
-              Text(
-                style['name']?.toString() ?? style['id'].toString(),
-                style: TextStyle(
-                  color: selected ? CfColors.textPrimary : CfColors.textSecondary,
-                  fontSize: 11,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              Flexible(
+                child: Text(
+                  style['name']?.toString() ?? style['id'].toString(),
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: selected ? CfColors.textPrimary : CfColors.textSecondary,
+                    fontSize: 11,
+                    fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+                  ),
                 ),
               ),
+              if (onTogglePin != null) ...[
+                const SizedBox(width: 5),
+                Tooltip(
+                  message: pinned ? 'Lepas sematan' : 'Sematkan ke atas',
+                  waitDuration: const Duration(milliseconds: 350),
+                  child: InkWell(
+                    borderRadius: CfRadius.bSm,
+                    onTap: onTogglePin,
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(
+                        LucideIcons.pin,
+                        size: 11,
+                        color: pinColor,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
               if (onDelete != null) ...[
                 const SizedBox(width: 4),
                 InkWell(

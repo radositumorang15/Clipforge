@@ -12,14 +12,14 @@
   },
   "camera": {
     "mode": "smooth",
-    "punch_zoom": 1.04,
-    "cut_min_ms": 3600,
-    "cut_max_ms": 5800,
+    "punch_zoom": 1.02,
+    "cut_min_ms": 5500,
+    "cut_max_ms": 8500,
     "framing": "crop",
     "split_screen": false,
     "split_every": 4,
-    "opening_zoom": 1.24,
-    "opening_ms": 520
+    "opening_zoom": 1.08,
+    "opening_ms": 580
   },
   "typography": {
     "mode": "lockup",
@@ -66,8 +66,8 @@
     "hit_style": "none",
     "text_card_every_s": 0,
     "cut_flash_every": 3,
-    "end_fade_ms": 250,
-    "black_tail_ms": 250
+    "end_fade_ms": 950,
+    "black_tail_ms": 300
   },
   "director_notes": "Smooth podcast editorial ala Flash Blur V2: opening video blur ke tajam (0.5s), lens defocus + flash hangat di pergantian kamera, teks build-up rata kiri/kanan di ruang kosong pembicara dengan kata kunci sorotan emas (#FACC15), tanpa overlap antar kalimat."
 }

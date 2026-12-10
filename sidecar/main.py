@@ -488,6 +488,47 @@ def _box_iou(a, b):
         return 0.0
     return inter / float(aw * ah + bw * bh - inter)
 
+_YUNET_DETECTOR = None
+_YUNET_INIT_TRIED = False
+_YUNET_URL = "https://github.com/opencv/opencv_zoo/raw/main/models/face_detection_yunet/face_detection_yunet_2023mar.onnx"
+
+
+def _get_yunet_detector(w: int, h: int):
+    """Muat OpenCV YuNet ONNX (230KB) dengan 5 landmark wajah; auto-download sekali, fallback None jika offline."""
+    global _YUNET_DETECTOR, _YUNET_INIT_TRIED
+    import cv2
+    if not hasattr(cv2, "FaceDetectorYN"):
+        return None
+    if _YUNET_DETECTOR is not None:
+        _YUNET_DETECTOR.setInputSize((w, h))
+        return _YUNET_DETECTOR
+    if _YUNET_INIT_TRIED:
+        return None
+    _YUNET_INIT_TRIED = True
+    model_dir = os.path.join(WORK_DIR, "models", "yunet")
+    model_path = os.path.join(model_dir, "face_detection_yunet_2023mar.onnx")
+    if not os.path.exists(model_path):
+        try:
+            import urllib.request
+            os.makedirs(model_dir, exist_ok=True)
+            tmp_path = model_path + ".tmp"
+            with urllib.request.urlopen(_YUNET_URL, timeout=8) as resp, open(tmp_path, "wb") as out:
+                out.write(resp.read())
+            os.replace(tmp_path, model_path)
+            print(f"[faces] YuNet face detector diunduh ke {model_path}", flush=True)
+        except Exception as exc:
+            print(f"[faces] Gagal mengunduh YuNet ({exc}); memakai fallback Haar Cascade", flush=True)
+            return None
+    try:
+        det = cv2.FaceDetectorYN.create(model_path, "", (w, h), 0.55, 0.30, 20)
+        _YUNET_DETECTOR = det
+        print(f"[faces] YuNet face detector aktif ({model_path})", flush=True)
+        return det
+    except Exception as exc:
+        print(f"[faces] Gagal memuat YuNet ({exc}); memakai fallback Haar Cascade", flush=True)
+        return None
+
+
 def _detect_faces(gray, frontal, profile):
     """Kotak wajah (x, y, w, h, skor) dalam piksel; profil selalu dicari agar pembicara menyamping tidak hilang."""
     h, w = gray.shape[:2]
@@ -501,6 +542,50 @@ def _detect_faces(gray, frontal, profile):
         if all(_box_iou(pb, fb) < 0.30 for fb in found):
             found.append(pb)
     return found
+
+
+def _detect_faces_smart(small_bgr, gray_raw, frontal, profile):
+    """Deteksi wajah prioritas YuNet (tahan gelap/kacamata/profil + 5 landmark mulut/mata), fallback Haar.
+    Mengembalikan list `(x, y, bw, bh, score, landmarks_or_none, is_yunet)`."""
+    import cv2
+    sh, sw = small_bgr.shape[:2]
+    det = _get_yunet_detector(sw, sh)
+    if det is not None:
+        _, raw = det.detect(small_bgr)
+        out = []
+        if raw is not None and len(raw) > 0:
+            for row in raw:
+                x = max(0, int(round(float(row[0]))))
+                y = max(0, int(round(float(row[1]))))
+                bw = min(sw - x, int(round(float(row[2]))))
+                bh = min(sh - y, int(round(float(row[3]))))
+                score = float(row[14])
+                if bw <= 0 or bh <= 0 or (bw / sw) < 0.025:
+                    continue
+                # Pastikan bukan foto hitam-putih / poster di dinding (minimal 5% piksel kulit);
+                # untuk deteksi borderline (<0.70) atau wajah kecil wide-shot (<0.042), wajib >= 8%.
+                min_skin = 0.08 if (score < 0.70 or (bw / sw) < 0.042) else 0.05
+                if _skin_ratio(small_bgr, (x, y, bw, bh)) < min_skin:
+                    continue
+                lm = (
+                    (float(row[4]), float(row[5])),   # right eye
+                    (float(row[6]), float(row[7])),   # left eye
+                    (float(row[8]), float(row[9])),   # nose
+                    (float(row[10]), float(row[11])), # right mouth corner
+                    (float(row[12]), float(row[13])), # left mouth corner
+                )
+                out.append((x, y, bw, bh, score, lm, True))
+        return out
+
+    # Fallback Haar Cascade dengan CLAHE agar studio gelap tetap terbaca
+    clahe = cv2.createCLAHE(clipLimit=2.0, tileGridSize=(8, 8))
+    gray = clahe.apply(gray_raw)
+    return [
+        (int(b[0]), int(b[1]), int(b[2]), int(b[3]), float(b[4]), None, False)
+        for b in _detect_faces(gray, frontal, profile)
+        if (b[2] / sw) >= 0.045 and _skin_ratio(small_bgr, b) >= FACE_MIN_SKIN
+    ]
+
 
 def _skin_ratio(bgr, box):
     """Porsi piksel berwarna kulit (YCrCb) di tengah kotak; Haar sering salah deteksi rak/tanaman/hiasan."""
@@ -517,23 +602,86 @@ FACE_MIN_SKIN = 0.12
 SECOND_FACE_MIN_SKIN = 0.25
 
 
-def _mouth_patch(gray_raw, box):
-    """Ambil patch grayscale 24x16 area mulut (ternormalisasi mean) untuk deteksi pembicara aktif."""
+def _lip_feature(frame_bgr, box, landmarks=None, inv_scale: float = 1.0):
+    """Ekstrak patch bibir skala-eksak langsung dari frame resolusi penuh (bebas distorsi skala di wide-shot)."""
     import cv2
     import numpy as np
-    x, y, bw, bh = (int(v) for v in box[:4])
-    y1, y2 = y + int(bh * 0.58), y + int(bh * 0.92)
-    x1, x2 = x + int(bw * 0.25), x + int(bw * 0.75)
-    roi = gray_raw[max(0, y1):max(0, y2), max(0, x1):max(0, x2)]
-    if roi.size == 0 or roi.shape[0] < 4 or roi.shape[1] < 4:
+    h_img, w_img = frame_bgr.shape[:2]
+    x, y, bw, bh = (float(v) * inv_scale for v in box[:4])
+    if landmarks is not None and len(landmarks) >= 5:
+        rm_x, rm_y = landmarks[3][0] * inv_scale, landmarks[3][1] * inv_scale
+        lm_x, lm_y = landmarks[4][0] * inv_scale, landmarks[4][1] * inv_scale
+        mcx = 0.5 * (rm_x + lm_x)
+        mcy = 0.5 * (rm_y + lm_y)
+        mw = max(abs(lm_x - rm_x) * 1.25, bw * 0.30)
+        mh = max(mw * 0.55, bh * 0.16)
+    else:
+        mcx = x + bw * 0.5
+        mcy = y + bh * 0.74
+        mw = bw * 0.36
+        mh = bh * 0.18
+    # Jendela pencari = 28x20; core = tepat di tengah 20x12 (rasio 28/20=1.40, 20/12=1.667) -> skala 100% identik!
+    ww = mw * 1.40
+    wh = mh * (20.0 / 12.0)
+    wx1 = int(round(mcx - ww * 0.5))
+    wx2 = int(round(mcx + ww * 0.5))
+    wy1 = int(round(mcy - wh * 0.5))
+    wy2 = int(round(mcy + wh * 0.5))
+    if wx1 < 0 or wy1 < 0 or wx2 > w_img or wy2 > h_img or (wx2 - wx1) < 6 or (wy2 - wy1) < 4:
         return None
-    patch = cv2.resize(roi, (24, 16), interpolation=cv2.INTER_AREA).astype(np.float32)
-    return patch - float(np.mean(patch))
+    roi_bgr = frame_bgr[wy1:wy2, wx1:wx2]
+    if roi_bgr.size == 0:
+        return None
+    roi_gray = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2GRAY)
+    interp = cv2.INTER_AREA if (wx2 - wx1) >= 28 else cv2.INTER_CUBIC
+    w = cv2.resize(roi_gray, (28, 20), interpolation=interp).astype(np.float32)
+    c = w[4:16, 4:24]
+    c_std = float(np.std(c))
+    c_norm = (c - float(np.mean(c))) / (c_std + 8.0)
+    w_norm = (w - float(np.mean(w))) / (float(np.std(w)) + 8.0)
+    # Kontras gelap rongga mulut di jalur tengah dibanding bibir atas/bawah
+    mid_strip = float(np.mean(c[4:8, 4:16]) - 0.5 * (np.mean(c[0:3, :]) + np.mean(c[9:12, :])))
+    return (c_norm, w_norm, mid_strip, c_std)
+
+
+def _lip_motion_score(prev_feat, curr_feat, shift_norm: float) -> float:
+    """Ukur deformasi bibir sejati tahan geseran kepala (matchTemplate +/-4px) tanpa menghukum pembicara ekspresif."""
+    import cv2
+    import numpy as np
+    if prev_feat is None or curr_feat is None:
+        return 0.0
+    c0, _, m0, s0 = prev_feat
+    _, w1, m1, s1 = curr_feat
+    res = cv2.matchTemplate(w1, c0, cv2.TM_CCOEFF_NORMED)
+    best_corr = float(np.max(res)) if res.size > 0 else 1.0
+    deform = max(0.0, 1.0 - best_corr)
+    aperture_chg = abs(m1 - m0) / 35.0
+    contrast_chg = abs(s1 - s0) / 35.0
+    raw = deform * 0.70 + aperture_chg * 0.20 + contrast_chg * 0.10
+    # Redam lonjakan sesaat akibat anggukan cepat / menunduk ke mikrofon (bukan gerakan bicara stabil)
+    if shift_norm > 0.12:
+        raw *= max(0.25, 1.0 - (shift_norm - 0.12) * 3.5)
+    return raw
+
+
+def _quad_histograms(hsv_img):
+    """Hitung histogram HSV global + 4 kuadran 2x2 untuk deteksi shot-cut akurat di studio gelap."""
+    import cv2
+    hist = cv2.calcHist([hsv_img], [0, 1], None, [16, 16], [0, 180, 0, 256])
+    cv2.normalize(hist, hist)
+    sh_h, sh_w = hsv_img.shape[:2]
+    my, mx = sh_h // 2, sh_w // 2
+    quads = []
+    for q in (hsv_img[:my, :mx], hsv_img[:my, mx:], hsv_img[my:, :mx], hsv_img[my:, mx:]):
+        qh = cv2.calcHist([q], [0, 1], None, [16, 16], [0, 180, 0, 256])
+        cv2.normalize(qh, qh)
+        quads.append(qh)
+    return hist, quads
 
 
 @app.post("/v1/faces", dependencies=[Depends(verify_token)])
 def faces(req: FacesRequest):
-    """Track wajah pembicara aktif: sampel `fps` per detik di [start, end], koordinat 0..1, `t` detik absolut."""
+    """Track wajah pembicara aktif (2-pass median lip-deformation + turn-taking) & shot-cut presisi di [start, end]."""
     validate_safe_path(req.video_path)
     try:
         import cv2
@@ -546,127 +694,218 @@ def faces(req: FacesRequest):
         raise HTTPException(status_code=400, detail="Video tidak bisa dibuka")
     frontal, profile = _face_cascades()
     src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    fps = max(0.5, min(req.fps or 2.0, 10.0))
+    fps = max(0.5, min(req.fps or 3.0, 10.0))
     step = 1.0 / fps
-    boxes = []
-    second = []
+    # Deteksi shot-cut dijalankan lebih rapat (~8 fps) agar flash & hard-cut jatuh tepat di frame pergantian kamera.
+    cut_step = min(step, 0.125)
     shot_cuts = []
-    prev = None
     prev_hist = None
-    last_switch_t = -999.0
-    prev_mouths = []  # [(cx, cy, patch, ema_activity)]
+    prev_quad_hists = None
+    prev_gray_cut = None
+    last_cut_t = -999.0
+    prev_lip_tracks = []  # [(cx, cy, lip_feat)]
+    # Simpan seluruh deteksi per frame untuk Pass 2 (smoothing median dua-arah + turn-taking bebas flicker)
+    shot_records = [[]]   # list of shots; tiap shot berisi [(frame_t, sw, sh, [face_entry, ...])]
     try:
         cap.set(cv2.CAP_PROP_POS_MSEC, max(0.0, req.start) * 1000.0)
-        next_t = req.start
+        next_face_t = req.start
+        next_cut_t = req.start
         frame_t = req.start
         while frame_t <= req.end:
             if not cap.grab():
                 break
             pos = cap.get(cv2.CAP_PROP_POS_MSEC)
             frame_t = pos / 1000.0 if pos > 0 else frame_t + 1.0 / src_fps
-            if frame_t + 1e-3 < next_t:
+            need_face = frame_t + 1e-3 >= next_face_t
+            need_cut = frame_t + 1e-3 >= next_cut_t
+            if not need_face and not need_cut:
                 continue
-            next_t = frame_t + step
             ok, frame = cap.retrieve()
             if not ok:
                 continue
             fh, fw = frame.shape[:2]
-            scale = 480.0 / fw if fw > 480 else 1.0
-            small = cv2.resize(frame, (int(fw * scale), int(fh * scale))) if scale < 1.0 else frame
-            hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-            hist = cv2.calcHist([hsv], [0, 1], None, [16, 16], [0, 180, 0, 256])
-            cv2.normalize(hist, hist)
-            if prev_hist is not None:
-                bhat = cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA)
-                if bhat > 0.36:
-                    shot_cuts.append(round(frame_t, 3))
-                    prev = None
-                    prev_mouths = []
-            prev_hist = hist
 
+            # 1) Cek shot-cut pada resolusi ringan 240px (~8 fps)
+            just_cut = False
+            if need_cut:
+                next_cut_t = frame_t + cut_step
+                c_scale = 240.0 / fw if fw > 240 else 1.0
+                tiny = cv2.resize(frame, (int(fw * c_scale), int(fh * c_scale))) if c_scale < 1.0 else frame
+                hsv_c = cv2.cvtColor(tiny, cv2.COLOR_BGR2HSV)
+                hist, quad_hists = _quad_histograms(hsv_c)
+                gray_c = cv2.cvtColor(tiny, cv2.COLOR_BGR2GRAY).astype(np.float32)
+                if prev_hist is not None:
+                    bhat = cv2.compareHist(prev_hist, hist, cv2.HISTCMP_BHATTACHARYYA)
+                    quad_bhats = [
+                        cv2.compareHist(a, b, cv2.HISTCMP_BHATTACHARYYA)
+                        for a, b in zip(prev_quad_hists, quad_hists)
+                    ]
+                    quads_changed = sum(1 for qb in quad_bhats if qb > 0.35)
+                    mad = (
+                        float(np.mean(np.abs(gray_c - prev_gray_cut)))
+                        if prev_gray_cut is not None and prev_gray_cut.shape == gray_c.shape
+                        else 0.0
+                    )
+                    is_hard_cut = (bhat > 0.45 and mad > 17.0) or (quads_changed >= 3 and mad > 11.0)
+                    if is_hard_cut and (frame_t - last_cut_t) >= 0.55:
+                        shot_cuts.append(round(frame_t, 3))
+                        last_cut_t = frame_t
+                        just_cut = True
+                        prev_lip_tracks = []
+                        if shot_records[-1]:
+                            shot_records.append([])
+                prev_hist = hist
+                prev_quad_hists = quad_hists
+                prev_gray_cut = gray_c
+
+            # Jalankan deteksi wajah sesuai jadwal `fps` ATAU seketika pada frame pertama setelah shot-cut
+            if not need_face and not just_cut:
+                continue
+            next_face_t = frame_t + step
+
+            scale = 640.0 / fw if fw > 640 else 1.0
+            small = cv2.resize(frame, (int(fw * scale), int(fh * scale))) if scale < 1.0 else frame
             gray_raw = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
-            gray = cv2.equalizeHist(gray_raw)
-            sh, sw = gray.shape[:2]
-            found = [
-                b for b in _detect_faces(gray, frontal, profile)
-                if (b[2] / sw) >= 0.045 and _skin_ratio(small, b) >= FACE_MIN_SKIN
-            ]
+            sh, sw = gray_raw.shape[:2]
+            found = _detect_faces_smart(small, gray_raw, frontal, profile)
             if not found:
                 continue
 
-            # Hitung aktivitas gerak mulut per wajah untuk memilih pembicara aktif saat 2+ orang terlihat
-            curr_mouths = []
-            activities = []
+            # 2) Hitung deformasi bibir tahan geseran kepala langsung dari resolusi penuh `frame`
+            inv_scale = fw / float(sw)
+            curr_tracks = []
+            entries = []
             for b in found:
-                bx, by, bbw, bbh, _ = b
+                bx, by, bbw, bbh, score, lm, is_yunet = b
                 cx, cy = (bx + bbw / 2) / sw, (by + bbh / 2) / sh
-                patch = _mouth_patch(gray_raw, b)
-                act = 0.0
-                if patch is not None and prev_mouths:
-                    best_prev = min(
-                        prev_mouths,
+                feat = _lip_feature(frame, b, lm, inv_scale=inv_scale)
+                lmot = 0.0
+                if feat is not None and prev_lip_tracks:
+                    bp = min(
+                        prev_lip_tracks,
                         key=lambda pm: (pm[0] - cx) ** 2 + (pm[1] - cy) ** 2,
                     )
-                    if ((best_prev[0] - cx) ** 2 + (best_prev[1] - cy) ** 2) ** 0.5 < 0.12 and best_prev[2] is not None:
-                        diff = float(np.mean(np.abs(patch - best_prev[2]))) / 255.0
-                        act = 0.55 * best_prev[3] + 0.45 * diff
-                    else:
-                        act = 0.0
-                curr_mouths.append((cx, cy, patch, act))
-                activities.append(act)
-            prev_mouths = curr_mouths
-
-            def rank(idx):
-                x, y, bw, bh, score = found[idx]
-                area = (bw * bh) / float(sw * sh)
-                act = activities[idx] if len(found) >= 2 else 0.0
-                val = area * score + act * 1.60
-                if prev is not None:
-                    cx, cy = (x + bw / 2) / sw, (y + bh / 2) / sh
-                    dist = ((cx - prev[0]) ** 2 + (cy - prev[1]) ** 2) ** 0.5
-                    # Histeresis 1.2s agar tidak bolak-balik gelisah saat jeda napas/anggukan
+                    dist = ((bp[0] - cx) ** 2 + (bp[1] - cy) ** 2) ** 0.5
                     if dist < 0.12:
-                        val += 0.025 if (frame_t - last_switch_t) < 1.2 else 0.010
-                    val -= dist * 0.025
-                return val
+                        shift_norm = dist / max(bbw / sw, 0.03)
+                        lmot = _lip_motion_score(bp[2], feat, shift_norm)
+                curr_tracks.append((cx, cy, feat))
+                second_ok = (is_yunet and score >= 0.62) or (_skin_ratio(small, b) >= SECOND_FACE_MIN_SKIN)
+                entries.append((bx, by, bbw, bbh, score, cx, cy, lmot, second_ok))
+            prev_lip_tracks = curr_tracks
+            shot_records[-1].append((frame_t, sw, sh, entries))
+    finally:
+        cap.release()
 
-            main_idx = max(range(len(found)), key=rank)
-            main = found[main_idx]
-            x, y, bw, bh, score = main
-            new_prev = ((x + bw / 2) / sw, (y + bh / 2) / sh)
-            if prev is not None and ((new_prev[0] - prev[0]) ** 2 + (new_prev[1] - prev[1]) ** 2) ** 0.5 >= 0.15:
+    # Pass 2: Smoothing median dua-arah per shot + turn-taking pembicara aktif
+    boxes = []
+    second = []
+    for shot in shot_records:
+        if not shot:
+            continue
+        n = len(shot)
+        # Hitung skor bibir median dua-arah [i-3..i+3] dalam shot yang sama (kebal anggukan 1-2 frame)
+        smooth_scores = []
+        for i in range(n):
+            _, _, _, entries = shot[i]
+            lo, hi = max(0, i - 3), min(n, i + 4)
+            f_scores = []
+            for ent in entries:
+                cx, cy = ent[5], ent[6]
+                vals = []
+                for k in range(lo, hi):
+                    k_entries = shot[k][3]
+                    # Ambil sampel gerak bibir terbaik dari orang yang sama (dist < 0.12);
+                    # lewati frame pertama shot (k==0) karena belum punya frame pembanding (lmot==0).
+                    if k == 0 and n > 1:
+                        continue
+                    best_m = None
+                    best_d = 0.12
+                    for ke in k_entries:
+                        d = ((ke[5] - cx) ** 2 + (ke[6] - cy) ** 2) ** 0.5
+                        if d < best_d:
+                            best_d = d
+                            best_m = ke[7]
+                    if best_m is not None:
+                        vals.append(best_m)
+                f_scores.append(float(np.median(vals)) if vals else ent[7])
+            smooth_scores.append(f_scores)
+
+        active_pos = None
+        last_switch_t = -999.0
+        for i, (frame_t, sw, sh, entries) in enumerate(shot):
+            scores_i = smooth_scores[i]
+            if len(entries) == 1:
+                main_idx = 0
+            else:
+                def base_val(idx):
+                    e = entries[idx]
+                    area = (e[2] * e[3]) / float(sw * sh)
+                    return scores_i[idx] + area * 0.18
+
+                best_idx = max(range(len(entries)), key=base_val)
+                cur_idx = None
+                if active_pos is not None:
+                    best_d = 0.12
+                    for idx, e in enumerate(entries):
+                        d = ((e[5] - active_pos[0]) ** 2 + (e[6] - active_pos[1]) ** 2) ** 0.5
+                        if d < best_d:
+                            best_d = d
+                            cur_idx = idx
+
+                if cur_idx is None:
+                    main_idx = best_idx
+                elif cur_idx == best_idx:
+                    main_idx = cur_idx
+                else:
+                    cur_s = scores_i[cur_idx]
+                    chal_s = scores_i[best_idx]
+                    held_enough = (frame_t - last_switch_t) >= 1.2
+                    # Pindah pembicara HANYA jika:
+                    # (a) pembicara aktif memang berhenti/jeda (<0.10) dan penantang bicara nyata (+0.045), ATAU
+                    # (b) penantang jelas lebih dominan bicara (>=1.60x DAN +0.075) dibanding pembicara saat ini.
+                    speaker_paused = cur_s < 0.10 and chal_s >= cur_s + 0.045
+                    overwhelming = chal_s >= cur_s * 1.60 and chal_s >= cur_s + 0.075
+                    if held_enough and (speaker_paused or overwhelming):
+                        main_idx = best_idx
+                        last_switch_t = frame_t
+                    else:
+                        main_idx = cur_idx
+
+            main = entries[main_idx]
+            x, y, bw, bh, score, cx, cy, _, _ = main
+            if active_pos is None:
                 last_switch_t = frame_t
-            prev = new_prev
+            active_pos = (cx, cy)
             boxes.append({
                 "t": round(frame_t, 3),
                 "x": round(x / sw, 4),
                 "y": round(y / sh, 4),
                 "w": round(bw / sw, 4),
                 "h": round(bh / sh, 4),
-                "score": score,
+                "score": round(score, 3),
             })
 
-            # Pembicara kedua: wajah lain yang cukup besar dan berjauhan (untuk split-screen)
+            # 3) Pembicara kedua: wajah lain yang cukup besar dan berjauhan (untuk grid split-screen)
             main_area = bw * bh
             others = [
-                b for b in found
-                if b is not main
-                and b[2] * b[3] >= 0.3 * main_area
-                and abs((b[0] + b[2] / 2) - (x + bw / 2)) / sw > 0.18
-                and _skin_ratio(small, b) >= SECOND_FACE_MIN_SKIN
+                e for idx, e in enumerate(entries)
+                if idx != main_idx
+                and e[2] * e[3] >= 0.25 * main_area
+                and abs(e[5] - cx) > 0.18
+                and e[8]
             ]
             if others:
-                ox, oy, obw, obh, oscore = max(others, key=lambda b: b[2] * b[3] * b[4])
+                ox, oy, obw, obh, oscore, _, _, _, _ = max(others, key=lambda e: e[2] * e[3] * e[4])
                 second.append({
                     "t": round(frame_t, 3),
                     "x": round(ox / sw, 4),
                     "y": round(oy / sh, 4),
                     "w": round(obw / sw, 4),
                     "h": round(obh / sh, 4),
-                    "score": oscore,
+                    "score": round(oscore, 3),
                 })
-    finally:
-        cap.release()
+
     return {"boxes": boxes, "second": second, "shot_cuts": shot_cuts}
 
 

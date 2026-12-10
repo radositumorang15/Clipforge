@@ -146,18 +146,24 @@ pub fn resolve_asset_file(rel: &str) -> Option<PathBuf> {
         candidates.push(Path::new(&dir).join(&norm));
     }
     candidates.push(PathBuf::from(&norm));
+    candidates.push(PathBuf::from("app").join(&norm));
     candidates.push(Path::new("..").join(&norm));
+    candidates.push(Path::new("../app").join(&norm));
     candidates.push(Path::new("../..").join(&norm));
+    candidates.push(Path::new("../../app").join(&norm));
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             candidates.push(dir.join(&norm));
             candidates.push(dir.join("data").join("flutter_assets").join(&norm));
             candidates.push(dir.join("..").join(&norm));
             candidates.push(dir.join("../..").join(&norm));
+            candidates.push(dir.join("../../app").join(&norm));
             candidates.push(dir.join("../../..").join(&norm));
+            candidates.push(dir.join("../../../app").join(&norm));
         }
     }
     candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../..").join(&norm));
+    candidates.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../app").join(&norm));
     candidates
         .into_iter()
         .find(|c| c.exists())
@@ -238,6 +244,8 @@ pub fn ass_font(name: &str) -> (String, bool, bool) {
         ("Archivo Black".to_string(), false, false)
     } else if n.contains("crimson") {
         ("Crimson Text".to_string(), false, false)
+    } else if n.contains("times") {
+        ("Times New Roman".to_string(), true, false)
     } else if n.contains("anton") {
         ("Anton".to_string(), false, false)
     } else if n.contains("poppins") && n.contains("black") {

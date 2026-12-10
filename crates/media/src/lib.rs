@@ -12,6 +12,7 @@ pub mod caption;
 pub mod caption_build;
 pub mod caption_editorial_red;
 pub mod caption_lockup;
+pub mod caption_malaka_card;
 pub mod caption_quote_card;
 pub mod caption_seamless_crimson;
 mod font_widths;
@@ -1100,7 +1101,33 @@ impl FfmpegMedia {
             return Err(CoreError::Validation("Clip duration must be positive".to_string()));
         }
 
-        let ass_suffix = ass_path.map(ass_filter_suffix).unwrap_or_default();
+        let (ass_suffix, glass_ass_suffix) = match ass_path {
+            Some(path) => {
+                let split_pair = tokio::fs::read_to_string(path)
+                    .await
+                    .ok()
+                    .and_then(|raw| caption_malaka_card::split_malaka_glass_ass(&raw));
+                if let Some((normal_ass, glass_ass)) = split_pair {
+                    let stem = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("sub");
+                    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+                    let normal_path = parent.join(format!("{stem}_normal.ass"));
+                    let glass_path = parent.join(format!("{stem}_glass.ass"));
+                    if tokio::fs::write(&normal_path, normal_ass).await.is_ok()
+                        && tokio::fs::write(&glass_path, glass_ass).await.is_ok()
+                    {
+                        (ass_filter_suffix(&normal_path), ass_filter_suffix(&glass_path))
+                    } else {
+                        (ass_filter_suffix(path), String::new())
+                    }
+                } else {
+                    (ass_filter_suffix(path), String::new())
+                }
+            }
+            None => (String::new(), String::new()),
+        };
 
         let owned_plan;
         let resolved_plan = match opts.resolved {
@@ -1111,7 +1138,7 @@ impl FfmpegMedia {
             }
         };
 
-        let wants_face_follow = matches!(crop_mode, "face_follow" | "face" | "face_tracking" | "center" | "crop_9_16" | "frame_3x4");
+        let wants_face_follow = matches!(crop_mode, "crop" | "face_follow" | "face" | "face_tracking" | "center" | "crop_9_16" | "frame_3x4");
         let empty_plan;
         let plan = match resolved_plan {
             Some(p) => p,
@@ -1173,11 +1200,11 @@ impl FfmpegMedia {
             .and_then(|s| s.pointer("/clip_style/typography/align"))
             .and_then(|v| v.as_str())
             .unwrap_or("center");
-        let face_cx = opts.face_track.and_then(transform::face_cx_median);
-        // Dengan pan schedule: bias dasar di tengah; pan ±4.6% menggeser wajah menjauhi teks.
+        // Tanpa pan schedule (mis. Podcast Kinetik Grid 1/2): `align: "auto"` harus tetap
+        // memfokuskan kamera tepat di tengah pembicara aktif (0.5), bukan menggeser permanen
+        // ke 0.68/0.32. Offset statis hanya untuk align eksplisit `"left"` / `"right"`.
         let face_bias_x = if opts.face_bias_schedule.is_empty() {
-            let text_side = caption_build::text_side_for_align(align, face_cx);
-            transform::face_bias_x_for_text_side(text_side)
+            transform::face_bias_x_from_align(Some(align))
         } else {
             0.5
         };
@@ -1196,6 +1223,7 @@ impl FfmpegMedia {
             target_h,
             duration_s: duration,
             ass_suffix: &ass_suffix,
+            glass_ass_suffix: &glass_ass_suffix,
             time_offset_s: opts.time_offset_s,
             base_out: opts.base_output.is_some(),
             clean_out: opts.clean_output.is_some(),

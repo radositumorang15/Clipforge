@@ -1,0 +1,81 @@
+{
+  "id": "malaka_editorial_card",
+  "name": "Malaka Editorial 4:3 + Yellow Flash",
+  "description": "Kartu video 4:3 bersudut bulat di kanvas hitam dengan grade low-key hangat, tipografi serif editorial (Crimson Text + Playfair Italic), kotak putih dinamis, & transisi flash kuning modern di dalam kartu.",
+  "source": "builtin",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": true
+  },
+  "camera": {
+    "mode": "smooth",
+    "punch_zoom": 1.02,
+    "cut_min_ms": 3400,
+    "cut_max_ms": 5600,
+    "framing": "card_inset",
+    "split_screen": false,
+    "split_every": 4,
+    "opening_zoom": 1.0,
+    "opening_ms": 0,
+    "card": {
+      "width_pct_canvas": 0.9,
+      "aspect_w_over_h": 1.3333,
+      "corner_radius_pct_canvas_w": 0.087,
+      "center_y_pct_canvas": 0.5,
+      "background": "#000000",
+      "border_width_px": 0,
+      "shadow": false
+    }
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Times New Roman",
+    "support_font": "Times New Roman",
+    "emphasis_size": 144.0,
+    "support_size": 60.0,
+    "color": "#F8F7F2",
+    "emphasis_color": "#E11D2E",
+    "uppercase": false,
+    "emphasis_uppercase": false,
+    "position_y": 0.62,
+    "shadow": 0.25,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "malaka_card",
+    "accent_color": null,
+    "accent_style": "box",
+    "accent_font": null,
+    "accent_label": null,
+    "accent_every": 3,
+    "glow": 0.0,
+    "hook_title": false,
+    "hook_behind": false,
+    "caption_behind": false,
+    "palette": ["#E11D2E", "#F5F4EF", "#FACC15"],
+    "align": "auto",
+    "reveal_scale": 0.0,
+    "text_anim": "malaka_editorial"
+  },
+  "grade": {
+    "preset": "low_key_neutral_warm",
+    "intensity": 0.85,
+    "vignette": 0.25,
+    "grain": 0.0,
+    "right_shadow": 0.0,
+    "side_vignette": 0.0,
+    "top_shadow": 0.0,
+    "text_side_shadow": 0.0
+  },
+  "effects": {
+    "hit_frames": 0,
+    "hit_style": "flash_yellow",
+    "text_card_every_s": 0,
+    "cut_flash_every": 3,
+    "end_fade_ms": 650,
+    "black_tail_ms": 300
+  },
+  "director_notes": "Kartu 4:3 bersudut bulat di atas kanvas hitam murni dengan grade low-key hangat. Gunakan Crimson Text tegak ramping untuk solo hero & stack progresif tanpa fade lambat, Playfair Display Italic untuk istilah asing, Crimson Text merah (#E11D2E) untuk kontras kapital, kotak putih bertingkat rapat yang membesar mengikuti kata, dan flash kuning modern di dalam kartu."
+}

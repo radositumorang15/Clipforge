@@ -21,6 +21,12 @@ const SMALL_WORDS: &[&str] = &[
     "has", "have", "had", "may", "might", "must", "own", "also", "too", "yg", "dgn", "utk", "dalam", "oleh", "para",
     "si", "sang", "agar", "supaya", "namun", "walau", "meski", "pernah", "sedang", "masih", "belum", "tidak", "nggak",
     "gak", "ga", "enggak", "bukan", "jangan", "kami", "anda", "kalian", "ia", "beliau", "lebih", "paling", "sangat",
+    // Filler & kata hubung percakapan Indonesia agar sorotan kuning jatuh di kata kunci bermakna
+    "yang", "di", "ke", "dari", "dan", "atau", "aku", "gue", "gua", "lu", "lo", "dia", "kita", "mereka",
+    "tapi", "kalau", "kalo", "soalnya", "setelah", "apa", "itu", "ini", "tuh", "nih", "sih", "ya", "iya",
+    "lah", "kan", "kok", "dong", "deh", "sama", "jadi", "jadinya", "adalah", "buat", "bisa", "ada",
+    "udah", "sudah", "terus", "trus", "cuma", "cuman", "kayak", "kaya", "gitu", "gini", "banget", "juga",
+    "lagi", "memang", "emang", "padahal", "misalnya", "beberapa", "nah", "wah", "oh", "eh", "nya",
 ];
 
 const MAX_BIG_ROWS: usize = 4;
@@ -676,6 +682,28 @@ pub fn shadow_windows_with_face(
         .collect()
 }
 
+/// Jendela shadow bawah lembut untuk stanza `center` non-card (close-up pembicara di tengah).
+pub fn bottom_shadow_windows_with_face(
+    stanzas: &[Stanza],
+    align: &str,
+    face_cx: Option<f64>,
+    face_samples: &[(f64, f64)],
+) -> Vec<(f64, f64)> {
+    let sides = assign_stanza_sides_with_face(stanzas, align, false, face_cx, face_samples);
+    stanzas
+        .iter()
+        .zip(sides.iter())
+        .filter_map(|(s, side)| {
+            if *side != "center" || s.card {
+                return None;
+            }
+            let start = (s.start_s - SHADOW_RIGHT_LEAD_S).max(0.0);
+            let end = (s.end_s + SHADOW_TAIL_S).max(start + SHADOW_LEFT_WIPE_S + SHADOW_FADE_OUT_S);
+            Some((start, end))
+        })
+        .collect()
+}
+
 /// Jendela shadow per stanza. `(start_s, end_s, is_right)`.
 pub fn shadow_windows(stanzas: &[Stanza], align: &str, face_cx: Option<f64>) -> Vec<(f64, f64, bool)> {
     shadow_windows_with_face(stanzas, align, face_cx, &[])
@@ -706,13 +734,23 @@ fn calm_enter_sample(t_ms: f64, rise_px: f64, blur0: f64) -> (f64, f64, f64, u32
 }
 
 /// Keluar calm: blur-out, geser, dan fade-out berjalan serempak dalam 120-220 ms (accel 1.5).
-fn calm_exit_tags(x: f64, y: f64, slide_sign: f64, frame_w: f64, dur_ms: u32) -> String {
+/// `start_alpha` & `start_blur` dibedakan untuk layer utama vs shadow agar shadow tidak
+/// pernah berubah menjadi teks hitam pekat (ghost) saat keluar.
+fn calm_exit_tags(
+    x: f64,
+    y: f64,
+    slide_sign: f64,
+    frame_w: f64,
+    dur_ms: u32,
+    start_alpha: &str,
+    start_blur: f64,
+) -> String {
     let s = frame_w / 1024.0;
     let d = dur_ms.clamp(120, 220);
     let x2 = x + slide_sign * 32.0 * s;
-    let blur_peak = (8.0 * s).clamp(4.0, 12.0);
+    let blur_peak = (start_blur + 8.0 * s).clamp(4.0, 14.0);
     format!(
-        "\\move({x:.0},{y:.0},{x2:.0},{y:.0},0,{d})\\blur0\\alpha&H00&\\t(0,{d},1.5,\\blur{blur_peak:.1}\\alpha&HFF&)"
+        "\\move({x:.0},{y:.0},{x2:.0},{y:.0},0,{d})\\blur{start_blur:.1}\\alpha&H{start_alpha}&\\t(0,{d},1.5,\\blur{blur_peak:.1}\\alpha&HFF&)"
     )
 }
 
@@ -814,8 +852,14 @@ pub fn events_with_face(
         let (exit_dur_ms, exit_end_s) = if calm && has_next && exit_at_s < dur - 0.05 {
             let raw = ((s.end_s - (s.start_s + exit_at_s)) * 1000.0).round() as u32;
             let want = raw.max(EXIT_MIN_MS);
-            let end_s = (s.start_s + exit_at_s + want as f64 / 1000.0).max(s.end_s);
-            (want, end_s)
+            let mut end_s = (s.start_s + exit_at_s + want as f64 / 1000.0).max(s.end_s);
+            if CALM_CROSSFADE_S <= 0.001 {
+                if let Some(next) = stanzas.get(si + 1) {
+                    end_s = end_s.min(next.start_s);
+                }
+            }
+            let clamped_ms = ((end_s - (s.start_s + exit_at_s)) * 1000.0).round().max(0.0) as u32;
+            (clamped_ms, end_s)
         } else {
             (0u32, s.end_s)
         };
@@ -879,7 +923,7 @@ pub fn events_with_face(
 
                 // 1 event tunggal: libass menginterpolasi subpixel mulus tanpa patah antar segmen
                 let enter_tag = if is_opening_immediate {
-                    "\\blur0\\alpha&H00&".to_string()
+                    "\\blur12.0\\alpha&H55&\\t(0,460,0.42,\\blur0\\alpha&H00&)".to_string()
                 } else {
                     format!(
                         "\\move({dx0:.1},{dy0:.1},{x:.1},{y:.1},0,{ENTER_MS})\\blur{blur0:.1}\\alpha&HFF&\\t(0,{BLUR_MS},0.42,\\blur0\\alpha&H00&)"
@@ -890,10 +934,14 @@ pub fn events_with_face(
                     let sx = x + sh * 0.55;
                     let sy = y + sh * 0.9;
                     let s_enter = if is_opening_immediate {
-                        format!("\\blur{:.1}\\alpha&H45&", sh * 1.4)
+                        format!(
+                            "\\blur{:.1}\\alpha&H90&\\t(0,460,0.42,\\blur{:.1}\\alpha&H68&)",
+                            12.0 + sh * 1.4,
+                            sh * 1.4
+                        )
                     } else {
                         format!(
-                            "\\move({:.1},{:.1},{sx:.1},{sy:.1},0,{ENTER_MS})\\blur{:.1}\\alpha&HFF&\\t(0,{BLUR_MS},0.42,\\blur{:.1}\\alpha&H45&)",
+                            "\\move({:.1},{:.1},{sx:.1},{sy:.1},0,{ENTER_MS})\\blur{:.1}\\alpha&HFF&\\t(0,{BLUR_MS},0.42,\\blur{:.1}\\alpha&H68&)",
                             sx - rise_px * DX_RATIO,
                             sy + rise_px,
                             blur0 + sh * 1.4,
@@ -910,17 +958,17 @@ pub fn events_with_face(
                     p.style
                 ));
 
-                // Event keluar singkat (380ms) — blur, geser, dan fade-out serempak
-                if has_next && exit_at_s < dur - 0.05 && exit_dur_ms >= EXIT_MIN_MS {
+                // Event keluar singkat (120-220ms) — blur, geser, dan fade-out serempak tanpa ghost hitam
+                if has_next && exit_at_s < dur - 0.05 && exit_dur_ms >= 100 {
                     let exit_start = hold_end.as_str();
-                    let exit_tag = calm_exit_tags(x, y, slide_sign, w, exit_dur_ms);
+                    let exit_tag = calm_exit_tags(x, y, slide_sign, w, exit_dur_ms, "00", 0.0);
                     if t.shadow > 0.0 {
                         let sx = x + sh * 0.55;
                         let sy = y + sh * 0.9;
                         out.push_str(&format!(
-                            "Dialogue: {layer_sh},{exit_start},{exit_end},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}{italic_tag}\\1c&H000000&\\alpha&H45&{}}}{plain}\n",
+                            "Dialogue: {layer_sh},{exit_start},{exit_end},{},,0,0,0,,{{\\an4\\pos({sx:.0},{sy:.0})\\fs{fs:.0}{fscx_tag}{italic_tag}\\1c&H000000&{}}}{plain}\n",
                             p.style,
-                            calm_exit_tags(sx, sy, slide_sign, w, exit_dur_ms),
+                            calm_exit_tags(sx, sy, slide_sign, w, exit_dur_ms, "68", sh * 1.4),
                         ));
                     }
                     out.push_str(&format!(
