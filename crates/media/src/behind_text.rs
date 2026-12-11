@@ -85,6 +85,38 @@ pub fn ass_dialogue_spans(ass: &str) -> Vec<(f64, f64)> {
     out
 }
 
+/// Pertahankan hanya baris `Dialogue:` yang tumpang tindih dengan rentang `[span_start, span_end]`.
+/// Wajib dipakai saat `apply_behind_layers` memproses beberapa span matte secara terpisah agar
+/// span `i` TIDAK membakar ulang teks milik span lain tanpa mask (menimpa muka pembicara).
+pub fn filter_ass_dialogues_in_span(ass: &str, span_start: f64, span_end: f64) -> String {
+    let mut out = String::with_capacity(ass.len());
+    let mut kept = 0usize;
+    for line in ass.lines() {
+        let Some(rest) = line.strip_prefix("Dialogue:") else {
+            out.push_str(line);
+            out.push('\n');
+            continue;
+        };
+        let bits: Vec<&str> = rest.trim_start().splitn(10, ',').collect();
+        if bits.len() < 3 {
+            continue;
+        }
+        let (Some(a), Some(b)) = (parse_ass_clock(bits[1].trim()), parse_ass_clock(bits[2].trim())) else {
+            continue;
+        };
+        if b > span_start - 0.05 && a < span_end + 0.05 {
+            out.push_str(line);
+            out.push('\n');
+            kept += 1;
+        }
+    }
+    if kept == 0 {
+        String::new()
+    } else {
+        out
+    }
+}
+
 /// Geser semua timestamp Dialogue ASS (format `H:MM:SS.cc`) sebesar `delta_s` detik.
 /// Dipakai saat ASS relatif awal klip dibakar ke file preview yang t=0 di tengah klip.
 pub fn shift_ass_times(ass: &str, delta_s: f64) -> String {
@@ -249,5 +281,16 @@ mod tests {
         );
         assert!(merged.contains("Style: A,") && merged.contains("Style: B,"));
         assert!(merged.contains(",,a") && merged.contains(",,b"));
+    }
+
+    #[test]
+    fn filter_ass_dialogues_keeps_only_active_span() {
+        let doc = "[Script Info]\nPlayResX: 1080\n\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n\
+            Dialogue: 2,0:00:03.56,0:00:04.64,QPunch,,0,0,0,,DIA JAHAT\n\
+            Dialogue: 2,0:00:19.50,0:00:20.84,QPunch,,0,0,0,,MOHONNYA\n";
+        let s0 = filter_ass_dialogues_in_span(doc, 3.56, 4.64);
+        assert!(s0.contains("DIA JAHAT") && !s0.contains("MOHONNYA"), "span 0 bocor:\n{s0}");
+        let s1 = filter_ass_dialogues_in_span(doc, 19.50, 20.84);
+        assert!(s1.contains("MOHONNYA") && !s1.contains("DIA JAHAT"), "span 1 bocor:\n{s1}");
     }
 }

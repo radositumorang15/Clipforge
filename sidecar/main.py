@@ -1066,7 +1066,7 @@ MATTE_WIDTH_DRAFT = int(os.getenv("CLIPFORGE_MATTE_WIDTH_DRAFT", "384"))
 # Lebar mask keluaran (guided filter di resolusi ini); export ≈ lebar video penuh.
 MATTE_OUT_WIDTH = int(os.getenv("CLIPFORGE_MATTE_OUT_WIDTH", "1080"))
 # Preview: resolusi rendah = cepat; kualitas penuh hanya di Export.
-MATTE_OUT_WIDTH_DRAFT = int(os.getenv("CLIPFORGE_MATTE_OUT_WIDTH_DRAFT", "360"))
+MATTE_OUT_WIDTH_DRAFT = int(os.getenv("CLIPFORGE_MATTE_OUT_WIDTH_DRAFT", "540"))
 MATTE_MAX_FRAMES = 900
 # ~4 s @30fps draft: cukup lihat posisi aset; Export memakai rentang penuh.
 MATTE_MAX_FRAMES_DRAFT = 120
@@ -1177,43 +1177,45 @@ def _rvm_alpha_to_mask(
     if w != out_w:
         a = cv2.resize(a, (out_w, max(2, int(round(h * out_w / w)))), interpolation=cv2.INTER_LINEAR)
         h, w = a.shape[:2]
-    # Siluet: blur menghilangkan gumpalan helai (sumber gelombang).
-    sigma = max(2.0, w * (0.009 if soft else 0.004))
-    a = cv2.GaussianBlur(a, (0, 0), sigmaX=sigma)
-    # Soft: ambang lebih rendah + hole-fill lebih agresif → baju putih tidak "pecah".
-    # Hard/export: ambang tinggi buang kabut alpha di sisi bayangan (kanan).
-    thr = 0.42 if soft else 0.52
-    core = (a > thr).astype(np.uint8)
+    # Pertahankan detail alpha alami RVM di tepi rambut/bahu sambil mengisi lubang kecil di dalam tubuh
+    a_raw = np.clip(a, 0.0, 1.0)
+    sigma = max(1.2, w * (0.0045 if soft else 0.0028))
+    a_s = cv2.GaussianBlur(a_raw, (0, 0), sigmaX=sigma)
+    thr = 0.44 if soft else 0.50
+    core = (a_s > thr).astype(np.uint8)
     core = _fill_small_holes(core * 255, 0.012 if soft else 0.004)
-    # Morph close: kontur kanan/kiri lebih rata sebelum choke.
-    ck = max(3, int(round(w * 0.004)) | 1)
+    ck = max(3, int(round(w * 0.0035)) | 1)
     core = cv2.morphologyEx(core, cv2.MORPH_CLOSE, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (ck, ck)))
-    # Choke ~3–4 px: hilangkan fringe gelap yang menempel di rambut (paling kelihatan di kanan).
-    choke = max(3, int(round(w * (0.0038 if soft else 0.0025))) | 1)
-    core = cv2.erode(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (choke, choke)))
-    # Feather lebih ketat ke luar: soft di dalam, luar cepat jatuh ke 0 (kurang halo).
-    feather = max(2.5, w * (0.0042 if soft else 0.003))
-    dist_in = cv2.distanceTransform(core, cv2.DIST_L2, 5)
-    dist_out = cv2.distanceTransform(cv2.bitwise_not(core), cv2.DIST_L2, 5)
+    # Choke tipis (1-2px) untuk buang halo luar tanpa menggerogoti bahu/rambut
+    choke = max(1, int(round(w * (0.0018 if soft else 0.0015))) | 1)
+    if choke >= 3:
+        core_in = cv2.erode(core, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (choke, choke)))
+    else:
+        core_in = core
+    # Gabungkan inti solid (interior 100%) dengan alpha alami RVM di pita tepi -> sub-piksel halus ala Rotobrush
+    feather = max(1.6, w * (0.0024 if soft else 0.0018))
+    dist_in = cv2.distanceTransform(core_in, cv2.DIST_L2, 5)
+    dist_out = cv2.distanceTransform(cv2.bitwise_not(core_in), cv2.DIST_L2, 5)
     signed = dist_in.astype(np.float32) - dist_out.astype(np.float32)
-    # Bias ke dalam: pusat softstep digeser sedikit ke dalam siluet.
-    a = np.clip(0.55 + signed / (2.0 * feather), 0.0, 1.0)
-    a = a * a * (3.0 - 2.0 * a)
+    a_geo = np.clip(0.52 + signed / (2.0 * feather), 0.0, 1.0)
+    a_geo = a_geo * a_geo * (3.0 - 2.0 * a_geo)
+    # Di dalam tubuh solid pakai max(a_geo, a_raw), di luar core tetap dibatasi a_geo agar tidak bocor
+    a = np.where(core > 0, np.clip(0.55 * a_geo + 0.45 * a_raw, 0.0, 1.0), a_geo * a_raw)
     if guide_bgr is not None:
         gh, gw = guide_bgr.shape[:2]
         if gw != w or gh != h:
             guide_bgr = cv2.resize(guide_bgr, (w, h), interpolation=cv2.INTER_AREA)
-        # Guide: abu-abu + sedikit edge map — tepi kanan/kiri mengikuti rambut asli.
+        # Guided filter menempelkan tepi alpha presisi ke kontur rambut/kacamata/bahu RGB asli
         gray = cv2.cvtColor(guide_bgr, cv2.COLOR_BGR2GRAY).astype(np.float32) / 255.0
         edges = cv2.Sobel(gray, cv2.CV_32F, 1, 0, ksize=3)
         edges = np.abs(edges)
         edges = edges / (float(edges.max()) + 1e-6)
-        guide = np.clip(gray * 0.65 + edges * 0.35, 0.0, 1.0)
-        r = max(3, int(w * 0.006))
-        a = _guided_filter(guide, a, r, 5e-4)
+        guide = np.clip(gray * 0.70 + edges * 0.30, 0.0, 1.0)
+        r = max(2, int(w * 0.0045))
+        a = _guided_filter(guide, a, r, 3.5e-4)
         a = np.clip(a, 0.0, 1.0)
-        # Crush tipis di luar: fringe sisa di sisi terang (kanan) hilang.
-        a = np.clip((a - 0.10) / 0.85, 0.0, 1.0)
+        # Crush tipis di luar: fringe sisa hilang, kontur rambut tetap halus alami
+        a = np.clip((a - 0.08) / 0.86, 0.0, 1.0)
         a = a * a * (3.0 - 2.0 * a)
     return (a * 255.0).astype(np.uint8)
 
@@ -1299,13 +1301,21 @@ def person_matte(req: PersonMatteRequest):
 
     def emit_rvm(j: int, alpha: "np.ndarray", guide: "np.ndarray | None") -> None:
         nonlocal written, mask_h, key_masks, prev_mask
-        # Soft feather selalu — draft tanpa soft = alpha bolong → baju/latar "pecah-pecah".
-        # Guided filter tetap export-only (mahal); preview cukup soft+EMA.
+        # Guided filter aktif juga pada preview (sangat cepat di 540px) agar tepi rambut/bahu
+        # langsung tajam sub-piksel ala Rotobrush, bebas halo buram.
         m = _rvm_alpha_to_mask(
-            alpha, out_w, soft=True, guide_bgr=None if req.draft else guide
+            alpha, out_w, soft=True, guide_bgr=guide
         )
         if prev_mask is not None and prev_mask.shape == m.shape:
-            m = cv2.addWeighted(m, ema, prev_mask, 1.0 - ema, 0)
+            # Motion-adaptive EMA: piksel diam tetap stabil bebas jitter,
+            # piksel bergerak cepat (tangan/kepala) langsung menempel instan tanpa jejak blur/lag!
+            diff = np.abs(m.astype(np.float32) - prev_mask.astype(np.float32))
+            w_cur = np.clip(ema + (diff / 40.0) * (0.94 - ema), ema, 0.94)
+            m = np.clip(
+                m.astype(np.float32) * w_cur + prev_mask.astype(np.float32) * (1.0 - w_cur),
+                0.0,
+                255.0,
+            ).astype(np.uint8)
         cover = float((m > 128).mean())
         if cover < min_cover and key_masks:
             m = key_masks[max(key_masks.keys())].copy()
@@ -1320,6 +1330,48 @@ def person_matte(req: PersonMatteRequest):
         key_masks = {j: m}
         prev_mask = m
 
+    card_roi: "tuple[int, int, int, int] | None" = None
+    roi_checked = False
+
+    def _prep_rvm_input(inp_bgr: "np.ndarray") -> "tuple[np.ndarray, float]":
+        nonlocal card_roi, roi_checked
+        ih, iw = inp_bgr.shape[:2]
+        if not roi_checked:
+            roi_checked = True
+            gray = cv2.cvtColor(inp_bgr, cv2.COLOR_BGR2GRAY)
+            top_bar = int(gray[:max(1, int(ih * 0.12)), :].max())
+            bot_bar = int(gray[min(ih - 1, int(ih * 0.88)):, :].max())
+            if top_bar < 10 and bot_bar < 10:
+                ys = np.where(gray.max(axis=1) >= 12)[0]
+                xs = np.where(gray.max(axis=0) >= 12)[0]
+                if ys.size > ih * 0.20 and xs.size > iw * 0.50:
+                    card_roi = (int(ys[0]), int(ys[-1]) + 1, int(xs[0]), int(xs[-1]) + 1)
+        work = inp_bgr[card_roi[0]:card_roi[1], card_roi[2]:card_roi[3]] if card_roi is not None else inp_bgr
+        rgb = cv2.cvtColor(work, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
+        # Pada kartu gelap (quote_charcoal_silver / olive_low_key), angkat gamma bayangan khusus input RVM
+        # agar baju hitam pembicara terpisah tegas dari dinding gelap di belakangnya.
+        if card_roi is not None and float(rgb.mean()) < 0.28:
+            rgb = np.power(np.clip(rgb, 0.0, 1.0), 0.72)
+        src_t = rgb.transpose(2, 0, 1)[None]
+        ds = min(1.0, (rvm_base * 1.25 if card_roi is not None else rvm_base) / float(max(work.shape[1], 1)))
+        return src_t, ds
+
+    def _unpack_pha(pha_2d: "np.ndarray", full_h: int, full_w: int) -> "np.ndarray":
+        if card_roi is None:
+            return pha_2d
+        full = np.zeros((full_h, full_w), dtype=np.float32)
+        y0, y1, x0, x1 = card_roi
+        if pha_2d.shape != (y1 - y0, x1 - x0):
+            pha_2d = cv2.resize(pha_2d, (x1 - x0, y1 - y0), interpolation=cv2.INTER_LINEAR)
+        full[y0:y1, x0:x1] = pha_2d
+        return full
+
+    def _shot_thumb(inp_bgr: "np.ndarray") -> "np.ndarray":
+        work = inp_bgr[card_roi[0]:card_roi[1], card_roi[2]:card_roi[3]] if card_roi is not None else inp_bgr
+        gray = cv2.cvtColor(work, cv2.COLOR_BGR2GRAY)
+        return cv2.resize(gray, (64, 48), interpolation=cv2.INTER_AREA).astype(np.float32)
+
+    prev_thumb: "np.ndarray | None" = None
     try:
         for p in range(preroll):
             ok, frame = cap.read()
@@ -1328,8 +1380,12 @@ def person_matte(req: PersonMatteRequest):
             fh, fw = frame.shape[:2]
             out_w = min(out_w, fw)
             inp = frame if fw == out_w else cv2.resize(frame, (out_w, max(2, int(round(fh * out_w / fw)))), interpolation=cv2.INTER_AREA)
-            src_t = cv2.cvtColor(inp, cv2.COLOR_BGR2RGB).astype(np.float32).transpose(2, 0, 1)[None] / 255.0
-            ds = np.array([min(1.0, rvm_base / float(out_w))], np.float32)
+            src_t, ds_val = _prep_rvm_input(inp)
+            thumb = _shot_thumb(inp)
+            if prev_thumb is not None and float(np.abs(thumb - prev_thumb).mean()) > 18.0:
+                rec = [np.zeros([1, 1, 1, 1], np.float32)] * 4
+            prev_thumb = thumb
+            ds = np.array([ds_val], np.float32)
             _fgr, _pha, *rec = rvm.run(
                 None,
                 {"src": src_t, "r1i": rec[0], "r2i": rec[1], "r3i": rec[2], "r4i": rec[3], "downsample_ratio": ds},
@@ -1343,19 +1399,33 @@ def person_matte(req: PersonMatteRequest):
             out_w = min(out_w, fw)
             if rvm is not None:
                 inp = frame if fw == out_w else cv2.resize(frame, (out_w, max(2, int(round(fh * out_w / fw)))), interpolation=cv2.INTER_AREA)
-                src_t = cv2.cvtColor(inp, cv2.COLOR_BGR2RGB).astype(np.float32).transpose(2, 0, 1)[None] / 255.0
-                ds = np.array([min(1.0, rvm_base / float(out_w))], np.float32)
+                src_t, ds_val = _prep_rvm_input(inp)
+                thumb = _shot_thumb(inp)
+                if prev_thumb is not None and float(np.abs(thumb - prev_thumb).mean()) > 18.0:
+                    # Potongan kamera keras: flush frame sebelum cut lalu reset state rekuren & EMA
+                    # agar siluet dari kamera lama tidak pernah membayang (ghost) di kamera baru.
+                    if rvm_buf:
+                        base_cut = k - len(rvm_buf)
+                        for j in range(written, k):
+                            emit_rvm(j, rvm_buf[j - base_cut], frame_buf[j - base_cut])
+                        rvm_buf.clear()
+                        frame_buf.clear()
+                    rec = [np.zeros([1, 1, 1, 1], np.float32)] * 4
+                    prev_mask = None
+                prev_thumb = thumb
+                ds = np.array([ds_val], np.float32)
                 _fgr, pha, *rec = rvm.run(
                     None,
                     {"src": src_t, "r1i": rec[0], "r2i": rec[1], "r3i": rec[2], "r4i": rec[3], "downsample_ratio": ds},
                 )
-                rvm_buf.append(pha[0, 0].copy())
+                rvm_buf.append(_unpack_pha(pha[0, 0].copy(), inp.shape[0], inp.shape[1]))
                 frame_buf.append(inp)
                 half = win // 2
-                if len(rvm_buf) == half + 1:
-                    # Awal span: tulis frame 0..half-1 dari alpha mentah agar tidak menunggu penuh.
-                    for j in range(half):
-                        emit_rvm(j, rvm_buf[j], frame_buf[j])
+                if len(rvm_buf) == half + 1 and written <= k - half:
+                    # Awal span (atau awal shot baru pasca cut): tulis frame awal dari alpha mentah.
+                    start_j = k - len(rvm_buf) + 1
+                    for j in range(max(written, start_j), start_j + half):
+                        emit_rvm(j, rvm_buf[j - start_j], frame_buf[j - start_j])
                 if len(rvm_buf) == win:
                     emit_rvm(k - half, np.median(np.stack(rvm_buf), axis=0), frame_buf[half])
                     rvm_buf.pop(0)

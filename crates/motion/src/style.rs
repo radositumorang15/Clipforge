@@ -22,6 +22,9 @@ const BUILTIN_JSON: &[&str] = &[
     include_str!("../styles/seamless_crimson_grid.json"),
     include_str!("../styles/podcast_flash_blur_v2.json"),
     include_str!("../styles/malaka_editorial_card.json"),
+    include_str!("../styles/malaka_editorial_full.json"),
+    include_str!("../styles/crimson_cinema_card.json"),
+    include_str!("../styles/crimson_cinema_full.json"),
     include_str!("../styles/bold_hype.json"),
     include_str!("../styles/gaming.json"),
     include_str!("../styles/gaming_neon_pulse.json"),
@@ -490,6 +493,8 @@ pub const GRADE_PRESETS: &[&str] = &[
     "noir",
     "vibrant",
     "low_key_neutral_warm",
+    "olive_low_key",
+    "quote_charcoal_silver",
 ];
 pub const FONTS: &[&str] = &[
     "Montserrat Black",
@@ -511,9 +516,9 @@ pub const FONTS: &[&str] = &[
     "Times New Roman",
 ];
 pub const ACCENT_STYLES: &[&str] = &["color", "box", "serif"];
-pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked", "build", "kinetic_lockups", "editorial_red", "seamless_crimson", "malaka_card"];
+pub const LAYOUTS: &[&str] = &["fixed", "kinetic", "stacked", "build", "kinetic_lockups", "editorial_red", "seamless_crimson", "malaka_card", "crimson_cinema_card", "crimson_cinema_full"];
 pub const ALIGNS: &[&str] = &["auto", "left", "center", "right"];
-pub const FRAMINGS: &[&str] = &["crop", "blur_fill", "letterbox", "frame_3x4", "card_inset"];
+pub const FRAMINGS: &[&str] = &["crop", "blur_fill", "letterbox", "frame_3x4", "card_inset", "card_16x9"];
 
 impl ClipStyle {
     pub fn is_lockup(&self) -> bool {
@@ -654,7 +659,7 @@ impl ClipStyle {
             t.align = auto();
         }
         t.reveal_scale = finite_or(t.reveal_scale, 0.0).clamp(0.0, 0.6);
-        const TEXT_ANIM_OK: &[&str] = &["", "calm_rise", "blurfade", "word_blur", "pop", "kinetic", "quote_card", "jude_red", "crimson_blur", "malaka_editorial"];
+        const TEXT_ANIM_OK: &[&str] = &["", "calm_rise", "blurfade", "word_blur", "pop", "kinetic", "quote_card", "jude_red", "crimson_blur", "malaka_editorial", "crimson_cinema"];
         if !TEXT_ANIM_OK.contains(&t.text_anim.as_str()) {
             t.text_anim.clear();
         }
@@ -665,7 +670,7 @@ impl ClipStyle {
         fx.black_tail_ms = fx.black_tail_ms.min(2000);
         // "none" valid bila tanpa hit frame (Podcast Calm).
         // "flash_orange" = kilatan oranye ~270ms; "orange_glitch" = flash oranye lalu glitch RGB.
-        const HIT_OK: &[&str] = &["flash", "zoom_text", "none", "glitch_rec", "flash_orange", "orange_glitch", "flash_yellow"];
+        const HIT_OK: &[&str] = &["flash", "zoom_text", "none", "glitch_rec", "flash_orange", "orange_glitch", "flash_yellow", "film_burn_35mm"];
         if fx.hit_frames == 0 && (fx.hit_style == "none" || fx.hit_style.is_empty()) {
             fx.hit_style = "none".into();
         } else if !HIT_OK.contains(&fx.hit_style.as_str()) {
@@ -1619,15 +1624,22 @@ fn camera_cut_beats(words: &[WordTimestamp], total_ms: u32, style: &ClipStyle) -
     }
     cuts.push(total_ms.max(cuts.last().copied().unwrap_or(0) + 1));
 
+    let is_crimson = style.typography.text_anim == "crimson_cinema";
     cuts.windows(2)
         .enumerate()
         .map(|(k, w)| MotionBeat {
-            beat_id: format!("cut_{:03}", k + 1),
+            beat_id: if is_crimson {
+                format!("cc_cut_{:03}", k + 1)
+            } else {
+                format!("cut_{:03}", k + 1)
+            },
             start_ms: w[0],
             end_ms: w[1],
-            energy: 5,
+            energy: if is_crimson && k % 3 == 2 { 8 } else { 5 },
             mode: BeatMode::Plain,
-            custom: Some(if style.jump_cut() {
+            custom: Some(if is_crimson {
+                crimson_cinema_composition(k, w[1].saturating_sub(w[0]), style.camera.punch_zoom)
+            } else if style.jump_cut() {
                 cut_composition(k, style, w[1] - w[0], 1.0)
             } else {
                 drift_composition(k, style.camera.punch_zoom)
@@ -1636,6 +1648,36 @@ fn camera_cut_beats(words: &[WordTimestamp], total_ms: u32, style: &ClipStyle) -
             ..Default::default()
         })
         .collect()
+}
+
+/// Koreografi kamera Crimson Cinema (1:1 referensi sinematik):
+/// - Beat 0 (Hook): diam bersih 1.00x agar animasi slide-up & bar merah terbaca tegas.
+/// - Beat k%3==1: dorongan halus 1.00x → 1.08x membangun tensi.
+/// - Beat k%3==2: zoom-in klimaks dramatis 1.08x → 1.34x sepanjang beat (InOutSine).
+/// - Beat k%3==0 (k>0): snap-back tegas 260ms 1.34x → 1.00x (OutCubic), lalu tenang di 1.00x.
+fn crimson_cinema_composition(k: usize, dur_ms: u32, punch: f32) -> CustomComposition {
+    let climax = (punch + 0.06).clamp(1.26, 1.36);
+    let (from, to, ease_ms, ease) = if k == 0 {
+        (1.0, 1.0, 100u32, Ease::Linear)
+    } else if k % 3 == 1 {
+        (1.0, 1.08, dur_ms.max(400), Ease::InOutSine)
+    } else if k % 3 == 2 {
+        (1.08, climax, dur_ms.max(600), Ease::InOutSine)
+    } else {
+        (climax, 1.0, 260u32, Ease::OutCubic)
+    };
+    CustomComposition {
+        video: VideoTransform {
+            frame: FrameShape::Full,
+            scale_from: from,
+            scale_to: to,
+            dur_ms: ease_ms,
+            ease,
+            ..Default::default()
+        },
+        layers: Vec::new(),
+        background: None,
+    }
 }
 
 /// Framing per potongan (jump cut).
@@ -2377,5 +2419,36 @@ mod tests {
                 c.video.scale_from.is_finite() && c.video.scale_to.is_finite()
             })
         }));
+    }
+
+    #[test]
+    fn crimson_cinema_camera_has_climax_zoom_and_snap_back() {
+        for id in ["crimson_cinema_card", "crimson_cinema_full"] {
+            let style = builtin_styles()
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap_or_else(|| panic!("builtin {id}"));
+            let w = words(60);
+            let mut plan = SemanticMotionPlan {
+                beats: vec![MotionBeat {
+                    beat_id: "g1".into(),
+                    start_ms: 0,
+                    end_ms: 30_000,
+                    ..Default::default()
+                }],
+                ..Default::default()
+            };
+            apply_to_plan(&mut plan, &style, &w);
+            assert!(plan.beats.len() >= 4, "{id}: minimal 4 beat");
+            assert!(plan.beats[0].beat_id.starts_with("cc_cut_"));
+            let v0 = &plan.beats[0].custom.as_ref().unwrap().video;
+            let v1 = &plan.beats[1].custom.as_ref().unwrap().video;
+            let v2 = &plan.beats[2].custom.as_ref().unwrap().video;
+            let v3 = &plan.beats[3].custom.as_ref().unwrap().video;
+            assert!((v0.scale_from - 1.0).abs() < 1e-3 && (v0.scale_to - 1.0).abs() < 1e-3, "hook diam");
+            assert!(v1.scale_to > 1.05, "beat 1 drift halus");
+            assert!(v2.scale_to >= 1.30, "beat 2 zoom klimaks >=1.30x, got {}", v2.scale_to);
+            assert!(v3.scale_from >= 1.30 && (v3.scale_to - 1.0).abs() < 1e-3 && v3.dur_ms <= 300, "beat 3 snap-back 260ms");
+        }
     }
 }

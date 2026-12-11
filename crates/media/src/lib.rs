@@ -10,6 +10,7 @@ pub mod behind_text;
 pub mod camera_director;
 pub mod caption;
 pub mod caption_build;
+pub mod caption_crimson_cinema;
 pub mod caption_editorial_red;
 pub mod caption_lockup;
 pub mod caption_malaka_card;
@@ -1103,10 +1104,24 @@ impl FfmpegMedia {
 
         let (ass_suffix, glass_ass_suffix) = match ass_path {
             Some(path) => {
-                let split_pair = tokio::fs::read_to_string(path)
-                    .await
-                    .ok()
-                    .and_then(|raw| caption_malaka_card::split_malaka_glass_ass(&raw));
+                let raw_ass = tokio::fs::read_to_string(path).await.ok();
+                let split_pair: Option<(String, String)> = raw_ass.as_deref().and_then(|raw| {
+                    if let Some((normal_ass, glass_ass)) =
+                        caption_malaka_card::split_malaka_glass_ass(raw)
+                    {
+                        Some((normal_ass, glass_ass))
+                    } else if let Some((normal_gold_ass, glass_ass, _behind_punch_ass)) =
+                        caption_quote_card::split_quote_card_layers(raw)
+                    {
+                        // Quote Serif Kinetic Card v3:
+                        // - `normal_gold_ass` = hanya QGoldHalo/QGoldCore (render normal agar emas tetap hangat)
+                        // - `glass_ass` = seluruh teks putih editorial (textured EXCLUSION blend!)
+                        // - `behind_punch_ass` (`QPunch`) = dibakar terpisah di `apply_behind_layers` belakang person-matte!
+                        Some((normal_gold_ass, glass_ass))
+                    } else {
+                        None
+                    }
+                });
                 if let Some((normal_ass, glass_ass)) = split_pair {
                     let stem = path
                         .file_stem()
@@ -1115,10 +1130,28 @@ impl FfmpegMedia {
                     let parent = path.parent().unwrap_or_else(|| Path::new("."));
                     let normal_path = parent.join(format!("{stem}_normal.ass"));
                     let glass_path = parent.join(format!("{stem}_glass.ass"));
-                    if tokio::fs::write(&normal_path, normal_ass).await.is_ok()
-                        && tokio::fs::write(&glass_path, glass_ass).await.is_ok()
-                    {
-                        (ass_filter_suffix(&normal_path), ass_filter_suffix(&glass_path))
+                    let norm_ok = if normal_ass.trim().is_empty() {
+                        true
+                    } else {
+                        tokio::fs::write(&normal_path, &normal_ass).await.is_ok()
+                    };
+                    let glass_ok = if glass_ass.trim().is_empty() {
+                        true
+                    } else {
+                        tokio::fs::write(&glass_path, &glass_ass).await.is_ok()
+                    };
+                    if norm_ok && glass_ok {
+                        let norm_sfx = if normal_ass.trim().is_empty() {
+                            String::new()
+                        } else {
+                            ass_filter_suffix(&normal_path)
+                        };
+                        let glass_sfx = if glass_ass.trim().is_empty() {
+                            String::new()
+                        } else {
+                            ass_filter_suffix(&glass_path)
+                        };
+                        (norm_sfx, glass_sfx)
                     } else {
                         (ass_filter_suffix(path), String::new())
                     }
@@ -1393,7 +1426,7 @@ impl FfmpegMedia {
                 format!(
                     "{head}trim=start={start_s:.4}:end={end_s:.4},setpts=PTS-STARTPTS,format=rgba[fgt];\
                      [{matte_idx}:v][fgt]scale2ref=flags=bicubic[m0][fgt2];\
-                     [m0]format=gray,gblur=sigma=2.2,format=gray,setpts=PTS-STARTPTS[m];\
+                     [m0]format=gray,gblur=sigma=0.85,format=gray,setpts=PTS-STARTPTS[m];\
                      [fgt2][m]alphamerge,setpts=PTS+{start_s:.4}/TB[fgm];\
                      [bgt][fgm]overlay=0:0:eof_action=pass:format=auto,format=yuv420p[vout]"
                 )

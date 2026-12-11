@@ -173,7 +173,7 @@ fn apply_gaming_layout(opts: &mut MotionRenderOptions<'_>, edit_spec: &serde_jso
 /// Naikkan bila logika bake berubah tanpa ubah CARGO_PKG_VERSION (invalidasi cache preview).
 /// v13: Hook mandiri seperti Close — cold_open enabled selalu di-prepend.
 /// v16: Kinetik Grid 1 (klasik) vs Grid 2 (flash pada pergantian pembicara).
-const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v35";
+const PREVIEW_TEXT_FIX_REV: &str = "podcast-kinetik-grid-v1-v2-v45";
 
 /// Hash FNV-1a 128-bit deterministik lintas build/versi Rust (pengganti DefaultHasher).
 fn deterministic_hash_hex(chunks: &[&[u8]]) -> String {
@@ -718,6 +718,7 @@ fn style_framing(motion_spec: &serde_json::Value) -> Option<&'static str> {
         "letterbox" => Some("black"),
         "frame_3x4" => Some("frame_3x4"),
         "card_inset" => Some("card_inset"),
+        "card_16x9" => Some("card_16x9"),
         // Pakai "crop" (bukan alias "center") agar Flutter tab Format & BaseFill konsisten.
         "crop" => Some("crop"),
         "blur_fill" => Some("blur_fill"),
@@ -725,7 +726,7 @@ fn style_framing(motion_spec: &serde_json::Value) -> Option<&'static str> {
     }
 }
 
-/// Resolusi crop: gaming tetap dari edit; framing template `crop`/`frame_3x4`/`card_inset` menang atas
+/// Resolusi crop: gaming tetap dari edit; framing template `crop`/`frame_3x4`/`card_inset`/`card_16x9` menang atas
 /// blur letterbox Studio (Cut Teks / Poins / Word Stack). Selain itu edit_spec menang.
 fn resolve_crop_mode(edit_spec: &serde_json::Value, motion_spec: &serde_json::Value) -> String {
     let edit = edit_spec
@@ -736,7 +737,7 @@ fn resolve_crop_mode(edit_spec: &serde_json::Value, motion_spec: &serde_json::Va
         return "gaming".into();
     }
     if let Some(sf) = style_framing(motion_spec) {
-        let force = matches!(sf, "crop" | "frame_3x4" | "center" | "card_inset");
+        let force = matches!(sf, "crop" | "frame_3x4" | "center" | "card_inset" | "card_16x9");
         let edit_is_blur = matches!(edit, "" | "blur_fill" | "blur" | "blur_bg" | "auto_frame");
         if force || edit_is_blur || edit.is_empty() {
             return sf.into();
@@ -746,6 +747,62 @@ fn resolve_crop_mode(edit_spec: &serde_json::Value, motion_spec: &serde_json::Va
         return edit.into();
     }
     "blur_fill".into()
+}
+
+/// Resolusi mode framing final saat export agar selalu identik dengan Preview.
+/// Mode yang dipaksa gaya (`card_inset`, `frame_3x4`, `crop`, `center`) atau `gaming`
+/// TIDAK boleh ditimpa oleh sisa `edit_spec.background_mode` (mis. `"crop"` dari gaya sebelumnya).
+fn resolve_export_background_mode<'a>(
+    raw_edit_spec: &'a serde_json::Value,
+    motion_spec: &serde_json::Value,
+    crop_mode: &'a str,
+) -> &'a str {
+    let style_forces_framing = style_framing(motion_spec)
+        .is_some_and(|sf| matches!(sf, "crop" | "frame_3x4" | "center" | "card_inset" | "card_16x9"));
+    if crop_mode == "gaming"
+        || matches!(crop_mode, "card_inset" | "card_16x9" | "frame_3x4")
+        || style_forces_framing
+    {
+        crop_mode
+    } else {
+        raw_edit_spec
+            .get("background_mode")
+            .and_then(|v| v.as_str())
+            .filter(|m| !m.is_empty() && *m != "blur_bg" && *m != "blur_fill" && *m != "auto_frame")
+            .unwrap_or(crop_mode)
+    }
+}
+
+#[cfg(test)]
+mod export_framing_parity_tests {
+    use super::*;
+
+    #[test]
+    fn export_preserves_card_inset_and_frame_3x4_over_stale_background_mode() {
+        let edit = serde_json::json!({
+            "crop_mode": "crop",
+            "background_mode": "crop"
+        });
+        let malaka = serde_json::json!({
+            "clip_style": { "id": "malaka_editorial_card", "camera": { "framing": "card_inset" } }
+        });
+        let crop_mode = resolve_crop_mode(&edit, &malaka);
+        assert_eq!(crop_mode, "card_inset");
+        assert_eq!(
+            resolve_export_background_mode(&edit, &malaka, &crop_mode),
+            "card_inset"
+        );
+
+        let quote = serde_json::json!({
+            "clip_style": { "id": "quote_serif_kinetic_card", "camera": { "framing": "frame_3x4" } }
+        });
+        let crop_q = resolve_crop_mode(&edit, &quote);
+        assert_eq!(crop_q, "frame_3x4");
+        assert_eq!(
+            resolve_export_background_mode(&edit, &quote, &crop_q),
+            "frame_3x4"
+        );
+    }
 }
 
 /// Resolusi canvas export dari `edit_spec.aspect_ratio` + `edit_spec.resolution`.
@@ -3002,7 +3059,7 @@ impl PipelineOrchestrator {
                 && caption_spans.iter().any(|&(cs, ce)| cs < b && ce > a);
 
             let matte_fingerprint = deterministic_hash_hex(&[
-                b"matte-v1",
+                b"matte-v4-rotoedge",
                 matte_base_seed.as_bytes(),
                 format!(
                     "{video_start_abs_s:.3}|{matte_start:.3}|{matte_end:.3}|{}x{}|{draft}",
@@ -3023,11 +3080,16 @@ impl PipelineOrchestrator {
                 }
                 if with_captions {
                     if let Some(cap) = &caption_doc {
-                        doc = if doc.is_empty() {
-                            cap.clone()
-                        } else {
-                            clipforge_media::behind_text::merge_ass_docs(&doc, cap)
-                        };
+                        // Filter HANYA Dialogue pada span `[a, b]` ini agar iterasi span lain tidak
+                        // membakar ulang teks di luar rentang matte dan menimpa wajah pembicara!
+                        let span_cap = clipforge_media::behind_text::filter_ass_dialogues_in_span(cap, a, b);
+                        if !span_cap.is_empty() {
+                            doc = if doc.is_empty() {
+                                span_cap
+                            } else {
+                                clipforge_media::behind_text::merge_ass_docs(&doc, &span_cap)
+                            };
+                        }
                     }
                 }
                 if doc.is_empty() {
@@ -3774,6 +3836,57 @@ impl PipelineOrchestrator {
                             strength * 0.85,
                         );
                     }
+                }
+            } else if style.effects.hit_style == "film_burn_35mm" {
+                // Crimson Cinema 16:9 & Full: 35mm Film-Burn Light Leak 9 frame pada pergantian pembicara
+                // + titik klimaks (~72% durasi klip), diikuti babak penutup Hitam-Putih (B&W) dramatis.
+                let clip_dur = (end_s - start_s).max(0.1);
+                let cam_cuts = face
+                    .as_ref()
+                    .map(|f| f.camera_cut_times())
+                    .unwrap_or_default();
+                let mut burn_points: Vec<f64> = if cam_cuts.len() >= 2 {
+                    cam_cuts
+                        .iter()
+                        .copied()
+                        .enumerate()
+                        .filter(|(i, _)| (i + 1) % 2 == 0)
+                        .map(|(_, t)| t)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                // Pastikan selalu ada 1 transisi film-burn klimaks menuju babak B&W (~72% durasi, atau cut terdekat 62%..82%).
+                let target_climax = clip_dur * 0.72;
+                let climax_t = cam_cuts
+                    .iter()
+                    .copied()
+                    .filter(|&t| t >= clip_dur * 0.58 && t <= clip_dur * 0.84)
+                    .min_by(|a, b| {
+                        (a - target_climax)
+                            .abs()
+                            .partial_cmp(&(b - target_climax).abs())
+                            .unwrap_or(std::cmp::Ordering::Equal)
+                    })
+                    .unwrap_or(target_climax);
+                if climax_t > 1.8 && climax_t < clip_dur - 1.2 {
+                    if burn_points.iter().all(|&t| (t - climax_t).abs() >= 2.2) {
+                        burn_points.push(climax_t);
+                    }
+                    burn_points.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                    effects = TimedEffect::with_film_burn_35mm(effects, &burn_points, clip_dur, 1);
+                    effects = TimedEffect::with_bw_climax(effects, climax_t, clip_dur);
+                } else if !burn_points.is_empty() {
+                    effects = TimedEffect::with_film_burn_35mm(effects, &burn_points, clip_dur, 1);
+                }
+                // Versi Full 9:16 (`crimson_cinema_full`): beri scrim gradasi bawah halus agar
+                // teks poster Anton Putih & Merah Crimson tetap tegas kontras di atas baju/meja terang.
+                if style.camera.framing.as_deref() != Some("card_16x9") {
+                    effects = TimedEffect::with_text_bottom_shadow_pulses(
+                        effects,
+                        &[(0.0, clip_dur)],
+                        0.66,
+                    );
                 }
             } else if style.effects.hit_style == "flash_yellow" {
                 // Pasang yellow flash HANYA saat pembicara aktif benar-benar berganti
@@ -4605,15 +4718,8 @@ impl PipelineOrchestrator {
         let is_caption_disabled = !show_captions || edit_spec.preset.as_deref() == Some("none");
 
         let crop_mode = resolve_crop_mode(&raw_edit_spec, &motion_spec);
-        let background_mode: &str = if crop_mode == "gaming" {
-            "gaming"
-        } else {
-            raw_edit_spec
-                .get("background_mode")
-                .and_then(|v| v.as_str())
-                .filter(|m| !m.is_empty() && *m != "blur_bg" && *m != "blur_fill" && *m != "auto_frame")
-                .unwrap_or(crop_mode.as_str())
-        };
+        let background_mode: &str =
+            resolve_export_background_mode(&raw_edit_spec, &motion_spec, &crop_mode);
 
 
 

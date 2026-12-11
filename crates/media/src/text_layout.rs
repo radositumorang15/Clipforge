@@ -36,6 +36,8 @@ pub struct TextLayout {
     pub face_cx: Option<f64>,
     /// Sampel `(t, cx)` wajah di luar split-screen untuk menentukan sisi teks per stanza.
     pub face_samples: Vec<(f64, f64)>,
+    /// Waktu pergantian shot/pembicara (detik relatif klip) agar blok caption tidak bocor lintas cut.
+    pub camera_cuts: Vec<f64>,
     /// Rentang split-screen yang benar-benar dirender (detik relatif klip): caption otomatis
     /// ditaruh di garis sambungan agar tidak menutupi wajah atas maupun bawah.
     pub split: Vec<(f64, f64)>,
@@ -100,6 +102,7 @@ impl TextLayout {
             .filter(|s| s.cx.is_finite() && s.w >= 0.045)
             .map(|s| (s.t, s.cx))
             .collect();
+        self.camera_cuts = face.camera_cut_times();
         self
     }
 

@@ -86,6 +86,11 @@ pub fn styles(t: &TypographyRules, res_x: u32, res_y: u32) -> String {
     if t.layout == "malaka_card" || t.text_anim == "malaka_editorial" {
         return crate::caption_malaka_card::styles(t, res_x, res_y);
     }
+    if matches!(t.layout.as_str(), "crimson_cinema_card" | "crimson_cinema_full")
+        || t.text_anim == "crimson_cinema"
+    {
+        return crate::caption_crimson_cinema::styles(t, res_x, res_y);
+    }
     let k = res_x.min(res_y) as f64 / 1080.0;
     let back_alpha = (255.0 - 150.0 * t.shadow as f64).round().clamp(0.0, 255.0) as u8;
     let line = |name: &str, font: &str, size: f32, color: &str| {

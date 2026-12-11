@@ -332,8 +332,8 @@
     "type": "none"
   },
   "grade": {
-    "preset": "low_key_neutral_warm",
-    "intensity": 0.75,
+    "preset": "quote_charcoal_silver",
+    "intensity": 0.90,
     "measured_on_output_excluding_text": {
       "luma_percentiles": { "p1": 0, "p5": 0, "p25": 10, "p50": 43, "p75": 79, "p95": 105, "p99": 147 },
       "mean_saturation_pct": 11.2,

@@ -859,7 +859,10 @@ pub fn generate_caption_behind_ass(
     res_y: u32,
 ) -> Option<String> {
     let style = crate::caption_lockup::lockup_style(motion_spec)?;
-    if !style.typography.caption_behind {
+    let is_quote_card = style.typography.mode == "kinetic_lockups"
+        || style.typography.layout == "kinetic_lockups"
+        || style.typography.text_anim == "quote_card";
+    if !style.typography.caption_behind && !is_quote_card {
         return None;
     }
     let mut hits = motion_spec.map(crate::transform::hit_ranges).unwrap_or_default();
@@ -868,11 +871,18 @@ pub fn generate_caption_behind_ass(
     }
     let chosen = crate::caption_lockup::emphasis_words(motion_spec);
     let muted = |mid_s: f64| scene.is_some_and(|s| s.caption_muted_at((mid_s * 1000.0) as u32));
-    let events = if style.typography.mode == "kinetic_lockups"
-        || style.typography.layout == "kinetic_lockups"
-        || style.typography.text_anim == "quote_card"
-    {
-        crate::caption_quote_card::events(pages, &style, &chosen, res_x, res_y, layout.face_cx, muted)
+    let events = if is_quote_card {
+        crate::caption_quote_card::events_with_face(
+            pages,
+            &style,
+            &chosen,
+            res_x,
+            res_y,
+            layout.face_cx,
+            &layout.face_samples,
+            &layout.camera_cuts,
+            muted,
+        )
     } else if style.typography.layout == "editorial_red" || style.typography.text_anim == "jude_red" {
         crate::caption_editorial_red::events(pages, &style, &chosen, res_x, res_y, layout.face_cx, muted)
     } else if style.typography.layout == "seamless_crimson" || style.typography.text_anim == "crimson_blur" {
@@ -880,6 +890,10 @@ pub fn generate_caption_behind_ass(
         crate::caption_seamless_crimson::events(pages, &style, &chosen, &grid_ranges, res_x, res_y, muted)
     } else if style.typography.layout == "malaka_card" || style.typography.text_anim == "malaka_editorial" {
         crate::caption_malaka_card::events(pages, &style, &chosen, res_x, res_y, layout.face_cx, muted)
+    } else if matches!(style.typography.layout.as_str(), "crimson_cinema_card" | "crimson_cinema_full")
+        || style.typography.text_anim == "crimson_cinema"
+    {
+        crate::caption_crimson_cinema::events(pages, &style, &chosen, res_x, res_y, layout.face_cx, muted)
     } else if style.typography.layout == "build" {
         let cards = motion_spec.map(crate::transform::card_ranges).unwrap_or_default();
         let crossfade = if style.uses_calm_text_motion() {
@@ -920,6 +934,11 @@ pub fn generate_caption_behind_ass(
     ass.push_str("\n[Events]\n");
     ass.push_str("Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
     ass.push_str(&events);
+    if is_quote_card && !style.typography.caption_behind {
+        return crate::caption_quote_card::split_quote_card_layers(&ass)
+            .map(|(_, _, behind)| behind)
+            .filter(|b| !b.trim().is_empty());
+    }
     Some(ass)
 }
 
@@ -1080,13 +1099,15 @@ pub fn generate_ass_full(
                 || style.typography.layout == "kinetic_lockups"
                 || style.typography.text_anim == "quote_card"
             {
-                ass.push_str(&crate::caption_quote_card::events(
+                ass.push_str(&crate::caption_quote_card::events_with_face(
                     pages,
                     style,
                     &chosen,
                     res_x,
                     res_y,
                     layout.face_cx,
+                    &layout.face_samples,
+                    &layout.camera_cuts,
                     muted,
                 ));
             } else if style.typography.layout == "editorial_red" || style.typography.text_anim == "jude_red" {
@@ -1112,6 +1133,18 @@ pub fn generate_ass_full(
                 ));
             } else if style.typography.layout == "malaka_card" || style.typography.text_anim == "malaka_editorial" {
                 ass.push_str(&crate::caption_malaka_card::events(
+                    pages,
+                    style,
+                    &chosen,
+                    res_x,
+                    res_y,
+                    layout.face_cx,
+                    muted,
+                ));
+            } else if matches!(style.typography.layout.as_str(), "crimson_cinema_card" | "crimson_cinema_full")
+                || style.typography.text_anim == "crimson_cinema"
+            {
+                ass.push_str(&crate::caption_crimson_cinema::events(
                     pages,
                     style,
                     &chosen,

@@ -1,0 +1,82 @@
+{
+  "id": "crimson_cinema_card",
+  "name": "Crimson Cinema 16:9 + Film Burn",
+  "description": "Kartu widescreen 16:9 bersudut bulat halus di kanvas hitam murni dengan grade olive low-key, kolase tipografi Anton Putih & Merah Crimson (#D70015), clipped slide-up, sapuan bar merah, zoom klimaks 1.35x, & transisi 35mm Film Burn menuju babak B&W.",
+  "source": "builtin",
+  "graphics": {
+    "enabled": false,
+    "families": [],
+    "annotations": false,
+    "micro_items": false,
+    "sfx": true
+  },
+  "camera": {
+    "mode": "smooth",
+    "punch_zoom": 1.28,
+    "cut_min_ms": 3800,
+    "cut_max_ms": 7200,
+    "framing": "card_16x9",
+    "split_screen": false,
+    "split_every": 4,
+    "opening_zoom": 1.0,
+    "opening_ms": 0,
+    "card": {
+      "width_pct_canvas": 0.962,
+      "aspect_w_over_h": 1.7778,
+      "corner_radius_pct_canvas_w": 0.026,
+      "center_y_pct_canvas": 0.5,
+      "background": "#000000",
+      "border_width_px": 0,
+      "shadow": false
+    }
+  },
+  "typography": {
+    "mode": "lockup",
+    "emphasis_font": "Anton",
+    "support_font": "Anton",
+    "emphasis_size": 136.0,
+    "support_size": 56.0,
+    "color": "#FBFBFA",
+    "emphasis_color": "#FF1A1E",
+    "uppercase": false,
+    "emphasis_uppercase": false,
+    "position_y": 0.50,
+    "shadow": 0.20,
+    "outline": 0.0,
+    "apply_to_karaoke": true,
+    "layout": "crimson_cinema_card",
+    "accent_color": null,
+    "accent_style": "color",
+    "accent_font": "Anton",
+    "accent_label": null,
+    "accent_every": 2,
+    "glow": 0.35,
+    "glow_color": "#FFFFFF",
+    "hook_title": false,
+    "hook_behind": false,
+    "caption_behind": false,
+    "palette": ["#FBFBFA", "#D70015", "#D10007"],
+    "align": "auto",
+    "reveal_scale": 0.0,
+    "text_anim": "crimson_cinema"
+  },
+  "grade": {
+    "preset": "olive_low_key",
+    "intensity": 0.90,
+    "vignette": 0.48,
+    "grain": 0.0,
+    "right_shadow": 0.0,
+    "side_vignette": 0.0,
+    "top_shadow": 0.0,
+    "text_side_shadow": 0.0
+  },
+  "effects": {
+    "hit_frames": 0,
+    "hit_style": "film_burn_35mm",
+    "text_card_every_s": 0,
+    "cut_flash_every": 3,
+    "end_fade_ms": 0,
+    "black_tail_ms": 240
+  },
+  "director_notes": "Kartu widescreen 16:9 bersudut bulat halus (~28px) di atas kanvas hitam murni #000000. Grade olive low-key hangat dengan vignette dalam; tipografi Anton ultra-condensed mixed-case (Putih #FBFBFA & Merah Crimson #D70015) di ruang kosong samping pembicara dengan clipped slide-up, red highlighter sweep bar, rotasi editorial +2.5..3.5°, outer bloom klimaks, serta transisi 35mm film-burn 9 frame menuju babak resolusi hitam-putih (B&W)."
+}

@@ -941,8 +941,15 @@ pub fn build_camera_path_with_crop_aspect(
 
     let mut prev_zoom_end = 1.0_f64;
     for beat in &beats {
-        // Hit zoom_text sengaja memotong wajah (close-up ke mulut), jadi tidak ikut batas wajah
-        let cap = if beat.beat_id.starts_with("hit_") { zoom_cap.max(2.4) } else { zoom_cap };
+        // Hit zoom_text sengaja memotong wajah (close-up ke mulut), dan Crimson Cinema
+        // memakai drama zoom klimaks 1.00× → 1.34× → 1.00× seperti referensi sinematik.
+        let cap = if beat.beat_id.starts_with("hit_") {
+            zoom_cap.max(2.4)
+        } else if beat.beat_id.starts_with("cc_cut_") {
+            zoom_cap.max(1.38)
+        } else {
+            zoom_cap
+        };
         let cz = |z: f32| (z as f64).clamp(1.0, cap);
         let bs = beat.start_ms as f64 / 1000.0;
         let be = beat.end_ms as f64 / 1000.0;
@@ -1226,6 +1233,8 @@ pub enum BaseFill {
     Frame34,
     /// Kartu video 4:3 bersudut bulat (90% lebar kanvas, terpusat) di atas kanvas hitam murni.
     CardInset,
+    /// Kartu video 16:9 widescreen bersudut bulat halus (96.2% lebar kanvas, terpusat vertikal) di atas kanvas hitam murni (Crimson Cinema).
+    WidescreenCard,
 }
 
 /// Rasio lebar/tinggi bingkai `BaseFill::Frame34`.
@@ -1236,6 +1245,12 @@ pub const CARD_INSET_ASPECT: f64 = 4.0 / 3.0;
 pub const CARD_INSET_WIDTH_PCT: f64 = 0.90;
 /// Radius sudut kartu terhadap lebar kanvas (8.7% → ~94px di 1080w, ~50px di 576w).
 pub const CARD_INSET_RADIUS_PCT: f64 = 0.087;
+/// Rasio lebar/tinggi kartu `BaseFill::WidescreenCard` (~16:9 widescreen, audit 554×321 = 1.726).
+pub const CARD_16X9_ASPECT: f64 = 16.0 / 9.0;
+/// Lebar kartu `BaseFill::WidescreenCard` terhadap lebar kanvas (96.2% → 1038px @1080w).
+pub const CARD_16X9_WIDTH_PCT: f64 = 0.962;
+/// Radius sudut kartu 16:9 terhadap lebar kanvas (2.6% → ~28px @1080w, ~15px @576w).
+pub const CARD_16X9_RADIUS_PCT: f64 = 0.026;
 
 impl BaseFill {
     pub fn from_crop_mode(mode: &str) -> Self {
@@ -1248,6 +1263,7 @@ impl BaseFill {
             "gaming" => BaseFill::Crop,
             "frame_3x4" => BaseFill::Frame34,
             "card_inset" => BaseFill::CardInset,
+            "card_16x9" => BaseFill::WidescreenCard,
             _ => BaseFill::Crop,
         }
     }
@@ -1256,13 +1272,20 @@ impl BaseFill {
     pub fn disables_split(&self) -> bool {
         matches!(
             self,
-            BaseFill::BlurFill | BaseFill::Pad(_) | BaseFill::SquareFrame | BaseFill::CardInset
+            BaseFill::BlurFill
+                | BaseFill::Pad(_)
+                | BaseFill::SquareFrame
+                | BaseFill::CardInset
+                | BaseFill::WidescreenCard
         )
     }
 
     /// Mode yang memotong sumber sehingga perlu track wajah.
     pub fn follows_face(self) -> bool {
-        matches!(self, BaseFill::Crop | BaseFill::Frame34 | BaseFill::CardInset)
+        matches!(
+            self,
+            BaseFill::Crop | BaseFill::Frame34 | BaseFill::CardInset | BaseFill::WidescreenCard
+        )
     }
 
     /// Tinggi bingkai video (px) di kanvas `w`x`h` bila video tidak memenuhi kanvas.
@@ -1270,14 +1293,16 @@ impl BaseFill {
         (self == BaseFill::Frame34).then(|| even(w as f64 / FRAME34_ASPECT).min(h))
     }
 
-    /// Ukuran `(card_w, card_h, corner_radius_px)` untuk `BaseFill::CardInset`.
+    /// Ukuran `(card_w, card_h, corner_radius_px)` untuk `BaseFill::CardInset` dan `BaseFill::WidescreenCard`.
     pub fn card_rect(self, w: u32, h: u32) -> Option<(u32, u32, u32)> {
-        if self != BaseFill::CardInset {
-            return None;
-        }
-        let cw = even((w as f64 * CARD_INSET_WIDTH_PCT).min(w as f64));
-        let ch = even((cw as f64 / CARD_INSET_ASPECT).min(h as f64));
-        let r = (w as f64 * CARD_INSET_RADIUS_PCT).round().max(4.0) as u32;
+        let (width_pct, aspect, radius_pct) = match self {
+            BaseFill::CardInset => (CARD_INSET_WIDTH_PCT, CARD_INSET_ASPECT, CARD_INSET_RADIUS_PCT),
+            BaseFill::WidescreenCard => (CARD_16X9_WIDTH_PCT, CARD_16X9_ASPECT, CARD_16X9_RADIUS_PCT),
+            _ => return None,
+        };
+        let cw = even((w as f64 * width_pct).min(w as f64));
+        let ch = even((cw as f64 / aspect).min(h as f64));
+        let r = (w as f64 * radius_pct).round().max(4.0) as u32;
         Some((cw, ch, r))
     }
 }
@@ -1795,6 +1820,46 @@ impl TimedEffect {
         effects
     }
 
+    /// Pasang 35mm Film-Burn Light Leak 9 frame (~300ms: crimson -> burnt orange -> golden blowout -> white-out vignette)
+    /// di momen transisi/klimaks (Crimson Cinema 16:9 & Full).
+    pub fn with_film_burn_35mm(
+        mut effects: Vec<Self>,
+        cuts: &[f64],
+        clip_dur_s: f64,
+        every: usize,
+    ) -> Vec<Self> {
+        let step = every.max(1);
+        for (idx, &cut_t) in cuts.iter().enumerate() {
+            if (idx + 1) % step != 0 || cut_t < 1.0 || cut_t > clip_dur_s - 0.35 {
+                continue;
+            }
+            let a = (cut_t - 0.14).max(0.0);
+            let b = (cut_t + 0.18).min(clip_dur_s);
+            if b - a >= 0.14 {
+                effects.push(Self {
+                    preset: "film_burn_35mm".into(),
+                    intensity: 0.95,
+                    start_s: a,
+                    end_s: b,
+                });
+            }
+        }
+        effects
+    }
+
+    /// Pasang segmen Hitam-Putih (B&W) dramatis setelah transisi film-burn klimaks (Crimson Cinema Act 2).
+    pub fn with_bw_climax(mut effects: Vec<Self>, start_s: f64, clip_dur_s: f64) -> Vec<Self> {
+        if clip_dur_s - start_s >= 1.2 && start_s > 1.0 {
+            effects.push(Self {
+                preset: "bw_climax".into(),
+                intensity: 1.0,
+                start_s,
+                end_s: clip_dur_s,
+            });
+        }
+        effects
+    }
+
     /// Flash putih di hard cut: envelope kurva 5 frame (bukan kotak strobo).
     /// `every` = tiap cut ke-N (1 = semua cut; 3 = jarang). `gain` menskala intensitas envelope.
     pub fn with_cut_flashes(effects: Vec<Self>, cut_times_s: &[f64], clip_dur_s: f64) -> Vec<Self> {
@@ -1953,6 +2018,58 @@ impl TimedEffect {
                     -0.035 * i
                 ),
             ],
+            // Low-Key Olive Warm Cinema (audit Crimson Cinema 16:9: dinding #211D18, crushed blacks, sat ~0.72).
+            "olive_low_key" => vec![
+                format!(
+                    "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}:gamma={:.3}",
+                    -0.085 * i,
+                    1.0 + 0.10 * i,
+                    1.0 - 0.28 * i,
+                    1.0 - 0.10 * i
+                ),
+                format!(
+                    "colorbalance=rs={:.3}:gs={:.3}:bs={:.3}:rm={:.3}:gm={:.3}:bm={:.3}:rh={:.3}:bh={:.3}",
+                    0.022 * i,
+                    0.012 * i,
+                    -0.045 * i,
+                    0.038 * i,
+                    0.018 * i,
+                    -0.058 * i,
+                    0.035 * i,
+                    -0.048 * i
+                ),
+            ],
+            // Low-Key Charcoal-Silver Studio (audit Quote Serif Kinetic Card v5: saturasi ~0.38, midtone gelap di bawah
+            // zona mati exclusion 128 agar teks kaca frosted berkilau kontras di dinding podcast manapun).
+            "quote_charcoal_silver" => vec![
+                format!(
+                    "eq=brightness={:.3}:contrast={:.3}:saturation={:.3}:gamma={:.3}",
+                    -0.088 * i,
+                    1.0 + 0.15 * i,
+                    (1.0 - 0.62 * i).max(0.28),
+                    1.0 - 0.13 * i
+                ),
+                format!(
+                    "colorbalance=rs={:.3}:rm={:.3}:rh={:.3}:bs={:.3}:bm={:.3}:bh={:.3}",
+                    0.014 * i,
+                    0.020 * i,
+                    0.022 * i,
+                    -0.010 * i,
+                    -0.014 * i,
+                    -0.016 * i
+                ),
+            ],
+            // Babak 2 Hitam-Putih dramatis pasca film-burn (Crimson Cinema Act 2).
+            "bw_climax" => vec![
+                "hue=s=0".into(),
+                format!(
+                    "eq=brightness={:.3}:contrast={:.3}:gamma={:.3}",
+                    -0.035 * i,
+                    1.0 + 0.12 * i,
+                    1.0 - 0.05 * i
+                ),
+            ],
+            "film_burn_35mm" => vec![],
             "end_fade_to_black" => vec![],
             "clean_bright" => vec![format!("eq=brightness={:.3}:contrast={:.3}:saturation={:.3}", 0.04 * i, 1.0 + 0.05 * i, 1.0 + 0.12 * i)],
             "vignette" => vec![format!("vignette=angle={:.3}", 0.35 + 0.5 * i)],
@@ -3181,7 +3298,7 @@ fn letterbox_content_y_band(fill: BaseFill, w: u32, h: u32) -> Option<(u32, u32)
     let content_h = match fill {
         BaseFill::BlurFill | BaseFill::Pad(_) => even(w as f64 * 9.0 / 16.0).min(h),
         BaseFill::SquareFrame => even(w as f64).min(h),
-        BaseFill::Crop | BaseFill::Frame34 | BaseFill::CardInset => return None,
+        BaseFill::Crop | BaseFill::Frame34 | BaseFill::CardInset | BaseFill::WidescreenCard => return None,
     };
     if content_h >= h.saturating_sub(4) {
         return None;
@@ -3268,6 +3385,89 @@ fn parse_right_shadow_preset(p: &str) -> (Option<f64>, Option<(u32, u32)>) {
     (None, None)
 }
 
+/// 35mm Film-Burn Light Leak 9 frame (~300ms, audit F374–F382):
+/// Layer 1 = deep crimson -> burnt orange sweep dari kiri-tengah;
+/// Layer 2 = golden-yellow hot blowout core (#FFF078);
+/// Layer 3 = peak white-out (#F6F6F0) dengan sudut vignette gelap memudar ke babak B&W.
+fn append_film_burn_35mm_overlays(
+    chains: &mut Vec<String>,
+    cur: &mut String,
+    out_w: u32,
+    out_h: u32,
+    burns: &[(f64, f64, f64)],
+    prefix: &str,
+) {
+    for (k, &(a, b, intensity)) in burns.iter().enumerate() {
+        let dur = (b - a).max(0.14);
+        let peak_t = a + dur * 0.44;
+
+        // Layer 1: Deep crimson (#B8240C) -> burnt amber-orange (#EE7A14) sweeping from left-center
+        let l1_in = (peak_t - a).max(0.05);
+        let l1_out = (dur * 0.36).max(0.06);
+        let l1_end = (peak_t + l1_out).min(b);
+        let a_org = (228.0 * intensity).round().clamp(110.0, 240.0);
+        let o_lbl = format!("{prefix}_o{k}");
+        let om_lbl = format!("{prefix}_om{k}");
+        chains.push(format!(
+            "color=c=black:s=64x64:d=0.04:r=30,format=rgba,\
+             geq=r='225+30*clip(1-X/W\\,0\\,1)':\
+             g='62+110*clip(1-hypot(X/W-0.34\\,Y/H-0.48)*1.35\\,0\\,1)':\
+             b='14+30*clip(1-hypot(X/W-0.34\\,Y/H-0.48)*1.6\\,0\\,1)':\
+             a='{a_org:.0}*(0.48+0.52*clip(1-hypot(X/W-0.36\\,Y/H-0.48)*1.25\\,0\\,1))',\
+             loop=-1:size=1:start=0,setpts=N/30/TB,scale={out_w}:{out_h}:flags=bilinear,\
+             fade=t=in:st={a:.3}:d={l1_in:.3}:alpha=1,\
+             fade=t=out:st={peak_t:.3}:d={l1_out:.3}:alpha=1[{o_lbl}]"
+        ));
+        chains.push(format!(
+            "[{cur}][{o_lbl}]overlay=0:0:format=auto:shortest=1:enable='between(t\\,{a:.3}\\,{l1_end:.3})'[{om_lbl}]"
+        ));
+        *cur = om_lbl;
+
+        // Layer 2: Blinding golden-yellow hot core (#FFF080) right before white-out peak
+        let l2_st = (peak_t - 0.06).max(a);
+        let l2_in = (peak_t - l2_st).max(0.03);
+        let l2_out = 0.08_f64.min((b - peak_t).max(0.03));
+        let l2_end = (peak_t + l2_out).min(b);
+        let a_gold = (232.0 * intensity).round().clamp(120.0, 244.0);
+        let g_lbl = format!("{prefix}_g{k}");
+        let gm_lbl = format!("{prefix}_gm{k}");
+        chains.push(format!(
+            "color=c=black:s=64x64:d=0.04:r=30,format=rgba,\
+             geq=r='255':g='232+22*clip(1-hypot(X/W-0.40\\,Y/H-0.48)*1.5\\,0\\,1)':\
+             b='110+120*clip(1-hypot(X/W-0.40\\,Y/H-0.48)*1.7\\,0\\,1)':\
+             a='{a_gold:.0}*clip(1-hypot(X/W-0.40\\,Y/H-0.48)*0.92\\,0.22\\,1)',\
+             loop=-1:size=1:start=0,setpts=N/30/TB,scale={out_w}:{out_h}:flags=bilinear,\
+             fade=t=in:st={l2_st:.3}:d={l2_in:.3}:alpha=1,\
+             fade=t=out:st={peak_t:.3}:d={l2_out:.3}:alpha=1[{g_lbl}]"
+        ));
+        chains.push(format!(
+            "[{cur}][{g_lbl}]overlay=0:0:format=auto:shortest=1:enable='between(t\\,{l2_st:.3}\\,{l2_end:.3})'[{gm_lbl}]"
+        ));
+        *cur = gm_lbl;
+
+        // Layer 3: Peak white-out (#F5F5EE) dengan sudut vignette gelap lembut, memudar ke babak B&W
+        let l3_st = (peak_t - 0.02).max(a);
+        let l3_in = 0.035_f64;
+        let l3_mid = (l3_st + l3_in).min(b - 0.03);
+        let l3_out = (b - l3_mid).max(0.04);
+        let a_wh = (242.0 * intensity).round().clamp(140.0, 250.0);
+        let w_lbl = format!("{prefix}_w{k}");
+        let wm_lbl = format!("{prefix}_wm{k}");
+        chains.push(format!(
+            "color=c=black:s=64x64:d=0.04:r=30,format=rgba,\
+             geq=r='246':g='245':b='238':\
+             a='{a_wh:.0}*clip(1-0.52*(pow(2*X/W-1\\,2)+pow(2*Y/H-1\\,2))*0.5\\,0.32\\,1)',\
+             loop=-1:size=1:start=0,setpts=N/30/TB,scale={out_w}:{out_h}:flags=bilinear,\
+             fade=t=in:st={l3_st:.3}:d={l3_in:.3}:alpha=1,\
+             fade=t=out:st={l3_mid:.3}:d={l3_out:.3}:alpha=1[{w_lbl}]"
+        ));
+        chains.push(format!(
+            "[{cur}][{w_lbl}]overlay=0:0:format=auto:shortest=1:enable='between(t\\,{l3_st:.3}\\,{b:.3})'[{wm_lbl}]"
+        ));
+        *cur = wm_lbl;
+    }
+}
+
 /// Bangun graph video + audio lengkap untuk satu render motion.
 pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let w = p.target_w;
@@ -3278,6 +3478,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
     let card_rect = p.fill.card_rect(w, h);
     let ca = match p.fill {
         BaseFill::CardInset => CARD_INSET_ASPECT,
+        BaseFill::WidescreenCard => CARD_16X9_ASPECT,
         _ => frame_h.map_or(ta, |fh| w as f64 / fh as f64),
     };
     let cam = build_camera_path_with_crop_aspect(
@@ -3644,34 +3845,35 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             raw_chain.push_str("[card_raw]");
             chains.push(raw_chain);
             let mut card_cur = "card_raw".to_string();
-            // Scrim bawah lembut (40% bawah kartu, max alpha ~45%) + top scrim ultra-halus
-            // agar teks serif putih terbaca di baju terang tanpa menggelapkan wajah.
-            let scrim_h = even(chm as f64 * 0.40).max(2);
-            let scrim_y = chm.saturating_sub(scrim_h);
-            chains.push(format!(
-                "color=c=black:s=2x128:d=0.04:r=30,format=yuva420p,\
-                 geq=r=0:g=0:b=0:a='116*pow(clip(Y/H\\,0\\,1)\\,1.65)',\
-                 loop=-1:size=1:start=0,scale={cwm}:{scrim_h}:flags=bilinear[card_scrim]"
-            ));
-            chains.push(format!(
-                "[{card_cur}][card_scrim]overlay=0:{scrim_y}:shortest=1[card_sc]"
-            ));
-            card_cur = "card_sc".to_string();
+            let is_quote_charcoal = p.effects.iter().any(|fx| fx.preset == "quote_charcoal_silver");
+            if !is_quote_charcoal {
+                // Scrim bawah lembut (40% bawah kartu, max alpha ~45%) + top scrim ultra-halus
+                // untuk Malaka Editorial agar teks putih terbaca di baju terang tanpa menggelapkan wajah.
+                let scrim_h = even(chm as f64 * 0.40).max(2);
+                let scrim_y = chm.saturating_sub(scrim_h);
+                chains.push(format!(
+                    "color=c=black:s=2x128:d=0.04:r=30,format=yuva420p,\
+                     geq=r=0:g=0:b=0:a='116*pow(clip(Y/H\\,0\\,1)\\,1.65)',\
+                     loop=-1:size=1:start=0,scale={cwm}:{scrim_h}:flags=bilinear[card_scrim]"
+                ));
+                chains.push(format!(
+                    "[{card_cur}][card_scrim]overlay=0:{scrim_y}:shortest=1[card_sc]"
+                ));
+                card_cur = "card_sc".to_string();
 
-            let top_scrim_h = even(chm as f64 * 0.24).max(2);
-            chains.push(format!(
-                "color=c=black:s=2x64:d=0.04:r=30,format=yuva420p,\
-                 geq=r=0:g=0:b=0:a='56*pow(clip(1-Y/H\\,0\\,1)\\,1.8)',\
-                 loop=-1:size=1:start=0,scale={cwm}:{top_scrim_h}:flags=bilinear[card_tscrim]"
-            ));
-            chains.push(format!(
-                "[{card_cur}][card_tscrim]overlay=0:0:shortest=1[card_tsc]"
-            ));
-            card_cur = "card_tsc".to_string();
+                let top_scrim_h = even(chm as f64 * 0.24).max(2);
+                chains.push(format!(
+                    "color=c=black:s=2x64:d=0.04:r=30,format=yuva420p,\
+                     geq=r=0:g=0:b=0:a='56*pow(clip(1-Y/H\\,0\\,1)\\,1.8)',\
+                     loop=-1:size=1:start=0,scale={cwm}:{top_scrim_h}:flags=bilinear[card_tscrim]"
+                ));
+                chains.push(format!(
+                    "[{card_cur}][card_tscrim]overlay=0:0:shortest=1[card_tsc]"
+                ));
+                card_cur = "card_tsc".to_string();
+            }
 
-            // Modern Golden-Yellow Cinema Edge Light-Leak kontinu di dalam kartu 4:3:
-            // kurva pangkat mulus dari alpha=0 (tanpa seam/kabut khaki di tengah wajah) ke pilar emas-kuning
-            // bercahaya di tepi kanan/kiri kartu (meniru geometri edge leak Malaka `m_p5_outro.jpg`).
+            // Modern Golden-Yellow Cinema Edge Light-Leak kontinu di dalam kartu 4:3 (Malaka):
             let mut card_yellow_fx: Vec<(f64, f64, f64, bool)> = p
                 .effects
                 .iter()
@@ -3679,11 +3881,13 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
                 .enumerate()
                 .map(|(idx, fx)| (fx.start_s, fx.end_s, fx.intensity, idx % 2 == 0))
                 .collect();
-            if let Some(ef) = p.effects.iter().find(|fx| fx.preset == "end_fade_to_black") {
-                let leak_end = (ef.start_s + 0.15).min(ef.end_s);
-                let leak_start = (leak_end - 0.42).max(0.4);
-                if leak_end - leak_start >= 0.18 {
-                    card_yellow_fx.push((leak_start, leak_end, 0.88, true));
+            if !is_quote_charcoal {
+                if let Some(ef) = p.effects.iter().find(|fx| fx.preset == "end_fade_to_black") {
+                    let leak_end = (ef.start_s + 0.15).min(ef.end_s);
+                    let leak_start = (leak_end - 0.42).max(0.4);
+                    if leak_end - leak_start >= 0.18 {
+                        card_yellow_fx.push((leak_start, leak_end, 0.88, true));
+                    }
                 }
             }
             for (k, &(raw_a, raw_b, raw_i, right_edge)) in card_yellow_fx.iter().enumerate() {
@@ -3758,16 +3962,95 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
             ));
             "[card_bg][card_rgba]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1".to_string()
         }
+        BaseFill::WidescreenCard => {
+            // Kartu widescreen 16:9 bersudut bulat halus (96.2% lebar, radius 2.6% ≈ 28px @1080p)
+            // di kanvas hitam murni #000000 (Crimson Cinema 16:9 + Film Burn).
+            let (cw, ch, r) = card_rect.unwrap_or((
+                even(wm as f64 * CARD_16X9_WIDTH_PCT),
+                even(wm as f64 * CARD_16X9_WIDTH_PCT / CARD_16X9_ASPECT),
+                28,
+            ));
+            let cwm = even(cw as f64 * margin).min(wm);
+            let chm = even(ch as f64 * margin).min(hm);
+            let rm = ((r as f64 * margin).round() as u32).min(cwm / 2).min(chm / 2);
+
+            let card_inline_fx: Vec<TimedEffect> = p
+                .effects
+                .iter()
+                .filter(|fx| {
+                    fx.preset != "end_fade_to_black"
+                        && fx.preset != "hit_flash_yellow"
+                        && fx.preset != "film_burn_35mm"
+                        && !matches!(
+                            fx.preset.as_str(),
+                            "opening_lens_blur"
+                                | "closing_lens_blur"
+                                | "flash_blur_v2"
+                                | "film_burn_v2"
+                                | "film_burn_warm"
+                                | "film_burn_peak"
+                                | "film_burn_tail"
+                        )
+                })
+                .cloned()
+                .collect();
+
+            // Zoom & pan kamera dijalankan DI DALAM kartu 16:9 sebelum alphamerge agar tepi kartu
+            // tetap terkunci mulus (0% goyang) saat tarikan zoom dramatis 1.00x -> 1.38x -> 1.00x.
+            let cw_z = format!("(trunc({cwm}*({z})/2)*2)");
+            let ch_z = format!("(trunc({chm}*({z})/2)*2)");
+            let cx_z = format!("clip({cw_z}*{fx}-{}/2\\,0\\,{cw_z}-{cwm})", cwm);
+            let cy_z = format!("clip({ch_z}*{fy}-{}/2\\,0\\,{ch_z}-{chm})", chm);
+            let mut raw_chain = format!(
+                "{src}{shift}{base_crop},scale={cwm}:{chm}:flags=lanczos,\
+                 scale=w='{cw_z}':h='{ch_z}':eval=frame:flags=bicubic,\
+                 crop={cwm}:{chm}:x='{cx_z}':y='{cy_z}':exact=1,setsar=1"
+            );
+            if !card_inline_fx.is_empty() {
+                append_effects_merged(&mut raw_chain, &card_inline_fx);
+            }
+            raw_chain.push_str("[wcard_raw]");
+            chains.push(raw_chain);
+            let mut card_cur = "wcard_raw".to_string();
+
+            // 35mm Film-Burn Light Leak 9 frame di dalam kartu 16:9 (menjaga kanvas luar #000000).
+            let burns_35: Vec<(f64, f64, f64)> = p
+                .effects
+                .iter()
+                .filter(|fx| fx.preset == "film_burn_35mm")
+                .map(|fx| (fx.start_s.max(0.0), fx.end_s.max(fx.start_s + 0.14), fx.intensity.clamp(0.4, 1.0)))
+                .collect();
+            if !burns_35.is_empty() {
+                append_film_burn_35mm_overlays(&mut chains, &mut card_cur, cwm, chm, &burns_35, "wfb");
+            }
+
+            chains.push(format!("[{card_cur}]format=yuva420p[wcard_src]"));
+            chains.push(format!(
+                "color=c=white:s={cwm}x{chm}:d=0.04:r=30,format=gray,\
+                 geq='clip(255*({rm}+0.5-sqrt(pow(max(0\\,{rm}-X)+max(0\\,X-({cwm}-1-{rm}))\\,2)+pow(max(0\\,{rm}-Y)+max(0\\,Y-({chm}-1-{rm}))\\,2)))\\,0\\,255)',\
+                 loop=loop=-1:size=1[wcard_mask]"
+            ));
+            chains.push("[wcard_src][wcard_mask]alphamerge=shortest=1[wcard_rgba]".to_string());
+            chains.push(format!(
+                "color=c=black:s={wm}x{hm}:r=30,format=yuv420p[wcard_bg]"
+            ));
+            "[wcard_bg][wcard_rgba]overlay=(W-w)/2:(H-h)/2:shortest=1,setsar=1".to_string()
+        }
     };
     let cam_scale_flags = "bicubic";
-    let pre_cam = if matches!(p.fill, BaseFill::Crop) {
+    let mut v = if matches!(p.fill, BaseFill::WidescreenCard) {
+        // Zoom sudah diterapkan di dalam kartu 16:9 agar bingkai kartu tetap statis tajam.
         base
     } else {
-        format!("{base},scale={wms}:{hms}:flags=bicubic")
+        let pre_cam = if matches!(p.fill, BaseFill::Crop) {
+            base
+        } else {
+            format!("{base},scale={wms}:{hms}:flags=bicubic")
+        };
+        format!(
+            "{pre_cam},scale=w='{zw}':h='{zh}':eval=frame:flags={cam_scale_flags},crop={wms}:{hms}:x='{cx}':y='{cy}':exact=1,scale={wm}:{hm}:flags=lanczos,setsar=1"
+        )
     };
-    let mut v = format!(
-        "{pre_cam},scale=w='{zw}':h='{zh}':eval=frame:flags={cam_scale_flags},crop={wms}:{hms}:x='{cx}':y='{cy}':exact=1,scale={wm}:{hm}:flags=lanczos,setsar=1"
-    );
     // Sumber beresolusi rendah yang diperbesar (mis. crop 9:16 dari 1080p = 608px -> 1080px) terlihat lembek.
     let upscale = p.src_size.map_or(1.0, |(sw, sh)| {
         let (fx, fy) = (w as f64 / sw.max(1) as f64, h as f64 / sh.max(1) as f64);
@@ -3870,9 +4153,9 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         if cover_on_fit && is_letterbox_fit_cover(&fx.preset) {
             continue;
         }
-        // Pada CardInset, grade, vignette, dan hit_flash_yellow sudah diterapkan langsung pada [card_src]
-        // sebelum alphamerge (kecuali end_fade_to_black & optical adjustment layers pasca-teks).
-        if matches!(p.fill, BaseFill::CardInset)
+        // Pada CardInset & WidescreenCard, grade, vignette, hit_flash_yellow, dan film_burn_35mm
+        // sudah diterapkan langsung pada stream kartu sebelum alphamerge.
+        if matches!(p.fill, BaseFill::CardInset | BaseFill::WidescreenCard)
             && fx.preset != "end_fade_to_black"
             && !matches!(
                 fx.preset.as_str(),
@@ -3895,6 +4178,7 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
                 | "closing_lens_blur"
                 | "flash_blur_v2"
                 | "film_burn_v2"
+                | "film_burn_35mm"
                 | "film_burn_warm"
                 | "film_burn_peak"
                 | "film_burn_tail"
@@ -4171,18 +4455,27 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
 
     let glass_ass = p.glass_ass_suffix.trim_start_matches(',');
     if !glass_ass.is_empty() {
-        // Liquid-Glass Exclusion Blend Mode untuk teks hero besar Malaka (`MlSolo` & `MlBigStack`):
-        // - Kanvas hitam (0,0,0) = 100% tidak mengubah video asli di luar huruf
-        // - Putih di atas gelap -> putih gading hangat; di atas kulit/tangan -> gradien kaca biru-perak;
-        //   di atas baju putih -> abu gelap elegan sehingga tetap 100% terbaca.
+        // Textured Liquid-Glass Exclusion Blend Mode (Malaka & Quote Serif Kinetic Card v3):
+        // 1. Kanvas hitam (0,0,0) + teks ASS putih -> dikalikan tekstur paper/film grain halus
+        //    (0 * grain = 0 di luar huruf sehingga 0% noise bocor ke video latar; huruf mewarisi tekstur organik!).
+        // 2. Dikomposit lewat `blend=all_mode=exclusion`: putih di atas sweater gelap, abu-kaca elegan di atas
+        //    dinding terang, & gelap-inversi di atas kerah putih — bereaksi dinamis dengan gerak tubuh.
         chains.push(format!(
             "color=c=black:s={w}x{h}:r=30:d={:.3},setpts=PTS+{off:.4}/TB,format=gbrp,\
-             {glass_ass}:original_size={w}x{h},format=gbrp[vgltxt]",
+             {glass_ass}:original_size={w}x{h},format=gbrp[vglraw]",
             p.duration_s + 0.1
         ));
+        chains.push(format!(
+            "color=c=#F7F7F7:s=180x320:d=0.04:r=30,format=gbrp,\
+             noise=alls=10:allf=u,loop=-1:size=1:start=0,setpts=N/30/TB,\
+             scale={w}:{h}:flags=bilinear,format=gbrp[vglgr]"
+        ));
+        chains.push(
+            "[vglraw][vglgr]blend=all_mode=multiply:shortest=1,format=gbrp[vgltxt]".to_string(),
+        );
         chains.push(format!("[{last}]fps=30,format=gbrp[vglbase]"));
         chains.push(
-            "[vglbase][vgltxt]blend=all_mode=exclusion:all_opacity=0.93:shortest=1,format=gbrp,format=yuv420p[vgl]"
+            "[vglbase][vgltxt]blend=all_mode=exclusion:all_opacity=0.98:shortest=1,format=gbrp,format=yuv420p[vgl]"
                 .to_string(),
         );
         last = "vgl".into();
@@ -4216,12 +4509,19 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
         // Mode blur: 0 = opening (out), 1 = closing (in), 2 = flash_blur_v2 (asymmetric snap-in -> slow resolve).
         let mut cont_blurs: Vec<(u8, f64, f64)> = Vec::new();
         let mut film_burns: Vec<(f64, f64, f64)> = Vec::new();
+        let mut film_burns_35: Vec<(f64, f64, f64)> = Vec::new();
         let mut other_post: Vec<TimedEffect> = Vec::new();
         for fx in &post_text_effects {
             if fx.preset == "film_burn_v2" {
                 let a = fx.start_s.max(0.0);
                 let b = fx.end_s.max(a + 0.08);
                 film_burns.push((a, b, fx.intensity.clamp(0.3, 1.0)));
+                continue;
+            }
+            if fx.preset == "film_burn_35mm" {
+                let a = fx.start_s.max(0.0);
+                let b = fx.end_s.max(a + 0.14);
+                film_burns_35.push((a, b, fx.intensity.clamp(0.4, 1.0)));
                 continue;
             }
             let mode = match fx.preset.as_str() {
@@ -4329,6 +4629,9 @@ pub fn build_motion_graph(p: &GraphParams) -> MotionGraph {
                 cur = cm_lbl;
             }
             last = cur;
+        }
+        if !film_burns_35.is_empty() {
+            append_film_burn_35mm_overlays(&mut chains, &mut last, w, h, &film_burns_35, "fb35");
         }
         if !other_post.is_empty() {
             let mut adj = format!("[{last}]null");
@@ -5090,7 +5393,7 @@ mod tests {
             face_bias_x: 0.5,
             face_bias_schedule: &[],
         });
-        assert!(g.filter_complex.contains("blend=all_mode=exclusion:all_opacity=0.93"));
+        assert!(g.filter_complex.contains("blend=all_mode=exclusion:all_opacity=0.98"));
         assert!(g.filter_complex.contains("[vglbase][vgltxt]blend=all_mode=exclusion"));
         assert!(g.filter_complex.contains("ass='glass.ass'"));
         assert!(g.filter_complex.contains("ass='normal.ass'"));
