@@ -1268,7 +1268,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
                 ),
                 Text(
                   _fmtSec(s.startMs - clipStart),
-                  style: const TextStyle(color: CfColors.textTertiary, fontSize: 10, fontFamily: 'GeistMono'),
+                  style: const TextStyle(color: CfColors.textTertiary, fontSize: 10, fontFamily: 'monospace'),
                 ),
               ]),
               if (s.spoken.isNotEmpty)
@@ -1383,7 +1383,7 @@ class _MediaPanelState extends ConsumerState<MediaPanel> {
           SizedBox(
             width: 34,
             child: Text('${(value * 100).round()}%',
-                style: const TextStyle(color: CfColors.textTertiary, fontSize: 10, fontFamily: 'GeistMono')),
+                style: const TextStyle(color: CfColors.textTertiary, fontSize: 10, fontFamily: 'monospace')),
           ),
         ],
       );

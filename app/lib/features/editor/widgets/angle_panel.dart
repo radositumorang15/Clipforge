@@ -265,7 +265,7 @@ class AnglePanel extends StatelessWidget {
                     _aiSplitCard(aiSplit),
                   ],
                   const SizedBox(height: CfSpace.s3),
-                  _miniMap(active, panelIdx),
+                  RepaintBoundary(child: _miniMap(active, panelIdx)),
                   const SizedBox(height: CfSpace.s3),
                   FilledButton.icon(
                     style: FilledButton.styleFrom(
@@ -443,7 +443,7 @@ class AnglePanel extends StatelessWidget {
                               '${_fmt(m.$1)} – ${_fmt(m.$2)}',
                               style: const TextStyle(
                                 fontSize: 10,
-                                fontFamily: 'GeistMono',
+                                fontFamily: 'monospace',
                                 color: CfColors.textPrimary,
                               ),
                             ),
@@ -766,7 +766,7 @@ class AnglePanel extends StatelessWidget {
             style: const TextStyle(
               color: CfColors.textPrimary,
               fontSize: 11,
-              fontFamily: 'GeistMono',
+              fontFamily: 'monospace',
             ),
           ),
         ),
@@ -930,7 +930,7 @@ class AnglePanel extends StatelessWidget {
                 style: const TextStyle(
                   color: CfColors.textPrimary,
                   fontSize: 11,
-                  fontFamily: 'GeistMono',
+                  fontFamily: 'monospace',
                 ),
               ),
               const SizedBox(width: 8),
@@ -1063,7 +1063,7 @@ class _TimeFieldState extends State<_TimeField> {
             style: const TextStyle(
               color: CfColors.textPrimary,
               fontSize: 12,
-              fontFamily: 'GeistMono',
+              fontFamily: 'monospace',
             ),
             decoration: InputDecoration(
               labelText: widget.label,

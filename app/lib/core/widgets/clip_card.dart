@@ -76,7 +76,7 @@ class ClipCard extends StatelessWidget {
             color: isSelected ? Colors.black : CfColors.textPrimary,
             fontSize: 12,
             fontWeight: FontWeight.w800,
-            fontFamily: 'GeistMono',
+            fontFamily: 'monospace',
           ),
         ),
       );
@@ -166,7 +166,7 @@ class ClipCard extends StatelessWidget {
                                 style: const TextStyle(
                                   color: CfColors.textSecondary,
                                   fontSize: 11,
-                                  fontFamily: 'GeistMono',
+                                  fontFamily: 'monospace',
                                 ),
                               ),
                             ),
@@ -196,12 +196,47 @@ class ClipCard extends StatelessWidget {
                                       color: CfColors.brand,
                                       fontSize: 12,
                                       fontWeight: FontWeight.bold,
-                                      fontFamily: 'GeistMono',
+                                      fontFamily: 'monospace',
                                     ),
                                   ),
                                 ],
                               ),
                             ),
+                            if (onApprove != null || onReject != null) ...[
+                              const SizedBox(width: 4),
+                              if (onApprove != null)
+                                Tooltip(
+                                  message: 'Setujui klip (A)',
+                                  child: InkWell(
+                                    onTap: onApprove,
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: const Padding(
+                                      padding: EdgeInsets.all(3),
+                                      child: Icon(
+                                        LucideIcons.check,
+                                        size: 13,
+                                        color: CfColors.brand,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              if (onReject != null)
+                                Tooltip(
+                                  message: 'Tolak klip (X)',
+                                  child: InkWell(
+                                    onTap: onReject,
+                                    borderRadius: BorderRadius.circular(12),
+                                    child: const Padding(
+                                      padding: EdgeInsets.all(3),
+                                      child: Icon(
+                                        LucideIcons.x,
+                                        size: 13,
+                                        color: CfColors.error,
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                            ],
                           ],
                         ),
                         const SizedBox(height: CfSpace.s1),

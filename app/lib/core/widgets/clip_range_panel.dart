@@ -338,15 +338,22 @@ class _ClipRangePanelState extends State<ClipRangePanel> {
           children: [
             Expanded(
               child: OutlinedButton(
-                onPressed: canExtendStart ? () => _extendStart(60000) : null,
-                child: const Text('−1 menit', style: TextStyle(fontSize: 11.5)),
+                onPressed: canExtendStart ? () => _extendStart(5000) : null,
+                child: const Text('−5d', style: TextStyle(fontSize: 11.5)),
               ),
             ),
             const SizedBox(width: CfSpace.s2),
             Expanded(
               child: OutlinedButton(
-                onPressed: canExtendStart ? () => _extendStart(120000) : null,
-                child: const Text('−2 menit', style: TextStyle(fontSize: 11.5)),
+                onPressed: canExtendStart ? () => _extendStart(15000) : null,
+                child: const Text('−15d', style: TextStyle(fontSize: 11.5)),
+              ),
+            ),
+            const SizedBox(width: CfSpace.s2),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: canExtendStart ? () => _extendStart(60000) : null,
+                child: const Text('−1 menit', style: TextStyle(fontSize: 11.5)),
               ),
             ),
           ],
@@ -366,15 +373,22 @@ class _ClipRangePanelState extends State<ClipRangePanel> {
           children: [
             Expanded(
               child: OutlinedButton(
-                onPressed: canExtendEnd ? () => _extendEnd(60000) : null,
-                child: const Text('+1 menit', style: TextStyle(fontSize: 11.5)),
+                onPressed: canExtendEnd ? () => _extendEnd(5000) : null,
+                child: const Text('+5d', style: TextStyle(fontSize: 11.5)),
               ),
             ),
             const SizedBox(width: CfSpace.s2),
             Expanded(
               child: OutlinedButton(
-                onPressed: canExtendEnd ? () => _extendEnd(120000) : null,
-                child: const Text('+2 menit', style: TextStyle(fontSize: 11.5)),
+                onPressed: canExtendEnd ? () => _extendEnd(15000) : null,
+                child: const Text('+15d', style: TextStyle(fontSize: 11.5)),
+              ),
+            ),
+            const SizedBox(width: CfSpace.s2),
+            Expanded(
+              child: OutlinedButton(
+                onPressed: canExtendEnd ? () => _extendEnd(60000) : null,
+                child: const Text('+1 menit', style: TextStyle(fontSize: 11.5)),
               ),
             ),
           ],

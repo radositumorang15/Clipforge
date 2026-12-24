@@ -195,7 +195,7 @@ class _FloatingProgressChipState extends State<FloatingProgressChip> {
                           color: _accent,
                           fontSize: 11,
                           fontWeight: FontWeight.w800,
-                          fontFamily: 'GeistMono',
+                          fontFamily: 'monospace',
                         ),
                       ),
                     ),

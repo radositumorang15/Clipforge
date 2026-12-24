@@ -114,7 +114,7 @@ class PipelineCard extends StatelessWidget {
                 style: const TextStyle(
                   color: CfColors.textSecondary,
                   fontSize: 11,
-                  fontFamily: 'GeistMono',
+                  fontFamily: 'monospace',
                 ),
               ),
             ],
@@ -127,7 +127,7 @@ class PipelineCard extends StatelessWidget {
                   style: const TextStyle(
                     color: CfColors.textSecondary,
                     fontSize: 11,
-                    fontFamily: 'GeistMono',
+                    fontFamily: 'monospace',
                   ),
                 ),
                 if (onCancel != null)

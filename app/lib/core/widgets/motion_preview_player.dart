@@ -321,13 +321,15 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
       if (_loading || _error != null || c == null) {
         return const ColoredBox(color: Colors.black);
       }
-      return FittedBox(
-        fit: BoxFit.cover,
-        clipBehavior: Clip.hardEdge,
-        child: SizedBox(
-          width: c.value.size.width,
-          height: c.value.size.height,
-          child: VideoPlayer(c),
+      return RepaintBoundary(
+        child: FittedBox(
+          fit: BoxFit.cover,
+          clipBehavior: Clip.hardEdge,
+          child: SizedBox(
+            width: c.value.size.width,
+            height: c.value.size.height,
+            child: VideoPlayer(c),
+          ),
         ),
       );
     }
@@ -393,13 +395,15 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
               GestureDetector(
                 behavior: HitTestBehavior.opaque,
                 onTap: _togglePlay,
-                child: FittedBox(
-                  fit: BoxFit.cover,
-                  clipBehavior: Clip.hardEdge,
-                  child: SizedBox(
-                    width: c.value.size.width > 0 ? c.value.size.width : 9,
-                    height: c.value.size.height > 0 ? c.value.size.height : 16,
-                    child: VideoPlayer(c),
+                child: RepaintBoundary(
+                  child: FittedBox(
+                    fit: BoxFit.cover,
+                    clipBehavior: Clip.hardEdge,
+                    child: SizedBox(
+                      width: c.value.size.width > 0 ? c.value.size.width : 9,
+                      height: c.value.size.height > 0 ? c.value.size.height : 16,
+                      child: VideoPlayer(c),
+                    ),
                   ),
                 ),
               ),
@@ -503,7 +507,7 @@ class _MotionPreviewPlayerState extends State<MotionPreviewPlayer> {
                           style: const TextStyle(
                             color: Colors.white,
                             fontSize: 10,
-                            fontFamily: 'GeistMono',
+                            fontFamily: 'monospace',
                           ),
                         ),
                         if (!isCompact && !widget._following) ...[

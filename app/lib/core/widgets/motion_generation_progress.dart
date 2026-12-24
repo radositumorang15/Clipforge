@@ -253,7 +253,7 @@ class _MotionGenerationProgressState
                   color: accent,
                   fontSize: 12,
                   fontWeight: FontWeight.w800,
-                  fontFamily: 'GeistMono',
+                  fontFamily: 'monospace',
                 ),
               ),
               const SizedBox(width: 8),
@@ -262,7 +262,7 @@ class _MotionGenerationProgressState
                 style: const TextStyle(
                   color: CfColors.textTertiary,
                   fontSize: 10.5,
-                  fontFamily: 'GeistMono',
+                  fontFamily: 'monospace',
                 ),
               ),
               if (!finished && widget.onCancel != null) ...[
@@ -386,7 +386,7 @@ class _MotionGenerationProgressState
               style: const TextStyle(
                 color: CfColors.textTertiary,
                 fontSize: 10,
-                fontFamily: 'GeistMono',
+                fontFamily: 'monospace',
               ),
             ),
         ],

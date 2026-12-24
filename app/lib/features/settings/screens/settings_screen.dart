@@ -100,13 +100,18 @@ class SettingsScreen extends ConsumerWidget {
             onPressed: () {
               ref.invalidate(backendSettingsProvider);
               ref.invalidate(systemHealthProvider);
+              ref.invalidate(aiStatusProvider);
+              ref.invalidate(aiUsageProvider);
             },
           ),
         ],
       ),
       body: SafeArea(
-        child: ListView(
-          padding: const EdgeInsets.all(CfSpace.s4),
+        child: Center(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 960),
+            child: ListView(
+              padding: const EdgeInsets.all(CfSpace.s4),
           children: [
             // 1. Akun YouTube Terhubung
             _SettingsGroup(
@@ -195,6 +200,7 @@ class SettingsScreen extends ConsumerWidget {
               children: [
                 _SettingsTile(
                   icon: isApiOnline ? LucideIcons.checkCircle : LucideIcons.alertCircle,
+                  iconColor: isApiOnline ? CfColors.brand : CfColors.error,
                   title: 'Backend API ClipForge',
                   subtitle: isApiOnline
                       ? 'Online (v$apiVersion) di port 3000'
@@ -205,18 +211,21 @@ class SettingsScreen extends ConsumerWidget {
                 ),
                 _SettingsTile(
                   icon: pgState.$1,
+                  iconColor: pgState.$2 == CfStatusType.failed ? CfColors.error : CfColors.brand,
                   title: 'PostgreSQL Database',
                   subtitle: pgState.$3,
                   trailing: CfChip.status(statusType: pgState.$2),
                 ),
                 _SettingsTile(
                   icon: ollamaState.$1,
+                  iconColor: ollamaState.$2 == CfStatusType.failed ? CfColors.error : CfColors.brand,
                   title: 'Ollama Engine',
                   subtitle: ollamaState.$3,
                   trailing: CfChip.status(statusType: ollamaState.$2),
                 ),
                 _SettingsTile(
                   icon: sidecarState.$1,
+                  iconColor: sidecarState.$2 == CfStatusType.failed ? CfColors.error : CfColors.brand,
                   title: 'Python ML Sidecar',
                   subtitle: sidecarState.$3,
                   trailing: CfChip.status(statusType: sidecarState.$2),
@@ -231,8 +240,8 @@ class SettingsScreen extends ConsumerWidget {
               children: [
                 _SettingsTile(
                   icon: LucideIcons.moon,
-                  title: 'Tema Gelap (OLED Black)',
-                  subtitle: 'Latar hitam murni #000000 dengan aksen hijau neon',
+                  title: 'Tema Gelap (Dark Studio)',
+                  subtitle: 'Latar gelap #0C0C0C dengan aksen teal #2FD3B7',
                   trailing: CfChip.status(statusType: CfStatusType.done),
                 ),
                 _SettingsTile(
@@ -244,6 +253,8 @@ class SettingsScreen extends ConsumerWidget {
               ],
             ),
           ],
+        ),
+          ),
         ),
       ),
     );
@@ -293,12 +304,14 @@ class _SettingsTile extends StatelessWidget {
     required this.title,
     required this.subtitle,
     this.trailing,
+    this.iconColor,
   });
 
   final IconData icon;
   final String title;
   final String subtitle;
   final Widget? trailing;
+  final Color? iconColor;
 
   @override
   Widget build(BuildContext context) {
@@ -306,7 +319,7 @@ class _SettingsTile extends StatelessWidget {
       padding: const EdgeInsets.symmetric(vertical: CfSpace.s2),
       child: Row(
         children: [
-          Icon(icon, size: 20, color: CfColors.brand),
+          Icon(icon, size: 20, color: iconColor ?? CfColors.brand),
           const SizedBox(width: CfSpace.s3),
           Expanded(
             child: Column(
@@ -562,7 +575,7 @@ class _HardwareProfileSectionState extends State<_HardwareProfileSection> {
                 style: const TextStyle(
                   color: CfColors.textSecondary,
                   fontSize: 11,
-                  fontFamily: 'GeistMono',
+                  fontFamily: 'monospace',
                 ),
               ),
             ),

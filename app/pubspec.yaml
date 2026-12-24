@@ -119,6 +119,19 @@ flutter:
 
   # Font render motion (nama keluarga = nama di ASS) untuk pratinjau teks yang bisa digeser
   fonts:
+    - family: Poppins
+      fonts:
+        - asset: assets/fonts/Poppins-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Poppins-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Poppins-ExtraBold.ttf
+          weight: 800
+        - asset: assets/fonts/Poppins-Black.ttf
+          weight: 900
+    - family: Poppins Bold
+      fonts:
+        - asset: assets/fonts/Poppins-Bold.ttf
     - family: Poppins ExtraBold
       fonts:
         - asset: assets/fonts/Poppins-ExtraBold.ttf
@@ -141,8 +154,24 @@ flutter:
       fonts:
         - asset: assets/fonts/DMSerifDisplay-Italic.ttf
           style: italic
+    - family: Gelasio
+      fonts:
+        - asset: assets/fonts/Gelasio-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Gelasio-Bold.ttf
+    - family: Newsreader
+      fonts:
+        - asset: assets/fonts/Newsreader-Regular.ttf
+        - asset: assets/fonts/Newsreader-Italic.ttf
+          style: italic
+    - family: Newsreader 16pt
+      fonts:
+        - asset: assets/fonts/Newsreader-Regular.ttf
+        - asset: assets/fonts/Newsreader-Italic.ttf
+          style: italic
     - family: Playfair Display
       fonts:
+        - asset: assets/fonts/PlayfairDisplay-Regular.ttf
         - asset: assets/fonts/PlayfairDisplay-Italic.ttf
           style: italic
     - family: Montserrat Black
@@ -155,6 +184,10 @@ flutter:
       fonts:
         - asset: assets/fonts/Montserrat-Bold.ttf
           weight: 700
+        - asset: assets/fonts/Montserrat-ExtraBold.ttf
+          weight: 800
+        - asset: assets/fonts/Montserrat-Black.ttf
+          weight: 900
 
   # To add assets to your application, add an assets section, like this:
   # assets:

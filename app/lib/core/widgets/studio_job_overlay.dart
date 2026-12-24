@@ -58,10 +58,22 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
   int _seenCompletionTick = 0;
   Timer? _successHide;
   bool _showSuccessChip = false;
+  bool _inEditor = false;
+
+  void _onRouteChanged() {
+    final nowInEditor = appRouter.routeInformationProvider.value.uri.path
+        .startsWith('/editor');
+    if (nowInEditor != _inEditor && mounted) {
+      setState(() => _inEditor = nowInEditor);
+    }
+  }
 
   @override
   void initState() {
     super.initState();
+    _inEditor = appRouter.routeInformationProvider.value.uri.path
+        .startsWith('/editor');
+    appRouter.routeInformationProvider.addListener(_onRouteChanged);
     // Eager restore job aktif tanpa harus buka Studio dulu.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       ref.read(studioSessionProvider);
@@ -70,6 +82,7 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
 
   @override
   void dispose() {
+    appRouter.routeInformationProvider.removeListener(_onRouteChanged);
     _successHide?.cancel();
     super.dispose();
   }
@@ -256,47 +269,40 @@ class _StudioJobOverlayHostState extends ConsumerState<StudioJobOverlayHost> {
           },
         ),
         if (activeBake != null &&
+            !_inEditor &&
             (activeBake.isActive || activeBake.failed || activeBake.cancelled))
-          AnimatedBuilder(
-            animation: appRouter.routeInformationProvider,
-            builder: (context, _) {
-              final inEditor = appRouter.routeInformationProvider.value.uri.path
-                  .startsWith('/editor');
-              if (inEditor) return const SizedBox.shrink();
-              return FloatingProgressChip(
-                visible: true,
-                title: activeBake.title,
-                detail: activeBake.detail ?? activeBake.phase ?? activeBake.stage,
-                percent: activeBake.percent?.clamp(0, 99),
-                phase: activeBake.failed
+          FloatingProgressChip(
+            visible: true,
+            title: activeBake.title,
+            detail: activeBake.detail ?? activeBake.phase ?? activeBake.stage,
+            percent: activeBake.percent?.clamp(0, 99),
+            phase: activeBake.failed
+                ? FloatingProgressPhase.error
+                : (activeBake.cancelled
                     ? FloatingProgressPhase.error
-                    : (activeBake.cancelled
-                        ? FloatingProgressPhase.error
-                        : (activeBake.done
-                            ? FloatingProgressPhase.success
-                            : FloatingProgressPhase.running)),
-                waitReason: activeBake.waitReason,
-                queuePosition: activeBake.queuePosition,
-                etaSeconds: activeBake.etaSeconds,
-                elapsedMs: activeBake.elapsedMs,
-                stalled: activeBake.stalled,
-                initialOffset: const Offset(16, 152),
-                openTooltip: 'Buka Editor',
-                onOpen: () => appRouter.go('/editor?clipId=${activeBake.clipId}'),
-                onCancel: activeBake.isActive && activeBake.canCancel
-                    ? () {
-                        unawaited(cancelMotionPreview(ref, activeBake.clipId));
-                        ref.read(activeBakeTaskProvider.notifier).finish(
-                              success: false,
-                              cancelled: true,
-                              detail: 'Dibatalkan oleh pengguna',
-                            );
-                      }
-                    : null,
-                onDismiss: () =>
-                    ref.read(activeBakeTaskProvider.notifier).clear(),
-              );
-            },
+                    : (activeBake.done
+                        ? FloatingProgressPhase.success
+                        : FloatingProgressPhase.running)),
+            waitReason: activeBake.waitReason,
+            queuePosition: activeBake.queuePosition,
+            etaSeconds: activeBake.etaSeconds,
+            elapsedMs: activeBake.elapsedMs,
+            stalled: activeBake.stalled,
+            initialOffset: const Offset(16, 152),
+            openTooltip: 'Buka Editor',
+            onOpen: () => appRouter.go('/editor?clipId=${activeBake.clipId}'),
+            onCancel: activeBake.isActive && activeBake.canCancel
+                ? () {
+                    unawaited(cancelMotionPreview(ref, activeBake.clipId));
+                    ref.read(activeBakeTaskProvider.notifier).finish(
+                          success: false,
+                          cancelled: true,
+                          detail: 'Dibatalkan oleh pengguna',
+                        );
+                  }
+                : null,
+            onDismiss: () =>
+                ref.read(activeBakeTaskProvider.notifier).clear(),
           ),
       ],
     );

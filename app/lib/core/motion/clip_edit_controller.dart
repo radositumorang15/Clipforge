@@ -91,6 +91,17 @@ class ClipEditController {
   Completer<bool>? _flushWaiters;
   bool _disposed = false;
 
+  /// Notifier ringan untuk menampilkan status simpan (`Tersimpan` / `Menyimpan…`) di UI tanpa `setState` root.
+  final ValueNotifier<bool> savingNotifier = ValueNotifier<bool>(false);
+
+  void _syncSavingNotifier() {
+    if (_disposed) return;
+    final busy = hasPending;
+    if (savingNotifier.value != busy) {
+      savingNotifier.value = busy;
+    }
+  }
+
   /// Mirror edit_rev terakhir (global helper; prefer [revOf]).
   int rev = 0;
 
@@ -149,6 +160,7 @@ class ClipEditController {
     _mergeInto(slot.payload, cleaned);
     slot.invalidate = slot.invalidate || invalidate;
     if (!_order.contains(clipId)) _order.add(clipId);
+    _syncSavingNotifier();
 
     _debounce?.cancel();
     if (debounceMs <= 0) {
@@ -306,6 +318,7 @@ class ClipEditController {
         detail: 'clip_id=$clipId ok=$ok conflict=$hadConflict',
       );
       _flushing = false;
+      _syncSavingNotifier();
       waiters.complete(ok);
       if (identical(_flushWaiters, waiters)) _flushWaiters = null;
     }
@@ -334,6 +347,7 @@ class ClipEditController {
     _debounce?.cancel();
     _debounce = null;
     _disposed = true;
+    savingNotifier.dispose();
   }
 
   static Map<String, dynamic>? _mergeEditSpecs(

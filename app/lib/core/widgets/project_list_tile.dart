@@ -108,7 +108,7 @@ class ProjectListTile extends StatelessWidget {
                       style: const TextStyle(
                         color: CfColors.textTertiary,
                         fontSize: 11,
-                        fontFamily: 'GeistMono',
+                        fontFamily: 'monospace',
                       ),
                     ),
                   ],

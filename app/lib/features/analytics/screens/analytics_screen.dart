@@ -234,6 +234,7 @@ class AnalyticsScreen extends ConsumerWidget {
                     clip: clip,
                     onTap: () {
                       ref.read(activeSourceIdProvider.notifier).setSourceId(clip.sourceId);
+                      ref.read(selectedClipIdProvider.notifier).select(clip.id);
                       context.go('/review');
                     },
                   ),
@@ -292,7 +293,7 @@ class _MetricCard extends StatelessWidget {
               color: CfColors.textPrimary,
               fontSize: 20,
               fontWeight: FontWeight.bold,
-              fontFamily: 'GeistMono',
+              fontFamily: 'monospace',
             ),
           ),
           const SizedBox(height: 2),
@@ -320,7 +321,8 @@ class _ClipPerformanceTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final title = clip.title ?? clip.hookHeadline ?? 'Klip #${clip.id.substring(0, 8)}';
+    final shortId = clip.id.length > 8 ? clip.id.substring(0, 8) : clip.id;
+    final title = clip.title ?? clip.hookHeadline ?? 'Klip #$shortId';
     final scoreStr = (clip.compositeScore ?? 0.0).toStringAsFixed(2);
     final statusStr = clip.status.name.toUpperCase();
 
@@ -368,7 +370,7 @@ class _ClipPerformanceTile extends StatelessWidget {
                     style: const TextStyle(
                       color: CfColors.textTertiary,
                       fontSize: 11,
-                      fontFamily: 'GeistMono',
+                      fontFamily: 'monospace',
                     ),
                   ),
                 ],

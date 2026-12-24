@@ -78,8 +78,8 @@ class CfBottomNav extends StatelessWidget {
           _NavItem(
             icon: LucideIcons.settings,
             label: 'Pengaturan',
-            isSelected: currentIndex == 3,
-            onTap: () => onTap(3),
+            isSelected: currentIndex == 4,
+            onTap: () => onTap(4),
           ),
         ],
       ),

@@ -213,13 +213,16 @@ class _ClipUploadCard extends StatelessWidget {
     final title = clip.title ?? clip.hookHeadline ?? 'Klip Shorts #$clipIdTag';
     final durationSec = (clip.durationMs / 1000).toStringAsFixed(1);
 
-    return Container(
-      decoration: BoxDecoration(
-        color: CfColors.surface,
-        borderRadius: CfRadius.bLg,
-        border: Border.all(color: CfColors.border),
-      ),
-      padding: const EdgeInsets.all(CfSpace.s4),
+    return InkWell(
+      onTap: () => context.go('/editor?clipId=${clip.id}', extra: clip),
+      borderRadius: CfRadius.bLg,
+      child: Container(
+        decoration: BoxDecoration(
+          color: CfColors.surface,
+          borderRadius: CfRadius.bLg,
+          border: Border.all(color: CfColors.border),
+        ),
+        padding: const EdgeInsets.all(CfSpace.s4),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -294,23 +297,26 @@ class _ClipUploadCard extends StatelessWidget {
                         fontSize: 11,
                       ),
                     ),
-                    const SizedBox(width: CfSpace.s3),
-                    const Icon(LucideIcons.sparkles, size: 12, color: CfColors.brand),
-                    const SizedBox(width: 4),
-                    Text(
-                      'Skor: ${((clip.compositeScore ?? 0.8) * 100).toInt()}%',
-                      style: const TextStyle(
-                        color: CfColors.brand,
-                        fontSize: 11,
-                        fontWeight: FontWeight.w500,
+                    if (clip.compositeScore != null) ...[
+                      const SizedBox(width: CfSpace.s3),
+                      const Icon(LucideIcons.sparkles, size: 12, color: CfColors.brand),
+                      const SizedBox(width: 4),
+                      Text(
+                        'Skor: ${(clip.compositeScore! * 100).toInt()}%',
+                        style: const TextStyle(
+                          color: CfColors.brand,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w500,
+                        ),
                       ),
-                    ),
+                    ],
                   ],
                 ),
               ],
             ),
           ),
         ],
+      ),
       ),
     );
   }

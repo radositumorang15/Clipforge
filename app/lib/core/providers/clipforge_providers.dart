@@ -112,16 +112,11 @@ final selectedClipIdProvider =
 /// Provider daftar video sumber (sources) nyata dari database PostgreSQL.
 final sourcesProvider = FutureProvider.autoDispose<List<Source>>((ref) async {
   final api = ref.watch(apiClientProvider);
-  try {
-    final res = await api.get<List<dynamic>>('/sources');
-    if (res.data == null) return [];
-    return res.data!
-        .map((item) => Source.fromJson(item as Map<String, dynamic>))
-        .toList();
-  } catch (e) {
-    debugPrint('Error fetching sources: $e');
-    return [];
-  }
+  final res = await api.get<List<dynamic>>('/sources');
+  if (res.data == null) return [];
+  return res.data!
+      .map((item) => Source.fromJson(item as Map<String, dynamic>))
+      .toList();
 });
 
 Future<bool> updateSourceOptions(
@@ -134,7 +129,6 @@ Future<bool> updateSourceOptions(
         .read(apiClientProvider)
         .put('/sources/$sourceId/options', data: options);
     ref.invalidate(sourcesProvider);
-    ref.invalidate(activeSourceIdProvider);
     return true;
   } catch (e) {
     debugPrint('Error updating source options $sourceId: $e');
@@ -343,16 +337,11 @@ final clipsProvider = FutureProvider.autoDispose.family<List<Clip>, String?>((
 /// Provider seluruh klip nyata di database.
 final allClipsProvider = FutureProvider.autoDispose<List<Clip>>((ref) async {
   final api = ref.watch(apiClientProvider);
-  try {
-    final res = await api.get<List<dynamic>>('/clips');
-    if (res.data == null) return [];
-    return res.data!
-        .map((item) => Clip.fromJson(item as Map<String, dynamic>))
-        .toList();
-  } catch (e) {
-    debugPrint('Error fetching all clips: $e');
-    return [];
-  }
+  final res = await api.get<List<dynamic>>('/clips');
+  if (res.data == null) return [];
+  return res.data!
+      .map((item) => Clip.fromJson(item as Map<String, dynamic>))
+      .toList();
 });
 
 /// Provider statistik analytics nyata dari database.
@@ -360,56 +349,30 @@ final analyticsProvider = FutureProvider.autoDispose<Map<String, dynamic>>((
   ref,
 ) async {
   final api = ref.watch(apiClientProvider);
-  try {
-    final res = await api.get<Map<String, dynamic>>('/analytics');
-    return res.data ?? {};
-  } catch (e) {
-    debugPrint('Error fetching analytics: $e');
-    return {};
-  }
+  final res = await api.get<Map<String, dynamic>>('/analytics');
+  return res.data ?? {};
 });
 
 /// Provider konfigurasi backend nyata.
 final backendSettingsProvider =
     FutureProvider.autoDispose<Map<String, dynamic>>((ref) async {
       final api = ref.watch(apiClientProvider);
-      try {
-        final res = await api.get<Map<String, dynamic>>('/settings');
-        return res.data ?? {};
-      } catch (e) {
-        debugPrint('Error fetching settings: $e');
-        return {};
-      }
+      final res = await api.get<Map<String, dynamic>>('/settings');
+      return res.data ?? {};
     });
 
 /// Provider klip yang disetujui atau siap diupload untuk antrean Jadwal Upload.
 final scheduledClipsProvider = FutureProvider.autoDispose<List<Clip>>((
   ref,
 ) async {
-  try {
-    final allClips = await ref.watch(allClipsProvider.future);
-    if (allClips.isNotEmpty) {
-      return allClips
-          .where(
-            (c) =>
-                c.status == ClipStatus.approved ||
-                c.status == ClipStatus.rendered ||
-                c.status == ClipStatus.candidate,
-          )
-          .toList();
-    }
-    final clips = await ref.watch(clipsProvider(null).future);
-    return clips
-        .where(
-          (c) =>
-              c.status == ClipStatus.approved ||
-              c.status == ClipStatus.rendered ||
-              c.status == ClipStatus.candidate,
-        )
-        .toList();
-  } catch (_) {
-    return [];
-  }
+  final allClips = await ref.watch(allClipsProvider.future);
+  return allClips
+      .where(
+        (c) =>
+            c.status == ClipStatus.approved ||
+            c.status == ClipStatus.rendered,
+      )
+      .toList();
 });
 
 /// Provider pemeriksaan kesehatan sistem nyata (Doctor Check).
@@ -444,17 +407,11 @@ Future<Map<String, dynamic>?> setPerformanceProfile(
   }
 }
 
-/// Provider status kesehatan backend daemon.
+/// Provider status kesehatan backend daemon (alias `systemHealthProvider`).
 final daemonHealthProvider = FutureProvider.autoDispose<Map<String, dynamic>>((
   ref,
 ) async {
-  final api = ref.watch(apiClientProvider);
-  try {
-    final healthRes = await api.get<Map<String, dynamic>>('/health');
-    return healthRes.data ?? {'status': 'healthy'};
-  } catch (e) {
-    return {'status': 'offline', 'error': e.toString()};
-  }
+  return ref.watch(systemHealthProvider.future);
 });
 
 /// Provider transkrip kata-kata nyata dari video berdasarkan clip_id.

@@ -35,7 +35,10 @@ Future<Set<ExportVariant>> showExportChoiceDialog(
   required Clip clip,
   required List<(String, String)> summary,
   ExportVariant? preferred,
+  String? resolution,
+  ValueChanged<String>? onResolutionChanged,
 }) async {
+  var currentRes = resolution ?? '1080p';
   final hasMotion = clip.motionSpec != null &&
       ((clip.motionSpec!['beats'] as List?)?.isNotEmpty ?? false);
   final selected = <ExportVariant>{
@@ -156,6 +159,52 @@ Future<Set<ExportVariant>> showExportChoiceDialog(
                         : 'Belum ada motion plan. Generate AI Motion di halaman Review dulu.',
                   ),
                   option(ExportVariant.plain),
+                  if (onResolutionChanged != null) ...[
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        const Text(
+                          'Resolusi Export',
+                          style: TextStyle(
+                            color: CfColors.textSecondary,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            for (final r in const ['720p', '1080p', '4K'])
+                              Padding(
+                                padding: const EdgeInsets.only(left: 6),
+                                child: ChoiceChip(
+                                  label: Text(r, style: const TextStyle(fontSize: 11.5)),
+                                  selected: currentRes == r,
+                                  visualDensity: VisualDensity.compact,
+                                  selectedColor: CfColors.brand.withValues(alpha: 0.22),
+                                  labelStyle: TextStyle(
+                                    color: currentRes == r
+                                        ? CfColors.brand
+                                        : CfColors.textSecondary,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                  side: BorderSide(
+                                    color: currentRes == r
+                                        ? CfColors.brand
+                                        : CfColors.border,
+                                  ),
+                                  onSelected: (_) {
+                                    setD(() => currentRes = r);
+                                    onResolutionChanged(r);
+                                  },
+                                ),
+                              ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ],
                   const Divider(color: CfColors.border, height: 18),
                   for (final (k, v) in summary)
                     Padding(
@@ -190,8 +239,8 @@ Future<Set<ExportVariant>> showExportChoiceDialog(
             ),
             ElevatedButton.icon(
               style: ElevatedButton.styleFrom(
-                backgroundColor: const Color(0xFF2563EB),
-                foregroundColor: Colors.white,
+                backgroundColor: CfColors.brand,
+                foregroundColor: CfColors.onAccent,
                 shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
               icon: const Icon(LucideIcons.download, size: 15),
@@ -492,7 +541,7 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
             ),
             Text(
               _elapsed(),
-              style: const TextStyle(color: CfColors.textTertiary, fontSize: 11, fontFamily: 'GeistMono'),
+              style: const TextStyle(color: CfColors.textTertiary, fontSize: 11, fontFamily: 'monospace'),
             ),
           ],
         ),
@@ -660,7 +709,7 @@ class _ExportProgressDialogState extends ConsumerState<_ExportProgressDialog> {
                   style: TextStyle(
                     color: j.state == _JobState.done ? CfColors.textTertiary : color,
                     fontSize: 11,
-                    fontFamily: j.state == _JobState.done ? 'GeistMono' : null,
+                    fontFamily: j.state == _JobState.done ? 'monospace' : null,
                   ),
                 ),
               ),

@@ -270,7 +270,7 @@ class _TaskFailureDialogState extends State<_TaskFailureDialog> {
                     style: const TextStyle(
                       color: CfColors.textSecondary,
                       fontSize: 11,
-                      fontFamily: 'GeistMono',
+                      fontFamily: 'monospace',
                     ),
                   ),
                 ),
@@ -303,7 +303,7 @@ class _TaskFailureDialogState extends State<_TaskFailureDialog> {
           ElevatedButton(
             style: ElevatedButton.styleFrom(
               backgroundColor: CfColors.brand,
-              foregroundColor: Colors.white,
+              foregroundColor: CfColors.onAccent,
             ),
             onPressed: () {
               Navigator.pop(context);

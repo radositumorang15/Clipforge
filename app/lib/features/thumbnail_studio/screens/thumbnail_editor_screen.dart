@@ -268,7 +268,6 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
         );
       }
     }
-    nameCtl.dispose();
   }
 
   @override
@@ -340,25 +339,45 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
               color: _showSafeGuides ? CfColors.brand : CfColors.textSecondary,
             ),
           ),
-          TextButton.icon(
-            onPressed: _showSaveTemplateDialog,
-            icon: const Icon(LucideIcons.bookmarkPlus, size: 16),
-            label: const Text('Save Template'),
-          ),
+          if (MediaQuery.sizeOf(context).width >= 1040) ...[
+            TextButton.icon(
+              onPressed: _showSaveTemplateDialog,
+              icon: const Icon(LucideIcons.bookmarkPlus, size: 16),
+              label: const Text('Save Template'),
+            ),
+            const SizedBox(width: 6),
+            OutlinedButton.icon(
+              onPressed: () async {
+                final ok = await ctl.saveDocumentNow(setAsActive: true);
+                if (context.mounted && ok) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Disimpan sebagai thumbnail aktif proyek.')),
+                  );
+                }
+              },
+              icon: const Icon(LucideIcons.save, size: 15),
+              label: const Text('Save to Project'),
+            ),
+          ] else ...[
+            IconButton(
+              tooltip: 'Save Template',
+              onPressed: _showSaveTemplateDialog,
+              icon: const Icon(LucideIcons.bookmarkPlus, size: 18),
+            ),
+            IconButton(
+              tooltip: 'Save to Project',
+              onPressed: () async {
+                final ok = await ctl.saveDocumentNow(setAsActive: true);
+                if (context.mounted && ok) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Disimpan sebagai thumbnail aktif proyek.')),
+                  );
+                }
+              },
+              icon: const Icon(LucideIcons.save, size: 18),
+            ),
+          ],
           const SizedBox(width: 6),
-          OutlinedButton.icon(
-            onPressed: () async {
-              final ok = await ctl.saveDocumentNow(setAsActive: true);
-              if (context.mounted && ok) {
-                ScaffoldMessenger.of(context).showSnackBar(
-                  const SnackBar(content: Text('Disimpan sebagai thumbnail aktif proyek.')),
-                );
-              }
-            },
-            icon: const Icon(LucideIcons.save, size: 15),
-            label: const Text('Save to Project'),
-          ),
-          const SizedBox(width: 8),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: FilledButton.icon(
@@ -370,7 +389,9 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
                       child: CircularProgressIndicator(strokeWidth: 2),
                     )
                   : const Icon(LucideIcons.download, size: 15),
-              label: const Text('Export JPG/PNG'),
+              label: Text(
+                MediaQuery.sizeOf(context).width >= 1040 ? 'Export JPG/PNG' : 'Export',
+              ),
             ),
           ),
         ],
@@ -741,7 +762,9 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
                   value: roi.x.clamp(0.0, 0.85),
                   min: 0.0,
                   max: 0.85,
-                  onChanged: (v) => ctl.updateSelectedLayerAndCommit(
+                  onChanged: (v) => ctl.updateLayerLive(
+                      sel.copyWith(cropRect: roi.copyWith(x: v))),
+                  onChangeEnd: (v) => ctl.updateSelectedLayerAndCommit(
                       (l) => l.copyWith(cropRect: roi.copyWith(x: v))),
                 ),
                 Text('Crop Y (${(roi.y * 100).round()}%)',
@@ -750,7 +773,9 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
                   value: roi.y.clamp(0.0, 0.85),
                   min: 0.0,
                   max: 0.85,
-                  onChanged: (v) => ctl.updateSelectedLayerAndCommit(
+                  onChanged: (v) => ctl.updateLayerLive(
+                      sel.copyWith(cropRect: roi.copyWith(y: v))),
+                  onChangeEnd: (v) => ctl.updateSelectedLayerAndCommit(
                       (l) => l.copyWith(cropRect: roi.copyWith(y: v))),
                 ),
                 Text('Crop Width (${(roi.width * 100).round()}%)',
@@ -759,7 +784,9 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
                   value: roi.width.clamp(0.10, 0.80),
                   min: 0.10,
                   max: 0.80,
-                  onChanged: (v) => ctl.updateSelectedLayerAndCommit(
+                  onChanged: (v) => ctl.updateLayerLive(
+                      sel.copyWith(cropRect: roi.copyWith(width: v))),
+                  onChangeEnd: (v) => ctl.updateSelectedLayerAndCommit(
                       (l) => l.copyWith(cropRect: roi.copyWith(width: v))),
                 ),
                 Text('Crop Height (${(roi.height * 100).round()}%)',
@@ -768,7 +795,9 @@ class _ThumbnailEditorScreenState extends ConsumerState<ThumbnailEditorScreen> {
                   value: roi.height.clamp(0.10, 0.80),
                   min: 0.10,
                   max: 0.80,
-                  onChanged: (v) => ctl.updateSelectedLayerAndCommit(
+                  onChanged: (v) => ctl.updateLayerLive(
+                      sel.copyWith(cropRect: roi.copyWith(height: v))),
+                  onChangeEnd: (v) => ctl.updateSelectedLayerAndCommit(
                       (l) => l.copyWith(cropRect: roi.copyWith(height: v))),
                 ),
               ],

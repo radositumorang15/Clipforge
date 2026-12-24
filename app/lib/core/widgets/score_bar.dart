@@ -93,7 +93,7 @@ class ScoreBar extends StatelessWidget {
                 textAlign: TextAlign.end,
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: CfColors.textTertiary,
-                  fontFamily: 'GeistMono',
+                  fontFamily: 'monospace',
                   fontSize: 11,
                 ),
               ),

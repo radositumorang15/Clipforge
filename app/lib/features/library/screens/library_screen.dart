@@ -22,6 +22,18 @@ import '../../../core/widgets/cf_search_field.dart';
 import '../../../core/widgets/folder_card.dart';
 import '../../../core/widgets/project_list_tile.dart';
 
+class _LibrarySearchQueryNotifier extends Notifier<String> {
+  @override
+  String build() => '';
+
+  void setQuery(String q) => state = q;
+}
+
+final _librarySearchQueryProvider =
+    NotifierProvider<_LibrarySearchQueryNotifier, String>(
+  _LibrarySearchQueryNotifier.new,
+);
+
 class LibraryScreen extends StatelessWidget {
   const LibraryScreen({super.key});
 
@@ -218,10 +230,14 @@ class _HomeBanner extends StatelessWidget {
               ),
             ),
             const SizedBox(height: CfSpace.s4),
-            // Kolom cari putih persis screenshot
-            const CfSearchField(
-              isBannerStyle: true,
-              hintText: 'Search project or template...',
+            // Kolom cari putih terhubung langsung ke filter daftar proyek
+            Consumer(
+              builder: (context, ref, _) => CfSearchField(
+                isBannerStyle: true,
+                hintText: 'Cari proyek video...',
+                onChanged: (q) =>
+                    ref.read(_librarySearchQueryProvider.notifier).setQuery(q),
+              ),
             ),
           ],
         ),
@@ -230,7 +246,7 @@ class _HomeBanner extends StatelessWidget {
   }
 }
 
-/// Baris aksi cepat bulat: Camera, AI model, Retouch, Caption, AutoCut.
+/// Baris aksi cepat bulat: Impor, AI Studio, Jadwal, Editor, Review.
 class _QuickActionsRow extends StatelessWidget {
   const _QuickActionsRow();
 
@@ -240,44 +256,28 @@ class _QuickActionsRow extends StatelessWidget {
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         CfActionButton(
-          icon: LucideIcons.camera,
-          label: 'Camera',
-          onTap: () {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                backgroundColor: CfColors.surfaceHigh,
-                content: Text('Kamera langsung belum didukung di desktop — impor video lewat Studio.'),
-                duration: Duration(seconds: 3),
-              ),
-            );
-          },
-        ),
-        CfActionButton(
-          icon: LucideIcons.sparkles,
-          label: 'AI model',
+          icon: LucideIcons.upload,
+          label: 'Impor',
           onTap: () => context.go('/studio'),
         ),
         CfActionButton(
-          icon: LucideIcons.wand2,
-          label: 'Retouch',
-          onTap: () {
-            ScaffoldMessenger.of(context).showSnackBar(
-              const SnackBar(
-                backgroundColor: CfColors.surfaceHigh,
-                content: Text('Retouch cepat segera hadir — gunakan Efek di Editor untuk penyesuaian warna.'),
-                duration: Duration(seconds: 3),
-              ),
-            );
-          },
+          icon: LucideIcons.sparkles,
+          label: 'AI Studio',
+          onTap: () => context.go('/studio'),
+        ),
+        CfActionButton(
+          icon: LucideIcons.calendar,
+          label: 'Jadwal',
+          onTap: () => context.go('/schedule'),
         ),
         CfActionButton(
           icon: LucideIcons.subtitles,
-          label: 'Caption',
+          label: 'Editor',
           onTap: () => context.go('/editor'),
         ),
         CfActionButton(
           icon: LucideIcons.scissors,
-          label: 'AutoCut',
+          label: 'Review',
           onTap: () => context.go('/review'),
         ),
       ],
@@ -422,7 +422,10 @@ class _ProjectsSection extends ConsumerWidget {
                 IconButton(
                   icon: const Icon(LucideIcons.refreshCw, size: 16, color: CfColors.textSecondary),
                   tooltip: 'Muat ulang data',
-                  onPressed: () => ref.invalidate(sourcesProvider),
+                  onPressed: () {
+                    ref.invalidate(sourcesProvider);
+                    ref.invalidate(allClipsProvider);
+                  },
                 ),
               ],
             ),
@@ -460,6 +463,15 @@ class _ProjectsSection extends ConsumerWidget {
             ),
           ),
           data: (sources) {
+            final rawQuery = ref.watch(_librarySearchQueryProvider).trim();
+            final query = rawQuery.toLowerCase();
+            final filtered = query.isEmpty
+                ? sources
+                : sources
+                    .where((s) =>
+                        s.fileName.toLowerCase().contains(query) ||
+                        s.id.toLowerCase().contains(query))
+                    .toList();
             if (sources.isEmpty) {
               return Container(
                 padding: const EdgeInsets.all(CfSpace.s5),
@@ -496,9 +508,31 @@ class _ProjectsSection extends ConsumerWidget {
                 ),
               );
             }
+            if (filtered.isEmpty) {
+              return Container(
+                padding: const EdgeInsets.all(CfSpace.s4),
+                decoration: BoxDecoration(
+                  color: CfColors.surface,
+                  borderRadius: CfRadius.bLg,
+                  border: Border.all(color: CfColors.border),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(LucideIcons.searchX, size: 18, color: CfColors.textTertiary),
+                    const SizedBox(width: CfSpace.s3),
+                    Expanded(
+                      child: Text(
+                        'Tidak ada proyek yang cocok dengan "$rawQuery".',
+                        style: const TextStyle(color: CfColors.textSecondary, fontSize: 12),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }
 
             return Column(
-              children: sources.map((src) {
+              children: filtered.map((src) {
                 final dateStr = '${src.createdAt.day}/${src.createdAt.month}/${src.createdAt.year} · ${src.createdAt.hour}:${src.createdAt.minute.toString().padLeft(2, '0')}';
                 final clipBadge = src.targetClipCount != null &&
                         src.targetClipCount! > src.generatedCount
@@ -673,7 +707,7 @@ Future<void> _showAdjustClipCountDialog(
                               color: CfColors.textPrimary,
                               fontSize: 15,
                               fontWeight: FontWeight.w700,
-                              fontFamily: 'GeistMono',
+                              fontFamily: 'monospace',
                             ),
                           ),
                         ),
@@ -866,7 +900,7 @@ Widget _statRow(String label, String value, {Color? valueColor}) {
           color: valueColor ?? CfColors.textPrimary,
           fontSize: 12.5,
           fontWeight: FontWeight.w700,
-          fontFamily: 'GeistMono',
+          fontFamily: 'monospace',
         ),
       ),
     ],

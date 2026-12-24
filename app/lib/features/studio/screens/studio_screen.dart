@@ -3,6 +3,7 @@
 
 import 'dart:async';
 
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -175,6 +176,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
   @override
   void dispose() {
     // Jangan hentikan polling — itu milik studioSessionProvider (survive navigasi).
+    _sessionSub?.close();
     _sessionSub = null;
     _urlController.dispose();
     _localPathController.dispose();
@@ -1287,7 +1289,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                                         style: const TextStyle(
                                           color: Color(0xFFFCD34D),
                                           fontSize: 10,
-                                          fontFamily: 'GeistMono',
+                                          fontFamily: 'monospace',
                                           fontWeight: FontWeight.w600,
                                         ),
                                       ),
@@ -1494,7 +1496,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                                 ? CfColors.textSecondary
                                 : CfColors.textPrimary,
                             fontSize: 13,
-                            fontFamily: 'GeistMono',
+                            fontFamily: 'monospace',
                           ),
                           decoration: InputDecoration(
                             hintText:
@@ -1561,7 +1563,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                                 ? CfColors.textSecondary
                                 : CfColors.textPrimary,
                             fontSize: 13,
-                            fontFamily: 'GeistMono',
+                            fontFamily: 'monospace',
                           ),
                           decoration: InputDecoration(
                             hintText: r'D:\Videos\podcast_interview.mp4',
@@ -1574,16 +1576,40 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                               color: CfColors.brand,
                               size: 18,
                             ),
-                            suffixIcon: IconButton(
-                              icon: const Icon(
-                                LucideIcons.clipboard,
-                                size: 16,
-                                color: CfColors.textSecondary,
-                              ),
-                              tooltip: 'Tempel path',
-                              onPressed: _isProcessing
-                                  ? null
-                                  : _pasteFromClipboard,
+                            suffixIcon: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                IconButton(
+                                  icon: const Icon(
+                                    LucideIcons.folderOpen,
+                                    size: 16,
+                                    color: CfColors.brand,
+                                  ),
+                                  tooltip: 'Pilih file video lokal',
+                                  onPressed: _isProcessing
+                                      ? null
+                                      : () async {
+                                          final picked = await FilePicker.pickFiles(
+                                            type: FileType.video,
+                                          );
+                                          final path = picked.isNotEmpty ? picked.first.path : null;
+                                          if (path != null && path.isNotEmpty && mounted) {
+                                            setState(() => _localPathController.text = path);
+                                          }
+                                        },
+                                ),
+                                IconButton(
+                                  icon: const Icon(
+                                    LucideIcons.clipboard,
+                                    size: 16,
+                                    color: CfColors.textSecondary,
+                                  ),
+                                  tooltip: 'Tempel path',
+                                  onPressed: _isProcessing
+                                      ? null
+                                      : _pasteFromClipboard,
+                                ),
+                              ],
                             ),
                             filled: true,
                             fillColor: _isProcessing
@@ -2052,7 +2078,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                         style: const TextStyle(
                           color: CfColors.textTertiary,
                           fontSize: 11,
-                          fontFamily: 'GeistMono',
+                          fontFamily: 'monospace',
                         ),
                       ),
                     )
@@ -2091,7 +2117,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                                   style: const TextStyle(
                                     color: Color(0xFF6B7280),
                                     fontSize: 11,
-                                    fontFamily: 'GeistMono',
+                                    fontFamily: 'monospace',
                                   ),
                                 ),
                                 const SizedBox(width: 6),
@@ -2111,7 +2137,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                                     color: stageColor,
                                     fontSize: 9.5,
                                     fontWeight: FontWeight.bold,
-                                    fontFamily: 'GeistMono',
+                                    fontFamily: 'monospace',
                                   ),
                                 ),
                               ),
@@ -2122,7 +2148,7 @@ class _StudioScreenState extends ConsumerState<StudioScreen> {
                                   style: const TextStyle(
                                     color: Color(0xFFE5E7EB),
                                     fontSize: 11.5,
-                                    fontFamily: 'GeistMono',
+                                    fontFamily: 'monospace',
                                     height: 1.3,
                                   ),
                                 ),

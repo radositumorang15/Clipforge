@@ -184,6 +184,7 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
       clipCount: clipCount,
       targetClipDuration: targetClipDuration,
       selectedNiche: selectedNiche,
+      selectedEngine: selectedEngine,
       selectedVideoGoal: selectedVideoGoal,
       selectedLanguage: selectedLanguage,
       selectedAspectRatio: selectedAspectRatio,
@@ -394,13 +395,32 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
       try {
         jobData = (await api.get<Map<String, dynamic>>('/jobs/$jobId')).data;
         failures = 0;
-      } catch (_) {
+      } catch (e) {
+        final isNotFound = e.toString().contains('404');
+        if (isNotFound && alive()) {
+          state = state.copyWith(
+            isProcessing: false,
+            stage: 'failed',
+            statusMessage: 'Job tidak lagi ditemukan di backend.',
+            pollTick: state.pollTick + 1,
+          );
+          return;
+        }
         failures++;
         if (failures == 3 && alive()) {
           state = state.copyWith(
             statusMessage: 'Koneksi ke backend terputus, mencoba lagi...',
             pollTick: state.pollTick + 1,
           );
+        }
+        if (failures >= 10 && alive()) {
+          state = state.copyWith(
+            isProcessing: false,
+            stage: 'failed',
+            statusMessage: 'Backend tidak merespons. Silakan cek koneksi daemon.',
+            pollTick: state.pollTick + 1,
+          );
+          return;
         }
         continue;
       }
@@ -415,7 +435,7 @@ class StudioSessionNotifier extends Notifier<StudioSession> {
       final options = jobData['options'] is Map
           ? Map<String, dynamic>.from(jobData['options'] as Map)
           : null;
-      if (options != null) applyOptionsMap(options);
+      if (options != null && state.pollTick == 0) applyOptionsMap(options);
 
       // Simpan sourceId job di session saja — jangan timpa activeSourceId
       // agar Review/Editor tidak loncat ke proyek yang sedang di-download.

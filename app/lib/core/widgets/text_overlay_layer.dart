@@ -245,14 +245,20 @@ class _TextOverlayLayerState extends State<TextOverlayLayer> {
                 setState(() => _live = cur.copyWith(size: next));
               },
               onPanEnd: (_) => _commit(),
-              child: Container(
-                width: 18,
-                height: 18,
-                decoration: const BoxDecoration(
-                  color: Color(0xFFFFE600),
-                  shape: BoxShape.circle,
+              child: SizedBox(
+                width: 32,
+                height: 32,
+                child: Center(
+                  child: Container(
+                    width: 18,
+                    height: 18,
+                    decoration: const BoxDecoration(
+                      color: Color(0xFFFFE600),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(Icons.open_in_full, size: 10, color: Colors.black),
+                  ),
                 ),
-                child: const Icon(Icons.open_in_full, size: 10, color: Colors.black),
               ),
             ),
           ),

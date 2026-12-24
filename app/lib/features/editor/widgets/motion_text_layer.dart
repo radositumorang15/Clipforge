@@ -77,11 +77,18 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
     if (x != null) widget.onChanged(key, x);
   }
 
-  TextXform _clamp(TextXform x) => TextXform(
-        x: x.x.clamp(-0.1, 1.1),
-        y: x.y.clamp(-0.1, 1.1),
-        scale: x.scale.clamp(0.3, 3.0),
-      );
+  TextXform _clamp(TextXform x) {
+    var cx = x.x.clamp(0.04, 0.96);
+    var cy = x.y.clamp(0.04, 0.96);
+    // Magnetic center snap pada sumbu X & Y agar teks mudah presisi di tengah kanvas 9:16.
+    if ((cx - 0.5).abs() < 0.015) cx = 0.5;
+    if ((cy - 0.5).abs() < 0.015) cy = 0.5;
+    return TextXform(
+      x: cx,
+      y: cy,
+      scale: x.scale.clamp(0.3, 3.0),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -331,13 +338,19 @@ class _MotionTextLayerState extends State<MotionTextLayer> {
           });
         },
         onPanEnd: (_) => _commit(e.key),
-        child: Container(
-          width: 14,
-          height: 14,
-          decoration: BoxDecoration(
-            color: Colors.white,
-            shape: BoxShape.circle,
-            border: Border.all(color: CfColors.brand, width: 2),
+        child: SizedBox(
+          width: 32,
+          height: 32,
+          child: Center(
+            child: Container(
+              width: 14,
+              height: 14,
+              decoration: BoxDecoration(
+                color: Colors.white,
+                shape: BoxShape.circle,
+                border: Border.all(color: CfColors.brand, width: 2),
+              ),
+            ),
           ),
         ),
       ),

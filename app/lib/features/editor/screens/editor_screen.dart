@@ -90,7 +90,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   /// File sedang ditarik dari Explorer di atas editor.
   final ValueNotifier<bool> _dragOverNotifier = ValueNotifier<bool>(false);
   bool _coverMode = false;
-  bool _showToolPanel = true;
+  bool _showToolPanel = false;
+  bool _showSafeZone = false;
 
   // --- State Top Bar & Export ---
   String _exportResolution = '1080p';
@@ -106,7 +107,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   late TextEditingController _headlineController;
   bool _showHeadline = true;
   String _hookTemplate = 'classy';
-  String _selectedFont = 'Geist';
+  String _selectedFont = 'Montserrat';
   String _selectedWeight = 'Regular';
   int _selectedAlignIndex = 1;
   int _selectedCaseIndex = 0;
@@ -160,8 +161,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
 
   /// Close footage (outro) — disisipkan setelah video habis (tidak memotong isi).
   static const String _kCloseSegId = '__close_footage';
-  static const String _kCloseExamplePath =
-      r'c:\Users\tamu\Downloads\GTAVI_OutroVideo.mov';
+  static const String _kCloseExamplePath = 'workspace/outro_example.mov';
   bool _closeFootageEnabled = false;
   String? _closeFootageFile;
   String? _closeFootageLabel;
@@ -221,6 +221,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   int? _pendingTrimStartMs;
   int? _pendingTrimEndMs;
   String? _loadedClipId;
+  String? _loadedSourceId;
   int? _loadedStartMs;
   int? _loadedEndMs;
 
@@ -734,13 +735,21 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     );
   }
 
-  /// Ctrl+Z/Y undo edit; Ctrl+V tempel media ke timeline.
+  /// Shortcut NLE global: Space/K play-pause, J/L/←/→ scrub, Ctrl+Z/Y undo-redo, Ctrl+S simpan, Ctrl+V tempel.
   bool _onPasteKey(KeyEvent e) {
     if (e is! KeyDownEvent) return false;
     if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false;
-    if (HardwareKeyboard.instance.isControlPressed) {
+    // Guard fokus EditableText WAJIB di paling atas agar Ctrl+Z / Space / panah tidak mengganggu ketikan user.
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    final inTextField = ctx != null &&
+        (ctx.widget is EditableText ||
+            ctx.findAncestorWidgetOfExactType<EditableText>() != null);
+    if (inTextField) return false;
+
+    final kb = HardwareKeyboard.instance;
+    if (kb.isControlPressed || kb.isMetaPressed) {
       if (e.logicalKey == LogicalKeyboardKey.keyZ) {
-        if (HardwareKeyboard.instance.isShiftPressed) {
+        if (kb.isShiftPressed) {
           _redoEdit();
         } else {
           _undoEdit();
@@ -751,20 +760,54 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         _redoEdit();
         return true;
       }
-    }
-    if (e.logicalKey != LogicalKeyboardKey.keyV) return false;
-    if (!HardwareKeyboard.instance.isControlPressed) return false;
-    final ctx = FocusManager.instance.primaryFocus?.context;
-    if (ctx != null &&
-        (ctx.widget is EditableText ||
-            ctx.findAncestorWidgetOfExactType<EditableText>() != null)) {
+      if (e.logicalKey == LogicalKeyboardKey.keyS) {
+        unawaited(_editCtl.flushAll());
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('Semua perubahan disimpan'),
+            duration: Duration(milliseconds: 1200),
+          ),
+        );
+        return true;
+      }
+      if (e.logicalKey == LogicalKeyboardKey.keyV) {
+        if (_timelineCtl.pasteSegments()) return true;
+        final a = _mediaActions;
+        if (a == null) return false;
+        _addMediaFrom(a.pasteFromClipboard, emptyMessage: null);
+        return true;
+      }
       return false;
     }
-    if (_timelineCtl.pasteSegments()) return true;
-    final a = _mediaActions;
-    if (a == null) return false;
-    _addMediaFrom(a.pasteFromClipboard, emptyMessage: null);
-    return true;
+
+    if (e.logicalKey == LogicalKeyboardKey.space ||
+        e.logicalKey == LogicalKeyboardKey.keyK) {
+      _togglePlayPause();
+      return true;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.arrowLeft ||
+        e.logicalKey == LogicalKeyboardKey.keyJ) {
+      final step = kb.isShiftPressed ? 100 : 1000;
+      final minMs = _currentClip?.startMs ?? 0;
+      final nextMs = math.max(minMs, _playbackMs.value - step);
+      _playbackMs.value = nextMs;
+      if (!_previewBakeMode) {
+        _videoController?.seekTo(Duration(milliseconds: nextMs));
+      }
+      return true;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.arrowRight ||
+        e.logicalKey == LogicalKeyboardKey.keyL) {
+      final step = kb.isShiftPressed ? 100 : 1000;
+      final maxMs = _currentClip?.endMs ?? (_playbackMs.value + step);
+      final nextMs = math.min(maxMs, _playbackMs.value + step);
+      _playbackMs.value = nextMs;
+      if (!_previewBakeMode) {
+        _videoController?.seekTo(Duration(milliseconds: nextMs));
+      }
+      return true;
+    }
+    return false;
   }
 
   Future<void> _addMediaFrom(
@@ -2430,7 +2473,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         color: Color(0xFF60A5FA),
                         fontSize: 11,
                         fontWeight: FontWeight.w700,
-                        fontFamily: 'GeistMono',
+                        fontFamily: 'monospace',
                       ),
                     ),
                   ),
@@ -4056,10 +4099,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final previewUrl =
         '$mediaHost/workspace/proxies/${clip.sourceId}_preview.mp4$bust';
     if (!forceReload &&
-        _loadedVideoUrl == previewUrl &&
-        _loadedClipId == clip.id &&
+        _loadedSourceId == clip.sourceId &&
         _videoController != null &&
         _videoController!.value.isInitialized) {
+      _loadedClipId = clip.id;
+      _loadedStartMs = clip.startMs;
+      _loadedEndMs = clip.endMs;
       final pos = _videoController!.value.position.inMilliseconds;
       if (pos < clip.startMs || pos >= clip.endMs) {
         _videoController!.seekTo(Duration(milliseconds: clip.startMs));
@@ -4070,6 +4115,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final gen = ++_videoSetupGen;
     _loadedVideoUrl = previewUrl;
     _loadedClipId = clip.id;
+    _loadedSourceId = clip.sourceId;
     _loadedStartMs = clip.startMs;
     _loadedEndMs = clip.endMs;
 
@@ -4098,7 +4144,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       for (final path in [
         'workspace/proxies/${clip.sourceId}_preview.mp4',
         '../workspace/proxies/${clip.sourceId}_preview.mp4',
-        'D:/flutter_project/Clipforge/workspace/proxies/${clip.sourceId}_preview.mp4',
       ]) {
         attempts.add((label: 'local-proxy', file: File(path), url: null));
       }
@@ -4110,7 +4155,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
       for (final cutPath in [
         'workspace/clip_cuts/${clip.id}.mp4',
         '../workspace/clip_cuts/${clip.id}.mp4',
-        'D:/flutter_project/Clipforge/workspace/clip_cuts/${clip.id}.mp4',
       ]) {
         attempts.add((label: 'local-cut', file: File(cutPath), url: null));
       }
@@ -4511,8 +4555,12 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         preferred: _isMotionMode(previewClip)
             ? ExportVariant.motion
             : ExportVariant.plain,
+        resolution: _exportResolution,
+        onResolutionChanged: (val) {
+          if (mounted) setState(() => _exportResolution = val);
+        },
         summary: [
-          ('Resolusi Output', '$_exportResolution · 9:16'),
+          ('Rasio Aspek', _selectedAspectRatio),
           ('Format Kanvas', _selectedCropMode.toUpperCase()),
           ('Template Hook', _hookTemplateDisplayName(_hookTemplate)),
           (
@@ -4838,7 +4886,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
             ),
           ),
           const SizedBox(width: 8),
-          if (_currentClip != null)
+          if (_currentClip != null && MediaQuery.sizeOf(context).width >= 600)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 10),
               child: Container(
@@ -4890,8 +4938,10 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                 ),
               ),
             ),
-          const SizedBox(width: 6),
-          GenerateThumbnailAction(clip: _currentClip),
+          if (MediaQuery.sizeOf(context).width >= 600) ...[
+            const SizedBox(width: 6),
+            GenerateThumbnailAction(clip: _currentClip),
+          ],
           Padding(
             padding: const EdgeInsets.only(top: 10, bottom: 10, right: 12),
             child: ElevatedButton(
@@ -5284,13 +5334,15 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
   Widget _buildVideoLayerBase(VideoPlayerController controller) {
     // Satu VideoPlayer per controller. Duplikat instance/widget yang sama
     // di tree → assertion `_elements.contains(element)` (terutama Flutter web).
-    Widget cover({Key? key}) => FittedBox(
-      key: key,
-      fit: BoxFit.cover,
-      child: SizedBox(
-        width: controller.value.size.width,
-        height: controller.value.size.height,
-        child: VideoPlayer(controller),
+    Widget cover({Key? key}) => RepaintBoundary(
+      child: FittedBox(
+        key: key,
+        fit: BoxFit.cover,
+        child: SizedBox(
+          width: controller.value.size.width,
+          height: controller.value.size.height,
+          child: VideoPlayer(controller),
+        ),
       ),
     );
     Widget letterbox({required Color bg, required double aspect}) => ColoredBox(
@@ -5401,31 +5453,90 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
     final label = !motion
         ? 'Preview · Tanpa Motion'
         : bake
-        ? (_motionPreviewStale ? 'Bake · versi lama' : 'Bake · draft FFmpeg')
-        : (_motionPreviewStale ? 'Live · bake menyusul…' : 'Live');
+        ? (_motionPreviewStale ? 'Preview Final · perlu render ulang' : 'Preview Final')
+        : (_motionPreviewStale ? 'Edit Cepat · render menyusul…' : 'Edit Cepat');
     final trailing = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (motion && clip != null) ...[
-          if (_editUndo.canUndo)
-            IconButton(
-              tooltip: 'Urungkan (Ctrl+Z)',
-              iconSize: 13,
-              visualDensity: VisualDensity.compact,
-              padding: EdgeInsets.zero,
-              constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
-              color: CfColors.textSecondary,
-              onPressed: _undoEdit,
-              icon: const Icon(LucideIcons.undo2),
+        ValueListenableBuilder<bool>(
+          valueListenable: _editCtl.savingNotifier,
+          builder: (_, saving, _) => Tooltip(
+            message: saving ? 'Menyimpan perubahan ke backend…' : 'Semua perubahan tersimpan',
+            child: Container(
+              margin: const EdgeInsets.only(right: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+              decoration: BoxDecoration(
+                color: (saving ? CfColors.warning : CfColors.brand).withValues(alpha: 0.12),
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: (saving ? CfColors.warning : CfColors.brand).withValues(alpha: 0.35),
+                ),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(
+                    saving ? LucideIcons.loader2 : LucideIcons.check,
+                    size: 10,
+                    color: saving ? CfColors.warning : CfColors.brand,
+                  ),
+                  const SizedBox(width: 3),
+                  Text(
+                    saving ? 'Menyimpan…' : 'Tersimpan',
+                    style: TextStyle(
+                      fontSize: 9.5,
+                      fontWeight: FontWeight.w600,
+                      color: saving ? CfColors.warning : CfColors.brand,
+                    ),
+                  ),
+                ],
+              ),
             ),
+          ),
+        ),
+        if (clip != null) ...[
+          IconButton(
+            tooltip: _showSafeZone
+                ? 'Sembunyikan Safe Zone 9:16'
+                : 'Tampilkan Safe Zone 9:16 (TikTok/Reels)',
+            iconSize: 13,
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+            color: _showSafeZone ? CfColors.brand : CfColors.textSecondary,
+            onPressed: () => setState(() => _showSafeZone = !_showSafeZone),
+            icon: const Icon(LucideIcons.scan),
+          ),
+          IconButton(
+            tooltip: 'Urungkan (Ctrl+Z)',
+            iconSize: 13,
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+            color: _editUndo.canUndo ? CfColors.textPrimary : CfColors.textTertiary,
+            onPressed: _editUndo.canUndo ? _undoEdit : null,
+            icon: const Icon(LucideIcons.undo2),
+          ),
+          IconButton(
+            tooltip: 'Ulangi (Ctrl+Y)',
+            iconSize: 13,
+            visualDensity: VisualDensity.compact,
+            padding: EdgeInsets.zero,
+            constraints: const BoxConstraints(minWidth: 22, minHeight: 22),
+            color: _editUndo.canRedo ? CfColors.textPrimary : CfColors.textTertiary,
+            onPressed: _editUndo.canRedo ? _redoEdit : null,
+            icon: const Icon(LucideIcons.redo2),
+          ),
+        ],
+        if (motion && clip != null) ...[
           _previewModeChip(
-            label: 'Live',
+            label: 'Edit Cepat',
             selected: !_previewBakeMode,
             onTap: () => _setPreviewBakeMode(false),
           ),
           const SizedBox(width: 4),
           _previewModeChip(
-            label: _motionPreviewStale ? 'Bake!' : 'Bake',
+            label: _motionPreviewStale ? 'Final!' : 'Final',
             selected: _previewBakeMode,
             accent: _motionPreviewStale,
             onTap: () =>
@@ -5434,14 +5545,14 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
           const SizedBox(width: 2),
           IconButton(
             tooltip: _motionPreviewStale
-                ? 'Bake ulang (cek final FFmpeg)'
-                : 'Bake ulang',
+                ? 'Render ulang Preview Final'
+                : 'Segarkan Preview Final',
             iconSize: 14,
             visualDensity: VisualDensity.compact,
             padding: EdgeInsets.zero,
             constraints: const BoxConstraints(minWidth: 26, minHeight: 22),
             color: _motionPreviewStale
-                ? const Color(0xFFF59E0B)
+                ? CfColors.warning
                 : CfColors.textSecondary,
             onPressed:
                 (_isMotionPreviewLoading ||
@@ -6525,17 +6636,8 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           final m = TimelineMedia.activeAt(timelineMedia, ms);
                           if (m == null) return const SizedBox.shrink();
                           return MediaLiveLayer(
-                            // Sertakan zoom/bingkai/posisi agar Live tidak reuse state lama.
-                            key: ValueKey(
-                              '${m.id}_${m.file}_${m.mode}_'
-                              '${m.contentZoom.toStringAsFixed(2)}_'
-                              '${m.scale.toStringAsFixed(2)}_'
-                              '${m.scaleY.toStringAsFixed(2)}_'
-                              '${m.x.toStringAsFixed(2)}_'
-                              '${m.y.toStringAsFixed(2)}_'
-                              '${m.crop.toStringAsFixed(2)}_'
-                              '${m.cropY.toStringAsFixed(2)}',
-                            ),
+                            // Key stabil per file agar geser/zoom/crop tidak dispose & reload VideoPlayerController.
+                            key: ValueKey('${m.id}_${m.file}_${m.mode}'),
                             media: m,
                             mediaHost: _mediaHost,
                             clipId: clip?.id ?? _currentClip?.id,
@@ -6737,17 +6839,19 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                             ),
                           ];
 
-                    final overlay = ValueListenableBuilder<int>(
-                      valueListenable: _playbackMs,
-                      builder: (context, ms, _) => CapCutCaptionOverlay(
-                        words: displayWords,
-                        currentPlaybackMs: ms,
-                        style: _captionPreset,
-                        activeColorHex: _captionActiveColor,
-                        fontFamily: _selectedFont,
-                        isUppercase: _captionUppercase,
-                        fontSize: _captionFontSize,
-                        animationType: _captionAnimation,
+                    final overlay = RepaintBoundary(
+                      child: ValueListenableBuilder<int>(
+                        valueListenable: _playbackMs,
+                        builder: (context, ms, _) => CapCutCaptionOverlay(
+                          words: displayWords,
+                          currentPlaybackMs: ms,
+                          style: _captionPreset,
+                          activeColorHex: _captionActiveColor,
+                          fontFamily: _selectedFont,
+                          isUppercase: _captionUppercase,
+                          fontSize: _captionFontSize,
+                          animationType: _captionAnimation,
+                        ),
                       ),
                     );
                     // Ukuran caption dirancang untuk kanvas setinggi 460 px.
@@ -6827,6 +6931,78 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                     controller != null &&
                     controller.value.isInitialized)
                   Positioned.fill(child: _buildAngleGestureLayer(controller)),
+
+                if (_showSafeZone)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: LayoutBuilder(
+                        builder: (context, c) {
+                          final h = c.maxHeight;
+                          final w = c.maxWidth;
+                          final topH = h * 0.11;
+                          final botH = h * 0.22;
+                          final rightW = w * 0.17;
+                          final danger = Colors.redAccent.withValues(alpha: 0.16);
+                          final guide = CfColors.brand.withValues(alpha: 0.55);
+                          return Stack(
+                            children: [
+                              Positioned(
+                                top: 0,
+                                left: 0,
+                                right: 0,
+                                height: topH,
+                                child: ColoredBox(color: danger),
+                              ),
+                              Positioned(
+                                bottom: 0,
+                                left: 0,
+                                right: 0,
+                                height: botH,
+                                child: ColoredBox(color: danger),
+                              ),
+                              Positioned(
+                                top: topH,
+                                bottom: botH,
+                                right: 0,
+                                width: rightW,
+                                child: ColoredBox(color: danger),
+                              ),
+                              Positioned(
+                                top: topH,
+                                bottom: botH,
+                                left: w * 0.05,
+                                right: rightW,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    border: Border.all(color: guide, width: 1),
+                                  ),
+                                  child: Align(
+                                    alignment: Alignment.topLeft,
+                                    child: Container(
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 5,
+                                        vertical: 2,
+                                      ),
+                                      color: Colors.black54,
+                                      child: const Text(
+                                        'SAFE ZONE 9:16',
+                                        style: TextStyle(
+                                          color: CfColors.brand,
+                                          fontSize: 8.5,
+                                          fontWeight: FontWeight.w700,
+                                          letterSpacing: 0.5,
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
+                  ),
               ],
             ),
           ),
@@ -7035,7 +7211,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                         color: CfColors.textPrimary,
                         fontSize: 11,
                         fontWeight: FontWeight.w600,
-                        fontFamily: 'GeistMono',
+                        fontFamily: 'monospace',
                       ),
                     );
                   },
@@ -8075,7 +8251,6 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
         '${safe.isEmpty ? 'audio' : safe}_${DateTime.now().millisecondsSinceEpoch}.$ext';
     // Utamakan workspace daemon (repo root), bukan app/workspace.
     for (final root in [
-      Directory('D:/flutterproject/Clipforge/workspace/media/$clipId'),
       Directory('../workspace/media/$clipId'),
       Directory('../../workspace/media/$clipId'),
       Directory('workspace/media/$clipId'),
@@ -8446,7 +8621,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
               color: CfColors.textPrimary,
               fontSize: 11,
               fontWeight: FontWeight.w600,
-              fontFamily: 'GeistMono',
+              fontFamily: 'monospace',
             ),
           ),
         ),
@@ -8672,7 +8847,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                   color: CfColors.textTertiary,
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
-                  fontFamily: 'GeistMono',
+                  fontFamily: 'monospace',
                 ),
               ),
             ],
@@ -9137,7 +9312,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                   color: CfColors.textPrimary,
                                   fontSize: 11,
                                   fontWeight: FontWeight.w600,
-                                  fontFamily: 'GeistMono',
+                                  fontFamily: 'monospace',
                                 ),
                               ),
                             ),
@@ -9227,7 +9402,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                                     color: CfColors.textPrimary,
                                     fontSize: 11,
                                     fontWeight: FontWeight.w600,
-                                    fontFamily: 'GeistMono',
+                                    fontFamily: 'monospace',
                                   ),
                                 ),
                               ),
@@ -10046,7 +10221,7 @@ class _EditorScreenState extends ConsumerState<EditorScreen> {
                           style: const TextStyle(
                             color: CfColors.textTertiary,
                             fontSize: 10.5,
-                            fontFamily: 'GeistMono',
+                            fontFamily: 'monospace',
                           ),
                         ),
                       ],

@@ -8,6 +8,7 @@ import 'dart:ui' as ui;
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
@@ -485,7 +486,59 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
   }
 
   @override
+  void initState() {
+    super.initState();
+    HardwareKeyboard.instance.addHandler(_onReviewKey);
+  }
+
+  /// Shortcut triage cepat di Review: ↑/↓ (atau K/J) pindah klip, Space play/pause, E buka Editor.
+  bool _onReviewKey(KeyEvent e) {
+    if (e is! KeyDownEvent) return false;
+    if (!mounted || ModalRoute.of(context)?.isCurrent != true) return false;
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx != null &&
+        (ctx.widget is EditableText ||
+            ctx.findAncestorWidgetOfExactType<EditableText>() != null)) {
+      return false;
+    }
+    if (HardwareKeyboard.instance.isControlPressed ||
+        HardwareKeyboard.instance.isMetaPressed ||
+        HardwareKeyboard.instance.isAltPressed) {
+      return false;
+    }
+    if (_candidates.isEmpty) return false;
+    final idx = _currentIndex.clamp(0, _candidates.length - 1);
+    final cur = _resolveDisplayedClip(_candidates[idx]);
+    if (e.logicalKey == LogicalKeyboardKey.arrowDown ||
+        e.logicalKey == LogicalKeyboardKey.keyJ) {
+      if (idx + 1 < _candidates.length) {
+        _selectIndex(idx + 1);
+        _setupVideoForClip(_candidates[idx + 1]);
+      }
+      return true;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.arrowUp ||
+        e.logicalKey == LogicalKeyboardKey.keyK) {
+      if (idx > 0) {
+        _selectIndex(idx - 1);
+        _setupVideoForClip(_candidates[idx - 1]);
+      }
+      return true;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.space) {
+      _togglePlay(cur);
+      return true;
+    }
+    if (e.logicalKey == LogicalKeyboardKey.keyE) {
+      context.go('/editor?clipId=${cur.id}', extra: cur);
+      return true;
+    }
+    return false;
+  }
+
+  @override
   void dispose() {
+    HardwareKeyboard.instance.removeHandler(_onReviewKey);
     _captionMotionTimer?.cancel();
     _proxyRetryTimer?.cancel();
     unawaited(_editCtl.flushAll().whenComplete(_editCtl.dispose));
@@ -584,7 +637,6 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
         for (final path in [
           'workspace/proxies/${clip.sourceId}_preview.mp4',
           '../workspace/proxies/${clip.sourceId}_preview.mp4',
-          'D:/flutterproject/Clipforge/workspace/proxies/${clip.sourceId}_preview.mp4',
         ]) {
           attempts.add((
             label: 'local-proxy',
@@ -1906,23 +1958,25 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
     final stale = _motionStale.contains(clip.id);
     final rendering = _motionRendering.contains(clip.id);
 
-    final live = FittedBox(
-      fit: BoxFit.contain,
-      child: SizedBox(
-        width: 460 * 9 / 16,
-        height: 460,
-        child: ValueListenableBuilder<int>(
-          valueListenable: _playbackMs,
-          builder: (context, ms, _) => _VideoPreviewBox(
-            clip: clip,
-            isPlaying: _isPlaying,
-            videoController: _videoController,
-            isLoading: _isPlayerLoading,
-            hasError: _hasPlayerError,
-            currentPlaybackMs: ms,
-            onPlayToggle: () => _togglePlay(clip),
-            onRetryVideo: () => _setupVideoForClip(clip, forceReload: true),
-            durationLabel: clip.durationLabel,
+    final live = RepaintBoundary(
+      child: FittedBox(
+        fit: BoxFit.contain,
+        child: SizedBox(
+          width: 460 * 9 / 16,
+          height: 460,
+          child: ValueListenableBuilder<int>(
+            valueListenable: _playbackMs,
+            builder: (context, ms, _) => _VideoPreviewBox(
+              clip: clip,
+              isPlaying: _isPlaying,
+              videoController: _videoController,
+              isLoading: _isPlayerLoading,
+              hasError: _hasPlayerError,
+              currentPlaybackMs: ms,
+              onPlayToggle: () => _togglePlay(clip),
+              onRetryVideo: () => _setupVideoForClip(clip, forceReload: true),
+              durationLabel: clip.durationLabel,
+            ),
           ),
         ),
       ),
@@ -2052,7 +2106,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                 style: const TextStyle(
                   color: CfColors.textSecondary,
                   fontSize: 11,
-                  fontFamily: 'GeistMono',
+                  fontFamily: 'monospace',
                 ),
               ),
             ),
@@ -2254,7 +2308,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                                 style: const TextStyle(
                                   color: CfColors.textSecondary,
                                   fontSize: 12,
-                                  fontFamily: 'GeistMono',
+                                  fontFamily: 'monospace',
                                 ),
                               ),
                             ],
@@ -2445,7 +2499,7 @@ class _ReviewScreenState extends ConsumerState<ReviewScreen> {
                                       style: const TextStyle(
                                         color: CfColors.textTertiary,
                                         fontSize: 9,
-                                        fontFamily: 'GeistMono',
+                                        fontFamily: 'monospace',
                                       ),
                                     ),
                                     Container(
@@ -2601,17 +2655,16 @@ class _ReviewCompactView extends StatelessWidget {
                   const SizedBox(height: CfSpace.s2),
                 ],
 
-                // 3. Timeline CapCut Multi-Track (memantau videoController sendiri per frame)
+                // 3. Timeline CapCut Multi-Track (tersinkron ke playbackListenable; klik segmen tidak keluar layar Review)
                 ClipTimeline(
                   clip: clip,
                   currentPlaybackMs: playback.value,
+                  playbackListenable: playback,
                   videoController: videoController,
                   sourceDurationMs: sourceDurationMs,
                   existingClips: candidates,
                   onSeek: onSeek ?? (_) {},
                   onTrim: onTrim,
-                  onTrackTap: (tabIdx) =>
-                      context.go('/editor?clipId=${clip.id}', extra: clip),
                   onEditSpecChanged: onEditSpecChanged,
                   onAngleTap: onAngleTap,
                   onAnglesChanged: onAnglesChanged,
@@ -2897,13 +2950,12 @@ class _ReviewDesktopView extends StatelessWidget {
                       fitHeight: true,
                       clip: clip,
                       currentPlaybackMs: playback.value,
+                      playbackListenable: playback,
                       videoController: videoController,
                       sourceDurationMs: sourceDurationMs,
                       existingClips: candidates,
                       onSeek: onSeek ?? (_) {},
                       onTrim: onTrim,
-                      onTrackTap: (tabIdx) =>
-                          context.go('/editor?clipId=${clip.id}', extra: clip),
                       onEditSpecChanged: onEditSpecChanged,
                       onAngleTap: onAngleTap,
                       onAnglesChanged: onAnglesChanged,
@@ -3145,7 +3197,7 @@ class _ReviewAngleDialogState extends State<_ReviewAngleDialog> {
               style: const TextStyle(
                 color: CfColors.textPrimary,
                 fontSize: 12,
-                fontFamily: 'GeistMono',
+                fontFamily: 'monospace',
               ),
             ),
           ],
@@ -3853,7 +3905,7 @@ Future<void> _showWordEditDialog(
                         style: const TextStyle(
                           color: CfColors.textSecondary,
                           fontSize: 12,
-                          fontFamily: 'GeistMono',
+                          fontFamily: 'monospace',
                         ),
                       ),
                       const Spacer(),
@@ -4610,7 +4662,7 @@ class _ClipMotionDirectorCardState
                         style: const TextStyle(
                           color: CfColors.textSecondary,
                           fontSize: 11,
-                          fontFamily: 'GeistMono',
+                          fontFamily: 'monospace',
                         ),
                       ),
                     ],
@@ -4673,8 +4725,9 @@ class _ClipMotionDirectorCardState
                               (b) => b?['beat_id'] == _selectedBeatId,
                               orElse: () => null,
                             );
-                        if (selectedBeatMap == null)
+                        if (selectedBeatMap == null) {
                           return const SizedBox.shrink();
+                        }
 
                         final why = selectedBeatMap['why']?.toString();
                         final repairs =
@@ -5228,7 +5281,7 @@ class _ClipCaptionSettingsCardState
                   color: CfColors.selection,
                   fontSize: 12,
                   fontWeight: FontWeight.bold,
-                  fontFamily: 'GeistMono',
+                  fontFamily: 'monospace',
                 ),
               ),
             ],
@@ -5924,7 +5977,7 @@ class _ClipTranscriptCardState extends ConsumerState<_ClipTranscriptCard> {
                                   ? CfColors.selection
                                   : CfColors.textTertiary,
                               fontSize: 10,
-                              fontFamily: 'GeistMono',
+                              fontFamily: 'monospace',
                             ),
                           ),
                         ),
@@ -6487,7 +6540,7 @@ class _TypoReviewDialogState extends State<_TypoReviewDialog> {
                                       style: const TextStyle(
                                         color: CfColors.textTertiary,
                                         fontSize: 10,
-                                        fontFamily: 'GeistMono',
+                                        fontFamily: 'monospace',
                                       ),
                                     ),
                                     const SizedBox(width: 8),
@@ -7164,7 +7217,7 @@ class _VideoPreviewBoxState extends ConsumerState<_VideoPreviewBox> {
                             color: themeColor,
                             fontSize: 9,
                             fontWeight: FontWeight.bold,
-                            fontFamily: 'GeistMono',
+                            fontFamily: 'monospace',
                           ),
                         ),
                       ],
@@ -7317,7 +7370,7 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                                   fontSize: 10,
                                   fontWeight: FontWeight.w900,
                                   letterSpacing: 0.6,
-                                  fontFamily: 'GeistMono',
+                                  fontFamily: 'monospace',
                                 ),
                                 maxLines: 1,
                                 overflow: TextOverflow.ellipsis,
@@ -7382,7 +7435,7 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                               color: Colors.black,
                               fontSize: 9,
                               fontWeight: FontWeight.w900,
-                              fontFamily: 'GeistMono',
+                              fontFamily: 'monospace',
                             ),
                           ),
                         ],
@@ -7608,7 +7661,7 @@ class _MotionLivePrimitivesLayer extends StatelessWidget {
                       color: themeColor,
                       fontSize: 8,
                       fontWeight: FontWeight.bold,
-                      fontFamily: 'GeistMono',
+                      fontFamily: 'monospace',
                     ),
                   ),
                 ],
@@ -8006,7 +8059,7 @@ class _ReviewTransportBar extends StatelessWidget {
               color: CfColors.textPrimary,
               fontSize: 11.5,
               fontWeight: FontWeight.w700,
-              fontFamily: 'GeistMono',
+              fontFamily: 'monospace',
             ),
           ),
         ),
@@ -8049,7 +8102,7 @@ class _ReviewTransportBar extends StatelessWidget {
               ),
             ],
           ),
-          style: const TextStyle(fontSize: 12.5, fontFamily: 'GeistMono'),
+          style: const TextStyle(fontSize: 12.5, fontFamily: 'monospace'),
         ),
       ],
     );
@@ -8593,7 +8646,7 @@ class _StudioInterludeCanvas extends StatelessWidget {
                       color: Colors.white,
                       fontSize: 9,
                       fontWeight: FontWeight.w900,
-                      fontFamily: 'GeistMono',
+                      fontFamily: 'monospace',
                       letterSpacing: 0.8,
                     ),
                   ),
@@ -8670,7 +8723,7 @@ class _StudioInterludeCanvas extends StatelessWidget {
                                 color: textColor,
                                 fontSize: 10.5,
                                 fontWeight: FontWeight.bold,
-                                fontFamily: 'GeistMono',
+                                fontFamily: 'monospace',
                               ),
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
@@ -8846,7 +8899,7 @@ class _SplitScreenCanvas extends StatelessWidget {
                           color: Colors.white,
                           fontSize: 7.5,
                           fontWeight: FontWeight.w900,
-                          fontFamily: 'GeistMono',
+                          fontFamily: 'monospace',
                         ),
                       ),
                     ),
@@ -8860,7 +8913,7 @@ class _SplitScreenCanvas extends StatelessWidget {
                         color: Color(0xFF0F172A),
                         fontSize: 9.5,
                         fontWeight: FontWeight.w900,
-                        fontFamily: 'GeistMono',
+                        fontFamily: 'monospace',
                         height: 1.15,
                       ),
                     ),
@@ -8948,7 +9001,7 @@ class _BlurQuoteCanvas extends StatelessWidget {
                       color: Colors.white,
                       fontSize: 9,
                       fontWeight: FontWeight.w900,
-                      fontFamily: 'GeistMono',
+                      fontFamily: 'monospace',
                       letterSpacing: 0.6,
                     ),
                   ),
@@ -8972,7 +9025,7 @@ class _BlurQuoteCanvas extends StatelessWidget {
                 const Text(
                   '— KUNCI INVESTASI',
                   style: TextStyle(
-                    fontFamily: 'GeistMono',
+                    fontFamily: 'monospace',
                     fontSize: 8.5,
                     fontWeight: FontWeight.bold,
                     color: Color(0xFF64748B),
