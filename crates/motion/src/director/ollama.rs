@@ -24,29 +24,6 @@ pub struct OllamaDirector {
     auth_token: Option<String>,
 }
 
-/// Sama seperti crates/llm: token hanya untuk Ollama remote non-default.
-fn ollama_auth_token_from_env(base_url: &str) -> Option<String> {
-    let remote_env = std::env::var("CLIPFORGE_REMOTE_WORKER")
-        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-        .unwrap_or(false);
-    let host = base_url
-        .split("://")
-        .nth(1)
-        .unwrap_or(base_url)
-        .split(['/', ':', '?', '#'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    let remote = remote_env || !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "");
-    if !remote {
-        return None;
-    }
-    std::env::var("CLIPFORGE_SIDECAR_TOKEN")
-        .ok()
-        .map(|t| t.trim().to_string())
-        .filter(|t| !t.is_empty() && t != "dev_token_clipforge")
-}
-
 #[derive(Serialize)]
 struct OllamaChatMessage<'a> {
     role: &'a str,
@@ -83,7 +60,7 @@ impl OllamaDirector {
             model: model.to_string(),
             client,
             rule_based: RuleBasedDirector::new(),
-            auth_token: ollama_auth_token_from_env(base_url),
+            auth_token: clipforge_core::config::ollama_auth_token_for_url(base_url),
         }
     }
 

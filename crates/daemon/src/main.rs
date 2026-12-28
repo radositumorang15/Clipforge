@@ -447,7 +447,8 @@ async fn run_doctor(config: &AppConfig) -> Result<()> {
     // 4. Cek Ollama
     print!("[4/5] Checking Ollama ({})... ", config.ollama_url);
     let http = reqwest::Client::new();
-    let mut ollama_req = http.get(format!("{}/api/tags", config.ollama_url));
+    let ollama_base = config.ollama_url.trim_end_matches('/');
+    let mut ollama_req = http.get(format!("{}/api/tags", ollama_base));
     if let Some(token) = config.ollama_bearer_token() {
         ollama_req = ollama_req.bearer_auth(token);
     }
@@ -462,19 +463,39 @@ async fn run_doctor(config: &AppConfig) -> Result<()> {
 
     // 5. Cek Sidecar ML
     print!("[5/5] Checking Python Sidecar ({})... ", config.sidecar_url);
-    let mut sidecar_req = http
-        .get(format!("{}/v1/health", config.sidecar_url))
-        .header("X-Sidecar-Token", &config.sidecar_token);
+    let sidecar_base = config.sidecar_url.trim_end_matches('/');
     if config.remote_worker {
-        sidecar_req = sidecar_req.bearer_auth(&config.sidecar_token);
-    }
-    let sidecar_res = sidecar_req.send().await;
-    match sidecar_res {
-        Ok(res) if res.status().is_success() => println!("PASS"),
-        _ => println!(
-            "WARN (Sidecar server not running at {})",
-            config.sidecar_url
-        ),
+        match config.remote_sidecar_token() {
+            Ok(token) => {
+                let sidecar_res = http
+                    .get(format!("{}/v1/health", sidecar_base))
+                    .header("X-Sidecar-Token", token)
+                    .bearer_auth(token)
+                    .send()
+                    .await;
+                match sidecar_res {
+                    Ok(res) if res.status().is_success() => println!("PASS"),
+                    _ => println!(
+                        "WARN (Sidecar server not running at {})",
+                        config.sidecar_url
+                    ),
+                }
+            }
+            Err(e) => println!("FAIL ({e})"),
+        }
+    } else {
+        let sidecar_res = http
+            .get(format!("{}/v1/health", sidecar_base))
+            .header("X-Sidecar-Token", &config.sidecar_token)
+            .send()
+            .await;
+        match sidecar_res {
+            Ok(res) if res.status().is_success() => println!("PASS"),
+            _ => println!(
+                "WARN (Sidecar server not running at {})",
+                config.sidecar_url
+            ),
+        }
     }
 
     println!("==================================================");
@@ -486,7 +507,8 @@ async fn run_models_pull(config: &AppConfig) -> Result<()> {
     println!("Pulling Ollama model: {}", config.ollama_model);
 
     let client = reqwest::Client::new();
-    let mut pull_req = client.post(format!("{}/api/pull", config.ollama_url));
+    let ollama_base = config.ollama_url.trim_end_matches('/');
+    let mut pull_req = client.post(format!("{}/api/pull", ollama_base));
     if let Some(token) = config.ollama_bearer_token() {
         pull_req = pull_req.bearer_auth(token);
     }

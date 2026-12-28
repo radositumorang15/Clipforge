@@ -306,6 +306,10 @@ def main(argv=None) -> int:
     token_from_env = bool(os.getenv("CLIPFORGE_SIDECAR_TOKEN", "").strip())
     token = os.getenv("CLIPFORGE_SIDECAR_TOKEN", "").strip() or secrets.token_urlsafe(32)
     children = Children()
+    if not args.dry_run:
+        stale_env = work_dir / "colab_connection.env"
+        if stale_env.exists():
+            stale_env.unlink()
 
     print("ClipForge Colab Worker - mode kedua (GPU Colab + app di mesin Muse)")
     print(f"Repo: {repo}\nWorkdir: {work_dir}\nModel: {args.model}"

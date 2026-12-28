@@ -84,10 +84,10 @@ Batas upload bawaan 512 MB (`CLIPFORGE_REMOTE_MAX_UPLOAD_MB`). Kirim audio
 saja untuk transkrip dan segmen/proxy 720p untuk faces/matte — jangan
 video sumber utuh bolak-balik lewat tunnel.
 
-Catatan integrasi: jalur Rust yang masih mengirim path file lokal ke
-`/v1/transcribe` (pipeline ingest) belum otomatis memakai upload remote;
-itu perubahan sisi Rust berikutnya. Jalur LLM (Ollama) dan health/jobs
-sudah kompatibel hanya dengan env di atas.
+Catatan integrasi: jalur Rust untuk transkripsi, face tracking,
+person-matte, remove-bg, health, dan LLM Ollama sudah mendukung mode
+remote otomatis saat `CLIPFORGE_REMOTE_WORKER=1` (atau `CLIPFORGE_SIDECAR_URL`
+non-localhost) dan `CLIPFORGE_SIDECAR_TOKEN` non-default terisi.
 
 ## Keamanan token
 

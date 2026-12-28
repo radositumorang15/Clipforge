@@ -348,8 +348,13 @@ async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         effective,
         std::env::var("CLIPFORGE_MAX_FFMPEG_JOBS").ok().as_deref(),
     );
+    let http_timeout = if state.config.remote_worker {
+        std::time::Duration::from_millis(5000)
+    } else {
+        std::time::Duration::from_millis(350)
+    };
     let http = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_millis(350))
+        .timeout(http_timeout)
         .build()
         .ok();
     let ollama_url = format!("{}/api/tags", state.config.ollama_url.trim_end_matches('/'));
@@ -374,13 +379,25 @@ async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         async {
             match &http {
                 Some(c) => {
-                    let mut req = c
-                        .get(&sidecar_url)
-                        .header("X-Sidecar-Token", &state.config.sidecar_token);
                     if state.config.remote_worker {
-                        req = req.bearer_auth(&state.config.sidecar_token);
+                        let Ok(token) = state.config.remote_sidecar_token() else {
+                            return false;
+                        };
+                        c.get(&sidecar_url)
+                            .header("X-Sidecar-Token", token)
+                            .bearer_auth(token)
+                            .send()
+                            .await
+                            .map(|r| r.status().is_success())
+                            .unwrap_or(false)
+                    } else {
+                        c.get(&sidecar_url)
+                            .header("X-Sidecar-Token", &state.config.sidecar_token)
+                            .send()
+                            .await
+                            .map(|r| r.status().is_success())
+                            .unwrap_or(false)
                     }
-                    req.send().await.map(|r| r.status().is_success()).unwrap_or(false)
                 }
                 None => false,
             }
@@ -2014,27 +2031,65 @@ async fn ensure_clip_transcribed(
         "word_timestamps": true
     });
 
-    // Mode kedua: unggah audio ke worker Colab; lokal: path seperti semula.
+    // Mode kedua: potong & unggah segmen audio klip saja ke worker Colab
+    // agar tidak mengirim file audio utuh; timestamp hasil digeser +start_s.
+    let mut remote_time_offset = 0.0_f64;
+    let remote_token = if config.remote_worker {
+        match config.remote_sidecar_token() {
+            Ok(t) => Some(t.to_string()),
+            Err(e) => {
+                tracing::warn!("ensure_clip_transcribed dilewati: {e}");
+                return;
+            }
+        }
+    } else {
+        None
+    };
     let job_data: serde_json::Value = if config.remote_worker {
+        let clip_dur = (end_s - start_s).max(0.1);
+        let (upload_path, tmp_seg, req_start, req_end) =
+            match clipforge_pipeline::remote_worker::extract_audio_segment(
+                full_path,
+                start_s,
+                end_s,
+                "clip_asr",
+            )
+            .await
+            {
+                Ok(seg) => {
+                    remote_time_offset = start_s;
+                    (seg.clone(), Some(seg), 0.0, clip_dur)
+                }
+                Err(e) => {
+                    tracing::warn!("Potong segmen audio gagal ({e}); fallback unggah audio penuh");
+                    (full_path.to_path_buf(), None, start_s, end_s)
+                }
+            };
         let fields = vec![
             ("language".to_string(), "id".to_string()),
             ("model".to_string(), "tiny".to_string()),
-            ("start_s".to_string(), format!("{start_s:.3}")),
-            ("end_s".to_string(), format!("{end_s:.3}")),
+            ("start_s".to_string(), format!("{req_start:.3}")),
+            ("end_s".to_string(), format!("{req_end:.3}")),
             ("word_timestamps".to_string(), "true".to_string()),
         ];
-        match clipforge_pipeline::remote_worker::post_remote_file(
+        let res = clipforge_pipeline::remote_worker::post_remote_file(
             client,
             config,
             "transcribe",
-            full_path,
+            &upload_path,
             &fields,
             std::time::Duration::from_secs(1800),
         )
-        .await
-        {
+        .await;
+        if let Some(seg) = tmp_seg {
+            let _ = tokio::fs::remove_file(seg).await;
+        }
+        match res {
             Ok(v) => v,
-            Err(_) => return,
+            Err(e) => {
+                tracing::warn!("ensure_clip_transcribed remote gagal: {e}");
+                return;
+            }
         }
     } else {
         let Ok(resp) = client
@@ -2055,28 +2110,55 @@ async fn ensure_clip_transcribed(
         return;
     };
 
-    for _ in 0..20 {
-        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+    let (max_polls, poll_delay) = if config.remote_worker {
+        (60usize, tokio::time::Duration::from_millis(1000))
+    } else {
+        (20usize, tokio::time::Duration::from_millis(500))
+    };
+    let mut poll_errors = 0u32;
+
+    for _ in 0..max_polls {
+        tokio::time::sleep(poll_delay).await;
         let jobs_url = if config.remote_worker {
             clipforge_pipeline::remote_worker::remote_job_url(config, job_id)
         } else {
             format!("{}/v1/jobs/{}", config.sidecar_url.trim_end_matches('/'), job_id)
         };
-        let mut chk_req = client
-            .get(jobs_url)
-            .header("X-Sidecar-Token", &config.sidecar_token);
-        if config.remote_worker {
-            chk_req = chk_req.bearer_auth(&config.sidecar_token);
-        }
+        let chk_req = if let Some(tok) = remote_token.as_deref() {
+            client
+                .get(jobs_url)
+                .header("X-Sidecar-Token", tok)
+                .bearer_auth(tok)
+        } else {
+            client
+                .get(jobs_url)
+                .header("X-Sidecar-Token", &config.sidecar_token)
+        };
         let Ok(chk) = chk_req.send().await else {
+            poll_errors += 1;
+            if config.remote_worker && poll_errors >= 5 {
+                return;
+            }
             continue;
         };
+        if !chk.status().is_success() {
+            poll_errors += 1;
+            if config.remote_worker && (chk.status().as_u16() == 404 || poll_errors >= 5) {
+                return;
+            }
+            continue;
+        }
+        poll_errors = 0;
 
         let Ok(data) = chk.json::<serde_json::Value>().await else {
             continue;
         };
 
-        if data.get("status").and_then(|v| v.as_str()) != Some("done") {
+        let status = data.get("status").and_then(|v| v.as_str());
+        if status == Some("failed") {
+            return;
+        }
+        if status != Some("done") {
             continue;
         }
 
@@ -2099,8 +2181,16 @@ async fn ensure_clip_transcribed(
                 if let Some(words) = seg.get("words").and_then(|w| w.as_array()) {
                     for w in words {
                         let w_text = w.get("word").and_then(|v| v.as_str()).unwrap_or("").trim();
-                        let w_start = w.get("start").and_then(|v| v.as_f64()).unwrap_or(start_s);
-                        let w_end = w.get("end").and_then(|v| v.as_f64()).unwrap_or(w_start + 0.25);
+                        let w_start = w
+                            .get("start")
+                            .and_then(|v| v.as_f64())
+                            .map(|t| t + remote_time_offset)
+                            .unwrap_or(start_s);
+                        let w_end = w
+                            .get("end")
+                            .and_then(|v| v.as_f64())
+                            .map(|t| t + remote_time_offset)
+                            .unwrap_or(w_start + 0.25);
                         if !w_text.is_empty() {
                             batch.push((cur_idx, w_start, w_end, w_text.to_string()));
                             cur_idx += 1;

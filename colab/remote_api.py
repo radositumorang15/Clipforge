@@ -26,12 +26,14 @@ Env:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
 import secrets
 import shutil
 import subprocess
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -48,6 +50,7 @@ SIDECAR_URL = os.getenv("CLIPFORGE_SIDECAR_LOCAL_URL", "http://127.0.0.1:8000").
 OLLAMA_URL = os.getenv("CLIPFORGE_OLLAMA_LOCAL_URL", "http://127.0.0.1:11434").rstrip("/")
 OLLAMA_MODEL = os.getenv("CLIPFORGE_OLLAMA_MODEL", "qwen2.5:7b")
 MAX_UPLOAD_BYTES = int(os.getenv("CLIPFORGE_REMOTE_MAX_UPLOAD_MB", "512")) * 1024 * 1024
+WORK_TTL_SECONDS = int(os.getenv("CLIPFORGE_REMOTE_WORK_TTL_S", "7200"))
 
 AUDIO_EXTS = {".wav", ".mp3", ".m4a", ".ogg", ".flac", ".webm", ".mp4", ".aac"}
 VIDEO_EXTS = {".mp4", ".webm", ".mkv", ".mov", ".avi"}
@@ -84,7 +87,28 @@ def _sanitize_filename(name: str) -> str:
     return base[:120]
 
 
+def _prune_old_work_files() -> None:
+    """Bersihkan folder upload/hasil lama agar disk Colab tidak penuh."""
+    if WORK_TTL_SECONDS <= 0:
+        return
+    cutoff = time.time() - WORK_TTL_SECONDS
+    for sub in ("uploads", "results"):
+        root = WORK_DIR / sub
+        if not root.is_dir():
+            continue
+        try:
+            for entry in root.iterdir():
+                try:
+                    if entry.stat().st_mtime < cutoff:
+                        shutil.rmtree(entry, ignore_errors=True)
+                except OSError:
+                    continue
+        except OSError:
+            continue
+
+
 async def _save_upload(upload: UploadFile, allowed_exts: set[str]) -> Path:
+    await asyncio.to_thread(_prune_old_work_files)
     filename = _sanitize_filename(upload.filename or "")
     ext = Path(filename).suffix.lower()
     if ext not in allowed_exts:
@@ -142,6 +166,31 @@ def _http_json(method: str, url: str, payload: Optional[dict] = None,
         ) from exc
 
 
+async def _http_json_async(method: str, url: str, payload: Optional[dict] = None,
+                           timeout: float = 30.0) -> tuple[int, object]:
+    return await asyncio.to_thread(_http_json, method, url, payload, timeout)
+
+
+def _http_raw(method: str, url: str, body: bytes, headers: dict,
+              timeout: float, label: str) -> Response:
+    req = urllib.request.Request(
+        url, data=body if body else None, headers=headers, method=method,
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return Response(
+                content=resp.read(),
+                status_code=resp.status,
+                media_type=resp.headers.get_content_type(),
+            )
+    except urllib.error.HTTPError as exc:
+        return Response(content=exc.read(), status_code=exc.code,
+                        media_type="application/json")
+    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+        raise HTTPException(status_code=502,
+                            detail=f"{label} lokal tidak terjangkau: {exc}") from exc
+
+
 def _maybe_json(body: bytes) -> object:
     if not body:
         return {}
@@ -151,8 +200,8 @@ def _maybe_json(body: bytes) -> object:
         return {"raw": body.decode("utf-8", errors="replace")[:2000]}
 
 
-def _sidecar_post(path: str, payload: dict, timeout: float = 1800.0) -> JSONResponse:
-    status, data = _http_json("POST", f"{SIDECAR_URL}{path}", payload, timeout=timeout)
+async def _sidecar_post_async(path: str, payload: dict, timeout: float = 1800.0) -> JSONResponse:
+    status, data = await _http_json_async("POST", f"{SIDECAR_URL}{path}", payload, timeout=timeout)
     return JSONResponse(status_code=status, content=data if isinstance(data, dict) else {"result": data})
 
 
@@ -175,7 +224,7 @@ def _gpu_info() -> dict:
 
 
 # --------------------------------------------------------------------------
-# Health (publik, tanpa token)
+# Health (publik hanya GET /health; /v1/health wajib token)
 # --------------------------------------------------------------------------
 
 @app.get("/health")
@@ -215,7 +264,7 @@ def health() -> dict:
     }
 
 
-@app.get("/v1/health")
+@app.get("/v1/health", dependencies=[Depends(verify_token)])
 def sidecar_health_compat() -> JSONResponse:
     """Kompatibilitas Rust: CLIPFORGE_SIDECAR_URL menunjuk wrapper ini."""
     status, data = _http_json("GET", f"{SIDECAR_URL}/v1/health", timeout=5)
@@ -247,7 +296,7 @@ async def remote_transcribe(
         "start_s": start_s,
         "end_s": end_s,
     }
-    status, data = _http_json("POST", f"{SIDECAR_URL}/v1/transcribe", payload, timeout=60)
+    status, data = await _http_json_async("POST", f"{SIDECAR_URL}/v1/transcribe", payload, timeout=60)
     body = data if isinstance(data, dict) else {"result": data}
     body["remote_file"] = str(path.relative_to(WORK_DIR))
     return JSONResponse(status_code=status, content=body)
@@ -275,8 +324,13 @@ async def remote_faces(
     fps: float = Form(2.0),
 ) -> JSONResponse:
     path = await _save_upload(file, VIDEO_EXTS)
-    return _sidecar_post("/v1/faces",
-                         {"video_path": str(path), "start": start, "end": end, "fps": fps})
+    try:
+        return await _sidecar_post_async(
+            "/v1/faces",
+            {"video_path": str(path), "start": start, "end": end, "fps": fps},
+        )
+    finally:
+        shutil.rmtree(path.parent, ignore_errors=True)
 
 
 @app.post("/v1/remote/best_cover_frame", dependencies=[Depends(verify_token)])
@@ -287,10 +341,13 @@ async def remote_best_cover_frame(
     samples: int = Form(12),
 ) -> JSONResponse:
     path = await _save_upload(file, VIDEO_EXTS)
-    return _sidecar_post(
-        "/v1/best_cover_frame",
-        {"video_path": str(path), "start": start, "end": end, "samples": samples},
-    )
+    try:
+        return await _sidecar_post_async(
+            "/v1/best_cover_frame",
+            {"video_path": str(path), "start": start, "end": end, "samples": samples},
+        )
+    finally:
+        shutil.rmtree(path.parent, ignore_errors=True)
 
 
 @app.post("/v1/remote/remove-bg", dependencies=[Depends(verify_token)])
@@ -299,15 +356,31 @@ async def remote_remove_bg(file: UploadFile = File(...)) -> JSONResponse:
     out_dir = WORK_DIR / "results" / uuid.uuid4().hex
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / "sticker.png"
-    status, data = _http_json(
-        "POST", f"{SIDECAR_URL}/v1/remove-bg",
-        {"input_path": str(path), "output_path": str(out_path)},
-        timeout=600,
-    )
+    try:
+        status, data = await _http_json_async(
+            "POST", f"{SIDECAR_URL}/v1/remove-bg",
+            {"input_path": str(path), "output_path": str(out_path)},
+            timeout=600,
+        )
+    finally:
+        shutil.rmtree(path.parent, ignore_errors=True)
     body = data if isinstance(data, dict) else {"result": data}
     if status == 200 and out_path.exists():
         body["download_path"] = str(out_path.relative_to(WORK_DIR))
     return JSONResponse(status_code=status, content=body)
+
+
+def _zip_masks(out_dir: Path) -> tuple[Optional[Path], list[str]]:
+    masks = sorted(p for p in out_dir.iterdir() if p.suffix.lower() in {".pgm", ".png"})
+    if not masks:
+        return None, []
+    zip_path = out_dir.parent / "matte.zip"
+    with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
+        for mask in masks:
+            zf.write(mask, arcname=mask.name)
+    # Hapus folder mask mentah setelah dikemas ke zip agar hemat disk Colab.
+    shutil.rmtree(out_dir, ignore_errors=True)
+    return zip_path, [m.name for m in masks]
 
 
 @app.post("/v1/remote/person-matte", dependencies=[Depends(verify_token)])
@@ -329,17 +402,18 @@ async def remote_person_matte(
         "stride": stride,
         "draft": draft,
     }
-    status, data = _http_json("POST", f"{SIDECAR_URL}/v1/person-matte", payload, timeout=1800)
+    try:
+        status, data = await _http_json_async(
+            "POST", f"{SIDECAR_URL}/v1/person-matte", payload, timeout=1800,
+        )
+    finally:
+        shutil.rmtree(path.parent, ignore_errors=True)
     body = data if isinstance(data, dict) else {"result": data}
     if status == 200:
-        masks = sorted(p for p in out_dir.iterdir() if p.suffix.lower() in {".pgm", ".png"})
-        if masks:
-            zip_path = out_dir.parent / "matte.zip"
-            with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
-                for mask in masks:
-                    zf.write(mask, arcname=mask.name)
+        zip_path, mask_names = await asyncio.to_thread(_zip_masks, out_dir)
+        if zip_path is not None:
             body["download_path"] = str(zip_path.relative_to(WORK_DIR))
-            body["mask_files"] = [m.name for m in masks]
+            body["mask_files"] = mask_names
     return JSONResponse(status_code=status, content=body)
 
 
@@ -366,25 +440,11 @@ async def ollama_proxy(path: str, request: Request) -> Response:
     content_type = request.headers.get("content-type")
     if content_type:
         headers["Content-Type"] = content_type
-    url = f"{OLLAMA_URL}/{path}"
+    clean_path = path.lstrip("/")
+    url = f"{OLLAMA_URL}/{clean_path}"
     if request.url.query:
         url = f"{url}?{request.url.query}"
-    req = urllib.request.Request(
-        url, data=body if body else None, headers=headers, method=request.method,
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=1800) as resp:
-            return Response(
-                content=resp.read(),
-                status_code=resp.status,
-                media_type=resp.headers.get_content_type(),
-            )
-    except urllib.error.HTTPError as exc:
-        return Response(content=exc.read(), status_code=exc.code,
-                        media_type="application/json")
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-        raise HTTPException(status_code=502,
-                            detail=f"Ollama lokal tidak terjangkau: {exc}") from exc
+    return await asyncio.to_thread(_http_raw, request.method, url, body, headers, 1800, "Ollama")
 
 
 # --------------------------------------------------------------------------
@@ -401,25 +461,11 @@ async def sidecar_passthrough(path: str, request: Request) -> Response:
     content_type = request.headers.get("content-type")
     if content_type:
         headers["Content-Type"] = content_type
-    url = f"{SIDECAR_URL}/v1/{path}"
+    clean_path = path.lstrip("/")
+    url = f"{SIDECAR_URL}/v1/{clean_path}"
     if request.url.query:
         url = f"{url}?{request.url.query}"
-    req = urllib.request.Request(
-        url, data=body if body else None, headers=headers, method=request.method,
-    )
-    try:
-        with urllib.request.urlopen(req, timeout=1800) as resp:
-            return Response(
-                content=resp.read(),
-                status_code=resp.status,
-                media_type=resp.headers.get_content_type(),
-            )
-    except urllib.error.HTTPError as exc:
-        return Response(content=exc.read(), status_code=exc.code,
-                        media_type="application/json")
-    except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
-        raise HTTPException(status_code=502,
-                            detail=f"Sidecar lokal tidak terjangkau: {exc}") from exc
+    return await asyncio.to_thread(_http_raw, request.method, url, body, headers, 1800, "Sidecar")
 
 
 if __name__ == "__main__":

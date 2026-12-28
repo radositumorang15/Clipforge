@@ -221,8 +221,8 @@ impl JobQueue {
         .await;
 
         // 2. Gagalkan job-job ingest orphan lama yang sourcenya sudah 'failed' (> 60s, bukan retry baru).
-        // Tabel jobs tidak punya updated_at; pakai aktivitas terjadwal terakhir:
-        // retry baru punya run_at di masa depan sehingga tidak ikut digagalkan.
+        // Tabel jobs tidak punya updated_at; pakai aktivitas terakhir (created_at / run_at / locked_at):
+        // retry baru (run_at di masa depan) dan job yang sedang aktif berjalan (locked_at baru) tidak digagalkan.
         let _ = sqlx::query(
             r#"
             UPDATE jobs j
@@ -232,7 +232,7 @@ impl JobQueue {
               AND j.kind = 'ingest'
               AND j.state IN ('queued', 'running')
               AND s.status = 'failed'
-              AND GREATEST(j.created_at, j.run_at) < (now() - interval '60 seconds')
+              AND GREATEST(j.created_at, j.run_at, COALESCE(j.locked_at, j.created_at)) < (now() - interval '60 seconds')
             "#,
         )
         .execute(pool)

@@ -1591,11 +1591,13 @@ impl PipelineOrchestrator {
         };
 
         let mut transcription_succeeded = false;
+        let mut remote_fatal_err: Option<String> = None;
 
         match transcribe_res {
             Err(e) => {
                 if self.config.remote_worker {
                     error!("Transkripsi worker Colab gagal: {}", e);
+                    remote_fatal_err = Some(e);
                 } else {
                     error!("Whisper sidecar request failed ({}): {}", sidecar_url, e);
                 }
@@ -1609,12 +1611,24 @@ impl PipelineOrchestrator {
                             // Job remote tidak dibatalkan lewat path lokal.
                             sidecar_guard.disarm();
                         }
+                        let remote_token = if self.config.remote_worker {
+                            match self.config.remote_sidecar_token() {
+                                Ok(t) => Some(t.to_string()),
+                                Err(e) => {
+                                    remote_fatal_err = Some(e);
+                                    None
+                                }
+                            }
+                        } else {
+                            None
+                        };
                         let poll_every = tokio::time::Duration::from_millis(1500);
                         let max_attempts = ((duration_s * 2.0).max(1800.0) / 1.5) as u32;
                         let mut attempts = 0u32;
+                        let mut consecutive_poll_errors = 0u32;
                         let mut last_logged_bucket = -1i32;
 
-                        while attempts < max_attempts {
+                        while attempts < max_attempts && remote_fatal_err.is_none() {
                             tokio::time::sleep(poll_every).await;
                             attempts += 1;
 
@@ -1623,24 +1637,68 @@ impl PipelineOrchestrator {
                             } else {
                                 format!("{}/v1/jobs/{}", self.config.sidecar_url.trim_end_matches('/'), job_id)
                             };
-                            let mut chk_req = client
-                                .get(&check_url)
-                                .header("X-Sidecar-Token", &self.config.sidecar_token);
-                            if self.config.remote_worker {
-                                chk_req = chk_req.bearer_auth(&self.config.sidecar_token);
-                            }
+                            let chk_req = if let Some(tok) = remote_token.as_deref() {
+                                client
+                                    .get(&check_url)
+                                    .header("X-Sidecar-Token", tok)
+                                    .bearer_auth(tok)
+                            } else {
+                                client
+                                    .get(&check_url)
+                                    .header("X-Sidecar-Token", &self.config.sidecar_token)
+                            };
                             let chk_res = chk_req.send().await;
 
                             match chk_res {
                                 Err(e) => {
-                                    warn!("Whisper poll failed for job {}: {}", job_id, e);
-                                }
-                                Ok(chk) => {
-                                    if chk.status() == reqwest::StatusCode::NOT_FOUND {
-                                        sidecar_guard.disarm();
-                                        warn!("Whisper job {} not found on sidecar (404), aborting poll", job_id);
+                                    consecutive_poll_errors += 1;
+                                    warn!("Whisper poll failed for job {} ({}x): {}", job_id, consecutive_poll_errors, e);
+                                    if self.config.remote_worker && consecutive_poll_errors >= 10 {
+                                        remote_fatal_err = Some(remote_worker::worker_unreachable(
+                                            "polling status transkripsi",
+                                            &e.to_string(),
+                                        ));
                                         break;
                                     }
+                                }
+                                Ok(chk) => {
+                                    let status_code = chk.status();
+                                    if status_code == reqwest::StatusCode::NOT_FOUND {
+                                        sidecar_guard.disarm();
+                                        warn!("Whisper job {} not found on sidecar (404), aborting poll", job_id);
+                                        if self.config.remote_worker {
+                                            remote_fatal_err = Some(remote_worker::worker_unreachable(
+                                                "polling status transkripsi",
+                                                "job tidak ditemukan (404 — sesi Colab kemungkinan restart)",
+                                            ));
+                                        }
+                                        break;
+                                    }
+                                    if self.config.remote_worker
+                                        && (status_code == reqwest::StatusCode::UNAUTHORIZED
+                                            || status_code == reqwest::StatusCode::FORBIDDEN)
+                                    {
+                                        remote_fatal_err = Some(format!(
+                                            "Worker Colab menolak autentikasi polling transkripsi (HTTP {status_code}). Periksa CLIPFORGE_SIDECAR_TOKEN di .env.mode2."
+                                        ));
+                                        break;
+                                    }
+                                    if self.config.remote_worker && status_code.is_server_error() {
+                                        consecutive_poll_errors += 1;
+                                        warn!(
+                                            "Whisper remote poll HTTP {} for job {} ({}x)",
+                                            status_code, job_id, consecutive_poll_errors
+                                        );
+                                        if consecutive_poll_errors >= 10 {
+                                            remote_fatal_err = Some(remote_worker::worker_unreachable(
+                                                "polling status transkripsi",
+                                                &format!("HTTP {status_code}"),
+                                            ));
+                                            break;
+                                        }
+                                        continue;
+                                    }
+                                    consecutive_poll_errors = 0;
                                     if let Ok(data) = chk.json::<serde_json::Value>().await {
                                         let pct = data.get("pct").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
                                         let dev_str = data.get("device").and_then(|v| v.as_str()).unwrap_or("cuda").to_uppercase();
@@ -1736,6 +1794,9 @@ impl PipelineOrchestrator {
                                         } else if status == "failed" {
                                             let err_msg = data.get("error").and_then(|v| v.as_str()).unwrap_or("Sidecar job failed");
                                             warn!("Whisper transcription failed: {}", err_msg);
+                                            if self.config.remote_worker {
+                                                remote_fatal_err = Some(format!("Transkripsi worker Colab gagal: {err_msg}"));
+                                            }
                                             break;
                                         }
                                     }
@@ -1744,16 +1805,21 @@ impl PipelineOrchestrator {
                         }
                     } else {
                         error!("Whisper sidecar response missing job_id: {}", body);
+                        if self.config.remote_worker {
+                            remote_fatal_err = Some(format!(
+                                "Respons transkripsi worker Colab tidak berisi job_id: {body}"
+                            ));
+                        }
                     }
             }
         }
 
-
+        if let Some(err) = remote_fatal_err {
+            return Err(CoreError::ExternalService(err));
+        }
 
         if !transcription_succeeded {
-
             warn!("Transkripsi audio tidak menghasilkan segmen baru, memeriksa kata yang sudah ada di database...");
-
         }
 
 

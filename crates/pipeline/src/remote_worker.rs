@@ -60,6 +60,7 @@ pub async fn post_remote_file(
     fields: &[(String, String)],
     timeout: Duration,
 ) -> Result<serde_json::Value, String> {
+    let token = config.remote_sidecar_token()?;
     let url = format!("{}/v1/remote/{}", base(config), endpoint);
     let part = reqwest::multipart::Part::file(file)
         .await
@@ -72,24 +73,37 @@ pub async fn post_remote_file(
     }
     let resp = client
         .post(&url)
-        .bearer_auth(&config.sidecar_token)
-        .header("X-Sidecar-Token", &config.sidecar_token)
+        .bearer_auth(token)
+        .header("X-Sidecar-Token", token)
         .timeout(timeout)
         .multipart(form)
         .send()
         .await
         .map_err(|e| worker_unreachable(&format!("mengunggah ke {endpoint}"), &e.to_string()))?;
     let status = resp.status();
-    let body: serde_json::Value = resp
-        .json()
+    let raw = resp
+        .text()
         .await
         .map_err(|e| worker_unreachable(&format!("membaca respons {endpoint}"), &e.to_string()))?;
     if !status.is_success() {
+        let snippet: String = raw.chars().take(400).collect();
+        if status.is_server_error() {
+            return Err(worker_unreachable(
+                &format!("memanggil {endpoint}"),
+                &format!("HTTP {status}: {snippet}"),
+            ));
+        }
         return Err(format!(
-            "Worker Colab menolak {endpoint} (HTTP {status}): {body}"
+            "Worker Colab menolak {endpoint} (HTTP {status}): {snippet}"
         ));
     }
-    Ok(body)
+    serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| {
+        let snippet: String = raw.chars().take(200).collect();
+        worker_unreachable(
+            &format!("membaca JSON respons {endpoint}"),
+            &format!("{e} (body: {snippet})"),
+        )
+    })
 }
 
 /// URL polling job remote (transcribe).
@@ -97,11 +111,19 @@ pub fn remote_job_url(config: &AppConfig, job_id: &str) -> String {
     format!("{}/v1/remote/jobs/{}", base(config), job_id)
 }
 
-/// Kumpulkan path file hasil dari respons wrapper/sidecar secara toleran:
-/// `files`/`result_files` (array string atau objek {path|name}),
-/// `output_path` (satu file), atau `output_dir` + `frames`/`written` tidak
-/// dipakai — wrapper wajib menyertakan daftar file untuk matte.
+/// Kumpulkan path file hasil relatif dari respons wrapper Colab secara toleran:
+/// prioritas 1: `download_path` (path relatif resmi wrapper untuk remove-bg / person-matte zip),
+/// prioritas 2: `files` / `result_files` (array string atau objek {path|name}),
+/// prioritas 3: `output_path` (fallback satu file).
 pub fn result_file_paths(body: &serde_json::Value) -> Vec<String> {
+    if let Some(s) = body
+        .get("download_path")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return vec![s.to_string()];
+    }
     let mut out: Vec<String> = Vec::new();
     for key in ["files", "result_files"] {
         if let Some(arr) = body.get(key).and_then(|v| v.as_array()) {
@@ -118,16 +140,16 @@ pub fn result_file_paths(body: &serde_json::Value) -> Vec<String> {
             }
         }
     }
-    if out.is_empty() {
-        if let Some(s) = body.get("output_path").and_then(|v| v.as_str()) {
-            out.push(s.to_string());
-        }
+    if out.is_empty()
+        && let Some(s) = body.get("output_path").and_then(|v| v.as_str())
+    {
+        out.push(s.to_string());
     }
     out
 }
 
 fn encode_path_segments(path: &str) -> String {
-    // Path hasil dari wrapper bersifat relatif (mis. jobs/<id>/00000.pgm);
+    // Path hasil dari wrapper bersifat relatif (mis. results/<id>/matte.zip);
     // encode per segmen agar spasi/karakter khusus aman, '/' dipertahankan.
     path.trim_start_matches('/')
         .split('/')
@@ -152,6 +174,7 @@ pub async fn download_remote_file(
     remote_path: &str,
     dest: &Path,
 ) -> Result<(), String> {
+    let token = config.remote_sidecar_token()?;
     let url = format!(
         "{}/v1/remote/files/{}",
         base(config),
@@ -159,8 +182,8 @@ pub async fn download_remote_file(
     );
     let resp = client
         .get(&url)
-        .bearer_auth(&config.sidecar_token)
-        .header("X-Sidecar-Token", &config.sidecar_token)
+        .bearer_auth(token)
+        .header("X-Sidecar-Token", token)
         .timeout(Duration::from_secs(600))
         .send()
         .await
@@ -185,7 +208,42 @@ pub async fn download_remote_file(
         .map_err(|e| format!("Gagal menulis file hasil {dest:?}: {e}"))
 }
 
+fn extract_zip_flat(zip_path: &Path, out_dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let file = std::fs::File::open(zip_path)
+        .map_err(|e| format!("Gagal membuka arsip hasil {zip_path:?}: {e}"))?;
+    let mut archive = zip::ZipArchive::new(file)
+        .map_err(|e| format!("Arsip hasil dari worker Colab rusak ({zip_path:?}): {e}"))?;
+    let mut extracted = Vec::new();
+    for i in 0..archive.len() {
+        let mut entry = archive
+            .by_index(i)
+            .map_err(|e| format!("Gagal membaca entri zip #{i}: {e}"))?;
+        if entry.is_dir() {
+            continue;
+        }
+        // Proteksi zip-slip: tolak entri yang keluar dari folder tujuan.
+        let Some(enclosed) = entry.enclosed_name() else {
+            return Err(format!(
+                "Entri zip tidak aman ditolak: {}",
+                entry.name()
+            ));
+        };
+        let Some(fname) = enclosed.file_name() else {
+            continue;
+        };
+        let dest = out_dir.join(fname);
+        let mut out = std::fs::File::create(&dest)
+            .map_err(|e| format!("Gagal membuat file ekstrak {dest:?}: {e}"))?;
+        std::io::copy(&mut entry, &mut out)
+            .map_err(|e| format!("Gagal mengekstrak file {dest:?}: {e}"))?;
+        extracted.push(dest);
+    }
+    Ok(extracted)
+}
+
 /// Unduh semua file hasil dari respons ke `out_dir` (nama file dipertahankan).
+/// Bila file hasil berupa arsip `.zip` (mis. `matte.zip` dari `/v1/remote/person-matte`),
+/// arsip diekstrak langsung ke `out_dir` dan file `.zip` temporernya dihapus.
 /// Mengembalikan daftar path lokal yang berhasil ditulis.
 pub async fn download_result_files(
     client: &reqwest::Client,
@@ -196,7 +254,7 @@ pub async fn download_result_files(
     let paths = result_file_paths(body);
     if paths.is_empty() {
         return Err(
-            "Worker Colab tidak menyertakan daftar file hasil (files/output_path) pada respons."
+            "Worker Colab tidak menyertakan daftar file hasil (download_path/files/output_path) pada respons."
                 .to_string(),
         );
     }
@@ -209,15 +267,33 @@ pub async fn download_result_files(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "hasil.bin".to_string());
-        let dest = out_dir.join(name);
-        download_remote_file(client, config, remote, &dest).await?;
-        written.push(dest);
+        if name.to_ascii_lowercase().ends_with(".zip") {
+            let tmp_zip = out_dir.join(format!(
+                ".remote_tmp_{}.zip",
+                uuid::Uuid::now_v7().simple()
+            ));
+            download_remote_file(client, config, remote, &tmp_zip).await?;
+            let zip_clone = tmp_zip.clone();
+            let dir_clone = out_dir.to_path_buf();
+            let extracted = tokio::task::spawn_blocking(move || {
+                extract_zip_flat(&zip_clone, &dir_clone)
+            })
+            .await
+            .map_err(|e| format!("Gagal menjalankan ekstraksi zip: {e}"))?;
+            let _ = tokio::fs::remove_file(&tmp_zip).await;
+            written.extend(extracted?);
+        } else {
+            let dest = out_dir.join(name);
+            download_remote_file(client, config, remote, &dest).await?;
+            written.push(dest);
+        }
     }
     Ok(written)
 }
 
-/// Potong segmen video [start_s, end_s] ke file temporer (stream copy bila
-/// bisa, fallback re-encode x264 sangat cepat) agar upload ke Colab kecil.
+/// Potong segmen video [start_s, end_s] secara frame-accurate ke file temporer
+/// (re-encode x264 ultrafast tanpa audio agar frame 0 tepat di `start_s` dan
+/// ukuran upload kecil — stream copy `-c copy` meleset ke keyframe sebelumnya).
 /// Mengembalikan path segmen; pemanggil menghapusnya setelah upload.
 pub async fn extract_segment(
     video: &Path,
@@ -230,47 +306,170 @@ pub async fn extract_segment(
         "clipforge_remote_{tag}_{}.mp4",
         uuid::Uuid::now_v7().simple()
     ));
-    let run = |reencode: bool| {
-        let mut cmd = tokio::process::Command::new("ffmpeg");
-        cmd.args([
-            "-nostdin",
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-ss",
-            &format!("{start_s:.3}"),
-            "-i",
-        ])
-        .arg(video)
-        .args(["-t", &format!("{dur:.3}")]);
-        if reencode {
-            cmd.args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "23", "-c:a", "aac"]);
-        } else {
-            cmd.args(["-c", "copy"]);
-        }
-        cmd.arg(&out).stdin(std::process::Stdio::null());
-        cmd
-    };
-    let ok = run(false)
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.args([
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-ss",
+        &format!("{start_s:.3}"),
+        "-i",
+    ])
+    .arg(video)
+    .args([
+        "-t",
+        &format!("{dur:.3}"),
+        "-c:v",
+        "libx264",
+        "-preset",
+        "ultrafast",
+        "-crf",
+        "23",
+        "-an",
+        "-movflags",
+        "+faststart",
+    ])
+    .arg(&out)
+    .stdin(std::process::Stdio::null());
+    let ok = cmd
         .status()
         .await
         .map(|s| s.success())
         .unwrap_or(false)
-        && tokio::fs::metadata(&out).await.map(|m| m.len() > 0).unwrap_or(false);
-    if ok {
-        return Ok(out);
-    }
-    let ok = run(true)
-        .status()
-        .await
-        .map(|s| s.success())
-        .unwrap_or(false);
+        && tokio::fs::metadata(&out)
+            .await
+            .map(|m| m.len() > 0)
+            .unwrap_or(false);
     if ok {
         Ok(out)
     } else {
+        let _ = tokio::fs::remove_file(&out).await;
         Err(format!(
             "Gagal memotong segmen video {video:?} [{start_s:.1}–{end_s:.1}s] untuk worker Colab"
         ))
+    }
+}
+
+/// Potong segmen audio [start_s, end_s] ke WAV mono 16 kHz temporer agar
+/// transkripsi satu klip di mode remote tidak mengunggah audio penuh.
+pub async fn extract_audio_segment(
+    audio: &Path,
+    start_s: f64,
+    end_s: f64,
+    tag: &str,
+) -> Result<PathBuf, String> {
+    let dur = (end_s - start_s).max(0.1);
+    let out = std::env::temp_dir().join(format!(
+        "clipforge_remote_{tag}_{}.wav",
+        uuid::Uuid::now_v7().simple()
+    ));
+    let mut cmd = tokio::process::Command::new("ffmpeg");
+    cmd.args([
+        "-nostdin",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-ss",
+        &format!("{start_s:.3}"),
+        "-i",
+    ])
+    .arg(audio)
+    .args([
+        "-t",
+        &format!("{dur:.3}"),
+        "-ac",
+        "1",
+        "-ar",
+        "16000",
+        "-c:a",
+        "pcm_s16le",
+    ])
+    .arg(&out)
+    .stdin(std::process::Stdio::null());
+    let ok = cmd
+        .status()
+        .await
+        .map(|s| s.success())
+        .unwrap_or(false)
+        && tokio::fs::metadata(&out)
+            .await
+            .map(|m| m.len() > 0)
+            .unwrap_or(false);
+    if ok {
+        Ok(out)
+    } else {
+        let _ = tokio::fs::remove_file(&out).await;
+        Err(format!(
+            "Gagal memotong segmen audio {audio:?} [{start_s:.1}–{end_s:.1}s] untuk worker Colab"
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{extract_zip_flat, result_file_paths};
+    use std::io::Write;
+
+    #[test]
+    fn download_path_takes_priority_over_absolute_output_path() {
+        let body = serde_json::json!({
+            "output_path": "/content/Clipforge/workspace/colab-remote/results/abc/sticker.png",
+            "download_path": "results/abc/sticker.png",
+            "width": 512,
+            "height": 512
+        });
+        assert_eq!(result_file_paths(&body), vec!["results/abc/sticker.png"]);
+
+        let matte_body = serde_json::json!({
+            "frames": 10,
+            "fps": 30.0,
+            "start_frame": 0,
+            "download_path": "results/xyz/matte.zip",
+            "mask_files": ["00000.pgm", "00001.pgm"]
+        });
+        assert_eq!(
+            result_file_paths(&matte_body),
+            vec!["results/xyz/matte.zip"]
+        );
+    }
+
+    #[test]
+    fn extract_zip_flat_extracts_masks_and_rejects_traversal() {
+        let dir = std::env::temp_dir().join(format!(
+            "clipforge_zip_test_{}",
+            uuid::Uuid::now_v7().simple()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let zip_path = dir.join("matte.zip");
+        {
+            let f = std::fs::File::create(&zip_path).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("00000.pgm", opts).unwrap();
+            zw.write_all(b"P5\n1 1\n255\n\xff").unwrap();
+            zw.finish().unwrap();
+        }
+        let out_dir = dir.join("out");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let files = extract_zip_flat(&zip_path, &out_dir).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].file_name().unwrap(), "00000.pgm");
+        assert!(out_dir.join("00000.pgm").exists());
+
+        // Uji zip-slip ditolak
+        let bad_zip = dir.join("bad.zip");
+        {
+            let f = std::fs::File::create(&bad_zip).unwrap();
+            let mut zw = zip::ZipWriter::new(f);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("../../evil.txt", opts).unwrap();
+            zw.write_all(b"nope").unwrap();
+            zw.finish().unwrap();
+        }
+        assert!(extract_zip_flat(&bad_zip, &out_dir).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
