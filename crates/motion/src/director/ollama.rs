@@ -20,6 +20,31 @@ pub struct OllamaDirector {
     model: String,
     client: Client,
     rule_based: RuleBasedDirector,
+    /// Bearer token proxy Ollama remote (mode kedua Colab); None = lokal.
+    auth_token: Option<String>,
+}
+
+/// Sama seperti crates/llm: token hanya untuk Ollama remote non-default.
+fn ollama_auth_token_from_env(base_url: &str) -> Option<String> {
+    let remote_env = std::env::var("CLIPFORGE_REMOTE_WORKER")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false);
+    let host = base_url
+        .split("://")
+        .nth(1)
+        .unwrap_or(base_url)
+        .split(['/', ':', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let remote = remote_env || !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "");
+    if !remote {
+        return None;
+    }
+    std::env::var("CLIPFORGE_SIDECAR_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && t != "dev_token_clipforge")
 }
 
 #[derive(Serialize)]
@@ -58,6 +83,7 @@ impl OllamaDirector {
             model: model.to_string(),
             client,
             rule_based: RuleBasedDirector::new(),
+            auth_token: ollama_auth_token_from_env(base_url),
         }
     }
 
@@ -90,9 +116,11 @@ impl OllamaDirector {
             format: "json",
         };
 
-        let resp = self
-            .client
-            .post(&url)
+        let mut request = self.client.post(&url);
+        if let Some(token) = &self.auth_token {
+            request = request.bearer_auth(token);
+        }
+        let resp = request
             .json(&req)
             .send()
             .await

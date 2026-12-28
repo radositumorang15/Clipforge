@@ -293,7 +293,19 @@ impl PipelineOrchestrator {
         cookies_browser_override: Option<&str>,
         job_id: Option<Uuid>,
     ) -> Result<(), String> {
-        let mut cmd = tokio::process::Command::new("python");
+        // Portabel: CLIPFORGE_PYTHON menang; Windows tetap "python",
+        // Linux/macOS memakai "python3" (python sering tidak ada).
+        let python = std::env::var("CLIPFORGE_PYTHON")
+            .ok()
+            .filter(|v| !v.trim().is_empty())
+            .unwrap_or_else(|| {
+                if cfg!(windows) {
+                    "python".to_string()
+                } else {
+                    "python3".to_string()
+                }
+            });
+        let mut cmd = tokio::process::Command::new(python);
         cmd.args(["-m", "yt_dlp", "--no-playlist", "--newline", "--progress", "--no-simulate", "--no-colors"])
             .args(["--print", META_TEMPLATE, "--progress-template", PROGRESS_TEMPLATE])
             .args(["-N", "4", "--retries", "10", "--fragment-retries", "10", "--socket-timeout", "30"])

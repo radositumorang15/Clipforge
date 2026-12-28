@@ -1,0 +1,28 @@
+# requirements-colab.txt — dependensi ClipForge Colab Worker (mode kedua, GPU T4)
+# Turunan sidecar/requirements.txt dengan penyesuaian Linux/Colab:
+# - opencv-python-headless (Colab tanpa GUI)
+# - rembg[gpu] + onnxruntime-gpu (person-matte/remove-bg di GPU)
+# - nvidia-cudnn-cu12 untuk CTranslate2 CUDA di Linux
+# - yt-dlp tidak dipasang di Colab (download video tetap di mesin Muse)
+# Versi disamakan dengan sidecar bila memungkinkan.
+
+fastapi==0.141.1
+uvicorn[standard]==0.54.0
+pydantic==2.13.5
+python-multipart==0.0.32
+numpy==2.4.4
+
+# Transkripsi Faster-Whisper di GPU T4
+faster-whisper==1.2.1
+ctranslate2==4.8.4
+av==19.0.2
+nvidia-cublas-cu12==12.9.2.10
+nvidia-cudnn-cu12
+
+# Face tracking / cover frame (OpenCV, headless untuk Colab)
+opencv-python-headless==4.13.0.92
+
+# Potong latar + person-matte di GPU
+rembg[gpu]==2.0.87
+onnxruntime-gpu==1.30.0
+pillow==13.0.0

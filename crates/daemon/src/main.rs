@@ -446,7 +446,12 @@ async fn run_doctor(config: &AppConfig) -> Result<()> {
 
     // 4. Cek Ollama
     print!("[4/5] Checking Ollama ({})... ", config.ollama_url);
-    let ollama_res = reqwest::get(format!("{}/api/tags", config.ollama_url)).await;
+    let http = reqwest::Client::new();
+    let mut ollama_req = http.get(format!("{}/api/tags", config.ollama_url));
+    if let Some(token) = config.ollama_bearer_token() {
+        ollama_req = ollama_req.bearer_auth(token);
+    }
+    let ollama_res = ollama_req.send().await;
     match ollama_res {
         Ok(res) if res.status().is_success() => println!("PASS"),
         _ => println!(
@@ -457,7 +462,13 @@ async fn run_doctor(config: &AppConfig) -> Result<()> {
 
     // 5. Cek Sidecar ML
     print!("[5/5] Checking Python Sidecar ({})... ", config.sidecar_url);
-    let sidecar_res = reqwest::get(format!("{}/v1/health", config.sidecar_url)).await;
+    let mut sidecar_req = http
+        .get(format!("{}/v1/health", config.sidecar_url))
+        .header("X-Sidecar-Token", &config.sidecar_token);
+    if config.remote_worker {
+        sidecar_req = sidecar_req.bearer_auth(&config.sidecar_token);
+    }
+    let sidecar_res = sidecar_req.send().await;
     match sidecar_res {
         Ok(res) if res.status().is_success() => println!("PASS"),
         _ => println!(
@@ -475,8 +486,11 @@ async fn run_models_pull(config: &AppConfig) -> Result<()> {
     println!("Pulling Ollama model: {}", config.ollama_model);
 
     let client = reqwest::Client::new();
-    let res = client
-        .post(format!("{}/api/pull", config.ollama_url))
+    let mut pull_req = client.post(format!("{}/api/pull", config.ollama_url));
+    if let Some(token) = config.ollama_bearer_token() {
+        pull_req = pull_req.bearer_auth(token);
+    }
+    let res = pull_req
         .json(&serde_json::json!({
             "name": config.ollama_model
         }))

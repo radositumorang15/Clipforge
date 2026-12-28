@@ -1,5 +1,6 @@
 // Klien WebSocket untuk menerima event real-time dari backend ClipForge.
-// Endpoint: ws://127.0.0.1:3000/ws
+// Endpoint diturunkan dari API_BASE_URL: http->ws, https->wss, path /ws
+// di origin yang sama. Fallback desktop lokal: ws://127.0.0.1:3000/ws
 // Event yang didukung: job.progress, job.done, job.failed
 
 import 'dart:async';
@@ -7,6 +8,8 @@ import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:web_socket_channel/web_socket_channel.dart';
+
+import 'api_client.dart';
 
 /// Event WebSocket yang diterima dari backend.
 class WsEvent {
@@ -45,13 +48,30 @@ enum WsConnectionState {
 }
 
 /// Klien WebSocket dengan logika reconnect otomatis.
+/// Turunkan URL WebSocket dari base URL API (mis.
+/// https://host/api/v1 -> wss://host/ws). Bila base URL tidak valid,
+/// fallback ke daemon lokal seperti perilaku lama.
+String resolveWsUrl() {
+  final uri = Uri.tryParse(resolveApiBaseUrl());
+  if (uri == null || uri.host.isEmpty) {
+    return 'ws://127.0.0.1:3000/ws';
+  }
+  final scheme = uri.scheme == 'https' ? 'wss' : 'ws';
+  return Uri(
+    scheme: scheme,
+    host: uri.host,
+    port: uri.hasPort ? uri.port : null,
+    path: '/ws',
+  ).toString();
+}
+
 class WsClient {
   WsClient({
-    this.url = 'ws://127.0.0.1:3000/ws',
+    String? url,
     this.maxReconnectAttempts = 10,
     this.initialReconnectDelay = const Duration(seconds: 1),
     this.maxReconnectDelay = const Duration(seconds: 30),
-  });
+  }) : url = url ?? resolveWsUrl();
 
   final String url;
   final int maxReconnectAttempts;

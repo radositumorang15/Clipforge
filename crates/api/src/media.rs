@@ -314,25 +314,52 @@ pub async fn cutout_media_handler(
     let out_name = safe_name(&dir, &format!("{stem}_stiker.png"));
     let out = dir.join(&out_name);
     let client = reqwest::Client::builder().timeout(Duration::from_secs(300)).build().map_err(internal)?;
-    let resp = client
-        .post(format!("{}/v1/remove-bg", state.config.sidecar_url.trim_end_matches('/')))
-        .header("X-Sidecar-Token", &state.config.sidecar_token)
-        .json(&json!({ "input_path": input, "output_path": out }))
-        .send()
-        .await
-        .map_err(|e| err(StatusCode::BAD_GATEWAY, format!("Sidecar tidak merespons: {e}")))?;
-    if let Some(t) = frame_tmp {
-        let _ = tokio::fs::remove_file(t).await;
-    }
-    if !resp.status().is_success() {
-        let status = resp.status();
-        let detail = resp
-            .json::<Value>()
+    if state.config.remote_worker {
+        // Mode kedua: unggah gambar/frame, unduh PNG stiker ke `out`.
+        let remote = clipforge_pipeline::remote_worker::post_remote_file(
+            &client,
+            &state.config,
+            "remove-bg",
+            &input,
+            &[],
+            Duration::from_secs(600),
+        )
+        .await;
+        if let Some(t) = frame_tmp {
+            let _ = tokio::fs::remove_file(t).await;
+        }
+        let body = remote.map_err(|e| err(StatusCode::BAD_GATEWAY, format!("Potong latar gagal: {e}")))?;
+        let paths = clipforge_pipeline::remote_worker::result_file_paths(&body);
+        let Some(first) = paths.first() else {
+            return Err(err(
+                StatusCode::BAD_GATEWAY,
+                "Worker Colab tidak menyertakan file hasil potong latar".to_string(),
+            ));
+        };
+        clipforge_pipeline::remote_worker::download_remote_file(&client, &state.config, first, &out)
             .await
-            .ok()
-            .and_then(|v| v.get("detail").and_then(|d| d.as_str()).map(String::from))
-            .unwrap_or_else(|| status.to_string());
-        return Err(err(StatusCode::BAD_GATEWAY, format!("Potong latar gagal: {detail}")));
+            .map_err(|e| err(StatusCode::BAD_GATEWAY, format!("Potong latar gagal: {e}")))?;
+    } else {
+        let resp = client
+            .post(format!("{}/v1/remove-bg", state.config.sidecar_url.trim_end_matches('/')))
+            .header("X-Sidecar-Token", &state.config.sidecar_token)
+            .json(&json!({ "input_path": input, "output_path": out }))
+            .send()
+            .await
+            .map_err(|e| err(StatusCode::BAD_GATEWAY, format!("Sidecar tidak merespons: {e}")))?;
+        if let Some(t) = frame_tmp {
+            let _ = tokio::fs::remove_file(t).await;
+        }
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let detail = resp
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v.get("detail").and_then(|d| d.as_str()).map(String::from))
+                .unwrap_or_else(|| status.to_string());
+            return Err(err(StatusCode::BAD_GATEWAY, format!("Potong latar gagal: {detail}")));
+        }
     }
     let meta = register(&dir, &out_name, json!({ "provider": "cutout", "from": name })).await;
     Ok(Json(json!({ "item": item_json(clip, &dir, &out_name, &meta) })))

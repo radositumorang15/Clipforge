@@ -87,6 +87,33 @@ pub struct OllamaLlm {
     client: Client,
     base_url: String,
     model: String,
+    /// Bearer token proxy Ollama remote (mode kedua Colab); None = lokal.
+    auth_token: Option<String>,
+}
+
+/// Token auth Ollama dari env: hanya bila mode remote aktif
+/// (CLIPFORGE_REMOTE_WORKER=1 atau CLIPFORGE_OLLAMA_URL non-localhost)
+/// dan CLIPFORGE_SIDECAR_TOKEN terisi non-default.
+fn ollama_auth_token_from_env(base_url: &str) -> Option<String> {
+    let remote_env = std::env::var("CLIPFORGE_REMOTE_WORKER")
+        .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        .unwrap_or(false);
+    let host = base_url
+        .split("://")
+        .nth(1)
+        .unwrap_or(base_url)
+        .split(['/', ':', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let remote = remote_env || !matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "");
+    if !remote {
+        return None;
+    }
+    std::env::var("CLIPFORGE_SIDECAR_TOKEN")
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && t != "dev_token_clipforge")
 }
 
 impl OllamaLlm {
@@ -100,6 +127,15 @@ impl OllamaLlm {
             client,
             base_url: base_url.trim_end_matches('/').to_string(),
             model: model.to_string(),
+            auth_token: ollama_auth_token_from_env(base_url),
+        }
+    }
+
+    fn post_generate(&self) -> reqwest::RequestBuilder {
+        let req = self.client.post(format!("{}/api/generate", self.base_url));
+        match &self.auth_token {
+            Some(token) => req.bearer_auth(token),
+            None => req,
         }
     }
 
@@ -180,8 +216,7 @@ Keluarkan JSON:
         };
 
         let res = self
-            .client
-            .post(format!("{}/api/generate", self.base_url))
+            .post_generate()
             .json(&req)
             .send()
             .await
@@ -424,8 +459,7 @@ Keluarkan HANYA JSON valid sesuai skema yang diminta."#,
             };
 
             let res = self
-                .client
-                .post(format!("{}/api/generate", self.base_url))
+                .post_generate()
                 .json(&req)
                 .send()
                 .await;
@@ -553,8 +587,7 @@ Keluarkan JSON dengan:
         };
 
         let res = self
-            .client
-            .post(format!("{}/api/generate", self.base_url))
+            .post_generate()
             .json(&req)
             .send()
             .await
@@ -620,8 +653,7 @@ Keluarkan JSON dengan:
         };
 
         if let Err(e) = self
-            .client
-            .post(format!("{}/api/generate", self.base_url))
+            .post_generate()
             .json(&req)
             .send()
             .await

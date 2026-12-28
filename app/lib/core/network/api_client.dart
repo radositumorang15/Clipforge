@@ -14,6 +14,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 /// Jika menggunakan Cloudflare Tunnel (tanpa kabel):
 /// Ubah URL default ini menjadi URL publik tunnel Anda, misalnya:
 /// `https://xxxx.trycloudflare.com/api/v1`
+/// Base URL backend aktif (dipakai juga menurunkan URL WebSocket).
+String resolveApiBaseUrl() => _resolveBaseUrl();
+
 String _resolveBaseUrl() {
   const envUrl = String.fromEnvironment('API_BASE_URL');
   if (envUrl.isNotEmpty) {

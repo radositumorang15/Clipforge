@@ -4,6 +4,7 @@ use clipforge_core::{
 
 };
 
+pub mod remote_worker;
 pub mod storage;
 
 use clipforge_db::DbPool;
@@ -1545,39 +1546,69 @@ impl PipelineOrchestrator {
                     .unwrap_or_else(|_| audio_proxy.to_string_lossy().to_string())
             });
         let transcribe_started_at = std::time::Instant::now();
-        let transcribe_res = client
-            .post(&sidecar_url)
-            .header("X-Sidecar-Token", &self.config.sidecar_token)
-            .json(&serde_json::json!({
-                "audio_path": abs_audio_proxy,
-                "language": whisper_lang,
-                "model": "large-v3-turbo",
-                "compute_type": "int8",
-                "word_timestamps": true
-            }))
-            .send()
-            .await;
+        // Mode kedua: unggah audio proxy ke worker Colab (multipart);
+        // mode lokal: path file seperti semula. Respons keduanya {job_id}.
+        let transcribe_res: Result<serde_json::Value, String> = if self.config.remote_worker {
+            let mut fields = vec![
+                ("model".to_string(), "large-v3-turbo".to_string()),
+                ("compute_type".to_string(), "float16".to_string()),
+                ("word_timestamps".to_string(), "true".to_string()),
+            ];
+            if let Some(lang) = whisper_lang.as_str() {
+                fields.push(("language".to_string(), lang.to_string()));
+            }
+            remote_worker::post_remote_file(
+                client,
+                &self.config,
+                "transcribe",
+                &audio_proxy,
+                &fields,
+                std::time::Duration::from_secs(1800),
+            )
+            .await
+        } else {
+            match client
+                .post(&sidecar_url)
+                .header("X-Sidecar-Token", &self.config.sidecar_token)
+                .json(&serde_json::json!({
+                    "audio_path": abs_audio_proxy,
+                    "language": whisper_lang,
+                    "model": "large-v3-turbo",
+                    "compute_type": "int8",
+                    "word_timestamps": true
+                }))
+                .send()
+                .await
+            {
+                Err(e) => Err(e.to_string()),
+                Ok(res) if !res.status().is_success() => {
+                    let status = res.status();
+                    let err_body = res.text().await.unwrap_or_default();
+                    Err(format!("HTTP {status}: {err_body}"))
+                }
+                Ok(res) => res.json::<serde_json::Value>().await.map_err(|e| e.to_string()),
+            }
+        };
 
         let mut transcription_succeeded = false;
 
         match transcribe_res {
             Err(e) => {
-                error!("Whisper sidecar request failed ({}): {}", sidecar_url, e);
-            }
-            Ok(res) if !res.status().is_success() => {
-                let status = res.status();
-                let err_body = res.text().await.unwrap_or_default();
-                error!("Whisper sidecar HTTP error {} ({}): {}", status, sidecar_url, err_body);
-            }
-            Ok(res) => match res.json::<serde_json::Value>().await {
-                Err(e) => {
-                    error!("Whisper sidecar response JSON parse failed: {}", e);
+                if self.config.remote_worker {
+                    error!("Transkripsi worker Colab gagal: {}", e);
+                } else {
+                    error!("Whisper sidecar request failed ({}): {}", sidecar_url, e);
                 }
-                Ok(body) => {
+            }
+            Ok(body) => {
                     if let Some(job_id) = body.get("job_id").and_then(|v| v.as_str()) {
                         info!("Whisper job started with id: {}", job_id);
 
                         let mut sidecar_guard = ingest::SidecarJobGuard::new(client.clone(), &self.config.sidecar_url, &self.config.sidecar_token, job_id);
+                        if self.config.remote_worker {
+                            // Job remote tidak dibatalkan lewat path lokal.
+                            sidecar_guard.disarm();
+                        }
                         let poll_every = tokio::time::Duration::from_millis(1500);
                         let max_attempts = ((duration_s * 2.0).max(1800.0) / 1.5) as u32;
                         let mut attempts = 0u32;
@@ -1587,12 +1618,18 @@ impl PipelineOrchestrator {
                             tokio::time::sleep(poll_every).await;
                             attempts += 1;
 
-                            let check_url = format!("{}/v1/jobs/{}", self.config.sidecar_url.trim_end_matches('/'), job_id);
-                            let chk_res = client
+                            let check_url = if self.config.remote_worker {
+                                remote_worker::remote_job_url(&self.config, job_id)
+                            } else {
+                                format!("{}/v1/jobs/{}", self.config.sidecar_url.trim_end_matches('/'), job_id)
+                            };
+                            let mut chk_req = client
                                 .get(&check_url)
-                                .header("X-Sidecar-Token", &self.config.sidecar_token)
-                                .send()
-                                .await;
+                                .header("X-Sidecar-Token", &self.config.sidecar_token);
+                            if self.config.remote_worker {
+                                chk_req = chk_req.bearer_auth(&self.config.sidecar_token);
+                            }
+                            let chk_res = chk_req.send().await;
 
                             match chk_res {
                                 Err(e) => {
@@ -1708,7 +1745,6 @@ impl PipelineOrchestrator {
                     } else {
                         error!("Whisper sidecar response missing job_id: {}", body);
                     }
-                }
             }
         }
 
@@ -3239,6 +3275,49 @@ impl PipelineOrchestrator {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
         });
+        // Mode kedua: potong segmen, unggah ke worker Colab, unduh mask ke
+        // out_dir. start_frame hasil remote relatif segmen, jadi start
+        // digeser +start_s agar sama seperti hasil sidecar lokal.
+        if self.config.remote_worker {
+            let segment = match remote_worker::extract_segment(video, start_s, end_s, "matte").await {
+                Ok(seg) => seg,
+                Err(e) => {
+                    warn!("{e}");
+                    return None;
+                }
+            };
+            let fields = vec![
+                ("start_s".to_string(), "0".to_string()),
+                ("end_s".to_string(), format!("{:.3}", (end_s - start_s).max(0.1))),
+                ("draft".to_string(), draft.to_string()),
+            ];
+            let remote = remote_worker::post_remote_file(
+                client,
+                &self.config,
+                "person-matte",
+                &segment,
+                &fields,
+                std::time::Duration::from_secs(if draft { 300 } else { 1800 }),
+            )
+            .await;
+            let _ = tokio::fs::remove_file(&segment).await;
+            let body = match remote {
+                Ok(b) => b,
+                Err(e) => {
+                    warn!("Mask orang dari worker Colab gagal: {e}");
+                    return None;
+                }
+            };
+            if let Err(e) =
+                remote_worker::download_result_files(client, &self.config, &body, out_dir).await
+            {
+                warn!("Unduh mask dari worker Colab gagal: {e}");
+                return None;
+            }
+            let fps = body.get("fps")?.as_f64().filter(|f| *f > 1.0)?;
+            let start = body.get("start_frame")?.as_f64()? / fps + start_s;
+            return Some((start, fps, body.get("top").and_then(|v| v.as_f64())));
+        }
         let res = client
             .post(&url)
             .header("X-Sidecar-Token", &self.config.sidecar_token)
@@ -3317,27 +3396,81 @@ impl PipelineOrchestrator {
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
         });
-        let res = client
-            .post(&url)
-            .header("X-Sidecar-Token", &self.config.sidecar_token)
-            .timeout(std::time::Duration::from_secs(120))
-            .json(&serde_json::json!({
-                "video_path": video_path.to_string_lossy(),
-                "start": start_s,
-                "end": end_s,
-                "fps": 3.0
-            }))
-            .send()
+        // Mode kedua: unggah segmen klip saja; timestamp hasil remote
+        // relatif segmen, digeser +start_s sebelum parsing di bawah
+        // (parser mengurangi start_s seperti hasil sidecar lokal).
+        let body: serde_json::Value = if self.config.remote_worker {
+            let segment =
+                match remote_worker::extract_segment(video_path, start_s, end_s, "faces").await {
+                    Ok(seg) => seg,
+                    Err(e) => {
+                        warn!("{e}");
+                        return None;
+                    }
+                };
+            let fields = vec![
+                ("start".to_string(), "0".to_string()),
+                ("end".to_string(), format!("{:.3}", (end_s - start_s).max(0.1))),
+                ("fps".to_string(), "3.0".to_string()),
+            ];
+            let remote = remote_worker::post_remote_file(
+                client,
+                &self.config,
+                "faces",
+                &segment,
+                &fields,
+                std::time::Duration::from_secs(600),
+            )
             .await;
-        let body: serde_json::Value = match res {
-            Ok(r) if r.status().is_success() => r.json().await.ok()?,
-            Ok(r) => {
-                warn!("Face tracking sidecar returned {}", r.status());
-                return None;
+            let _ = tokio::fs::remove_file(&segment).await;
+            match remote {
+                Ok(mut b) => {
+                    for key in ["boxes", "second"] {
+                        if let Some(arr) = b.get_mut(key).and_then(|v| v.as_array_mut()) {
+                            for item in arr.iter_mut() {
+                                if let Some(t) = item.get("t").and_then(|v| v.as_f64()) {
+                                    item["t"] = serde_json::json!(t + start_s);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(cuts) = b.get_mut("shot_cuts").and_then(|v| v.as_array_mut()) {
+                        for c in cuts.iter_mut() {
+                            if let Some(t) = c.as_f64() {
+                                *c = serde_json::json!(t + start_s);
+                            }
+                        }
+                    }
+                    b
+                }
+                Err(e) => {
+                    warn!("Face tracking worker Colab gagal: {e}");
+                    return None;
+                }
             }
-            Err(e) => {
-                warn!("Face tracking sidecar unreachable: {}", e);
-                return None;
+        } else {
+            let res = client
+                .post(&url)
+                .header("X-Sidecar-Token", &self.config.sidecar_token)
+                .timeout(std::time::Duration::from_secs(120))
+                .json(&serde_json::json!({
+                    "video_path": video_path.to_string_lossy(),
+                    "start": start_s,
+                    "end": end_s,
+                    "fps": 3.0
+                }))
+                .send()
+                .await;
+            match res {
+                Ok(r) if r.status().is_success() => r.json().await.ok()?,
+                Ok(r) => {
+                    warn!("Face tracking sidecar returned {}", r.status());
+                    return None;
+                }
+                Err(e) => {
+                    warn!("Face tracking sidecar unreachable: {}", e);
+                    return None;
+                }
             }
         };
         let parse = |key: &str| -> Vec<FaceSample> {

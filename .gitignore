@@ -72,3 +72,7 @@ scratch/
 # Temp frame extracts for style reverse-engineering
 _ref_poins*/
 _ref_*/
+
+# Mode kedua Colab
+!.env.mode2.example
+.mode2/

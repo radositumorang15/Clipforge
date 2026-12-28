@@ -361,13 +361,27 @@ async fn health_check(State(state): State<Arc<AppState>>) -> impl IntoResponse {
         ),
         async {
             match &http {
-                Some(c) => c.get(&ollama_url).send().await.map(|r| r.status().is_success()).unwrap_or(false),
+                Some(c) => {
+                    let mut req = c.get(&ollama_url);
+                    if let Some(token) = state.config.ollama_bearer_token() {
+                        req = req.bearer_auth(token);
+                    }
+                    req.send().await.map(|r| r.status().is_success()).unwrap_or(false)
+                }
                 None => false,
             }
         },
         async {
             match &http {
-                Some(c) => c.get(&sidecar_url).send().await.map(|r| r.status().is_success()).unwrap_or(false),
+                Some(c) => {
+                    let mut req = c
+                        .get(&sidecar_url)
+                        .header("X-Sidecar-Token", &state.config.sidecar_token);
+                    if state.config.remote_worker {
+                        req = req.bearer_auth(&state.config.sidecar_token);
+                    }
+                    req.send().await.map(|r| r.status().is_success()).unwrap_or(false)
+                }
                 None => false,
             }
         },
@@ -1954,8 +1968,7 @@ async fn reset_clip_handler(
 
 async fn ensure_clip_transcribed(
     pool: &sqlx::PgPool,
-    sidecar_url: &str,
-    sidecar_token: &str,
+    config: &clipforge_core::AppConfig,
     source_id: Uuid,
     start_s: f64,
     end_s: f64,
@@ -2001,17 +2014,41 @@ async fn ensure_clip_transcribed(
         "word_timestamps": true
     });
 
-    let Ok(resp) = client
-        .post(format!("{}/v1/transcribe", sidecar_url.trim_end_matches('/')))
-        .header("X-Sidecar-Token", sidecar_token)
-        .json(&body)
-        .send()
-        .await else {
-        return;
-    };
-
-    let Ok(job_data) = resp.json::<serde_json::Value>().await else {
-        return;
+    // Mode kedua: unggah audio ke worker Colab; lokal: path seperti semula.
+    let job_data: serde_json::Value = if config.remote_worker {
+        let fields = vec![
+            ("language".to_string(), "id".to_string()),
+            ("model".to_string(), "tiny".to_string()),
+            ("start_s".to_string(), format!("{start_s:.3}")),
+            ("end_s".to_string(), format!("{end_s:.3}")),
+            ("word_timestamps".to_string(), "true".to_string()),
+        ];
+        match clipforge_pipeline::remote_worker::post_remote_file(
+            client,
+            config,
+            "transcribe",
+            full_path,
+            &fields,
+            std::time::Duration::from_secs(1800),
+        )
+        .await
+        {
+            Ok(v) => v,
+            Err(_) => return,
+        }
+    } else {
+        let Ok(resp) = client
+            .post(format!("{}/v1/transcribe", config.sidecar_url.trim_end_matches('/')))
+            .header("X-Sidecar-Token", &config.sidecar_token)
+            .json(&body)
+            .send()
+            .await else {
+            return;
+        };
+        let Ok(v) = resp.json::<serde_json::Value>().await else {
+            return;
+        };
+        v
     };
 
     let Some(job_id) = job_data.get("job_id").and_then(|v| v.as_str()) else {
@@ -2020,11 +2057,18 @@ async fn ensure_clip_transcribed(
 
     for _ in 0..20 {
         tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-        let Ok(chk) = client
-            .get(format!("{}/v1/jobs/{}", sidecar_url.trim_end_matches('/'), job_id))
-            .header("X-Sidecar-Token", sidecar_token)
-            .send()
-            .await else {
+        let jobs_url = if config.remote_worker {
+            clipforge_pipeline::remote_worker::remote_job_url(config, job_id)
+        } else {
+            format!("{}/v1/jobs/{}", config.sidecar_url.trim_end_matches('/'), job_id)
+        };
+        let mut chk_req = client
+            .get(jobs_url)
+            .header("X-Sidecar-Token", &config.sidecar_token);
+        if config.remote_worker {
+            chk_req = chk_req.bearer_auth(&config.sidecar_token);
+        }
+        let Ok(chk) = chk_req.send().await else {
             continue;
         };
 
@@ -2113,7 +2157,7 @@ async fn get_clip_transcript(
     let clip_title: Option<String> = clip.get("title");
     let clip_reason: Option<String> = clip.get("reason");
 
-    ensure_clip_transcribed(&state.pool, &state.config.sidecar_url, &state.config.sidecar_token, source_id, start_s, end_s).await;
+    ensure_clip_transcribed(&state.pool, &state.config, source_id, start_s, end_s).await;
 
     let words_rows = sqlx::query(
         r#"
@@ -2130,7 +2174,7 @@ async fn get_clip_transcript(
     .await
     .unwrap_or_default();
 
-    let mut words: Vec<serde_json::Value> = words_rows
+    let words: Vec<serde_json::Value> = words_rows
         .into_iter()
         .map(|r| {
             let idx: i32 = r.get("idx");
@@ -2187,7 +2231,7 @@ async fn generate_clip_text(
     let old_title: Option<String> = clip.get("title");
     let old_reason: Option<String> = clip.get("reason");
 
-    ensure_clip_transcribed(&state.pool, &state.config.sidecar_url, &state.config.sidecar_token, source_id, start_s, end_s).await;
+    ensure_clip_transcribed(&state.pool, &state.config, source_id, start_s, end_s).await;
 
     let word_rows: Vec<String> = sqlx::query_scalar(
         "SELECT word FROM transcript_words WHERE source_id = $1 AND start_s >= $2 AND end_s <= $3 ORDER BY idx ASC"

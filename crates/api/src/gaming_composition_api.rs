@@ -297,7 +297,11 @@ async fn detect_regions_via_sidecar(
     };
     let mut hud_risk = 0.0_f32;
 
-    if let Some(cli) = client {
+    // Mode kedua: /v1/gaming/regions tidak diekspos wrapper Colab dan
+    // berbasis path lokal, jadi pakai fallback aman di bawah.
+    if state.config.remote_worker {
+        tracing::warn!("Deteksi region gaming dilewati di mode worker Colab; memakai fallback");
+    } else if let Some(cli) = client {
         let mut req = cli.post(&url).json(&json!({
             "video_path": video_path.to_string_lossy(),
             "start": start_s,
